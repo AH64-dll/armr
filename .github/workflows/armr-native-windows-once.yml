@@ -1,0 +1,34 @@
+name: ARMR native Windows one-time C7 verification
+on:
+  push:
+    branches: [rust-migration]
+    paths:
+      - '.github/armr-ci-once/c7-native-windows.txt'
+permissions:
+  contents: read
+jobs:
+  owned-native-windows:
+    if: github.event.head_commit.message == 'CI-only: run one owned Windows native verification for C7'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact reviewed source plus only temporary CI files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = '991d408bd47a95d77e15782ffa5eb739427a5093'
+          $parent = (git rev-parse HEAD~1).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -ne $expected) { throw 'unexpected source parent' }
+          $actual = @(git diff --name-only $expected HEAD | Sort-Object)
+          $wanted = @('.github/armr-ci-once/c7-native-windows.txt', '.github/workflows/armr-native-windows-once.yml') | Sort-Object
+          if ($actual.Count -ne $wanted.Count -or (Compare-Object $actual $wanted)) { throw 'unexpected code changes in one-time CI commit' }
+          if ((Get-Content -LiteralPath '.github/armr-ci-once/c7-native-windows.txt' -Raw).Trim() -ne $expected) { throw 'unexpected marker' }
+          git rev-parse HEAD
+          git rev-parse HEAD~1
+      - name: Native MSVC Rust owned fixtures (no physical device or game)
+        shell: pwsh
+        run: ./xtask/windows_rust_native.ps1 -Provision
