@@ -171,10 +171,14 @@ mod tests {
     const SOURCE: &str = include_str!("../../../games/ctr.profile");
     #[test]
     fn only_effective_field_edited_and_metadata_preserved() {
+        // Windows checkout may already use CRLF for include_str! bytes.
+        // Construct the same exact CRLF fixture from either checkout form.
+        let source_lf = SOURCE.replace("\r\n", "\n");
         let content = format!(
             "{}\r\nname = final # keep this\r\ncustom = alpha=beta\r\n",
-            SOURCE.replace('\n', "\r\n")
+            source_lf.replace('\n', "\r\n")
         );
+        assert!(!content.contains("\r\r\n"));
         let edited = edit(&content, "name", "واجهة 🐋").unwrap();
         assert!(edited.contains("name = Cut the Rope\r\n"));
         assert!(edited.contains("name = واجهة 🐋 # keep this\r\ncustom = alpha=beta\r\n"));
