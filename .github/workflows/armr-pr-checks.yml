@@ -83,6 +83,15 @@ jobs:
             Select-Object -First 1
           if (-not $jdk) { throw 'No JDK 17 or 21 with bin\server\jvm.dll on this runner' }
           "JAVA_HOME=$jdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Give the runner a desktop larger than the 1280x720 game window
+        # The runner's desktop is 1024x768, so Windows shrinks the 1280x720 test
+        # window and the Candy pointer test reads x=1278 instead of the clamped
+        # 1279 it expects.
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
