@@ -6,8 +6,11 @@ use std::{marker::PhantomData, rc::Rc};
 pub mod draw;
 pub mod gles;
 pub mod guest_egl;
+pub mod info;
 pub mod pacing;
+pub mod proc_slot;
 pub mod session;
+pub mod strings;
 mod texture;
 
 pub const MAX_READBACK: usize = 64 * 1024 * 1024;

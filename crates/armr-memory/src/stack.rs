@@ -51,6 +51,15 @@ impl GuestStack {
         }
         Ok(())
     }
+    /// Validate a paused guest's SP without clearing caller stack state.
+    /// A nested owner-thread callback may grow down from this exact address.
+    pub fn validate_sp(&self, m: &AddressSpace, sp: u64) -> Result<(), Fault> {
+        self.validate(m)?;
+        if sp & 15 != 0 || sp < self.base || sp > self.top() {
+            return Err(Fault::Invalid);
+        }
+        Ok(())
+    }
     pub fn size(&self) -> usize {
         self.size
     }

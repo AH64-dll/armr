@@ -51,12 +51,12 @@ struct Slot {
     scope: Scope,
     references: u32,
     map: Batch,
+    provisional: Option<(u32, u64)>,
 }
 struct Work {
     tid: u32,
     token: u64,
     handle: u64,
-    slot: Slot,
 }
 pub struct Handles {
     registry: Registry,
@@ -125,6 +125,37 @@ impl Handles {
     pub fn registry(&self) -> &Registry {
         &self.registry
     }
+    fn owner_token(&self, tid: u32) -> Result<Option<u64>, DlError> {
+        if !self.errors.contains_key(&tid) {
+            return Err(DlError::NoThread);
+        }
+        Ok(self.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token))
+    }
+    pub fn phdr_snapshot(
+        &self,
+        tid: u32,
+        mem: &AddressSpace,
+    ) -> Result<super::runtime::inspect::PhdrSnapshot, DlError> {
+        self.registry
+            .phdr_snapshot_for(self.owner_token(tid)?, mem)
+            .map_err(|_| DlError::Storage)
+    }
+    pub fn dladdr(
+        &self,
+        tid: u32,
+        mem: &mut AddressSpace,
+        pc: u64,
+        out: u64,
+    ) -> Result<bool, DlError> {
+        self.registry
+            .dladdr_for(self.owner_token(tid)?, mem, pc, out)
+            .map_err(|_| DlError::Guest)
+    }
+    pub fn callback_allowed(&self, tid: u32, mem: &AddressSpace, pc: u64) -> Result<bool, DlError> {
+        self.registry
+            .callback_for(self.owner_token(tid)?, mem, pc)
+            .map_err(|_| DlError::Storage)
+    }
     pub fn attach_thread(&mut self, tid: u32) -> Result<(), DlError> {
         if tid == 0 || self.errors.contains_key(&tid) {
             return Err(DlError::NoThread);
@@ -143,6 +174,11 @@ impl Handles {
             .remove(&tid)
             .map(|_| ())
             .ok_or(DlError::NoThread)
+    }
+    pub(super) fn set_error(&mut self, tid: u32, error: DlError) -> Result<(), DlError> {
+        let slot = self.errors.get_mut(&tid).ok_or(DlError::NoThread)?;
+        *slot = Some(error);
+        Ok(())
     }
     fn checked<T>(
         &mut self,
@@ -169,7 +205,7 @@ impl Handles {
             .map(DlError::message))
     }
     fn reserve(&mut self, scope: Scope, mem: &mut AddressSpace) -> Result<(u64, Slot), DlError> {
-        if self.slots.len() + usize::from(self.work.is_some()) >= self.limit {
+        if self.slots.len() >= self.limit {
             return Err(DlError::Capacity);
         }
         let next = self
@@ -189,6 +225,7 @@ impl Handles {
                 scope,
                 references: 1,
                 map: receipt,
+                provisional: None,
             },
         ))
     }
@@ -209,15 +246,30 @@ impl Handles {
             if !matches!(flags, 1 | 2) {
                 return Err(DlError::Flags);
             }
+            d.registry.validate(mem).map_err(|_| DlError::Stale)?;
             let mut fresh = false;
+            let mut provisional = None;
             let scope = if let Some(raw) = name {
                 let n = base_name(raw)?;
                 if d.registry.committed_names().any(|v| v == n) {
                     Scope::Guest(n.to_owned())
+                } else if let Some(w) = d
+                    .work
+                    .as_ref()
+                    .filter(|w| d.registry.pending_name(w.token, n))
+                {
+                    if w.tid != tid {
+                        return Err(DlError::Busy);
+                    }
+                    d.registry
+                        .validate_pending(w.token, mem)
+                        .map_err(|_| DlError::Stale)?;
+                    provisional = Some((tid, w.token));
+                    Scope::Guest(n.to_owned())
                 } else if catalog.contains_key(n) {
                     fresh = true;
                     Scope::Guest(n.to_owned())
-                } else if d.host.contains_key(n) {
+                } else if !raw.contains(&b'/') && d.host.contains_key(n) {
                     Scope::Host(n.to_owned())
                 } else {
                     return Err(DlError::Missing);
@@ -227,6 +279,9 @@ impl Handles {
             };
             if let Some(&h) = d.ids.get(&scope) {
                 let s = d.slots.get_mut(&h).ok_or(DlError::Stale)?;
+                if s.provisional.is_some_and(|(owner, _)| owner != tid) {
+                    return Err(DlError::Busy);
+                }
                 mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
                 s.references = s.references.checked_add(1).ok_or(DlError::Capacity)?;
                 return Ok(OpenReply::Handle(h));
@@ -234,8 +289,9 @@ impl Handles {
             if fresh && d.work.is_some() {
                 return Err(DlError::Busy);
             }
-            let (h, s) = d.reserve(scope, mem)?;
+            let (h, mut s) = d.reserve(scope, mem)?;
             if !fresh {
+                s.provisional = provisional;
                 return Ok(d.publish(h, s));
             }
             let Scope::Guest(ref n) = s.scope else {
@@ -259,8 +315,12 @@ impl Handles {
                 tid,
                 token,
                 handle: h,
-                slot: s,
             });
+            // Hold one unpublished outer-call reference. Same-owner constructor
+            // re-entry may obtain this handle and increment its own reference;
+            // no other thread can use it until all initializers complete.
+            s.provisional = Some((tid, token));
+            d.publish(h, s);
             d.advance(token, mem)
         })
     }
@@ -272,13 +332,26 @@ impl Handles {
         {
             return Ok(OpenReply::CallInitializer { token, address });
         }
-        mem.validate_batch(&self.work.as_ref().ok_or(DlError::Stale)?.slot.map)
-            .map_err(|_| DlError::Stale)?;
+        let w = self.work.as_ref().ok_or(DlError::Stale)?;
+        for s in self
+            .slots
+            .values()
+            .filter(|s| s.provisional == Some((w.tid, token)))
+        {
+            mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
+        }
         self.registry
             .commit(token, mem)
             .map_err(|_| DlError::Guest)?;
         let w = self.work.take().expect("commit checked");
-        Ok(self.publish(w.handle, w.slot))
+        for s in self
+            .slots
+            .values_mut()
+            .filter(|s| s.provisional == Some((w.tid, token)))
+        {
+            s.provisional = None;
+        }
+        Ok(OpenReply::Handle(w.handle))
     }
     fn owner(&self, tid: u32, t: u64) -> Result<(), DlError> {
         let w = self
@@ -308,18 +381,58 @@ impl Handles {
         })
     }
     pub fn abort(&mut self, tid: u32, token: u64, mem: &mut AddressSpace) -> Result<(), DlError> {
+        self.cancel_work(tid, token, false, mem)
+    }
+    /// Real initializer faults quarantine the staged graph and consume its
+    /// guest address range. Do not retry arbitrary constructor side effects.
+    pub fn fail_initializer(
+        &mut self,
+        tid: u32,
+        token: u64,
+        mem: &mut AddressSpace,
+    ) -> Result<(), DlError> {
+        self.cancel_work(tid, token, true, mem)?;
+        self.errors.insert(tid, Some(DlError::Guest));
+        Ok(())
+    }
+    fn cancel_work(
+        &mut self,
+        tid: u32,
+        token: u64,
+        failed: bool,
+        mem: &mut AddressSpace,
+    ) -> Result<(), DlError> {
         self.checked(tid, |d| {
             d.owner(tid, token)?;
-            let slot = &d.work.as_ref().unwrap().slot;
-            mem.validate_batch(&slot.map)
-                .map_err(|_| DlError::Storage)?;
+            let pending: Vec<_> = d
+                .slots
+                .iter()
+                .filter_map(|(&h, s)| (s.provisional == Some((tid, token))).then_some(h))
+                .collect();
+            let batches: Vec<_> = pending.iter().map(|h| &d.slots[h].map).collect();
             d.registry
-                .rollback(token, mem)
+                .finish_abort(token, &batches, failed, mem)
                 .map_err(|_| DlError::Storage)?;
-            mem.remove_batch(&slot.map).map_err(|_| DlError::Storage)?;
+            for h in pending {
+                let s = d.slots.remove(&h).expect("preflighted");
+                d.ids.remove(&s.scope);
+            }
             d.work = None;
             Ok(())
         })
+    }
+    /// Reclaim every handle exactly once after all guest threads and
+    /// introspection callbacks have stopped. Initializers cannot be running.
+    pub fn discard_for_exit(&mut self, mem: &mut AddressSpace) -> Result<usize, DlError> {
+        if self.work.is_some() {
+            return Err(DlError::Busy);
+        }
+        let count = self.slots.len();
+        let all: Vec<_> = self.slots.values().map(|s| &s.map).collect();
+        mem.remove_batches(&all).map_err(|_| DlError::Storage)?;
+        self.slots.clear();
+        self.ids.clear();
+        Ok(count)
     }
     pub fn symbol(
         &mut self,
@@ -333,14 +446,34 @@ impl Handles {
                 return Err(DlError::Name);
             }
             let s = d.slots.get(&h).ok_or(DlError::Stale)?;
+            if s.provisional.is_some_and(|(owner, _)| owner != tid) {
+                return Err(DlError::Busy);
+            }
+            if d.work
+                .as_ref()
+                .is_some_and(|w| w.handle == h && s.references == 1)
+            {
+                return Err(DlError::Stale);
+            }
             mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
             d.registry.validate(mem).map_err(|_| DlError::Stale)?;
+            let owner_token = d.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token);
+            if let Some(token) = owner_token {
+                d.registry
+                    .validate_pending(token, mem)
+                    .map_err(|_| DlError::Stale)?;
+            }
             let found = match &s.scope {
                 Scope::Global => d
                     .registry
                     .global_export(symbol)
+                    .or_else(|| {
+                        owner_token.and_then(|token| d.registry.pending_export(token, None, symbol))
+                    })
                     .or_else(|| d.host.values().find_map(|lib| lib.get(symbol).copied())),
-                Scope::Guest(n) => d.registry.export(n, symbol),
+                Scope::Guest(n) => d.registry.export(n, symbol).or_else(|| {
+                    owner_token.and_then(|t| d.registry.pending_export(t, Some(n), symbol))
+                }),
                 Scope::Host(n) => d.host[n].get(symbol).copied(),
             };
             found.ok_or(DlError::Missing)
@@ -351,6 +484,15 @@ impl Handles {
     pub fn close(&mut self, tid: u32, h: u64, mem: &mut AddressSpace) -> Result<(), DlError> {
         self.checked(tid, |d| {
             let slot = d.slots.get_mut(&h).ok_or(DlError::Stale)?;
+            if slot.provisional.is_some_and(|(owner, _)| owner != tid) {
+                return Err(DlError::Busy);
+            }
+            if d.work
+                .as_ref()
+                .is_some_and(|w| w.handle == h && slot.references == 1)
+            {
+                return Err(DlError::Stale);
+            }
             mem.validate_batch(&slot.map).map_err(|_| DlError::Stale)?;
             if slot.references > 1 {
                 slot.references -= 1;

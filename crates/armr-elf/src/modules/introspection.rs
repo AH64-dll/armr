@@ -1,4 +1,4 @@
-//! Root-first, committed-only guest ELF loader metadata. No host pointer is exposed.
+//! Root-first guest ELF metadata, including only explicitly owned initialization work. No host pointer is exposed.
 //! dladdr names stay valid for the session and callback iteration holds no registry
 //! borrow, so the guest can call a loader service again during the callback.
 use super::{OpenError, Registry};
@@ -13,6 +13,7 @@ pub(super) struct ModuleInfo {
     name: u64,
     phdr: u64,
     count: u16,
+    executable: Vec<(u64, u64)>,
     pub(super) size: usize,
 }
 impl ModuleInfo {
@@ -57,6 +58,12 @@ impl ModuleInfo {
             name: at,
             phdr: at.checked_add(name_size as u64).ok_or(OpenError::Limit)?,
             count,
+            executable: plan
+                .segments()
+                .iter()
+                .filter(|s| s.flags & crate::EXECUTE != 0 && s.flags & crate::WRITE == 0)
+                .map(|s| (s.guest_start, s.guest_start + s.memory_size))
+                .collect(),
             size,
         })
     }
@@ -113,15 +120,36 @@ impl PhdrSnapshot {
 }
 impl Registry {
     pub fn phdr_snapshot(&self, mem: &AddressSpace) -> Result<PhdrSnapshot, OpenError> {
+        self.phdr_snapshot_for(None, mem)
+    }
+    fn verify_scope(&self, mem: &AddressSpace, pending: Option<u64>) -> Result<(), OpenError> {
         self.validate(mem)?;
+        if let Some(token) = pending {
+            self.validate_pending(token, mem)?
+        }
+        Ok(())
+    }
+    fn all_visible(&self, pending: Option<u64>) -> impl Iterator<Item = &super::Record> {
+        self.records.iter().chain(
+            pending
+                .and_then(|t| self.pending(t).ok())
+                .into_iter()
+                .flat_map(|p| p.records.iter()),
+        )
+    }
+    pub(in crate::modules) fn phdr_snapshot_for(
+        &self,
+        pending: Option<u64>,
+        mem: &AddressSpace,
+    ) -> Result<PhdrSnapshot, OpenError> {
+        self.verify_scope(mem, pending)?;
         let root = self.root.as_deref().ok_or(OpenError::NotInitialized)?;
         let mut rows = Vec::new();
-        let adds = self.records.len() as u64;
+        let adds = self.all_visible(pending).count() as u64;
         for r in self
-            .records
-            .iter()
+            .all_visible(pending)
             .filter(|r| r.name == root)
-            .chain(self.records.iter().filter(|r| r.name != root))
+            .chain(self.all_visible(pending).filter(|r| r.name != root))
         {
             let info = &r.info;
             rows.push(Row {
@@ -137,14 +165,22 @@ impl Registry {
     /// nearest symbol. An unknown image returns zero and clears all four words.
     /// A module span may contain a hole: success here does not grant access.
     pub fn dladdr(&self, mem: &mut AddressSpace, pc: u64, out: u64) -> Result<bool, OpenError> {
+        self.dladdr_for(None, mem, pc, out)
+    }
+    pub(in crate::modules) fn dladdr_for(
+        &self,
+        pending: Option<u64>,
+        mem: &mut AddressSpace,
+        pc: u64,
+        out: u64,
+    ) -> Result<bool, OpenError> {
         if out == 0 || out & 7 != 0 {
             return Err(OpenError::Map(Fault::Invalid));
         }
-        self.validate(mem)?;
+        self.verify_scope(mem, pending)?;
         let mut data = [0; 32];
         let f = self
-            .records
-            .iter()
+            .all_visible(pending)
             .map(|r| &r.info)
             .find(|x| x.base <= pc && pc < x.end);
         if let Some(m) = f {
@@ -153,5 +189,24 @@ impl Registry {
         }
         mem.write(out, &data)?;
         Ok(f.is_some())
+    }
+}
+
+impl Registry {
+    pub(in crate::modules) fn callback_for(
+        &self,
+        pending: Option<u64>,
+        mem: &AddressSpace,
+        pc: u64,
+    ) -> Result<bool, OpenError> {
+        self.verify_scope(mem, pending)?;
+        let Some(end) = pc.checked_add(4) else {
+            return Ok(false);
+        };
+        Ok(pc & 3 == 0
+            && self
+                .all_visible(pending)
+                .any(|r| r.info.executable.iter().any(|&(a, b)| a <= pc && end <= b))
+            && mem.instruction(pc).is_ok())
     }
 }

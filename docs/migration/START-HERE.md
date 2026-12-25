@@ -27,4 +27,17 @@ C3 adds a narrowly allowlisted native lifecycle canary: after the original synth
 
 Windows native linking/runtime, visible window and physical GPU/audio are independent gates; a Rust Windows target type-check does not prove native Windows playback. No official Game/Google integration is claimed.
 
+## Optional offline local test bundle (Linux x86-64)
+
+If you have already built the pinned trusted native translator and original CPU fixture using the instructions above, you can make a separate new local canary folder without changing an installation:
+
+```sh
+python3 xtask/build_owned_linux.py --trusted-wrapper /path/to/libarmr_dynarmic_owned.so \
+  --wrapper-sha256 EXPECTED_HASH_FROM_YOUR_BUILD \
+  --trusted-owned-elf /path/to/libarmrfixture.so --out /path/to/new-canary --verify
+/path/to/new-canary/Start-Owned-Activity.sh
+```
+
+Omit `--verify` to build/stage only (no guest execution until you start the launcher). This accepts only the original exact native ELF SHA, does not fetch toolchains, SDKs, games or credentials, and does not overwrite existing folders. Cargo dependencies must already be available per the pinned lockfile. Use a trusted private parent and a trusted local build environment. `BUNDLE.json` identifies checked source and payloads; the start script rechecks its two exact native binaries against locally recorded digests. The folder is not a signed release, portable OS sandbox, general APK runner or hardware test. System native runtime dependencies may still be required.
+
 For exact current remote checkpoint, test results, remaining blockers, and the six parallel review lanes, read [PROGRESS.md](PROGRESS.md) and [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md).

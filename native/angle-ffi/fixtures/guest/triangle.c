@@ -29,7 +29,24 @@ int armr_fixture_cycle(unsigned phase,ANativeWindow *w){
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,0,0,NULL);
     glViewport(0,0,16,16);glDisable(GL_DITHER);glDisable(GL_SCISSOR_TEST);glClearColor(0.,0.,0.,1.);glClear(GL_COLOR_BUFFER_BIT);
     glDrawArrays(GL_TRIANGLES,0,4);if(glGetError()!=GL_INVALID_OPERATION)goto done;
-    glDrawArrays(GL_TRIANGLES,0,3);if(glGetError()!=GL_NO_ERROR||!eglSwapBuffers(g.d,g.s))goto done;
+#if defined(ARMR_TEST_INDEXED)
+    /* Check U8 and little-endian U16 indexed draws in independent guest phases. */
+    GLenum type=phase?GL_UNSIGNED_SHORT:GL_UNSIGNED_BYTE;const unsigned ix=phase?2:1;
+    GLuint element=0;glGenBuffers(1,&element);
+    glDrawElements(GL_TRIANGLES,3,type,(void*)2);if(glGetError()!=GL_INVALID_OPERATION)goto done;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,element);
+    const unsigned char bad8[]={99,0,1,3},good8=2;
+    const unsigned short bad16[]={99,0,1,3},good16=2;
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)(4*ix),phase?(const void*)bad16:(const void*)bad8,GL_STATIC_DRAW);
+    glDrawElements(GL_TRIANGLES,3,type,(void*)(size_t)ix);if(glGetError()!=GL_INVALID_OPERATION)goto done;
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,4*ix,ix,phase?(const void*)&good16:(const void*)&good8);
+    if(glGetError()!=GL_INVALID_VALUE)goto done;
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,3*ix,ix,phase?(const void*)&good16:(const void*)&good8);
+    glDrawElements(GL_TRIANGLES,3,type,(void*)(size_t)ix);
+#else
+    glDrawArrays(GL_TRIANGLES,0,3);
+#endif
+    if(glGetError()!=GL_NO_ERROR||!eglSwapBuffers(g.d,g.s))goto done;
     glDisableVertexAttribArray(0);glDeleteBuffers(1,&buf);glUseProgram(0);yes=glGetError()==GL_NO_ERROR;
 done:
     release_egl(&g);return yes;

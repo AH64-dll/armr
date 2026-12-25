@@ -5,7 +5,7 @@ use armr_package::{inspect, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
-const HELP:&str="ARMR Rust migration candidate (inspection only)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr list-profiles <games-directory>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nThis candidate does not execute APKs yet.";
+const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr list-profiles <games-directory>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |i: usize| {
         args.get(i)
@@ -21,8 +21,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             );
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged NativeActivity (headless fixture): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "native-activity-fixture")]
+            println!("Owned staged asset canary: armr run-owned-assets --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "supervised-activity")]
-            println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
+            println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned assets: armr launch-owned-assets --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "native-fixture")]
             println!("Optional trusted fixture: armr fixture-run --trusted-owned-fixture <local-elf> <entry-export> <decimal-u64> [decimal-u64...]");
         }
@@ -44,8 +46,16 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned activity: {e}")))?;
             println!("ARMR_OWNED_STAGED_ACTIVITY PASS posts={} pixels={} handled={} saved={:?} destroyed={} display=cpu_memory_headless signature=unverified general_apk=unsupported", receipt.posts, receipt.pixels, receipt.handled, receipt.saved, receipt.destroyed);
         }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("run-owned-assets"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt = armr_native_activity::owned_assets::run_staged(path(2)?)
+                .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned assets: {e}")))?;
+            println!("ARMR_OWNED_STAGED_ASSETS PASS files={} bytes={} guest_save={:02x?} signature=unverified general_apk=unsupported", receipt.assets, receipt.bytes, receipt.guest_save);
+        }
         #[cfg(feature = "supervised-activity")]
-        (Some("launch-owned-activity"), 3 | 4) if args[1] == "--trusted-owned-fixture" => {
+        (Some(subcommand @ ("launch-owned-activity" | "launch-owned-assets")), 3 | 4)
+            if args[1] == "--trusted-owned-fixture" =>
+        {
             use armr_launcher::{Limits, Reason, Stop, Worker};
             use std::{process::Command, time::Duration};
             let timeout = if let Some(value) = args.get(3) {
@@ -61,7 +71,14 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             };
             let mut child = Command::new(std::env::current_exe()?);
             child
-                .args(["run-owned-activity", "--trusted-owned-fixture"])
+                .args([
+                    if subcommand == "launch-owned-assets" {
+                        "run-owned-assets"
+                    } else {
+                        "run-owned-activity"
+                    },
+                    "--trusted-owned-fixture",
+                ])
                 .arg(path(2)?);
             let result = Worker::start(
                 child,
@@ -81,19 +98,40 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     ),
                 ));
             }
+            let kind = if subcommand == "launch-owned-assets" {
+                "ASSETS"
+            } else {
+                "ACTIVITY"
+            };
             println!(
-                "ARMR_SUPERVISED_OWNED_ACTIVITY PASS worker=direct_child scope=owned_fixture_only"
+                "ARMR_SUPERVISED_OWNED_{kind} PASS worker=direct_child scope=owned_fixture_only"
             );
         }
         (Some("doctor"), 1) => {
+            let stage = if cfg!(any(
+                feature = "native-fixture",
+                feature = "native-activity-fixture"
+            )) {
+                "owned_fixture_diagnostics"
+            } else {
+                "inspection_only"
+            };
             println!(
-                "host.os={} host.arch={} stage=inspection_only",
+                "host.os={} host.arch={} stage={stage}",
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
             #[cfg(feature = "native-fixture")]
             println!("trusted_synthetic_elf_execution=available");
-            println!("guest_execution=unavailable\nrendering=unverified\naudio=unavailable\ngoogle_services=unsupported");
+            #[cfg(feature = "import-apk")]
+            println!("local_apk_inspection_staging=available signature_verification=unavailable");
+            #[cfg(feature = "native-activity-fixture")]
+            println!("trusted_owned_activity_execution=compiled scope=headless_memory_fixture");
+            #[cfg(feature = "supervised-activity")]
+            println!("owned_worker_supervision=compiled");
+            // This remains a diagnostic. It does not run any guest or assert
+            // that installed devices/dependencies are operational.
+            println!("guest_execution=unavailable scope=general_apk\nrendering=unverified scope=physical_device\naudio=unavailable\ngoogle_services=unsupported");
         }
         (Some("inspect"), 2) => {
             let i = inspect(path(1)?, InspectionLimits::default())?;

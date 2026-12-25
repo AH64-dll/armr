@@ -79,11 +79,24 @@ impl AddressSpace {
         Ok(())
     }
     pub fn remove_batch(&mut self, batch: &Batch) -> Result<(), Fault> {
-        self.validate_batch(batch)?;
+        self.remove_batches(&[batch])
+    }
+    /// All original receipts remain live until the entire release preflight
+    /// succeeds. Two batches cannot claim the same allocation.
+    pub fn remove_batches(&mut self, batches: &[&Batch]) -> Result<(), Fault> {
+        let mut ranges = std::collections::BTreeMap::new();
+        for b in batches {
+            self.validate_batch(b)?;
+            for &(base, len, _) in &b.regions {
+                if ranges.insert(base, len).is_some() {
+                    return Err(Fault::Invalid);
+                }
+            }
+        }
         self.generation
-            .checked_add(batch.regions.len() as u64)
+            .checked_add(ranges.len() as u64)
             .ok_or(Fault::Overflow)?;
-        for &(base, n, _) in &batch.regions {
+        for (base, n) in ranges {
             self.regions.remove(&base);
             self.mapped -= n;
             self.generation += 1;

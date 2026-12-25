@@ -48,6 +48,14 @@ impl Image {
             names,
         }
     }
+    #[allow(dead_code)]
+    pub fn procedure_slots(&self) -> Vec<(&'static str, u64)> {
+        self.names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, CELLS + i as u64 * 8))
+            .collect()
+    }
     pub fn call(
         &mut self,
         args: [u64; 3],

@@ -567,3 +567,231 @@ fn dynamic_introspection_root_first_reentrant_current_snapshot_and_writable_cont
     assert!(snap.stage_next(0, &mut mem, out, 0).is_err());
     assert!(r.phdr_snapshot(&mem).is_err());
 }
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn pending_dependencies_and_self_handles_are_visible_only_to_constructor_thread() {
+    use armr_memory::AddressSpace;
+    use modules::{
+        handles::{DlError, Handles, OpenReply},
+        runtime::{Open, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let base = linker_fixture();
+    let mut plugin = base.clone();
+    plugin[0x401..0x406].copy_from_slice(b"extra");
+    let cat = BTreeMap::from([
+        ("root", base.as_slice()),
+        ("plugin", plugin.as_slice()),
+        ("extra", base.as_slice()),
+    ]);
+    let host = BTreeMap::from([(
+        "owned".to_string(),
+        BTreeMap::from([(b"service".to_vec(), 0xc800)]),
+    )]);
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut reg = Registry::new(0x10000).unwrap();
+    let Open::Staged(root) = reg
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut mem,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    reg.initializer_returned(root, reg.next_initializer(root).unwrap().unwrap())
+        .unwrap();
+    reg.commit(root, &mem).unwrap();
+    let mut dl = Handles::new(reg, host, 0xf0000, 8, 4096).unwrap();
+    dl.attach_thread(1).unwrap();
+    dl.attach_thread(2).unwrap();
+    let used = mem.mapped_bytes();
+    let OpenReply::CallInitializer { token, address } =
+        dl.open(1, Some(b"plugin"), 2, &cat, &mut mem).unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::Handle(p) = dl.open(1, Some(b"plugin"), 2, &cat, &mut mem).unwrap() else {
+        panic!()
+    };
+    let OpenReply::Handle(dep) = dl.open(1, Some(b"extra"), 2, &cat, &mut mem).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dl.symbol(1, dep, b"f", &mem), Ok(address));
+    assert_eq!(dl.symbol(1, p, b"f", &mem), Ok(0x10800 + (1u64 << 32)));
+    assert_eq!(
+        dl.open(2, Some(b"extra"), 2, &cat, &mut mem),
+        Err(DlError::Busy)
+    );
+    assert_eq!(dl.symbol(2, p, b"f", &mem), Err(DlError::Busy));
+    assert_eq!(dl.close(2, dep, &mut mem), Err(DlError::Busy));
+    dl.close(1, p, &mut mem).unwrap();
+    assert_eq!(dl.close(1, p, &mut mem), Err(DlError::Stale)); // outer ref unreturned
+    dl.abort(1, token, &mut mem).unwrap();
+    assert_eq!(mem.mapped_bytes(), used);
+    assert_eq!(dl.symbol(1, dep, b"f", &mem), Err(DlError::Stale));
+    let OpenReply::CallInitializer { token, address } =
+        dl.open(2, Some(b"plugin"), 2, &cat, &mut mem).unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::Handle(reentry) = dl.open(2, Some(b"plugin"), 2, &cat, &mut mem).unwrap() else {
+        panic!()
+    };
+    let OpenReply::CallInitializer { token, address } =
+        dl.initializer_returned(2, token, address, &mem).unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::Handle(outer) = dl.initializer_returned(2, token, address, &mem).unwrap() else {
+        panic!()
+    };
+    assert_ne!(outer, p);
+    assert_eq!(outer, reentry);
+    assert_eq!(dl.symbol(1, outer, b"f", &mem), Ok(address));
+    dl.close(1, outer, &mut mem).unwrap();
+    assert!(dl.symbol(1, outer, b"f", &mem).is_ok());
+    dl.close(2, outer, &mut mem).unwrap();
+    assert_eq!(dl.symbol(1, outer, b"f", &mem), Err(DlError::Stale));
+    assert_eq!(
+        dl.open(1, Some(b"/ambient/owned"), 2, &cat, &mut mem),
+        Err(DlError::Missing)
+    );
+}
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn guest_libdl_errors_are_per_thread_and_faulting_ctor_quarantined_with_handles() {
+    use armr_memory::{AddressSpace, Permissions};
+    use modules::{
+        handles::{DlError, Handles},
+        libdl::{GuestLibDl, Import, Reply},
+        runtime::{Open, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = linker_fixture();
+    let cat = BTreeMap::from([("root", b.as_slice()), ("plugin", b.as_slice())]);
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut reg = Registry::new(0x10000).unwrap();
+    let Open::Staged(t) = reg
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut mem,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    reg.initializer_returned(t, reg.next_initializer(t).unwrap().unwrap())
+        .unwrap();
+    reg.commit(t, &mem).unwrap();
+    let mut loader = GuestLibDl::new(
+        Handles::new(
+            reg,
+            BTreeMap::from([(
+                "owned".into(),
+                BTreeMap::from([(b"service".to_vec(), 0xc800)]),
+            )]),
+            0xee000,
+            16,
+            4096,
+        )
+        .unwrap(),
+    );
+    mem.map(0xd000, 4096, Permissions::RW, b"plugin\0missing\0f\0")
+        .unwrap();
+    loader.attach_thread(1, 0xd100, &mem).unwrap();
+    loader.attach_thread(2, 0xd200, &mem).unwrap();
+    assert_eq!(loader.attach_thread(3, 0xd180, &mem), Err(DlError::Storage));
+    let used = mem.mapped_bytes();
+    let Reply::Initializer { token, pc } = loader
+        .dispatch(1, Import::Open, [0xd000, 2], &cat, &mut mem)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(loader.handles().callback_allowed(1, &mem, pc).unwrap());
+    assert!(!loader.handles().callback_allowed(2, &mem, pc).unwrap());
+    assert_eq!(loader.handles().phdr_snapshot(1, &mem).unwrap().len(), 2);
+    assert_eq!(loader.handles().phdr_snapshot(2, &mem).unwrap().len(), 1);
+    let Reply::Return(h) = loader
+        .dispatch(1, Import::Open, [0xd000, 2], &cat, &mut mem)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(h, 0);
+    assert!(matches!(
+        loader
+            .dispatch(2, Import::Open, [0xd000, 2], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(2, Import::Error, [0, 0], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0xd200)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Error, [0, 0], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0)
+    ));
+    loader.fail_initializer(1, token, &mut mem).unwrap();
+    assert_eq!(mem.mapped_bytes(), used);
+    assert!(mem.instruction(pc).is_err());
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Error, [0, 0], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0xd100)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Error, [0, 0], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Open, [0xd000, 2], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Symbol, [h, 0xd00f], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(0)
+    ));
+    assert!(matches!(
+        loader
+            .dispatch(1, Import::Close, [h, 0], &cat, &mut mem)
+            .unwrap(),
+        Reply::Return(u64::MAX)
+    ));
+    let Reply::Return(global) = loader
+        .dispatch(1, Import::Open, [0, 2], &cat, &mut mem)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(global, 0);
+    assert!(
+        matches!(loader.dispatch(1,Import::Open,[0,2],&cat,&mut mem).unwrap(),Reply::Return(g)if g==global)
+    );
+    assert_eq!(loader.discard_for_exit(&mut mem), Err(DlError::Busy));
+    loader.detach_thread(1).unwrap();
+    loader.detach_thread(2).unwrap();
+    assert_eq!(loader.discard_for_exit(&mut mem), Ok(1));
+    assert_eq!(mem.mapped_bytes(), used);
+}

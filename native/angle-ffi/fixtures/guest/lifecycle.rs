@@ -1,8 +1,13 @@
 mod elf_jit;
 use armr_gfx::draw::{DrawApi, ObjectIo, IMPORTS as DRAW};
 use armr_gfx::gles::{ScalarApi, IMPORTS as GL};
-use armr_gfx::guest_egl::{Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL};
+use armr_gfx::guest_egl::{
+    DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
+};
+use armr_gfx::info::{InfoApi, IMPORTS as INFO};
+use armr_gfx::proc_slot::{ProcTable, IMPORTS as PROC};
 use armr_gfx::session::{SessionApi, Target};
+use armr_gfx::strings::IMPORTS as STRINGS;
 use armr_gfx::{AngleApi, Blit, Extent, GfxError, PresentPath};
 use armr_memory::AddressSpace;
 use std::path::Path;
@@ -10,10 +15,12 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
 }
 struct Io<'a>(&'a mut AddressSpace);
+include!("../../guest_string_memory.rs");
 impl ObjectIo for Io<'_> {
     fn read(&self, p: u64, b: &mut [u8]) -> bool {
         self.0.read(p, b).is_ok()
@@ -87,8 +94,17 @@ fn main() {
     let mut image = elf_jit::Image::load(
         Path::new(&f),
         b"armr_fixture_cycle",
-        GL.iter().chain(DRAW).chain(EGL).copied().collect(),
+        GL.iter()
+            .chain(DRAW)
+            .chain(INFO)
+            .chain(STRINGS)
+            .chain(PROC)
+            .chain(EGL)
+            .copied()
+            .collect(),
     );
+    let mut procs = ProcTable::default();
+    procs.bind(&image.procedure_slots()).unwrap();
     let win = 0x470011;
     // SAFETY: all C tables come from the same linked adapter; this dedicated
     // process owns its sole native EGL display and never exposes host pointers.
@@ -106,15 +122,35 @@ fn main() {
         )
     }
     .unwrap();
+    let info = unsafe { armr_gl_get_info_api_v1().as_ref() }.unwrap();
     let draw = unsafe { armr_gl_get_draw_api_v1().as_ref() }.unwrap();
     let textures = std::env::args().nth(2).as_deref() == Some("texture");
-    let triangles = std::env::args().nth(2).as_deref() == Some("triangle");
+    let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
+    let indices = std::env::args().nth(2).as_deref() == Some("indices");
+    let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
     let mut cap = Capture(Vec::new());
     let mut old = 0;
     for (phase, token) in [(0, win), (1, win), (0, win + 1)] {
         let before = guest.successful_swaps();
         let mut surface_ids = Vec::new();
         let ok = image.call([phase, token, 0], |name, r, mem| {
+            if STRINGS.contains(&name) {
+                let p = unsafe { guest.get_string(info, r.x[0] as u32, &mut Io(mem)) }.unwrap();
+                if p != 0 {
+                    assert!(mem.check_write(p, 1).is_err());
+                }
+                return p;
+            }
+            if INFO.contains(&name) {
+                unsafe {
+                    guest.dispatch_info(info, name, r.x[..4].try_into().unwrap(), &mut Io(mem))
+                }
+                .unwrap();
+                return 0;
+            }
+            if PROC.contains(&name) {
+                return procs.lookup(r.x[0], &Io(mem)).unwrap();
+            }
             if GL.contains(&name) {
                 return u64::from(
                     guest
@@ -144,11 +180,14 @@ fn main() {
             if DRAW.contains(&name) {
                 return u64::from(
                     unsafe {
-                        guest.dispatch_draw(
+                        guest.dispatch_draw_regs(
                             draw,
                             name,
-                            r.x[..8].try_into().unwrap(),
-                            r.sp,
+                            DrawRegisters {
+                                gp: r.x[..8].try_into().unwrap(),
+                                fp: std::array::from_fn(|i| r.v[i][0] as u32),
+                                sp: r.sp,
+                            },
                             &mut Io(mem),
                         )
                     }
@@ -175,7 +214,20 @@ fn main() {
             assert_ne!(old, surface_ids[0]);
             old = surface_ids[0];
             assert_eq!(guest.successful_swaps(), before + 1);
-            if textures {
+            if uniforms {
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let expected = if phase == 0 && x < 8 {
+                            [0, 0, 255, 255]
+                        } else if phase == 1 && x >= 8 {
+                            [255, 255, 0, 255]
+                        } else {
+                            [0, 0, 0, 255]
+                        };
+                        assert_eq!(&cap.0[(y * 16 + x) * 4..][..4], &expected, "at {x},{y}");
+                    }
+                }
+            } else if textures {
                 for y in 0..16 {
                     for x in 0..16 {
                         let expected = match ((x * 2 + 1) * 3 / 32, y / 8) {
@@ -224,6 +276,18 @@ fn main() {
     }
     let mut scratch = AddressSpace::new(32, 4);
     let mut io = Io(&mut scratch);
+    // Even the one-byte empty extensions string cannot become writable,
+    // executable or be replaced by a different mapping with identical bytes.
+    use armr_gfx::strings::StringIo;
+    let pin = io.insert(4, b"\0").unwrap();
+    assert!(io.unchanged(pin, b"\0"));
+    io.0.protect(pin.address, armr_memory::Permissions::RX)
+        .unwrap();
+    assert!(!io.unchanged(pin, b"\0"));
+    io.0.unmap(pin.address).unwrap();
+    io.0.map(pin.address, 4, armr_memory::Permissions::R, b"\0")
+        .unwrap();
+    assert!(!io.unchanged(pin, b"\0"));
     assert_eq!(
         guest.dispatch(
             "ANativeWindow_lock",
@@ -240,6 +304,14 @@ fn main() {
     );
     if textures {
         println!("PASS: actual ARM64 ES2 texture upload (ninth stack argument), padded RGBA rows, sampler on unit 1, subrectangle update and two textured quad renders matched all 512 Mesa pixels. Invalid update/stale texture refused. Offscreen only.");
+        return;
+    }
+    if uniforms {
+        println!("PASS: owned AArch64 ES2 matrix transforms geometry left/right, scalar GP+FP and vector integer/float uniforms color it; 512 exact Mesa pixels, transposed matrix rejected, unused location ignored.");
+        return;
+    }
+    if indices {
+        println!("PASS: actual AArch64 guest glDrawElements with checked U8/LE-U16 indices, GPU BufferSubData + mirror, 480 triangle pixels; unbound element buffer, bad vertex index and overrun rejected.");
         return;
     }
     if triangles {

@@ -278,9 +278,10 @@ impl Vm {
     /// Do not automatically create a class/service simply because the guest asked.
     pub fn register_class(&mut self, name: &str) -> Result<(), Error> {
         if name.len() > 1024
-            || name.split('/').any(|part| {
-                part.is_empty() || part.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0))
-            })
+            || !matches!(name, "[B" | "[I" | "[J")
+                && name.split('/').any(|part| {
+                    part.is_empty() || part.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0))
+                })
         {
             return Err(Error::InvalidClass);
         }
@@ -314,7 +315,7 @@ impl Vm {
     /// No guest JNI operation automatically fabricates a service instance.
     pub fn create_instance(&mut self, t: ThreadKey, e: Env, name: &str) -> Result<Ref, Error> {
         self.ready(t, e)?;
-        if !self.classes.contains_key(name) {
+        if name.starts_with('[') || !self.classes.contains_key(name) {
             return Err(Error::InvalidClass);
         }
         self.local(t, e, Arc::new(Object::Instance(name.to_owned())))
@@ -490,10 +491,75 @@ impl Vm {
             _ => Err(Error::WrongKind),
         }
     }
+    /// Borrow a copy of a supported primitive array, retaining the exact Java
+    /// object, not a local-reference integer. Check the byte budget before
+    /// allocating the snapshot. The embedding owns the writable guest buffer.
+    pub fn array_copy(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        r: Ref,
+        kind: Element,
+        max_bytes: usize,
+    ) -> Result<(ArrayLease, Vec<u8>), Error> {
+        let a = self.array(t, e, r)?;
+        let n = i32::try_from(a.len()).map_err(|_| Error::Capacity)?;
+        if a.bytes_in(kind, 0, n)? > max_bytes {
+            return Err(Error::Capacity);
+        }
+        let bytes = a.read(kind, 0, n)?;
+        Ok((
+            ArrayLease {
+                identity: Identity(self.object(t, r)?),
+                kind,
+                count: n,
+            },
+            bytes,
+        ))
+    }
     pub fn live_array_bytes(&self) -> usize {
         self.array_bytes.load(Ordering::Relaxed)
     }
     pub fn reference_count(&self) -> usize {
         self.refs.len()
+    }
+}
+
+/// Logical owner of an array elements copy. A valid alias may release it
+/// while a Java exception is pending; stale/different objects may not.
+#[derive(Debug)]
+pub struct ArrayLease {
+    identity: Identity,
+    kind: Element,
+    count: i32,
+}
+impl ArrayLease {
+    pub fn validate(
+        &self,
+        vm: &Vm,
+        t: ThreadKey,
+        e: Env,
+        r: Ref,
+        kind: Element,
+    ) -> Result<(), Error> {
+        vm.state(t, e)?;
+        if kind != self.kind || !self.identity.same(&Identity(vm.object(t, r)?)) {
+            return Err(Error::WrongKind);
+        }
+        Ok(())
+    }
+    pub fn copy_back(
+        &self,
+        vm: &Vm,
+        caller: (ThreadKey, Env),
+        r: Ref,
+        kind: Element,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        self.validate(vm, caller.0, caller.1, r, kind)?;
+        match self.identity.0.as_ref() {
+            Object::Array(a) => a.set(kind, 0, self.count, bytes),
+            _ => Err(Error::WrongKind),
+        }
     }
 }

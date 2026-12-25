@@ -23,6 +23,24 @@ static int valid_unpack(uint32_t w,uint32_t h,uint32_t align,size_t len){
     if((es3||has_ext(ext,"GL_NV_pixel_buffer_object")||has_ext(ext,"GL_EXT_pixel_buffer_object"))&&!eq(0x88ef,0))return 0;
     size_t row=(size_t)w*4,stride=(row+align-1)&~(size_t)(align-1);return len==(h?(h-1)*stride+row:0);
 }
+static GLfloat float32(uint32_t bits){GLfloat v;_Static_assert(sizeof(v)==4,"GLES float32");memcpy(&v,&bits,4);return v;}
+static uint32_t le32(const uint8_t *p){return(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+/* Use aligned typed storage, not casts on an unaligned guest byte slice. */
+static int uniform_vector(uint32_t op,const uint32_t a[6],const uint8_t *p,size_t n){
+    static const unsigned widths[]={1,2,3,4,1,2,3,4,4,9,16};
+    if(op<35||op>45)return 0;
+    size_t width=widths[op-35];if(n>16384||a[1]>4096||n!=(size_t)a[1]*width*4u)return 0;
+    GLint location;memcpy(&location,&a[0],4);GLsizei count=(GLsizei)a[1];
+    if(op>=39&&op<=42){
+        GLint v[4096];_Static_assert(sizeof(GLint)==4,"GLES int32");
+        for(size_t i=0;i<n/4;i++){uint32_t bits=le32(p+4*i);memcpy(&v[i],&bits,4);}
+        switch(op){case 39:glUniform1iv(location,count,v);break;case 40:glUniform2iv(location,count,v);break;case 41:glUniform3iv(location,count,v);break;case 42:glUniform4iv(location,count,v);break;}
+    }else{
+        GLfloat v[4096];for(size_t i=0;i<n/4;i++)v[i]=float32(le32(p+4*i));
+        switch(op){case 35:glUniform1fv(location,count,v);break;case 36:glUniform2fv(location,count,v);break;case 37:glUniform3fv(location,count,v);break;case 38:glUniform4fv(location,count,v);break;
+        case 43:glUniformMatrix2fv(location,count,GL_FALSE,v);break;case 44:glUniformMatrix3fv(location,count,GL_FALSE,v);break;case 45:glUniformMatrix4fv(location,count,GL_FALSE,v);break;}
+    }return 1;
+}
 static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[6],
                        const uint8_t *bytes,size_t n,uint32_t *value,uint32_t *err) {
     armr_angle_view_v1 actual; GLint i=0;
@@ -47,7 +65,9 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 10: glUseProgram(a[0]);break;
     case 11: {GLuint name=0;glGenBuffers(1,&name);*value=name;break;}
     case 12: glBindBuffer(GL_ARRAY_BUFFER,a[0]);break;
+    case 0x1000: glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a[0]);break;
     case 13: glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)n,bytes,a[0]);break;
+    case 0x1001: glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)n,bytes,a[0]);break;
     case 14: glEnableVertexAttribArray(a[0]);break;
     case 15: glDisableVertexAttribArray(a[0]);break;
     case 16: /* Never expose an address in the calling process as a client array. */
@@ -74,6 +94,21 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
         if(!n||bytes[n-1]!=0)return ARMR_GFX_BAD_ARGUMENT;
         *value=(uint32_t)(op==30?glGetUniformLocation(a[0],(const GLchar *)bytes):glGetAttribLocation(a[0],(const GLchar *)bytes));break;
     case 31: glUniform1i((GLint)a[0],(GLint)a[1]);break;
+    case 33: glBufferSubData(a[0],(GLintptr)a[1],(GLsizeiptr)n,bytes);break;
+    case 34: /* Never permit a host client-index pointer. */
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&i);*err=glGetError();if(*err)return ARMR_GFX_OK;
+        if(i==0){*err=GL_INVALID_OPERATION;return ARMR_GFX_OK;}
+        glDrawElements(a[0],(GLsizei)a[1],a[2],(const void *)(uintptr_t)a[3]);break;
+    case 35:case 36:case 37:case 38:case 39:case 40:case 41:case 42:case 43:case 44:case 45:
+        if(!uniform_vector(op,a,bytes,n))return ARMR_GFX_BAD_ARGUMENT;
+        break;
+    case 46:glUniform2i((GLint)a[0],(GLint)a[1],(GLint)a[2]);break;
+    case 47:glUniform3i((GLint)a[0],(GLint)a[1],(GLint)a[2],(GLint)a[3]);break;
+    case 48:glUniform4i((GLint)a[0],(GLint)a[1],(GLint)a[2],(GLint)a[3],(GLint)a[4]);break;
+    case 49:glUniform1f((GLint)a[0],float32(a[1]));break;
+    case 50:glUniform2f((GLint)a[0],float32(a[1]),float32(a[2]));break;
+    case 51:glUniform3f((GLint)a[0],float32(a[1]),float32(a[2]),float32(a[3]));break;
+    case 52:glUniform4f((GLint)a[0],float32(a[1]),float32(a[2]),float32(a[3]),float32(a[4]));break;
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

@@ -29,6 +29,19 @@ impl Media for Window {
             "ANativeWindow_unlockAndPost",
         ]
     }
+    fn bind_imports(&mut self, entries: &[(&'static str, u64)]) -> Result<(), Fault> {
+        if entries.len() != self.imports().len()
+            || entries
+                .iter()
+                .zip(self.imports())
+                .any(|((name, address), expected)| {
+                    name != expected || *address == 0 || address % 4 != 0
+                })
+        {
+            return Err(Fault::InvalidMedia);
+        }
+        Ok(())
+    }
     fn install(&mut self, m: &mut AddressSpace) -> Result<(), Fault> {
         m.map(PIX, SURFACE, Permissions::RW, &[])
             .map_err(|_| Fault::Memory)

@@ -16,6 +16,13 @@ const MUTEX_ATTR: u32 = 0x49534d41;
 const COND_ATTR: u32 = 0x49534341;
 type Key = (u64, u64);
 pub(crate) const NAMES: &[&str] = &[
+    "pthread_rwlock_init",
+    "pthread_rwlock_destroy",
+    "pthread_rwlock_rdlock",
+    "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_wrlock",
+    "pthread_rwlock_trywrlock",
+    "pthread_rwlock_unlock",
     "sem_init",
     "sem_wait",
     "sem_trywait",
@@ -50,6 +57,14 @@ struct GuestMutex {
     waiting: usize,
 }
 #[derive(Default)]
+struct Rwlock {
+    readers: BTreeMap<u32, u32>,
+    total: u32,
+    writer: Option<u32>,
+    waiting_readers: usize,
+    waiting_writers: usize,
+}
+#[derive(Default)]
 struct Condition {
     clock: u32,
     next: u64,
@@ -63,6 +78,7 @@ struct Semaphore {
 struct State {
     stopped: bool,
     mutexes: BTreeMap<Key, GuestMutex>,
+    rwlocks: BTreeMap<Key, Rwlock>,
     conditions: BTreeMap<Key, Condition>,
     sems: BTreeMap<Key, Semaphore>,
     mutexattrs: BTreeMap<Key, u32>,
@@ -119,7 +135,8 @@ fn deadline(
 }
 impl State {
     fn available(&self, k: Key) -> Result<(), Errno> {
-        if self.mutexes.contains_key(&k)
+        if self.rwlocks.contains_key(&k)
+            || self.mutexes.contains_key(&k)
             || self.conditions.contains_key(&k)
             || self.sems.contains_key(&k)
             || self.mutexattrs.contains_key(&k)
@@ -127,7 +144,8 @@ impl State {
         {
             return Err(Errno::BUSY);
         }
-        if self.mutexes.len()
+        if self.rwlocks.len()
+            + self.mutexes.len()
             + self.conditions.len()
             + self.sems.len()
             + self.mutexattrs.len()
@@ -147,6 +165,17 @@ impl State {
             return Err(Errno::INVAL);
         }
         self.mutexes.insert(k, GuestMutex::default());
+        Ok(())
+    }
+    fn ensure_rw(&mut self, k: Key, marker: u32) -> Result<(), Errno> {
+        if self.rwlocks.contains_key(&k) {
+            return Ok(());
+        }
+        self.available(k)?;
+        if marker != 0 {
+            return Err(Errno::INVAL);
+        }
+        self.rwlocks.insert(k, Rwlock::default());
         Ok(())
     }
     fn ensure_cond(&mut self, k: Key, marker: u32) -> Result<(), Errno> {
@@ -247,6 +276,117 @@ impl SyncObjects {
             return Err(Errno::INTR);
         }
         match name {
+            "pthread_rwlock_init" => {
+                s.available(k)?;
+                if a[1] != 0 {
+                    return Err(Errno::NOTSUP);
+                }
+                write(map, k, 0)?;
+                s.rwlocks.insert(k, Rwlock::default());
+                Ok(())
+            }
+            "pthread_rwlock_destroy" => {
+                s.ensure_rw(k, marker)?;
+                let r = &s.rwlocks[&k];
+                if r.writer.is_some()
+                    || r.total != 0
+                    || r.waiting_readers != 0
+                    || r.waiting_writers != 0
+                {
+                    return Err(Errno::BUSY);
+                }
+                write(map, k, DESTROYED)?;
+                s.rwlocks.remove(&k);
+                Ok(())
+            }
+            "pthread_rwlock_rdlock"
+            | "pthread_rwlock_tryrdlock"
+            | "pthread_rwlock_wrlock"
+            | "pthread_rwlock_trywrlock" => {
+                s.ensure_rw(k, marker)?;
+                let writer = matches!(name, "pthread_rwlock_wrlock" | "pthread_rwlock_trywrlock");
+                let try_only = matches!(
+                    name,
+                    "pthread_rwlock_tryrdlock" | "pthread_rwlock_trywrlock"
+                );
+                let available = |r: &Rwlock| {
+                    r.writer.is_none()
+                        && if writer {
+                            r.total == 0
+                        } else {
+                            r.waiting_writers == 0 || r.readers.contains_key(&tid)
+                        }
+                };
+                let r = s.rwlocks.get_mut(&k).unwrap();
+                if r.writer == Some(tid) || writer && r.readers.contains_key(&tid) {
+                    return Err(if try_only { Errno::BUSY } else { Errno(35) });
+                }
+                if try_only && !available(r) {
+                    return Err(Errno::BUSY);
+                }
+                if !available(r) {
+                    if writer {
+                        r.waiting_writers += 1;
+                    } else {
+                        r.waiting_readers += 1;
+                    }
+                    while !s.stopped && !available(&s.rwlocks[&k]) {
+                        s = self.wait(s, None);
+                    }
+                    let stopped = s.stopped;
+                    let r = s.rwlocks.get_mut(&k).unwrap();
+                    if writer {
+                        r.waiting_writers -= 1;
+                        self.changed.notify_all();
+                    } else {
+                        r.waiting_readers -= 1;
+                    }
+                    if stopped {
+                        self.changed.notify_all();
+                        return Err(Errno::INTR);
+                    }
+                }
+                let r = s.rwlocks.get_mut(&k).unwrap();
+                if writer {
+                    write(map, k, 1)?;
+                    r.writer = Some(tid);
+                } else {
+                    let depth = r
+                        .readers
+                        .get(&tid)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .ok_or(Errno::AGAIN)?;
+                    let total = r.total.checked_add(1).ok_or(Errno::AGAIN)?;
+                    write(map, k, 1)?;
+                    r.readers.insert(tid, depth);
+                    r.total = total;
+                }
+                Ok(())
+            }
+            "pthread_rwlock_unlock" => {
+                s.ensure_rw(k, marker)?;
+                let r = s.rwlocks.get_mut(&k).unwrap();
+                if let Some(w) = r.writer {
+                    if w != tid {
+                        return Err(Errno(1));
+                    }
+                    write(map, k, 0)?;
+                    r.writer = None;
+                } else {
+                    let depth = r.readers.get(&tid).copied().ok_or(Errno(1))?;
+                    write(map, k, u32::from(r.total > 1))?;
+                    r.total -= 1;
+                    if depth == 1 {
+                        r.readers.remove(&tid);
+                    } else {
+                        r.readers.insert(tid, depth - 1);
+                    }
+                }
+                self.changed.notify_all();
+                Ok(())
+            }
             "sem_init" => {
                 s.available(k)?;
                 if a[1] as i32 != 0 {

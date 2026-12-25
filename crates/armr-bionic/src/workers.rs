@@ -22,6 +22,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+mod once;
 const PAGE: u64 = 4096;
 const ATTR_BYTES: usize = 56;
 const ATTR_NAMES: &[&str] = &[
@@ -63,6 +64,8 @@ pub enum Error {
     Cleanup,
     WorkerPanic,
     DestructorExit,
+    FrameRequired,
+    Nesting,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -91,6 +94,7 @@ struct State {
     active_dispatches: usize,
     join_waits: BTreeMap<u64, u64>,
     attrs: BTreeMap<(u64, u64), Attr>,
+    once_running: BTreeMap<(u64, u64), u32>,
     records: BTreeMap<u64, Record>,
 }
 struct Resources {
@@ -98,6 +102,15 @@ struct Resources {
     tp: u64,
     tp_key: MappingKey,
     stack: GuestStack,
+}
+struct Active<'a>(&'a Mutex<State>, &'a Condvar);
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.lock() {
+            s.active_dispatches -= 1;
+            self.1.notify_all();
+        }
+    }
 }
 pub struct WorkerConfig {
     pub arena: u64,
@@ -686,17 +699,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         self.reap_detached(&mut s, target)?;
         Ok(Ok(0))
     }
-    /// All named imports require exact executable cell provenance. Special
-    /// thread lifecycle calls are handled here rather than fake libc success.
-    pub fn dispatch(
-        self: &Arc<Self>,
-        tid: u32,
-        imm: u32,
-        pc_after: u64,
-        args: [u64; 6],
-    ) -> Result<Action, Error> {
-        // All entered dispatches, including blocking main-thread joins,
-        // participate in the shutdown gate. No new ones start after Stop.
+    fn begin_dispatch(&self) -> Result<Active<'_>, Error> {
         let finished = {
             let mut s = self.state.lock().map_err(|_| Error::Cleanup)?;
             if s.stopped {
@@ -714,19 +717,23 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             }
             ready
         };
-        struct Active<'a>(&'a Mutex<State>, &'a Condvar);
-        impl Drop for Active<'_> {
-            fn drop(&mut self) {
-                if let Ok(mut s) = self.0.lock() {
-                    s.active_dispatches -= 1;
-                    self.1.notify_all();
-                }
-            }
-        }
-        let _active = Active(&self.state, &self.changed);
+
+        let active = Active(&self.state, &self.changed);
         for h in finished {
             h.join().map_err(|_| Error::WorkerPanic)?;
         }
+        Ok(active)
+    }
+    /// All named imports require exact executable cell provenance. Special
+    /// thread lifecycle calls are handled here rather than fake libc success.
+    pub fn dispatch(
+        self: &Arc<Self>,
+        tid: u32,
+        imm: u32,
+        pc_after: u64,
+        args: [u64; 6],
+    ) -> Result<Action, Error> {
+        let _active = self.begin_dispatch()?;
         let name = self
             .machine
             .inspect(|m| self.imports.name(imm, pc_after, m))
@@ -740,6 +747,9 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             .attached(tid)
         {
             return Err(Error::InvalidConfiguration);
+        }
+        if name == "pthread_once" {
+            return Err(Error::FrameRequired);
         }
         if !matches!(
             name,
@@ -839,7 +849,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                     };
                 }
                 Exit::Svc(imm) => {
-                    match self.dispatch(res.tid, imm, regs.pc, regs.x[..6].try_into().unwrap())? {
+                    match self.dispatch_frame(res.tid, imm, cpu, &regs, &res.stack)? {
                         Action::Return(x) => regs.x[0] = x,
                         Action::Exit(x) => return Ok(Action::Exit(x)),
                     }

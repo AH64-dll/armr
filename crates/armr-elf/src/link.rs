@@ -2,8 +2,10 @@
 //! read-only relocated view. This does not open files named by DT_NEEDED.
 use super::*;
 use std::collections::BTreeMap;
+use versions::{Version, Versions};
 const MAX_ITEMS: u64 = 1 << 20;
 const MAX_NAME: usize = 65536;
+type VersionExports<'a> = BTreeMap<&'a [u8], BTreeMap<&'a [u8], u64>>;
 #[derive(Debug)]
 pub struct Dynamic<'a> {
     plan: &'a LoadPlan<'a>,
@@ -12,6 +14,8 @@ pub struct Dynamic<'a> {
     symbols: &'a [u8],
     needed: Vec<&'a [u8]>,
     exports: BTreeMap<&'a [u8], u64>,
+    versioned_exports: VersionExports<'a>,
+    versions: Versions<'a>,
 }
 #[derive(Debug)]
 pub struct LinkedImage<'a> {
@@ -23,7 +27,7 @@ pub struct LinkedImage<'a> {
 impl<'a> LoadPlan<'a> {
     // Dynamic metadata is required to be file-backed; a guest BSS region is
     // still a valid relocation target and is zero-filled for guest reads.
-    fn metadata(&self, va: u64, len: u64) -> Result<&'a [u8]> {
+    pub(crate) fn metadata(&self, va: u64, len: u64) -> Result<&'a [u8]> {
         let (s, d) = self.region(add(self.bias, va)?, len, READ)?;
         if add(d, len)? > s.file_size {
             return Err(Error::Dynamic);
@@ -67,9 +71,7 @@ impl<'a> Dynamic<'a> {
         }
         // Until those ABIs have an actual implementation, do not silently
         // leave REL targets unrelocated or bind a versioned symbol by name alone.
-        for k in [
-            18, 0x60000010, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff,
-        ] {
+        for k in [18, 0x60000010] {
             if get(k) != 0 {
                 return Err(Error::Unsupported(k as u32));
             }
@@ -88,19 +90,6 @@ impl<'a> Dynamic<'a> {
         } else {
             return Err(Error::Dynamic);
         };
-        if tags.contains_key(&0x6ffffff0) {
-            let address = get(0x6ffffff0);
-            // No version resolution yet. Permit only the implicit local and
-            // global indices, never a hidden/named version bound by name alone.
-            if address == 0
-                || plan
-                    .metadata(address, count * 2)?
-                    .chunks_exact(2)
-                    .any(|s| u16at(s, 0) > 1)
-            {
-                return Err(Error::Unsupported(0x6ffffff0));
-            }
-        }
         let strings = plan.metadata(get(5), get(10))?;
         let symbols = plan.metadata(get(6), count * 24)?;
         let mut this = Self {
@@ -110,6 +99,8 @@ impl<'a> Dynamic<'a> {
             symbols,
             needed: Vec::new(),
             exports: BTreeMap::new(),
+            versioned_exports: BTreeMap::new(),
+            versions: Versions::default(),
         };
         for off in names {
             let s = this.name(off)?;
@@ -118,7 +109,9 @@ impl<'a> Dynamic<'a> {
             }
             this.needed.push(s);
         }
-        for s in symbols.chunks_exact(24) {
+        this.versions = Versions::parse(&this, count)?;
+        for (i, s) in symbols.chunks_exact(24).enumerate() {
+            let version = this.versions.get(i as u32, u16at(s, 6) != 0)?;
             if u16at(s, 6) == 0
                 || u32at(s, 0) == 0
                 || !matches!(s[4] >> 4, 1 | 2)
@@ -129,7 +122,34 @@ impl<'a> Dynamic<'a> {
             }
             let name = this.name(u64::from(u32at(s, 0)))?;
             let val = this.defined(s)?;
-            this.exports.entry(name).or_insert(val);
+            match version {
+                Version::Local => {}
+                Version::Unversioned => {
+                    if let Some(prior) = this.exports.get(name) {
+                        if this.has_tag(versions::VERSYM) && *prior != val {
+                            return Err(Error::Symbol);
+                        }
+                    }
+                    this.exports.entry(name).or_insert(val);
+                }
+                Version::Definition { version, hidden } => {
+                    let old = this
+                        .versioned_exports
+                        .entry(name)
+                        .or_default()
+                        .insert(version, val);
+                    if old.is_some_and(|v| v != val) {
+                        return Err(Error::Symbol);
+                    }
+                    if !hidden {
+                        if this.exports.get(name).is_some_and(|&v| v != val) {
+                            return Err(Error::Symbol);
+                        }
+                        this.exports.entry(name).or_insert(val);
+                    }
+                }
+                Version::Required(_) => return Err(Error::Symbol),
+            }
         }
         Ok(this)
     }
@@ -166,8 +186,11 @@ impl<'a> Dynamic<'a> {
         }
         Err(Error::Dynamic)
     }
-    fn tag(&self, k: u64) -> u64 {
+    pub(crate) fn tag(&self, k: u64) -> u64 {
         self.tags.get(&k).copied().unwrap_or(0)
+    }
+    pub(crate) fn has_tag(&self, t: u64) -> bool {
+        self.tags.contains_key(&t)
     }
     pub fn load_plan(&self) -> &LoadPlan<'a> {
         self.plan
@@ -181,7 +204,15 @@ impl<'a> Dynamic<'a> {
     pub fn export(&self, name: &[u8]) -> Option<u64> {
         self.exports.get(name).copied()
     }
-    fn name(&self, offset: u64) -> Result<&'a [u8]> {
+    pub fn versioned_exports(&self) -> impl Iterator<Item = (&[u8], &[u8], u64)> + '_ {
+        self.versioned_exports
+            .iter()
+            .flat_map(|(&n, versions)| versions.iter().map(move |(&v, &a)| (n, v, a)))
+    }
+    pub fn versioned_export(&self, name: &[u8], version: &[u8]) -> Option<u64> {
+        self.versioned_exports.get(name)?.get(version).copied()
+    }
+    pub(crate) fn name(&self, offset: u64) -> Result<&'a [u8]> {
         let s = self
             .strings
             .get(usize::try_from(offset).map_err(|_| Error::Symbol)?..)
@@ -218,7 +249,11 @@ impl<'a> Dynamic<'a> {
             Err(Error::Symbol)
         }
     }
-    fn resolve(&self, idx: u32, resolver: &mut impl FnMut(&[u8]) -> Option<u64>) -> Result<u64> {
+    fn resolve(
+        &self,
+        idx: u32,
+        resolver: &mut impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+    ) -> Result<u64> {
         let s = block(self.symbols, u64::from(idx) * 24, 24)?;
         if u16at(s, 6) != 0 {
             return self.defined(s);
@@ -231,7 +266,12 @@ impl<'a> Dynamic<'a> {
         if name.is_empty() || !matches!(binding, 1 | 2) {
             return Err(Error::Symbol);
         }
-        match resolver(name).filter(|&v| v != 0) {
+        let req = match self.versions.get(idx, false)? {
+            Version::Required(r) => Some(r),
+            Version::Unversioned => None,
+            _ => return Err(Error::Symbol),
+        };
+        match resolver(name, req).filter(|&v| v != 0) {
             Some(v) => Ok(v),
             None if binding == 2 => Ok(0),
             _ => Err(Error::Unresolved(name.to_vec())),
@@ -240,6 +280,12 @@ impl<'a> Dynamic<'a> {
     pub fn relocate(
         &self,
         mut resolver: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> Result<LinkedImage<'a>> {
+        self.relocate_versioned(|name, req| if req.is_none() { resolver(name) } else { None })
+    }
+    pub fn relocate_versioned(
+        &self,
+        mut resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
     ) -> Result<LinkedImage<'a>> {
         let mut out = LinkedImage {
             plan: self.plan,

@@ -95,20 +95,28 @@ impl<'a> PreparedModules<'a> {
         &self,
         host: impl FnMut(&[u8]) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
-        self.link_with_prior(|_| None, host)
+        self.link_with_prior(|_, _| None, host)
     }
     pub(crate) fn link_with_prior(
         &self,
-        mut prior: impl FnMut(&[u8]) -> Option<u64>,
+        mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
         mut host: impl FnMut(&[u8]) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
         let mut ready: Vec<LoadedModule<'_>> = Vec::new();
         for (name, p) in &self.order {
             let metadata = p.dynamic()?;
-            let image = metadata.relocate(|sym| {
-                prior(sym)
-                    .or_else(|| ready.iter().find_map(|m| m.metadata.export(sym)))
-                    .or_else(|| host(sym))
+            let image = metadata.relocate_versioned(|sym, version| {
+                prior(sym, version).or_else(|| match version {
+                    Some(r) => ready
+                        .iter()
+                        .find(|m| m.name.as_bytes() == r.library)?
+                        .metadata
+                        .versioned_export(sym, r.version),
+                    None => ready
+                        .iter()
+                        .find_map(|m| m.metadata.export(sym))
+                        .or_else(|| host(sym)),
+                })
             })?;
             ready.push(LoadedModule {
                 name,
@@ -171,3 +179,6 @@ pub mod handles;
 
 #[cfg(feature = "mapped-memory")]
 pub mod catalog;
+
+#[cfg(feature = "mapped-memory")]
+pub mod libdl;

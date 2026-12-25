@@ -15,6 +15,7 @@ mod memory;
 mod numbers;
 mod random;
 mod stat;
+mod stdio;
 mod strings;
 mod sync;
 pub mod tls;
@@ -153,6 +154,13 @@ pub const IMPORTS: &[&str] = &[
     "__strcpy_chk",
     "strlcpy",
     "syscall",
+    "pthread_rwlock_init",
+    "pthread_rwlock_destroy",
+    "pthread_rwlock_rdlock",
+    "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_wrlock",
+    "pthread_rwlock_trywrlock",
+    "pthread_rwlock_unlock",
     "sem_init",
     "sem_wait",
     "sem_trywait",
@@ -201,6 +209,28 @@ pub const IMPORTS: &[&str] = &[
     "munmap",
     "mprotect",
     "madvise",
+    "fopen",
+    "fdopen",
+    "fclose",
+    "fread",
+    "fwrite",
+    "fgets",
+    "fgets_unlocked",
+    "fgetc",
+    "fputc",
+    "fputs",
+    "fseek",
+    "fseeko",
+    "fseeko64",
+    "ftell",
+    "ftello",
+    "ftello64",
+    "rewind",
+    "fflush",
+    "feof",
+    "ferror",
+    "clearerr",
+    "fileno",
     "getenv",
     "setenv",
     "unsetenv",
@@ -243,6 +273,7 @@ pub const IMPORTS: &[&str] = &[
     "pthread_attr_setstacksize",
     "pthread_attr_getstack",
     "pthread_getattr_np",
+    "pthread_once",
     "pthread_create",
     "pthread_join",
     "pthread_detach",
@@ -292,6 +323,7 @@ pub struct Services<C> {
     pub futexes: futex::Futexes,
     synchronization: sync::SyncObjects,
     pub fds: Mutex<Fds>,
+    streams: Mutex<stdio::Streams>,
     pub finalizers: Mutex<atexit::Finalizers>,
     heap: Mutex<Option<armr_memory::heap::GuestHeap>>,
     environment: Mutex<environment::Environment>,
@@ -309,6 +341,7 @@ impl<C: ClockSource> Services<C> {
             futexes: Default::default(),
             synchronization: Default::default(),
             fds: Mutex::default(),
+            streams: Mutex::default(),
             finalizers: Mutex::default(),
             heap: Mutex::default(),
             environment: Mutex::default(),
@@ -389,7 +422,8 @@ impl<C: ClockSource> Services<C> {
         drop(ts);
         if matches!(
             name,
-            "pthread_create"
+            "pthread_once"
+                | "pthread_create"
                 | "pthread_join"
                 | "pthread_detach"
                 | "pthread_exit"
@@ -401,6 +435,13 @@ impl<C: ClockSource> Services<C> {
                 | "pthread_getattr_np"
         ) {
             return Err(DispatchError::SchedulerRequired);
+        }
+        if stdio::NAMES.contains(&name) {
+            return self
+                .streams
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .run(self, tid, name, a, mem);
         }
         if numbers::NAMES.contains(&name) {
             return numbers::run(name, a, mem);

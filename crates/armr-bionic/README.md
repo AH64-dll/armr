@@ -295,3 +295,15 @@ with inaccessible guards and checked shutdown. Foreign or stale attrs,
 explicit user-supplied stack addresses, unsupported scheduling and
 unregistered main-thread stack queries fail explicitly. This supersedes
 the first scheduler checkpoint's null-default-only restriction.
+
+Use ThreadRuntime::dispatch_frame for native SVC handling with the
+paused Processor, full Registers and its exact GuestStack. This adds
+real pthread_once nested guest initialization, preserves the suspended
+caller frame and all its registers except the intended x0 result,
+uses the original guarded SP and exact return gate, and serializes
+the control across shared workers. A failed initializer resets the
+control; Stop wakes waiters; nested stack depth is bounded. Host dispatch
+without a frame refuses pthread_once. The two native tests verify
+concurrent once runs exactly one actual initializer with both live
+stack sentinels preserved, and a genuine failed initializer rolls back
+before a successful native retry.

@@ -79,6 +79,12 @@ pub const IMPORTS: &[&str] = &[
     "ANativeWindow_lock",
     "ANativeWindow_unlockAndPost",
 ];
+#[derive(Clone, Copy)]
+pub struct DrawRegisters {
+    pub gp: [u64; 8],
+    pub fp: [u32; 4],
+    pub sp: u64,
+}
 pub struct GuestEgl<'a> {
     ses: Session<'a>,
     query: &'a QueryApi,
@@ -92,6 +98,7 @@ pub struct GuestEgl<'a> {
     native_cfg: usize,
     last: u32,
     objects: Objects,
+    strings: crate::strings::Cache,
     gl_errors: [u32; 8],
     initialize_draw: bool,
     presenter: Presenter,
@@ -139,6 +146,7 @@ impl<'a> GuestEgl<'a> {
             native_cfg: 0,
             last: OK,
             objects: Objects::default(),
+            strings: crate::strings::Cache::default(),
             gl_errors: [0; 8],
             initialize_draw: false,
             presenter: Presenter::default(),
@@ -578,9 +586,38 @@ impl<'a> GuestEgl<'a> {
         sp: u64,
         io: &mut impl ObjectIo,
     ) -> Result<u32, Error> {
+        if matches!(
+            name,
+            "glUniform1f" | "glUniform2f" | "glUniform3f" | "glUniform4f"
+        ) {
+            return Err(Error::Unsupported);
+        }
+        // SAFETY: GP-only commands do not consult the FP bank; same ABI as this wrapper.
+        unsafe { self.dispatch_draw_regs(api, name, DrawRegisters { gp, fp: [0; 4], sp }, io) }
+    }
+    /// # Safety
+    /// Same private context and native table contract as `dispatch_draw`.
+    /// FP entries hold the raw low 32 bits of S0..S3.
+    pub unsafe fn dispatch_draw_regs(
+        &mut self,
+        api: &DrawApi,
+        name: &str,
+        regs: DrawRegisters,
+        io: &mut impl ObjectIo,
+    ) -> Result<u32, Error> {
+        let DrawRegisters { gp, fp, sp } = regs;
         let surface = self.ses.current().map_err(Error::Backend)?;
         let mut x = [0; 9];
         x[..8].copy_from_slice(&gp);
+        if matches!(
+            name,
+            "glUniform1f" | "glUniform2f" | "glUniform3f" | "glUniform4f"
+        ) {
+            // GL location is W0, floats are S0..S3, *not* W1..W4.
+            for (i, bits) in fp.into_iter().enumerate() {
+                x[i + 1] = u64::from(bits);
+            }
+        }
         // These are nine integer/pointer arguments: the ninth is at guest SP, never X8.
         if matches!(name, "glTexImage2D" | "glTexSubImage2D") {
             let mut bytes = [0; 8];
@@ -589,20 +626,52 @@ impl<'a> GuestEgl<'a> {
             }
             x[8] = u64::from_le_bytes(bytes);
         }
-        match self.objects.call(api, &surface, name, x, io) {
+        let result = self.objects.call(api, &surface, name, x, io);
+        self.finish_graphics(result)
+    }
+    /// # Safety
+    /// Use a trusted read-only query ABI from the adapter owning this context.
+    pub unsafe fn dispatch_info(
+        &mut self,
+        api: &crate::info::InfoApi,
+        name: &str,
+        x: [u64; 4],
+        io: &mut impl ObjectIo,
+    ) -> Result<(), Error> {
+        let s = self.ses.current().map_err(Error::Backend)?;
+        let result = crate::info::query(api, &s, &self.objects, name, x, io);
+        self.finish_graphics(result)
+    }
+    /// # Safety
+    /// Use a trusted query ABI from the adapter owning this context.
+    pub unsafe fn get_string(
+        &mut self,
+        api: &crate::info::InfoApi,
+        key: u32,
+        io: &mut impl crate::strings::StringIo,
+    ) -> Result<u64, Error> {
+        let s = self.ses.current().map_err(Error::Backend)?;
+        let result = self.strings.query(api, &s, key, io);
+        self.finish_graphics(result)
+    }
+    // Normalize Android-visible errors from every object/query family before
+    // crossing the native boundary again. Host memory/backend failures are not
+    // turned into a successful GL return.
+    fn finish_graphics<T: Default>(&mut self, r: Result<T, DrawError>) -> Result<T, Error> {
+        match r {
             Ok(v) => Ok(v),
             Err(DrawError::Memory) => Err(Error::Memory),
             Err(DrawError::Unsupported) => Err(Error::Unsupported),
             Err(DrawError::Backend(e)) => Err(Error::Backend(e)),
-            Err(DrawError::Guest(err)) => {
-                if !self.gl_errors.contains(&err) {
+            Err(DrawError::Guest(code)) => {
+                if !self.gl_errors.contains(&code) {
                     *self
                         .gl_errors
                         .iter_mut()
                         .find(|v| **v == 0)
-                        .ok_or(Error::Backend(GfxError::DriverGl))? = err;
+                        .ok_or(Error::Backend(GfxError::DriverGl))? = code;
                 }
-                Ok(0)
+                Ok(T::default())
             }
         }
     }

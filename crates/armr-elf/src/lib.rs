@@ -226,6 +226,8 @@ impl<'a> LoadPlan<'a> {
     }
 }
 mod link;
+mod versions;
+pub use versions::VersionRequirement;
 mod packed;
 pub use link::{Dynamic, LinkedImage};
 pub mod modules;

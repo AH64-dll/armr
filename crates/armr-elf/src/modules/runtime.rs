@@ -12,6 +12,7 @@ pub enum OpenError {
     Busy,
     Stale,
     Limit,
+    Quarantined,
     InitOrder,
     NotInitialized,
     Elf(ModuleError),
@@ -35,6 +36,7 @@ pub enum Open {
 struct Record {
     name: String,
     exports: BTreeMap<Vec<u8>, u64>,
+    versions: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
     finalizers: Vec<u64>,
     info: inspect::ModuleInfo,
 }
@@ -48,6 +50,7 @@ struct Pending {
 }
 pub struct Registry {
     records: Vec<Record>,
+    failed: BTreeSet<String>,
     root: Option<String>,
     batches: Vec<Batch>,
     next: u64,
@@ -61,6 +64,7 @@ impl Registry {
         }
         Ok(Self {
             records: Vec::new(),
+            failed: BTreeSet::new(),
             root: None,
             batches: Vec::new(),
             next: first_base,
@@ -123,6 +127,9 @@ impl Registry {
             return Err(OpenError::Busy);
         }
         filename(root.as_bytes())?;
+        if self.failed.contains(root) {
+            return Err(OpenError::Quarantined);
+        }
         for b in &self.batches {
             mem.validate_batch(b)?;
         }
@@ -131,16 +138,31 @@ impl Registry {
         }
         let mut already = host_deps.clone();
         already.extend(self.records.iter().map(|m| m.name.as_str()));
-        let plans = PreparedModules::prepare(root, catalog, self.next, &already)?;
+        // A guest initializer fault cannot be undone in arbitrary external
+        // state. Do not silently reload the same failed module or its dependency.
+        let filtered = catalog
+            .iter()
+            .filter_map(|(&name, &bytes)| (!self.failed.contains(name)).then_some((name, bytes)))
+            .collect();
+        let plans = PreparedModules::prepare(root, &filtered, self.next, &already)?;
         let set = plans.link_with_prior(
-            |sym| {
-                self.records
+            |sym, version| match version {
+                Some(r) => self
+                    .records
                     .iter()
-                    .find_map(|m| m.exports.get(sym).copied())
+                    .find(|m| m.name.as_bytes() == r.library)?
+                    .versions
+                    .get(sym)?
+                    .get(r.version)
+                    .copied(),
+                None => self
+                    .records
+                    .iter()
+                    .find_map(|m| m.exports.get(sym).copied()),
             },
             host,
         )?;
-        if set.modules().len() + self.records.len() > MAX_MODULES {
+        if set.modules().len() + self.records.len() + self.failed.len() > MAX_MODULES {
             return Err(OpenError::Limit);
         }
         let next = self
@@ -154,6 +176,10 @@ impl Registry {
         for m in &self.records {
             syms += m.exports.len();
             name_bytes += m.exports.keys().map(Vec::len).sum::<usize>();
+            for (name, vs) in &m.versions {
+                syms += vs.len();
+                name_bytes += name.len() + vs.keys().map(Vec::len).sum::<usize>();
+            }
         }
         let mut records = Vec::new();
         let mut image = set.address_space(mem.remaining_bytes(), mem.remaining_regions())?;
@@ -168,7 +194,20 @@ impl Registry {
                 }
                 exports.insert(name.to_vec(), address);
             }
+            let mut versions: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>> = BTreeMap::new();
+            for (name, version, address) in m.metadata.versioned_exports() {
+                syms += 1;
+                name_bytes += name.len() + version.len();
+                if syms > SYMBOLS_MAX || name_bytes > NAME_BYTES_MAX {
+                    return Err(OpenError::Limit);
+                }
+                versions
+                    .entry(name.to_vec())
+                    .or_default()
+                    .insert(version.to_vec(), address);
+            }
             records.push(Record {
+                versions,
                 name: m.name.to_owned(),
                 info: inspect::ModuleInfo::stage(
                     m.name,
@@ -199,6 +238,27 @@ impl Registry {
             .filter(|p| p.token == token)
             .ok_or(OpenError::Stale)
     }
+    pub(super) fn pending_name(&self, token: u64, name: &str) -> bool {
+        self.pending(token)
+            .is_ok_and(|p| p.records.iter().any(|m| m.name == name))
+    }
+    pub(super) fn pending_export(
+        &self,
+        token: u64,
+        name: Option<&str>,
+        symbol: &[u8],
+    ) -> Option<u64> {
+        self.pending(token)
+            .ok()?
+            .records
+            .iter()
+            .filter(|m| name.is_none_or(|n| n == m.name))
+            .find_map(|m| m.exports.get(symbol).copied())
+    }
+    pub(super) fn validate_pending(&self, token: u64, mem: &AddressSpace) -> Result<(), OpenError> {
+        mem.validate_batch(&self.pending(token)?.batch)
+            .map_err(Into::into)
+    }
     pub fn next_initializer(&self, token: u64) -> Result<Option<u64>, OpenError> {
         let p = self.pending(token)?;
         Ok(p.init.get(p.cursor).copied())
@@ -228,8 +288,25 @@ impl Registry {
     /// Roll back these mappings, not arbitrary side effects of guest code. If a
     /// constructor faulted after making external edits, discard the whole process.
     pub fn rollback(&mut self, token: u64, mem: &mut AddressSpace) -> Result<(), OpenError> {
-        mem.remove_batch(&self.pending(token)?.batch)?;
-        self.pending = None;
+        self.finish_abort(token, &[], false, mem)
+    }
+    pub(super) fn finish_abort(
+        &mut self,
+        token: u64,
+        extras: &[&Batch],
+        failed: bool,
+        mem: &mut AddressSpace,
+    ) -> Result<(), OpenError> {
+        let p = self.pending(token)?;
+        let mut all = Vec::with_capacity(extras.len() + 1);
+        all.push(&p.batch);
+        all.extend_from_slice(extras);
+        mem.remove_batches(&all)?;
+        let p = self.pending.take().expect("preflighted");
+        if failed {
+            self.next = p.next;
+            self.failed.extend(p.records.into_iter().map(|m| m.name));
+        }
         Ok(())
     }
 }

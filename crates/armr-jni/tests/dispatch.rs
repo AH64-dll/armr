@@ -134,3 +134,30 @@ fn arrays_refuse_bad_types_sizes_and_stale_envs() {
         Err(D::Vm(Error::Detached))
     );
 }
+
+#[test]
+fn arrays_accept_only_supported_real_class_tokens_and_release_alias_during_exception() {
+    use armr_jni::{array::Element, vm::*};
+    let mut vm = Vm::new();
+    let t = ThreadKey(10);
+    let e = vm.attach(t).unwrap();
+    vm.register_class("[I").unwrap();
+    assert!(vm.register_class("[Z").is_err());
+    assert!(vm.create_instance(t, e, "[I").is_err());
+    let a = vm.new_array(t, e, Element::Int, 2).unwrap();
+    let other = vm.new_array(t, e, Element::Int, 2).unwrap();
+    let alias = vm.new_local(t, e, a).unwrap();
+    assert!(vm.array_copy(t, e, a, Element::Int, 7).is_err());
+    let (lease, bytes) = vm.array_copy(t, e, a, Element::Int, 8).unwrap();
+    assert_eq!(bytes, [0; 8]);
+    vm.throw_new(t, e, "java/lang/IllegalStateException")
+        .unwrap();
+    assert!(lease.validate(&vm, t, e, other, Element::Int).is_err());
+    assert!(lease.validate(&vm, t, e, alias, Element::Byte).is_err());
+    lease
+        .copy_back(&vm, (t, e), alias, Element::Int, &[1; 8])
+        .unwrap();
+    assert!(vm.array_copy(t, e, a, Element::Int, 8).is_err());
+    vm.exception_clear(t, e).unwrap();
+    assert_eq!(vm.array_copy(t, e, a, Element::Int, 8).unwrap().1, [1; 8]);
+}

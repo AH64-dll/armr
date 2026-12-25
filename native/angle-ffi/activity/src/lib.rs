@@ -3,8 +3,13 @@
 use armr_cpu::owned::Registers;
 use armr_gfx::draw::{DrawApi, ObjectIo, IMPORTS as DRAW};
 use armr_gfx::gles::{ScalarApi, IMPORTS as GL};
-use armr_gfx::guest_egl::{Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL};
+use armr_gfx::guest_egl::{
+    DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
+};
+use armr_gfx::info::{InfoApi, IMPORTS as INFO};
+use armr_gfx::proc_slot::{ProcTable, IMPORTS as PROC};
 use armr_gfx::session::{SessionApi, Target};
+use armr_gfx::strings::IMPORTS as STRINGS;
 use armr_gfx::{AngleApi, Blit, PresentPath};
 use armr_memory::AddressSpace;
 use armr_native_activity::{Fault, Media};
@@ -13,10 +18,12 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
 }
 struct Io<'a>(&'a mut AddressSpace);
+include!("../../guest_string_memory.rs");
 impl ObjectIo for Io<'_> {
     fn read(&self, p: u64, b: &mut [u8]) -> bool {
         self.0.read(p, b).is_ok()
@@ -49,9 +56,11 @@ impl GuestIo for Io<'_> {
 }
 pub struct NativeGles<B> {
     draw: &'static DrawApi,
+    info: &'static InfoApi,
     guest: GuestEgl<'static>,
     path: PresentPath,
     sink: Option<B>,
+    procs: ProcTable,
 }
 impl<B: Blit> NativeGles<B> {
     /// # Safety
@@ -75,11 +84,14 @@ impl<B: Blit> NativeGles<B> {
         };
         // SAFETY: caller provides the appropriate native target lifetime/thread.
         Ok(Self {
+            info: unsafe { armr_gl_get_info_api_v1().as_ref() }
+                .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             draw: unsafe { armr_gl_get_draw_api_v1().as_ref() }
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             guest: unsafe { GuestEgl::new(s, a, q, g, target, window)? },
             path,
             sink,
+            procs: ProcTable::default(),
         })
     }
     pub fn sink(&self) -> Option<&B> {
@@ -93,11 +105,47 @@ impl<B: Blit> Media for NativeGles<B> {
     fn imports(&self) -> &'static [&'static str] {
         static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
         NAMES
-            .get_or_init(|| GL.iter().chain(DRAW).chain(EGL).copied().collect())
+            .get_or_init(|| {
+                GL.iter()
+                    .chain(DRAW)
+                    .chain(INFO)
+                    .chain(STRINGS)
+                    .chain(PROC)
+                    .chain(EGL)
+                    .copied()
+                    .collect()
+            })
             .as_slice()
     }
+    fn bind_imports(&mut self, entries: &[(&'static str, u64)]) -> Result<(), Fault> {
+        self.procs
+            .bind(entries)
+            .map_err(|_| Fault::Service("duplicate or invalid guest graphics procedure slots"))
+    }
     fn call(&mut self, name: &str, r: &mut Registers, mem: &mut AddressSpace) -> Result<(), Fault> {
-        if GL.contains(&name) {
+        if STRINGS.contains(&name) {
+            // SAFETY: linked native info table and private worker context.
+            r.x[0] = unsafe {
+                self.guest
+                    .get_string(self.info, r.x[0] as u32, &mut Io(mem))
+            }
+            .map_err(|_| Fault::Service("GLES driver identity/guest read-only string"))?;
+        } else if INFO.contains(&name) {
+            // SAFETY: info table belongs to the same private native EGL adapter.
+            unsafe {
+                self.guest.dispatch_info(
+                    self.info,
+                    name,
+                    r.x[..4].try_into().unwrap(),
+                    &mut Io(mem),
+                )
+            }
+            .map_err(|_| Fault::Service("GLES query or guest outputs"))?;
+        } else if PROC.contains(&name) {
+            r.x[0] = self.procs.lookup(r.x[0], &Io(mem)).map_err(|_| {
+                Fault::Service("unbound EGL procedure table or unreadable guest name")
+            })?;
+        } else if GL.contains(&name) {
             // Only glGetError returns a result. Void GL commands leave x0 alone.
             let result = self
                 .guest
@@ -113,11 +161,14 @@ impl<B: Blit> Media for NativeGles<B> {
         } else if DRAW.contains(&name) {
             // SAFETY: draw table is from this exact linked adapter, per constructor.
             let result = unsafe {
-                self.guest.dispatch_draw(
+                self.guest.dispatch_draw_regs(
                     self.draw,
                     name,
-                    r.x[..8].try_into().unwrap(),
-                    r.sp,
+                    DrawRegisters {
+                        gp: r.x[..8].try_into().unwrap(),
+                        fp: std::array::from_fn(|i| r.v[i][0] as u32),
+                        sp: r.sp,
+                    },
                     &mut Io(mem),
                 )
             }

@@ -133,3 +133,47 @@ fn semaphores_real_wait_post_timeout_and_overflow_preserve_errno_convention() {
     assert_eq!(call(b, "sem_post", args(sem, 0, 0)), u64::MAX);
     assert_eq!(errno(TP + 64), 75);
 }
+
+#[test]
+fn real_rwlock_allows_shared_reads_excludes_writer_and_checks_owner() {
+    let (s, m, a, b) = setup();
+    let lock = OBJ;
+    let c = |t, n, x| s.invoke(t, n, x, &m).unwrap();
+    assert_eq!(c(a, "pthread_rwlock_init", args(lock, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_rwlock_rdlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(b, "pthread_rwlock_tryrdlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_rwlock_rdlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_rwlock_wrlock", args(lock, 0, 0)), 35);
+    assert_eq!(c(a, "pthread_rwlock_destroy", args(lock, 0, 0)), 16);
+    assert_eq!(c(a, "pthread_rwlock_unlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(b, "pthread_rwlock_unlock", args(lock, 0, 0)), 0);
+    let (ready, started) = mpsc::channel();
+    let worker = {
+        let s = s.clone();
+        let m = m.clone();
+        thread::spawn(move || {
+            ready.send(()).unwrap();
+            assert_eq!(
+                s.invoke(b, "pthread_rwlock_wrlock", args(lock, 0, 0), &m),
+                Ok(0)
+            );
+            assert_eq!(
+                s.invoke(b, "pthread_rwlock_rdlock", args(lock, 0, 0), &m),
+                Ok(35)
+            );
+            assert_eq!(
+                s.invoke(b, "pthread_rwlock_unlock", args(lock, 0, 0), &m),
+                Ok(0)
+            );
+        })
+    };
+    started.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(c(a, "pthread_rwlock_unlock", args(lock, 0, 0)), 0);
+    worker.join().unwrap();
+    assert_eq!(c(a, "pthread_rwlock_trywrlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(b, "pthread_rwlock_tryrdlock", args(lock, 0, 0)), 16);
+    assert_eq!(c(b, "pthread_rwlock_unlock", args(lock, 0, 0)), 1);
+    assert_eq!(c(a, "pthread_rwlock_unlock", args(lock, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_rwlock_destroy", args(lock, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_rwlock_tryrdlock", args(lock, 0, 0)), 22);
+}

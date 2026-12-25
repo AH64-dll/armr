@@ -20,3 +20,43 @@ Driver::load_catalog additionally admits named dependencies **only** from a call
 The opt-in feature `desktop-probe` and explicit call `enable_owned_desktop_probe()` together activate an original fixed OpenJDK worker on the Linux host. They cannot be enabled by an APK. Rust owns the five allowed method signatures on `isomr/Probe`, validates class/instance handles, and sends typed opcodes over private pipes. The guest controls no commands, paths, class names, methods outside the allowlist, JVM options or credentials. The worker compiles only the immutable original Probe.java and checked-in ProbeWire.java embedded at host build time, in a private temporary directory, with annotation processing disabled and environment cleared. No external downloads are used. Compiler and response waits, calls, and Java heap are bounded; the worker is torn down on close/drop. The application must explicitly opt in before its activity begins. This is not general desktop class execution, an in-process JVM embedding, DEX/ART, virtualized Android system services or Google Play.
 
 The real AArch64 guest `desktop_lifecycle.c` uses JNI method lookup, static and non-static object/void calls through actual function-table trampolines. Six operations hit the separate desktop Java instance, verifying returned singleton identity, null before mutation and identical singleton after mutation. The host rejected a nonexistent method via JNI exception, the guest cleared it, and then returned `JP` from its save callback. Both activity and backend globals are released. Disabling the worker refuses this guest, rather than simulating its returns. Guest ELF SHA256 `bd45b47cd972a5fcee2f2fc9513bb8f85f92ef8309321500797bcb870a3807c7` in the documented ABI build. Only the fixed original Linux JDK backend has been executed.
+
+### Separate first-party staged asset canary
+
+`owned_assets::run_staged(path)` is a second explicitly pinned fixture (not the
+CPU-window or EGL image). It checks stage completion, binary manifest and entry
+as above, then reads only the fixed native image and two package-owned assets
+into bounded immutable buffers. It authenticates and grants those same bytes
+(no broad directory grant, lookup/enumeration, path supplied by the guest, or
+fallback). The guest reads every asset byte in seven-byte chunks, checks EOF,
+seeks from the end, reads again, and cross-checks the direct asset buffer; its
+actual callback returns the final data sample. No substituted Rust constant is
+fed to the guest as file data.
+
+Build `activity-abi/build.py --staged-asset-probe` with the header/compiler
+recipe in the fixture README. ELF SHA-256:
+`85cdef414e7ff5112c7998471f298d20682c7045566a3dd6192e30fa3bfaa450`
+(Clang 19.1.7 and the Rust 1.85.1 linker; a different ELF is intentionally
+refused). Use QA's `fixtures/migration/native-activity/build_unsigned_fixture.py
+--trusted-owned-elf guest.so --out owned.apk`, then `armr stage-apk
+--authorized-local-apk owned.apk <new-private-dir>`. Run the ABI fixture crate
+with `--bin staged-assets -- <new-private-dir>`. Two files, 77 bytes;
+guest save `ff b1 4d`, no remaining heap allocations after teardown. The two
+path/length/SHA pins are in `owned_stage.rs`. Extra files are not admitted or
+authenticated. The fixture is unsigned, never installed, never distributed with
+third-party game data and this verifier is not APK signature verification.
+Verify negative cases with the adjacent `verify_staged_assets.py --runner
+<compiled-staged-assets> --owned-stage <new-private-dir>`. Linux was executed;
+Windows reparse-point defenses were compile-checked, not tested on Windows.
+
+JNI primitive element smoke: `activity-abi/build.py --array-probe`, then fixture
+`--bin array-lifecycle -- array.so`. The actual guest checks byte/int/long
+array descriptors, region writes/reads, non-null zero-length copies, Java
+aliases, one-byte isCopy, verified guest alignment and independent writable
+buffers. COMMIT updates the Java array while retaining the copy; ABORT discards
+later edits even while a Java exception is pending; mode 0 copies back and
+retires the mapping. This exercises JNI slots 184,187,188,192,195,196 beyond the
+existing region operations. Copy semantics follow the [JNI functions
+specification](https://docs.oracle.com/en/java/javase/21/docs/specs/jni/functions.html#releaseprimitivetypearrayelements-routines).
+No general primitive-class hierarchy, zero-copy critical sections or cross-thread
+guest VM execution is implied.

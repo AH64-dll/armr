@@ -20,6 +20,9 @@ pub(crate) struct Textures {
     unpack: u32,
 }
 impl Textures {
+    pub(crate) fn binding(&self) -> u32 {
+        self.units[self.active]
+    }
     pub(crate) fn count(&self) -> usize {
         self.map.len()
     }

@@ -31,3 +31,11 @@ required-features = ["native-jit"]
 [[example]]
 name = "fixture_phdr"
 required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_reentrant"
+required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_versioned"
+required-features = ["native-jit"]

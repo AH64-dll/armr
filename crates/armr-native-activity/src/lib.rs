@@ -15,3 +15,6 @@ mod jni;
 
 #[cfg(feature = "desktop-probe")]
 mod desktop;
+
+#[cfg(feature = "native-jit")]
+pub mod owned_assets;

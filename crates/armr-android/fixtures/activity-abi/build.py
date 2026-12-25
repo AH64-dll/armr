@@ -21,9 +21,12 @@ def main():
     p.add_argument("--asset-probe", action="store_true", help="original native owned-asset access fixture")
     p.add_argument("--desktop-probe", action="store_true", help="original opt-in fixed desktop Java worker test")
     p.add_argument("--registered-probe", action="store_true", help="original registered-native integer method test")
+    p.add_argument("--strings-probe", action="store_true", help="original UTF16/modified-UTF8 buffer test")
+    p.add_argument("--staged-asset-probe", action="store_true", help="read the two original unsigned fixture package assets")
+    p.add_argument("--array-probe", action="store_true", help="primitive array elements modes and guest class identity fixture")
     a = p.parse_args()
-    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe)))>1: p.error("incompatible fixture variants")
-    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (a.source_dir/"activity.c")
+    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe,a.strings_probe,a.staged_asset_probe,a.array_probe)))>1: p.error("incompatible fixture variants")
+    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (HERE/"strings_lifecycle.c") if a.strings_probe else (HERE/"staged_asset_canary.c") if a.staged_asset_probe else (HERE/"array_lifecycle.c") if a.array_probe else (a.source_dir/"activity.c")
     if a.out.exists():
         p.error("destination exists")
     if hashlib.sha256(a.native_header.read_bytes()).hexdigest() != HEADER:

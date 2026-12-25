@@ -60,6 +60,12 @@ impl From<AbiError> for Fault {
 }
 pub trait Media {
     fn imports(&self) -> &'static [&'static str];
+    /// Receives only this backend's installed guest RX service thunks.
+    /// Implementations may return these *guest* addresses from supported
+    /// proc-address queries. No host function pointer is exposed.
+    fn bind_imports(&mut self, _entries: &[(&'static str, u64)]) -> Result<(), Fault> {
+        Ok(())
+    }
     /// Reserve only owned window/graphics mappings. Do not modify existing executable mappings.
     fn install(&mut self, _m: &mut AddressSpace) -> Result<(), Fault> {
         Ok(())
@@ -130,6 +136,7 @@ impl<M: Media> Driver<M> {
         imports.extend_from_slice(ASSETS);
         imports.push("ANativeActivity_finish");
         imports.extend_from_slice(armr_input::guest::IMPORTS);
+        let first_media = imports.len();
         imports.extend_from_slice(media.imports());
         if imports.len() > 256
             || imports.iter().any(|n| n.is_empty())
@@ -181,7 +188,14 @@ impl<M: Media> Driver<M> {
         }
         m.write(DATA + 0x300, b"/data/user/0/armr.fixture\0")
             .map_err(|_| Fault::Memory)?;
+        let entries: Vec<_> = imports
+            .iter()
+            .enumerate()
+            .skip(first_media)
+            .map(|(i, &name)| (name, TRAPS + 8 * i as u64))
+            .collect();
         media.install(&mut m)?;
+        media.bind_imports(&entries)?;
         let services = Services::new(SystemClocks);
         services
             .install_heap(GuestHeap::new(HEAP, 2 * 1024 * 1024).map_err(|_| Fault::Memory)?)
@@ -457,6 +471,12 @@ impl<M: Media> Driver<M> {
     }
     pub fn jni_calls(&self) -> u64 {
         self.jni.calls
+    }
+    pub fn jni_string_loans(&self) -> usize {
+        self.jni.borrowed()
+    }
+    pub fn jni_array_loans(&self) -> usize {
+        self.jni.array_loans()
     }
     pub fn jni_references(&self) -> usize {
         self.jni.refs()

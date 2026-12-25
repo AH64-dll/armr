@@ -136,6 +136,32 @@ fn elf() -> Vec<u8> {
     {
         p32(&mut b, 0x9a0 + i * 4, w);
     }
+    // Worker saves a sentinel in its live stack frame, calls pthread_once
+    // with arg block [control, initializer, once stub, counter, sleep stub],
+    // then returns the sentinel. The real initializer must use current SP
+    // and not replace/zero the suspended caller stack.
+    for (i, w) in [
+        0xaa1e03f3, 0xaa0003f5, 0xd10043ff, 0xd282468c, 0xf90003ec, 0xf94002a0, 0xf94006a1,
+        0xf9400aaa, 0xd63f0140, 0xf90016a0, 0xf94003e0, 0x910043ff, 0xd61f0260,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0x9c4 + i * 4, w);
+    }
+    // Actual initializer increments shared counter, then calls cancellable
+    // usleep to let the sibling guest worker enroll while running.
+    for (i, w) in [
+        0xf9400ea9, 0xf940012a, 0x9100054a, 0xf900012a, 0xa9bf7bfd, 0x910003fd, 0xf94012ab,
+        0xd289c400, 0xd63f0160, 0xa8c17bfd, 0xd65f03c0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0xa00 + i * 4, w);
+    }
+    p32(&mut b, 0xa40, 0xd4200000); // failing initializer, no ordinary return
+
     b
 }
 fn run_case(exit: bool, destructor: bool, detach: bool, stop: bool, invalid: bool) {
@@ -515,4 +541,117 @@ fn checked_worker_attributes_apply_requested_stack_and_detach_policy() {
     assert!(machine
         .inspect(|m| m.read(handle, &mut [0; 1]).is_err())
         .unwrap());
+}
+
+fn once_fixture(fail_first: bool) {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let once = builder.register("pthread_once").unwrap();
+    let sleep = builder.register("usleep").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = elf();
+    let catalog = BTreeMap::from([("worker.so", bytes.as_slice())]);
+    let prepared = PreparedModules::prepare("worker.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+    let linked = prepared.link(|n| imports.resolve(n)).unwrap();
+    let image = linked
+        .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+        .unwrap();
+    let mut m = image.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 512, Permissions::RW, &[]).unwrap();
+    m.map(TP, 64, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    let s = Arc::new(Services::new(SystemClocks));
+    let tid = s.attach_serial(TP, &mut m).unwrap();
+    let control = DATA + 32;
+    let counter = DATA + 40;
+    let a = DATA + 64;
+    let b = DATA + 128;
+    for ptr in [a, b] {
+        for (i, value) in [control, BASE + 0xa00, once, counter, sleep, u64::MAX]
+            .into_iter()
+            .enumerate()
+        {
+            m.write(ptr + 8 * i as u64, &value.to_le_bytes()).unwrap();
+        }
+    }
+    if fail_first {
+        m.write(a + 8, &(BASE + 0xa40).to_le_bytes()).unwrap();
+    }
+    let machine = Machine::new(m, 3).unwrap();
+    let runtime = ThreadRuntime::new(
+        machine.clone(),
+        s,
+        imports,
+        image.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 2,
+            max_created: 8,
+            return_gate: TERM,
+            slice_ticks: 2048,
+            max_slices: 10240,
+        },
+    )
+    .unwrap();
+    let call = |stub: u64, a, b, c, d| {
+        runtime.dispatch(
+            tid,
+            ((stub - IMPORT) / 8 + 1) as u32,
+            stub + 4,
+            [a, b, c, d, 0, 0],
+        )
+    };
+    let word = |at| {
+        machine
+            .inspect(|m| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        call(create, DATA, 0, BASE + 0x9c4, a).unwrap(),
+        Action::Return(0)
+    );
+    if fail_first {
+        assert!(matches!(
+            call(join, word(DATA), DATA + 16, 0, 0),
+            Err(armr_bionic::workers::Error::GuestFault)
+        ));
+        assert_eq!(word(control) & 0xffffffff, 0);
+    }
+    assert_eq!(
+        call(create, DATA + 8, 0, BASE + 0x9c4, b).unwrap(),
+        Action::Return(0)
+    );
+    if !fail_first {
+        assert_eq!(
+            call(join, word(DATA), DATA + 16, 0, 0).unwrap(),
+            Action::Return(0)
+        );
+        assert_eq!(word(DATA + 16), 0x1234);
+        assert_eq!(word(a + 40), 0);
+    }
+    assert_eq!(
+        call(join, word(DATA + 8), DATA + 24, 0, 0).unwrap(),
+        Action::Return(0)
+    );
+    assert_eq!(word(DATA + 24), 0x1234);
+    assert_eq!(word(b + 40), 0);
+    assert_eq!(word(counter), 1);
+    assert_eq!(word(control) & 0xffffffff, 2);
+    runtime.shutdown(Duration::from_secs(2)).unwrap();
+}
+#[test]
+fn actual_concurrent_pthread_once_preserves_stack_and_runs_initializer_exactly_once() {
+    once_fixture(false)
+}
+#[test]
+fn actual_failed_once_initializer_resets_control_and_allows_retry() {
+    once_fixture(true)
 }

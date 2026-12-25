@@ -39,6 +39,26 @@ pub const IMPORTS: &[&str] = &[
     "glGetUniformLocation",
     "glUniform1i",
     "glGetAttribLocation",
+    "glBufferSubData",
+    "glDrawElements",
+    "glUniform1fv",
+    "glUniform2fv",
+    "glUniform3fv",
+    "glUniform4fv",
+    "glUniform1iv",
+    "glUniform2iv",
+    "glUniform3iv",
+    "glUniform4iv",
+    "glUniformMatrix2fv",
+    "glUniformMatrix3fv",
+    "glUniformMatrix4fv",
+    "glUniform2i",
+    "glUniform3i",
+    "glUniform4i",
+    "glUniform1f",
+    "glUniform2f",
+    "glUniform3f",
+    "glUniform4f",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -49,6 +69,7 @@ const BUF: usize = 8 << 20;
 const TOTAL: usize = 32 << 20;
 const SOURCE: usize = 64 << 10;
 const ARRAY: u32 = 0x8892;
+const ELEMENT: u32 = 0x8893;
 const FLOAT: u32 = 0x1406;
 pub trait ObjectIo {
     fn read(&self, addr: u64, out: &mut [u8]) -> bool;
@@ -90,7 +111,44 @@ struct Program {
 }
 struct Buffer {
     name: u32,
-    len: usize,
+    data: Vec<u8>,
+    index_cache: Option<IndexWindow>,
+}
+#[derive(Clone, Copy)]
+struct IndexWindow {
+    at: usize,
+    count: usize,
+    width: usize,
+    max: Option<usize>,
+}
+impl Buffer {
+    fn max_index(&mut self, at: usize, count: usize, width: usize) -> R<Option<usize>> {
+        if let Some(w) = self.index_cache {
+            if (at, count, width) == (w.at, w.count, w.width) {
+                return Ok(w.max);
+            }
+        }
+        let end = count
+            .checked_mul(width)
+            .and_then(|n| at.checked_add(n))
+            .ok_or(DrawError::Guest(OP))?;
+        let src = self.data.get(at..end).ok_or(DrawError::Guest(OP))?;
+        let max = match width {
+            1 => src.iter().copied().max().map(usize::from),
+            2 => src
+                .chunks_exact(2)
+                .map(|w| usize::from(u16::from_le_bytes([w[0], w[1]])))
+                .max(),
+            _ => return Err(DrawError::Guest(ENUM)),
+        };
+        self.index_cache = Some(IndexWindow {
+            at,
+            count,
+            width,
+            max,
+        });
+        Ok(max)
+    }
 }
 #[derive(Default, Clone, Copy)]
 struct Attrib {
@@ -107,6 +165,7 @@ pub(crate) struct Objects {
     pg: BTreeMap<u32, Program>,
     bf: BTreeMap<u32, Buffer>,
     array: u32,
+    elements: u32,
     program: u32,
     attr: [Attrib; 8],
 }
@@ -185,17 +244,26 @@ fn sources(io: &impl ObjectIo, n: usize, p: u64, lengths: u64) -> R<Vec<u8>> {
     Ok(s)
 }
 impl Objects {
-    fn shader(&self, id: u32) -> R<u32> {
+    pub(crate) fn shader(&self, id: u32) -> R<u32> {
         self.sh
             .get(&id)
             .map(|x| x.name)
             .ok_or(DrawError::Guest(VALUE))
     }
-    fn program(&self, id: u32) -> R<u32> {
+    pub(crate) fn program(&self, id: u32) -> R<u32> {
         self.pg
             .get(&id)
             .map(|x| x.name)
             .ok_or(DrawError::Guest(VALUE))
+    }
+    pub(crate) fn query_binding(&self, key: u32) -> Option<u32> {
+        match key {
+            0x8b8d => Some(self.program),
+            0x8894 => Some(self.array),
+            0x8895 => Some(self.elements),
+            0x8069 => Some(self.tex.binding()),
+            _ => None,
+        }
     }
     fn room(&self, n: usize) -> R<()> {
         if self.tex.count() + self.bf.len() + self.sh.len() + self.pg.len() + n > MAX_OBJS {
@@ -209,6 +277,31 @@ impl Objects {
         self.pg.retain(|&k, p| !p.deleted || k == current);
         self.sh
             .retain(|k, s| !s.deleted || self.pg.values().any(|p| p.shaders.contains(k)));
+    }
+    fn bound(&self, target: u32) -> R<u32> {
+        match target {
+            ARRAY => Ok(self.array),
+            ELEMENT => Ok(self.elements),
+            _ => Err(DrawError::Guest(ENUM)),
+        }
+    }
+    fn check_vertex(&self, last: usize) -> R<()> {
+        for att in self.attr.iter().filter(|a| a.enabled) {
+            let limit = self
+                .bf
+                .get(&att.buffer)
+                .ok_or(DrawError::Guest(OP))?
+                .data
+                .len();
+            let end = last
+                .checked_mul(att.stride)
+                .and_then(|k| k.checked_add(att.offset))
+                .and_then(|k| k.checked_add(att.w));
+            if end.is_none_or(|end| end > limit) {
+                return Err(DrawError::Guest(OP));
+            }
+        }
+        Ok(())
     }
     pub(crate) fn call(
         &mut self,
@@ -375,38 +468,71 @@ impl Objects {
                     return Err(DrawError::Memory);
                 }
                 for (i, h) in pending {
-                    self.bf.insert(i, Buffer { name: h, len: 0 });
+                    self.bf.insert(
+                        i,
+                        Buffer {
+                            name: h,
+                            data: Vec::new(),
+                            index_cache: None,
+                        },
+                    );
                 }
                 Ok(0)
             }
             "glBindBuffer" => {
-                if a[0] != ARRAY {
-                    return Err(DrawError::Guest(ENUM));
-                }
+                self.bound(a[0])?;
                 let h = if a[1] == 0 {
                     0
                 } else {
                     self.bf.get(&a[1]).ok_or(DrawError::Guest(OP))?.name
                 };
-                invoke(opcode, [h, 0, 0, 0, 0, 0], &[])?;
-                self.array = a[1];
+                // Keep the original v1 ARRAY calls compatible with previously built adapters.
+                let native_op = if a[0] == ARRAY { opcode } else { 0x1000 };
+                invoke(native_op, [h, 0, 0, 0, 0, 0], &[])?;
+                if a[0] == ARRAY {
+                    self.array = a[1]
+                } else {
+                    self.elements = a[1]
+                }
                 Ok(0)
             }
             "glBufferData" => {
-                if a[0] != ARRAY {
-                    return Err(DrawError::Guest(ENUM));
-                }
-                let old = self.bf.get(&self.array).ok_or(DrawError::Guest(OP))?.len;
+                let id = self.bound(a[0])?;
+                let old = self.bf.get(&id).ok_or(DrawError::Guest(OP))?.data.len();
                 let n = usize::try_from(x[1] as i64).map_err(|_| DrawError::Guest(VALUE))?;
-                if n > BUF || self.bf.values().map(|b| b.len).sum::<usize>() - old + n > TOTAL {
+                if n > BUF
+                    || self.bf.values().map(|b| b.data.len()).sum::<usize>() - old + n > TOTAL
+                {
                     return Err(DrawError::Guest(OOM));
                 }
                 let mut data = vec![0; n];
                 if x[2] != 0 && n > 0 && !io.read(x[2], &mut data) {
                     return Err(DrawError::Memory);
                 }
-                invoke(opcode, [a[3], 0, 0, 0, 0, 0], &data)?;
-                self.bf.get_mut(&self.array).unwrap().len = n;
+                let native_op = if a[0] == ARRAY { opcode } else { 0x1001 };
+                invoke(native_op, [a[3], 0, 0, 0, 0, 0], &data)?;
+                // Keep one bounded authoritative CPU mirror even if an ARRAY
+                // buffer is later rebound as ELEMENT_ARRAY_BUFFER.
+                let b = self.bf.get_mut(&id).unwrap();
+                b.data = data;
+                b.index_cache = None;
+                Ok(0)
+            }
+            "glBufferSubData" => {
+                let id = self.bound(a[0])?;
+                let buf = self.bf.get_mut(&id).ok_or(DrawError::Guest(OP))?;
+                let offset = usize::try_from(x[1] as i64).map_err(|_| DrawError::Guest(VALUE))?;
+                let n = usize::try_from(x[2] as i64).map_err(|_| DrawError::Guest(VALUE))?;
+                if offset.checked_add(n).is_none_or(|end| end > buf.data.len()) {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                let mut data = vec![0; n];
+                if n > 0 && (x[3] == 0 || !io.read(x[3], &mut data)) {
+                    return Err(DrawError::Memory);
+                }
+                invoke(opcode, [a[0], offset as u32, 0, 0, 0, 0], &data)?;
+                buf.data[offset..offset + n].copy_from_slice(&data);
+                buf.index_cache = None;
                 Ok(0)
             }
             "glEnableVertexAttribArray" | "glDisableVertexAttribArray" => {
@@ -452,19 +578,37 @@ impl Objects {
                 if self.program == 0 {
                     return Err(DrawError::Guest(OP));
                 }
-                if n != 0 {
-                    for att in self.attr.iter().filter(|a| a.enabled) {
-                        let len = self.bf.get(&att.buffer).ok_or(DrawError::Guest(OP))?.len;
-                        let end = (first + n - 1)
-                            .checked_mul(att.stride)
-                            .and_then(|v| v.checked_add(att.offset))
-                            .and_then(|v| v.checked_add(att.w));
-                        if end.is_none_or(|e| e > len) {
-                            return Err(DrawError::Guest(OP));
-                        }
-                    }
+                if n > 0 {
+                    self.check_vertex(first + n - 1)?;
                 }
                 invoke(opcode, a, &[])
+            }
+            "glDrawElements" => {
+                if self.program == 0 {
+                    return Err(DrawError::Guest(OP));
+                }
+                let buf = self
+                    .bf
+                    .get_mut(&self.elements)
+                    .ok_or(DrawError::Guest(OP))?;
+                let n = nonneg(x[1])?;
+                if n > 1 << 20 {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                let ix = match a[2] {
+                    0x1401 => 1,
+                    0x1403 => 2,
+                    _ => return Err(DrawError::Guest(ENUM)),
+                };
+                let at = usize::try_from(x[3]).map_err(|_| DrawError::Guest(OP))?;
+                if at % ix != 0 {
+                    return Err(DrawError::Guest(OP));
+                }
+                let max = buf.max_index(at, n, ix)?;
+                if let Some(last) = max {
+                    self.check_vertex(last)?;
+                }
+                invoke(opcode, [a[0], a[1], a[2], at as u32, 0, 0], &[])
             }
             "glDeleteBuffers" => {
                 let n = nonneg(x[0])?;
@@ -478,6 +622,9 @@ impl Objects {
                     if let Some(b) = self.bf.get(&i) {
                         invoke(opcode, [b.name, 0, 0, 0, 0, 0], &[])?;
                         self.bf.remove(&i);
+                        if self.elements == i {
+                            self.elements = 0;
+                        }
                         if self.array == i {
                             self.array = 0
                         }
@@ -514,7 +661,36 @@ impl Objects {
                 text.push(0);
                 invoke(opcode, [p, 0, 0, 0, 0, 0], &text)
             }
-            "glUniform1i" => invoke(opcode, a, &[]),
+            "glUniform1i" | "glUniform2i" | "glUniform3i" | "glUniform4i" | "glUniform1f"
+            | "glUniform2f" | "glUniform3f" | "glUniform4f" => invoke(opcode, a, &[]),
+            _ if (35..=45).contains(&opcode) => {
+                let count = nonneg(x[1])?;
+                let (width, ptr) = match opcode {
+                    35..=38 => (opcode - 34, x[2]),
+                    39..=42 => (opcode - 38, x[2]),
+                    43..=45 => {
+                        if a[2] as u8 != 0 {
+                            return Err(DrawError::Guest(VALUE));
+                        }
+                        ((opcode - 41).pow(2), x[3])
+                    }
+                    _ => unreachable!(),
+                };
+                let bytes = count
+                    .checked_mul(width as usize * 4)
+                    .filter(|n| *n <= 16 * 1024)
+                    .ok_or(DrawError::Guest(VALUE))?;
+                // Discard valid (-1) uniform locations without touching guest data;
+                // a zero-count native call still obtains the current driver's error.
+                if a[0] == u32::MAX {
+                    return invoke(opcode, [a[0], 0, 0, 0, 0, 0], &[]);
+                }
+                let mut data = vec![0; bytes];
+                if bytes != 0 && (ptr == 0 || !io.read(ptr, &mut data)) {
+                    return Err(DrawError::Memory);
+                }
+                invoke(opcode, [a[0], a[1], 0, 0, 0, 0], &data)
+            }
             _ => Err(DrawError::Unsupported),
         }
     }

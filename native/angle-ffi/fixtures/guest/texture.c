@@ -9,6 +9,11 @@ static GLuint build(GLenum ty,const char *src){
     GLint valid=0;GLuint h=glCreateShader(ty);glShaderSource(h,1,&src,NULL);glCompileShader(h);glGetShaderiv(h,GL_COMPILE_STATUS,&valid);return valid?h:0;
 }
 int armr_fixture_cycle(unsigned phase,ANativeWindow *w){
+    /* Resolve against the host's real guest PLT slots before eglInitialize. */
+    typedef void (*draw_fn)(GLenum,GLint,GLsizei);
+    draw_fn draw=(draw_fn)eglGetProcAddress("glDrawArrays");
+    if(!draw||eglGetProcAddress("malloc")||eglGetProcAddress("glUnimplementedARMR")||
+       eglGetProcAddress("ANativeWindow_lock"))return 0;
     struct gl_scene g;if(!open_egl(&g,w))return 0;
     static const float verts[]={-1,-1,1,-1,-1,1,1,1};
     /* 3 RGBA texels per row, alignment 8: 4 bytes of padding between rows. */
@@ -33,7 +38,7 @@ int armr_fixture_cycle(unsigned phase,ANativeWindow *w){
     if(phase)glTexSubImage2D(GL_TEXTURE_2D,0,1,1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,white);
     GLuint b=0;glGenBuffers(1,&b);glBindBuffer(GL_ARRAY_BUFFER,b);glBufferData(GL_ARRAY_BUFFER,sizeof verts,verts,GL_STATIC_DRAW);
     glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,0,NULL);
-    glViewport(0,0,16,16);glDisable(GL_DITHER);glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+    glViewport(0,0,16,16);glDisable(GL_DITHER);draw(GL_TRIANGLE_STRIP,0,4);
     if(glGetError()!=GL_NO_ERROR||!eglSwapBuffers(g.d,g.s))goto done;
     glDeleteTextures(1,&tex);yes=glGetError()==GL_NO_ERROR;
 done:release_egl(&g);return yes;

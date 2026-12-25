@@ -79,3 +79,38 @@ join rejected and shutdown releases thread memory. Explicitly reject
 foreign non-owned attr objects and caller-supplied stack addresses; root
 main getattr_np still needs registered main-stack metadata. Scheduling
 attributes are not silently treated as applied.
+
+C5 independent rwlock slice: seven pthread_rwlock entrypoints use the
+same bounded checked synchronization registry and allocation identity,
+with shared read ownership/recursion, writer exclusion and priority,
+wrong-owner refusal, busy destroy and session Stop. Existing-reader
+recursive acquisition remains allowed while a writer waits, avoiding
+the predecessor's self-deadlock; writer-side recursive/upgrade returns
+EDEADLK. Linux shared host-worker fixture verifies multiple readers,
+real waiting writer, ownership, exclusion and destroyed-object refusal.
+Foreign inline objects, pshared attrs and native Windows remain open.
+
+C5 stdio slice: 22 callable unbuffered FILE-style imports with opaque
+stream tokens (not host FILE pointers), actual scoped descriptor-backed
+fopen/fdopen/fclose, read/write/fgets/fgetc/fputc/fputs,
+seek/tell/rewind, flush with no pending user-space buffer, eof/error
+state and fileno. Read/write return complete element counts; reads
+stop at EOF and preserve FD position, stale/reused numeric descriptors
+cannot redirect an old stream. Linux real file fixture verifies newline
+fgets, partial element read with EOF, seek/rewind, real modified file
+contents, and stale descriptor reuse rejection. Remaining gaps:
+native bionic FILE memory layout, __sF/stdin/out/err data-symbol
+binding, host log sink, buffering/append, formatted and scanning
+varargs, fgetpos/fsetpos, Windows runtime.
+
+C5 pthread_once: actual stack-preserving nested guest callback on its
+own paused Processor via dispatch_frame; exact guarded SP and CodeMap
+provenance, same return SP and gate, suspended registers preserved,
+bounded recursion, per-allocation initializer owner and Stop-aware
+waiters. Control word transitions 0→1→2 only on normal native callback
+return, or 0 on failure/exit with waiting workers released. Two actual
+native guest workers share a once control and both retain live stack
+sentinels while only one initializer updates shared memory; a separate
+actual faulting initializer resets the control and a second worker
+successfully retries. Host-level dispatch without the paused stack
+frame cannot silently execute it and returns FrameRequired.

@@ -118,7 +118,7 @@ program/attribute selection, VBO upload, and non-indexed draw calls to the
 current native GLES driver. Guest addresses never cross into GL: strings,
 length arrays, payloads and names are checked in guest memory. Only up to eight
 float attributes using registered `GL_ARRAY_BUFFER` byte offsets are supported;
-client pointers and index buffers are not. Eligible vertex ranges are checked
+client pointers are not. Uploaded U8/U16 element buffers are supported. Eligible vertex ranges are checked
 against uploaded sizes before drawing. Resource names retire with each context.
 Limits: 256 live objects, 8 MiB per VBO/32 MiB allocated total, up to 32 shader
 strings and 64 KiB total per submission. This is not full GLES or game support. As in the rest of the opt-in runner, execute only owned fixtures.
@@ -141,3 +141,45 @@ driver adapter refuses a mismatched unpack alignment, skip/row state, nonzero
 unpack-PBO or undersized host payload. The 3×2 synthetic pattern uses padded
 rows, a sampler on unit one and a changing texel; over two guest lifecycles
 the 512 rendered software pixels all have exact expected colors.
+
+`eglGetProcAddress` returns only the ABI driver's registered **guest** EGL/GLES
+thunks. Unimplemented functions, libc, Android services, and overlong or
+unreadable guest input are not treated as successful lookups. The texture guest
+now resolves and calls `glDrawArrays` indirectly before creating its context,
+then verifies the same rendered texture. The shared Activity implementation
+requires the installed-thunk callback (`9616f5b` or equivalent) and never
+exposes a host function pointer.
+
+
+`glDrawElements` uses a bounded uploaded element buffer, never a guest/host
+client pointer. Byte offsets, u8/LE-u16 indices and the largest referenced
+vertex are checked before GL draws. The last range maximum is cached per
+buffer and invalidated only after a successful data replacement or sub-update.
+The release-state ARM64 fixture exercises both index types (480 non-edge pixels),
+rejects missing element buffer and indices that would overrun vertex storage,
+then fixes one index with a real `glBufferSubData` and renders.
+
+Guest uniforms include scalar and vector floats/ints, pointer-based arrays and
+2×2/3×3/4×4 column-major matrices under a 16 KiB upload cap. Scalar float
+parameters use AAPCS64 S0..S3 while the uniform location stays in W0. Checked
+little-endian guest payloads become aligned host values before native GL.
+The dedicated ARM64 scene translates a half-width quad to opposite ends of the
+surface and changes its color through floating-point and integer uniforms:
+512 offscreen software pixels, with explicit invalid-transpose and inactive
+uniform-location controls.
+
+The scoped state-query service returns actual viewport, scissor, depth, masks
+and other explicitly sized ES2 values as checked guest bytes. Binding queries
+return **guest** object names, and the advertised maximum 2D texture size and
+attribute/unit counts cannot exceed this backend's admitted limits. Driver
+shader/program compilation logs are length-limited with correct NUL handling.
+The uniform fixture reads back active state while checking adjacent canary
+bytes, requests a real failed-shader diagnostic in an eight-byte buffer, and
+checks that an unsupported query neither succeeds nor changes its output.
+
+`glGetString` copies the **real** driver vendor/renderer into bounded read-only
+guest mappings. It reports the admitted partial ES2 / shader 1.00 profile,
+not an underlying ES3 driver as full guest ES3; it advertises no extension
+strings without implemented coverage. Repeated lookups validate content,
+read-only status and mapping identity before returning the same guest pointer.
+On context loss the call fails, rather than exposing a cached host pointer.

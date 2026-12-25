@@ -1,0 +1,2 @@
+ARMR_1 { };
+ARMR_2 { } ARMR_1;

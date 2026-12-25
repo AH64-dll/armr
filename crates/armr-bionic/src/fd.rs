@@ -81,6 +81,9 @@ impl OpenFile {
             locks: None,
         }
     }
+    pub(crate) fn access(&self) -> Access {
+        self.access
+    }
     pub(crate) fn is_random(&self) -> bool {
         self.file.is_none()
     }

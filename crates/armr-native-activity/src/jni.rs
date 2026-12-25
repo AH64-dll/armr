@@ -3,6 +3,7 @@
 use crate::Fault;
 use armr_cpu::owned::Registers;
 use armr_elf::modules::catalog::CodeMap;
+use armr_jni::loans::{Allocation, Encoding, GuestAllocator, Loans};
 use armr_jni::native::{CodeMap as NativeCode, Natives};
 use armr_jni::{
     abi::ReadGuest,
@@ -11,7 +12,42 @@ use armr_jni::{
     table::{GuestTable, TRAP},
     vm::{Env, Ref, RefKind, ThreadKey, Vm},
 };
-use armr_memory::{AddressSpace, Permissions};
+use armr_memory::{heap::GuestHeap, AddressSpace, Permissions};
+mod arrays;
+struct Buffers<'a>(&'a mut GuestHeap, &'a mut AddressSpace);
+impl GuestAllocator for Buffers<'_> {
+    fn writable(&self, at: u64, n: usize) -> bool {
+        self.1.check_write(at, n).is_ok()
+    }
+    fn allocate_copy(&mut self, b: &[u8], alignment: usize) -> Option<Allocation> {
+        if b.is_empty() || alignment > 16 || !alignment.is_power_of_two() {
+            return None;
+        }
+        let p = self.0.pin(self.1, b.len() as u64).ok()?;
+        let result = self
+            .1
+            .write(p, b)
+            .and_then(|()| self.1.protect(p, Permissions::R))
+            .and_then(|()| self.1.allocation_id(p, b.len()));
+        match result {
+            Ok(generation) => Some(Allocation {
+                address: p,
+                generation,
+            }),
+            Err(_) => {
+                let _ = self.0.unpin(self.1, p);
+                None
+            }
+        }
+    }
+    fn set_copy_flag(&mut self, p: u64) -> bool {
+        self.1.write(p, &[1]).is_ok()
+    }
+    fn release_exact(&mut self, a: Allocation) -> bool {
+        self.1.allocation_id(a.address, 1) == Ok(a.generation)
+            && self.0.unpin(self.1, a.address).is_ok()
+    }
+}
 struct Code<'a>(&'a AddressSpace, &'a CodeMap);
 impl ReadGuest for Code<'_> {
     fn read(&self, at: u64, dst: &mut [u8]) -> bool {
@@ -42,6 +78,9 @@ impl WriteGuest for Mem<'_> {
 pub(crate) struct Jni {
     vm: Vm,
     natives: Natives,
+    loans: Loans,
+    arrays: arrays::Elements,
+    loan_heap: GuestHeap,
     #[cfg(feature = "desktop-probe")]
     probe: Option<crate::desktop::Probe>,
     t: ThreadKey,
@@ -61,6 +100,9 @@ impl Jni {
         let e = vm.attach(t).map_err(|_| fault())?;
         for c in [
             "android/app/NativeActivity",
+            "[B",
+            "[I",
+            "[J",
             "java/lang/String",
             "java/lang/Class",
             "java/lang/Object",
@@ -84,6 +126,9 @@ impl Jni {
             probe: None,
             vm,
             natives: Natives::default(),
+            loans: Loans::default(),
+            arrays: arrays::Elements::default(),
+            loan_heap: GuestHeap::new(0x6100_0000, 2 * 1024 * 1024).map_err(|_| Fault::Memory)?,
             t,
             e,
             table,
@@ -160,6 +205,64 @@ impl Jni {
                 .table
                 .resume_slot(TRAP, r.pc, r.x[0], self.t, self.e)
                 .map_err(|_| fault())?;
+            if let Some(op) = arrays::operation(slot) {
+                r.x[0] = self.arrays.call(
+                    &self.vm,
+                    (self.t, self.e),
+                    op,
+                    r.x[1..4].try_into().unwrap(),
+                    &mut self.loan_heap,
+                    m.0,
+                )?;
+                self.calls = self.calls.saturating_add(1);
+                return Ok(());
+            }
+            if matches!(slot, 165 | 166 | 169 | 170) {
+                let enc = if matches!(slot, 165 | 166) {
+                    Encoding::Utf16
+                } else {
+                    Encoding::ModifiedUtf8
+                };
+                let mut buffers = Buffers(&mut self.loan_heap, m.0);
+                if let Some(op) = arrays::operation(slot) {
+                    r.x[0] = self.arrays.call(
+                        &self.vm,
+                        (self.t, self.e),
+                        op,
+                        r.x[1..4].try_into().unwrap(),
+                        &mut self.loan_heap,
+                        m.0,
+                    )?;
+                    self.calls = self.calls.saturating_add(1);
+                    return Ok(());
+                }
+                if matches!(slot, 165 | 169) {
+                    r.x[0] = self
+                        .loans
+                        .acquire(
+                            &self.vm,
+                            (self.t, self.e),
+                            Ref::from_raw(r.x[1]),
+                            enc,
+                            r.x[2],
+                            &mut buffers,
+                        )
+                        .map_err(|_| Fault::Service("guest string borrow"))?
+                } else {
+                    self.loans
+                        .release(
+                            &self.vm,
+                            (self.t, self.e),
+                            Ref::from_raw(r.x[1]),
+                            r.x[2],
+                            enc,
+                            &mut buffers,
+                        )
+                        .map_err(|_| Fault::Service("invalid guest string release"))?
+                }
+                self.calls = self.calls.saturating_add(1);
+                return Ok(());
+            }
             if matches!(slot, 215 | 216) {
                 let class = Ref::from_raw(r.x[1]);
                 let caller = (self.t, self.e);
@@ -265,6 +368,12 @@ impl Jni {
             .resolve(h, &Code(mem, code))
             .map_err(|_| Fault::Service("native method expired"))?;
         Ok((entry.guest_pc, self.activity.ok_or(Fault::Ownership)?.raw()))
+    }
+    pub(crate) fn borrowed(&self) -> usize {
+        self.loans.outstanding()
+    }
+    pub(crate) fn array_loans(&self) -> usize {
+        self.arrays.count()
     }
     pub(crate) fn refs(&self) -> usize {
         self.vm.reference_count()
