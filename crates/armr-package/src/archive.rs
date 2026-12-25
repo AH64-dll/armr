@@ -1,0 +1,338 @@
+use super::relative_path_safe;
+use armr_types::{ArmrError, ErrorKind, Result};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Abi {
+    Arm64,
+    ArmV7,
+    X86_64,
+    X86,
+    Other,
+}
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ArchiveKind {
+    Apk,
+    SplitBundle,
+    OtherZip,
+}
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ArchiveInfo {
+    pub kind: ArchiveKind,
+    pub entries: usize,
+    pub abis: BTreeSet<Abi>,
+    pub has_manifest: bool,
+    pub has_dex: bool,
+    pub nested_apks: Vec<String>,
+    pub advertised_unpacked_bytes: u64,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct InspectionLimits {
+    pub max_entries: usize,
+    pub max_central_bytes: usize,
+    pub max_advertised_unpacked_bytes: u64,
+}
+impl Default for InspectionLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 65_535,
+            max_central_bytes: 32 * 1024 * 1024,
+            max_advertised_unpacked_bytes: 16 * 1024 * 1024 * 1024,
+        }
+    }
+}
+fn malformed(msg: &str) -> ArmrError {
+    ArmrError::new(ErrorKind::InvalidInput, msg)
+}
+fn unsupported(msg: &str) -> ArmrError {
+    ArmrError::new(ErrorKind::Unsupported, msg)
+}
+fn read16(v: &[u8], o: usize) -> Result<u16> {
+    let a = v
+        .get(
+            o..o.checked_add(2)
+                .ok_or_else(|| malformed("integer overflow"))?,
+        )
+        .ok_or_else(|| malformed("truncated ZIP field"))?;
+    Ok(u16::from_le_bytes(a.try_into().unwrap()))
+}
+fn read32(v: &[u8], o: usize) -> Result<u32> {
+    let a = v
+        .get(
+            o..o.checked_add(4)
+                .ok_or_else(|| malformed("integer overflow"))?,
+        )
+        .ok_or_else(|| malformed("truncated ZIP field"))?;
+    Ok(u32::from_le_bytes(a.try_into().unwrap()))
+}
+/// Inspect bounded ZIP metadata only; does not decompress, extract,
+/// validate payload CRC, trust the manifest, verify APK signature,
+/// certify extraction safety, or execute code.
+/// Reject ambiguous ZIP64/spanned metadata rather than interpreting incorrectly.
+pub fn inspect(path: &Path, limits: InspectionLimits) -> Result<ArchiveInfo> {
+    let mut f = File::open(path)?;
+    let file_len = f.seek(SeekFrom::End(0))?;
+    let tail_len = file_len.min(65_557) as usize;
+    if tail_len < 22 {
+        return Err(malformed("archive too short"));
+    }
+    f.seek(SeekFrom::End(-(tail_len as i64)))?;
+    let mut tail = vec![0; tail_len];
+    f.read_exact(&mut tail)?;
+    let mut end = None;
+    for i in (0..=tail_len - 22).rev() {
+        if tail.get(i..i + 4) == Some(b"PK\x05\x06")
+            && (read16(&tail, i + 20)? as usize).checked_add(i + 22) == Some(tail_len)
+        {
+            end = Some(i);
+            break;
+        }
+    }
+    let end = end.ok_or_else(|| malformed("ZIP end record missing"))?;
+    let entries_disk = read16(&tail, end + 8)?;
+    let total = read16(&tail, end + 10)?;
+    if read16(&tail, end + 4)? != 0 || read16(&tail, end + 6)? != 0 || entries_disk != total {
+        return Err(unsupported("split-disk ZIP not supported"));
+    }
+    let raw_sz = read32(&tail, end + 12)?;
+    let raw_off = read32(&tail, end + 16)?;
+    if raw_sz == u32::MAX || raw_off == u32::MAX || total == u16::MAX {
+        return Err(unsupported("ZIP64 not yet supported"));
+    }
+    let sz = raw_sz as usize;
+    let off = raw_off as u64;
+    let entries = total as usize;
+    if sz > limits.max_central_bytes
+        || entries > limits.max_entries
+        || off
+            .checked_add(sz as u64)
+            .is_none_or(|v| v > file_len - tail_len as u64 + end as u64)
+    {
+        return Err(malformed("invalid or oversized central directory"));
+    }
+    f.seek(SeekFrom::Start(off))?;
+    let mut data = vec![0; sz];
+    f.read_exact(&mut data)?;
+    let mut cursor = 0usize;
+    let mut seen = HashMap::new();
+    let mut local_ranges = Vec::with_capacity(entries);
+    let mut abis = BTreeSet::new();
+    let (mut has_manifest, mut has_dex) = (false, false);
+    let mut nested_apks = Vec::new();
+    let mut unpacked = 0u64;
+    for _ in 0..entries {
+        let h = data
+            .get(
+                cursor
+                    ..cursor
+                        .checked_add(46)
+                        .ok_or_else(|| malformed("entry overflow"))?,
+            )
+            .ok_or_else(|| malformed("truncated central entry"))?;
+        if &h[..4] != b"PK\x01\x02" {
+            return Err(malformed("invalid central entry signature"));
+        }
+        let flags = read16(h, 8)?;
+        if flags & 1 != 0 {
+            return Err(unsupported("encrypted ZIP entry"));
+        }
+        let packed = read32(h, 20)?;
+        let plain = read32(h, 24)?;
+        let local = read32(h, 42)?;
+        if packed == u32::MAX || plain == u32::MAX || local == u32::MAX {
+            return Err(unsupported("ZIP64 entry"));
+        }
+        if read16(h, 34)? != 0 || u64::from(local) >= off {
+            return Err(malformed("invalid local entry location"));
+        }
+        let attrs = read32(h, 38)?;
+        let creator = h[5];
+        if creator == 3 && (attrs >> 16) & 0o170000 == 0o120000 {
+            return Err(malformed("ZIP symlink rejected"));
+        }
+        let n = read16(h, 28)? as usize;
+        let e = read16(h, 30)? as usize;
+        let c = read16(h, 32)? as usize;
+        let name_start = cursor + 46;
+        cursor = name_start
+            .checked_add(n)
+            .and_then(|v| v.checked_add(e))
+            .and_then(|v| v.checked_add(c))
+            .ok_or_else(|| malformed("entry size overflow"))?;
+        if cursor > data.len() {
+            return Err(malformed("truncated name, extra or comment"));
+        }
+        let raw = std::str::from_utf8(&data[name_start..name_start + n])
+            .map_err(|_| unsupported("non-UTF-8 ZIP name"))?;
+        let is_directory = raw.ends_with('/');
+        let name = raw.strip_suffix('/').unwrap_or(raw);
+        if raw.contains('\\')
+            || name.len() > 4096
+            || name.split('/').count() > 256
+            || !relative_path_safe(name)
+            || seen.insert(name.to_lowercase(), is_directory).is_some()
+        {
+            return Err(malformed("unsafe or ambiguous archive path"));
+        }
+        let local = u64::from(local);
+        if local.checked_add(30).is_none_or(|v| v > off) {
+            return Err(malformed("truncated local entry"));
+        }
+        f.seek(SeekFrom::Start(local))?;
+        let mut lh = [0u8; 30];
+        f.read_exact(&mut lh)?;
+        if &lh[..4] != b"PK\x03\x04"
+            || read16(&lh, 6)? != flags
+            || read16(&lh, 8)? != read16(h, 10)?
+            || usize::from(read16(&lh, 26)?) != n
+        {
+            return Err(malformed("central/local header mismatch"));
+        }
+        if flags & 8 == 0
+            && (read32(&lh, 14)? != read32(h, 16)?
+                || read32(&lh, 18)? != packed
+                || read32(&lh, 22)? != plain)
+        {
+            return Err(malformed("central/local size or CRC mismatch"));
+        }
+        let payload_end = local
+            .checked_add(30)
+            .and_then(|v| v.checked_add(n as u64))
+            .and_then(|v| v.checked_add(u64::from(u16::from_le_bytes([lh[28], lh[29]]))))
+            .and_then(|v| v.checked_add(u64::from(packed)))
+            .ok_or_else(|| malformed("local entry range overflow"))?;
+        if payload_end > off {
+            return Err(malformed("local payload overlaps central directory"));
+        }
+        let mut local_name = vec![0; n];
+        f.read_exact(&mut local_name)?;
+        if local_name != raw.as_bytes() {
+            return Err(malformed("central/local filename mismatch"));
+        }
+        local_ranges.push((local, payload_end));
+        unpacked = unpacked
+            .checked_add(u64::from(plain))
+            .ok_or_else(|| malformed("unpacked size overflow"))?;
+        if unpacked > limits.max_advertised_unpacked_bytes {
+            return Err(malformed("archive advertised expansion exceeds limit"));
+        }
+        if is_directory {
+            continue;
+        }
+        has_manifest |= name == "AndroidManifest.xml";
+        has_dex |= name == "classes.dex"
+            || name
+                .strip_prefix("classes")
+                .and_then(|s| s.strip_suffix(".dex"))
+                .is_some_and(|n| {
+                    !n.starts_with('0')
+                        && n.parse::<u32>().is_ok_and(|v| v >= 2)
+                        && n.bytes().all(|c| c.is_ascii_digit())
+                });
+        if name.ends_with(".apk") {
+            nested_apks.push(name.to_owned());
+        }
+        let parts: Vec<_> = name.split('/').collect();
+        if parts.len() == 3 && parts[0] == "lib" && parts[2].ends_with(".so") {
+            abis.insert(match parts[1] {
+                "arm64-v8a" => Abi::Arm64,
+                "armeabi-v7a" => Abi::ArmV7,
+                "x86_64" => Abi::X86_64,
+                "x86" => Abi::X86,
+                _ => Abi::Other,
+            });
+        }
+    }
+    for name in seen.keys() {
+        for (index, _) in name.match_indices('/') {
+            if seen.get(&name[..index]) == Some(&false) {
+                return Err(malformed("archive file used as directory"));
+            }
+        }
+    }
+    local_ranges.sort_unstable();
+    if local_ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+        return Err(malformed("local ZIP entries overlap"));
+    }
+    if cursor != data.len() {
+        return Err(unsupported(
+            "unsupported trailing central-directory metadata",
+        ));
+    }
+    let kind = if has_manifest {
+        ArchiveKind::Apk
+    } else if !nested_apks.is_empty() {
+        ArchiveKind::SplitBundle
+    } else {
+        ArchiveKind::OtherZip
+    };
+    Ok(ArchiveInfo {
+        kind,
+        entries,
+        abis,
+        has_manifest,
+        has_dex,
+        nested_apks,
+        advertised_unpacked_bytes: unpacked,
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // An original minimal ZIP fixture containing local and central metadata.
+    // Contents are intentionally empty; this tests structural inspection only.
+    fn zip_fixture(name: &str) -> Vec<u8> {
+        let mut z = vec![0; 30];
+        z[..4].copy_from_slice(b"PK\x03\x04");
+        z[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(name.as_bytes());
+        let off = z.len() as u32;
+        let mut c = vec![0; 46];
+        c[..4].copy_from_slice(b"PK\x01\x02");
+        c[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend(c);
+        z.extend(name.as_bytes());
+        let sz = z.len() as u32 - off;
+        let mut e = vec![0; 22];
+        e[..4].copy_from_slice(b"PK\x05\x06");
+        e[8..10].copy_from_slice(&1u16.to_le_bytes());
+        e[10..12].copy_from_slice(&1u16.to_le_bytes());
+        e[12..16].copy_from_slice(&sz.to_le_bytes());
+        e[16..20].copy_from_slice(&off.to_le_bytes());
+        z.extend(e);
+        z
+    }
+    #[test]
+    fn inspect_owned_archive() {
+        let base =
+            std::env::temp_dir().join(format!("armr-owned-fixture-{}.zip", std::process::id()));
+        std::fs::write(&base, zip_fixture("lib/arm64-v8a/libfixture.so")).unwrap();
+        let report = inspect(&base, InspectionLimits::default()).unwrap();
+        assert!(report.abis.contains(&Abi::Arm64));
+        assert_eq!(report.entries, 1);
+        assert!(!report.has_manifest);
+        for (name, manifest, dex) in [
+            ("AndroidManifest.xml/", false, false),
+            ("AndroidManifest.xml", true, false),
+            ("classes2.dex", false, true),
+            ("classesXYZ.dex", false, false),
+            ("classes02.dex", false, false),
+            ("classes.dex/", false, false),
+        ] {
+            std::fs::write(&base, zip_fixture(name)).unwrap();
+            let i = inspect(&base, InspectionLimits::default()).unwrap();
+            assert_eq!((i.has_manifest, i.has_dex), (manifest, dex), "{name}");
+        }
+        let mut mismatched = zip_fixture("safe");
+        mismatched[30] = b'x';
+        std::fs::write(&base, mismatched).unwrap();
+        assert!(inspect(&base, InspectionLimits::default()).is_err());
+        std::fs::write(&base, zip_fixture("../escape")).unwrap();
+        assert!(inspect(&base, InspectionLimits::default()).is_err());
+        std::fs::remove_file(base).unwrap();
+    }
+}

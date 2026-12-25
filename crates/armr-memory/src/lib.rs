@@ -1,0 +1,190 @@
+//! Portable checked guest mappings; no native pointers, fast mappings or JIT here.
+//! Hold a single lock around an entire operation when sharing between workers.
+#![forbid(unsafe_code)]
+use std::collections::BTreeMap;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions(u8);
+impl Permissions {
+    pub const NONE: Self = Self(0);
+    pub const X: Self = Self(1);
+    pub const W: Self = Self(2);
+    pub const R: Self = Self(4);
+    pub const RX: Self = Self(5);
+    pub const RW: Self = Self(6);
+    pub fn from_elf(bits: u32) -> Option<Self> {
+        if bits <= 7 {
+            Some(Self(bits as u8))
+        } else {
+            None
+        }
+    }
+    fn contains(self, p: Self) -> bool {
+        self.0 & p.0 == p.0
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Overflow,
+    Limit,
+    Exhausted,
+    Unmapped,
+    Overlap,
+    Denied,
+    Invalid,
+}
+struct Region {
+    bytes: Vec<u8>,
+    perm: Permissions,
+}
+pub struct AddressSpace {
+    regions: BTreeMap<u64, Region>,
+    limit: usize,
+    mapped: usize,
+    generation: u64,
+    max_regions: usize,
+}
+impl AddressSpace {
+    /// Both the byte and region limits apply to this address space (not per map).
+    pub fn new(limit: usize, max_regions: usize) -> Self {
+        Self {
+            regions: BTreeMap::new(),
+            limit,
+            mapped: 0,
+            generation: 0,
+            max_regions,
+        }
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn mapped_bytes(&self) -> usize {
+        self.mapped
+    }
+    /// Seed file-backed bytes and zero-fill the rest before publishing permissions.
+    pub fn map(
+        &mut self,
+        base: u64,
+        len: usize,
+        perm: Permissions,
+        seed: &[u8],
+    ) -> Result<(), Fault> {
+        if len == 0 || seed.len() > len {
+            return Err(Fault::Invalid);
+        }
+        let end = base.checked_add(len as u64).ok_or(Fault::Overflow)?;
+        let total = self.mapped.checked_add(len).ok_or(Fault::Overflow)?;
+        if self.regions.len() >= self.max_regions || total > self.limit {
+            return Err(Fault::Limit);
+        }
+        if let Some((&prior, r)) = self.regions.range(..=base).next_back() {
+            if base - prior < r.bytes.len() as u64 {
+                return Err(Fault::Overlap);
+            }
+        }
+        if self.regions.range(base..end).next().is_some() {
+            return Err(Fault::Overlap);
+        }
+        let g = self.generation.checked_add(1).ok_or(Fault::Overflow)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| Fault::Exhausted)?;
+        bytes.extend_from_slice(seed);
+        bytes.resize(len, 0);
+        self.regions.insert(base, Region { bytes, perm });
+        self.mapped = total;
+        self.generation = g;
+        Ok(())
+    }
+    /// Whole-region changes only; partial-page protection is not emulated.
+    pub fn protect(&mut self, base: u64, perm: Permissions) -> Result<(), Fault> {
+        let region = self.regions.get_mut(&base).ok_or(Fault::Unmapped)?;
+        if region.perm != perm {
+            self.generation = self.generation.checked_add(1).ok_or(Fault::Overflow)?;
+            region.perm = perm;
+        }
+        Ok(())
+    }
+    pub fn unmap(&mut self, base: u64) -> Result<(), Fault> {
+        let g = self.generation.checked_add(1).ok_or(Fault::Overflow)?;
+        let region = self.regions.remove(&base).ok_or(Fault::Unmapped)?;
+        self.mapped -= region.bytes.len();
+        self.generation = g;
+        Ok(())
+    }
+    fn locate(&self, addr: u64, len: usize, perm: Permissions) -> Result<(u64, usize), Fault> {
+        addr.checked_add(len as u64).ok_or(Fault::Overflow)?;
+        let (&base, region) = self
+            .regions
+            .range(..=addr)
+            .next_back()
+            .ok_or(Fault::Unmapped)?;
+        let start = usize::try_from(addr - base).map_err(|_| Fault::Overflow)?;
+        if start >= region.bytes.len() || len > region.bytes.len() - start {
+            return Err(Fault::Unmapped);
+        }
+        if !region.perm.contains(perm) {
+            return Err(Fault::Denied);
+        }
+        Ok((base, start))
+    }
+    /// Preflight an entire guest read without touching the output. Zero-length
+    /// host I/O has no guest dereference, including for a null buffer.
+    pub fn check_read(&self, addr: u64, len: usize) -> Result<(), Fault> {
+        if len == 0 {
+            return Ok(());
+        }
+        self.locate(addr, len, Permissions::R).map(|_| ())
+    }
+    pub fn check_write(&self, addr: u64, len: usize) -> Result<(), Fault> {
+        if len == 0 {
+            return Ok(());
+        }
+        self.locate(addr, len, Permissions::W).map(|_| ())
+    }
+    pub fn read(&self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let (base, off) = self.locate(addr, out.len(), Permissions::R)?;
+        out.copy_from_slice(&self.regions[&base].bytes[off..off + out.len()]);
+        Ok(())
+    }
+    pub fn instruction(&self, pc: u64) -> Result<u32, Fault> {
+        if pc & 3 != 0 {
+            return Err(Fault::Invalid);
+        }
+        let (base, off) = self.locate(pc, 4, Permissions::X)?;
+        Ok(u32::from_le_bytes(
+            self.regions[&base].bytes[off..off + 4].try_into().unwrap(),
+        ))
+    }
+    pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Fault> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let (base, off) = self.locate(addr, data.len(), Permissions::W)?;
+        self.regions.get_mut(&base).unwrap().bytes[off..off + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+    /// Checked CAS substrate for native exclusive callbacks. Dynarmic's monitor
+    /// still owns reservations. A mismatched value is not a guest fault.
+    pub fn compare_exchange(
+        &mut self,
+        addr: u64,
+        expected: &[u8],
+        new: &[u8],
+    ) -> Result<bool, Fault> {
+        let n = expected.len();
+        if n != new.len() || !matches!(n, 1 | 2 | 4 | 8 | 16) || addr % n as u64 != 0 {
+            return Err(Fault::Invalid);
+        }
+        let (base, off) = self.locate(addr, n, Permissions::RW)?;
+        let mem = &mut self.regions.get_mut(&base).unwrap().bytes[off..off + n];
+        if mem != expected {
+            return Ok(false);
+        }
+        mem.copy_from_slice(new);
+        Ok(true)
+    }
+}
+#[cfg(test)]
+mod tests;

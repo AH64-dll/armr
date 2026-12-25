@@ -1,0 +1,535 @@
+{
+  "schema": 1,
+  "baseline": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
+  "kind": "ARMR synthetic ELF bytes, not executed or relocated",
+  "cases": [
+    {
+      "case": "CandyWithoutTouch",
+      "length": 16384,
+      "sha256": "20b47b757e77bc18f09509a7ba2e462aef5dfc158a74eb718ec9b07eb7329bea",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 12288,
+          "memory_bytes": 12288
+        },
+        {
+          "flags": 6,
+          "file_offset": 12288,
+          "address": 12288,
+          "file_bytes": 4096,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeBionicJumpsFixture",
+      "length": 16384,
+      "sha256": "98cec88cf1daf47de963ac631ab97aac2e22450b1e12bfe4b7e444df99426f53",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 12288,
+          "memory_bytes": 12288
+        },
+        {
+          "flags": 6,
+          "file_offset": 12288,
+          "address": 12288,
+          "file_bytes": 4096,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeCandyEntryFixture",
+      "length": 16384,
+      "sha256": "cc877020cf37368356f4abf36318a52801d0056783f5f08b0e1786e9f9d19a85",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 12288,
+          "memory_bytes": 12288
+        },
+        {
+          "flags": 6,
+          "file_offset": 12288,
+          "address": 12288,
+          "file_bytes": 4096,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64AbsoluteExportFixture",
+      "length": 8448,
+      "sha256": "e50d747b9d228059287b2d590c6f56c6c320aa9dc9ddefa9251ffe6a16bea61d",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64ConsumerFixture",
+      "length": 8448,
+      "sha256": "fccff154b70d329b60900e6560e76f0b52f2c68715f33af04663ec68240d9398",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64CycleAFixture",
+      "length": 8448,
+      "sha256": "63400d81cf7702df31770d593ba2fa794bc0286a8b2eea573d06e6547c08b05e",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64CycleBFixture",
+      "length": 8448,
+      "sha256": "8813845e53f6de9205c5e75dc830074ca8ccb86bacf56c36ba8f519cc0a57f2e",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64EndMarkerExportFixture",
+      "length": 8448,
+      "sha256": "ce39599ba98afe99866343e4bddc71b91e50f2a844b4e4ea22222b951aee5a6d",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64EntryAbiFixture",
+      "length": 8448,
+      "sha256": "5d9dd165f86363096d1a80bc85f6dd9b1c18862e04328b12088609ee3404f124",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64ExclusiveMemoryFixture",
+      "length": 8448,
+      "sha256": "c21440df9e198bdc7334cc841a3902dd272a79f9d9cd7d254a89dffd98364bf7",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64Fixture",
+      "length": 8448,
+      "sha256": "d304aaadc4982d3d369ab7733d6e8085f46dd27ba43d0744788dac097b87c360",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64GnuHashFixture",
+      "length": 8448,
+      "sha256": "d3f96083e9729cf4356e610e4631d416f2dd03e5f2baa365720a518ea80c1a9f",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64HeapFixture",
+      "length": 8448,
+      "sha256": "1149dfc34c6e4a8a338a1fecb35dc674481e1e3463c8b699a9929aa3744eeea1",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64JniOnLoadFixture",
+      "length": 8448,
+      "sha256": "55b239341ef02e873f78b5c3e63ed2af804bfbd97f275f874dce5057c77fa6ef",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64MalformedGnuHashFixture",
+      "length": 8448,
+      "sha256": "114220685e5283005d257904b9b713ea109400066688a499ef94d69507738531",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64MemoryOperationFixture",
+      "length": 8448,
+      "sha256": "dcf5c1f2f418b3e75476e83874704614f43e6657310e8486d63cef8f6cef5fa7",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64ProviderFixture",
+      "length": 8448,
+      "sha256": "34e08f3d740c3ea1b8a5dc3a0246fc0b36e93eb392f82c994fe0008fe6f51a9d",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64RelrFixture",
+      "length": 8448,
+      "sha256": "300ff16bafdb0ef8e3c6c73bbbe4fc29f8af874043d4c65b690d1ea051b92e0d",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64ThreadIdentityFixture",
+      "length": 8448,
+      "sha256": "a093b3f246b8637ef893d111bfa10d90bc79bf1f034391932a9fbdc975a67de9",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64ThreadStartFixture",
+      "length": 8448,
+      "sha256": "7756c479d6c72d4fee6a443ed631412b92cabdc970bbcad3ed41dc9ba8f43204",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64TimeFixture",
+      "length": 8448,
+      "sha256": "0922707b6df2772f01009d5fa0c50c221e651feac931748b335168f118bcf032",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64TlsExportFixture",
+      "length": 8448,
+      "sha256": "48f7af031377dfe7d9adbc2a1e88bb0cda27197e2d9bc07492da1f152319829a",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64UnknownDependencyFixture",
+      "length": 8448,
+      "sha256": "2fb3bc4dcba066f8bb64c0ada31f9eca163320739292ca1ed695c310f3ceb0f7",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "MakeElf64UnsafeDependencyFixture",
+      "length": 8448,
+      "sha256": "b75b61d9452e830ce4177f3d9fd3e3dcbc304b925b5dde5d64bb8b5f7d9ad708",
+      "entry": 4096,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 0,
+          "address": 0,
+          "file_bytes": 8192,
+          "memory_bytes": 8192
+        },
+        {
+          "flags": 6,
+          "file_offset": 8192,
+          "address": 12288,
+          "file_bytes": 256,
+          "memory_bytes": 4096
+        }
+      ]
+    }
+  ]
+}

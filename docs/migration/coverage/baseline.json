@@ -1,0 +1,1308 @@
+{
+  "schema": 1,
+  "baseline_commit": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
+  "baseline_tree": "7582b4fb58783582c65d2da82c2c85f1ae2d4427",
+  "row_defaults": {
+    "status": "baseline-only",
+    "new_path": null,
+    "evidence_commit": null
+  },
+  "scope": "Complete historical Git tree; these are assigned contracts, not present Rust coverage.",
+  "all_blobs": [
+    {
+      "path": ".gitattributes",
+      "blob": "c8381c6872e842a83b6abd30ac12fdb0054066a7",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": ".gitignore",
+      "blob": "cd52666e0fb2fbf17fc3c879683e6ae0667ad241",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "AGENTS.md",
+      "blob": "4c0315a96f7202ac32ab9517f346cf257029db4a",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "Armr.cmd",
+      "blob": "73b1914cc273f411ce6e99f1eb40de595a95907a",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "LICENSE",
+      "blob": "db0b8f002180ac16c8e7fbf09c74154a4c597ae8",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "NOTICE.md",
+      "blob": "fe0e77ad5c84ee367047d3b9a29046ad40134245",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "README.md",
+      "blob": "8ae240aecbd472e396bee6c59db3002f9ebcc1b7",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "docs/ADDING-GAMES.md",
+      "blob": "6127ab6c0c7b3542c969991e9dd21652bd13c307",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "blob": "fb9d22e48eadca14ea9c57e9ded67740323422c2",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "docs/BUILDING.md",
+      "blob": "b7cc0aeefd72f454c999356468934f2ef1900c73",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "docs/SECURITY.md",
+      "blob": "24a9ca55c7dcf89e8720aa1ed36c4f66f2d2f3a5",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "docs/media/banner.png",
+      "blob": "00b9310d531f6215fb14b59b623bea03e50c7fa4",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "reference only; do not redistribute as fixtures",
+      "gate": "not a test"
+    },
+    {
+      "path": "docs/media/candy-crush.png",
+      "blob": "61cc1895f6b918f8a49f4c42a32e466e02c84041",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "reference only; do not redistribute as fixtures",
+      "gate": "not a test"
+    },
+    {
+      "path": "docs/media/launcher.png",
+      "blob": "eb5b745186ccea1368f7dee1f11acff8e35eaca5",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "reference only; do not redistribute as fixtures",
+      "gate": "not a test"
+    },
+    {
+      "path": "docs/media/pvz.png",
+      "blob": "9a2cc3934af9a2c71c937ce98938bbe981943230",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "reference only; do not redistribute as fixtures",
+      "gate": "not a test"
+    },
+    {
+      "path": "games/candy-crush.profile",
+      "blob": "a400d84daa09af65ff84d6f75ec32629a15af9a9",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/ctr.compat",
+      "blob": "481a20a9ff63df95a9793f870930e0506e5a2414",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/ctr.lua",
+      "blob": "cf56cba4588b6a44552bfcfc6f3e3eb14b0ce328",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/ctr.profile",
+      "blob": "bc98605c5331f84c2718d0130aab8758063b8fd6",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/lib/frame.lua",
+      "blob": "e7e0b7e8a5bd244a7e3ce3ab0126e801d0b79e14",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/lib/guest.lua",
+      "blob": "f2d719a98bd6fdd4e8faeb2950f3eb6da187e206",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/lib/input.lua",
+      "blob": "44823ca3090ea7266c40dec4cefd5d597c53c2b8",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/lib/sites.lua",
+      "blob": "c7dda8557c161c9b2b97bf2c1df803415492d8f4",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/pvz1.compat",
+      "blob": "d4ce799940015e52de6b125d0bad235514079dc5",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/pvz1.lua",
+      "blob": "26502df2dab630d81ab99b97bac126cd89ef5c08",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/pvz1.profile",
+      "blob": "7f6c9b4266e5e92ca62b9969bf12d024db78f035",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "games/pvz1.sites.lua",
+      "blob": "02986fdad16e0490f345061851e98155a5518180",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "java-stubs/isomr/Probe.java",
+      "blob": "c2338b1e412dba8ca88d95f1606081565049b99d",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "Java fixture",
+      "gate": "ArmrGuestJniDesktopSmoke"
+    },
+    {
+      "path": "launcher/main.cpp",
+      "blob": "b45a1a2dca6e6baec0c08fcd295e9df8c776297c",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "native-runtime/win/aarch64/CMakeLists.txt",
+      "blob": "02d11ec53e1dfa2df6ad32b111aef6de79a70afe",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/aarch64_guest_session.cpp",
+      "blob": "c6ae8d18ce44859e9e87494b8c43a16080c3ae43",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/aarch64_guest_session.h",
+      "blob": "4b12817e8c3ef7a5676bdb1418b21b36920bf7c6",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/aarch64_profile_runtime.cpp",
+      "blob": "8e355bfbb03f49fe5967c0368a3d47aef0b7c59a",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/aarch64_profile_runtime.h",
+      "blob": "06da1111df51dac0781841a5156f822ba4ca2a2d",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/aarch64_smoke.cpp",
+      "blob": "ca7bebbb79e4db1ef96009387c50ba5ecec4a585",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/armr_call_view.cpp",
+      "blob": "6f8f8c6bae0fa17cc80d3b74dd77a05685f6dd55",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_assets.cpp",
+      "blob": "f41be737e78e64fc8637f0bada8750ca7ed6b99a",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_assets.h",
+      "blob": "ef17bb58b57750438ce6fc1e83c03082226ab3c2",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_atexit.cpp",
+      "blob": "9286095d67668adb220eaf54fd439066f22c28a6",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_atexit.h",
+      "blob": "72e48167274f8ffdcd63a4c685d07f49bb3c77ab",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_dynamic_loader.cpp",
+      "blob": "cf13311ba13d12c4b51a514f9be3b5cf78387eeb",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_dynamic_loader.h",
+      "blob": "21b98411100da2efad16550592dbf82dfbc75077",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_files.cpp",
+      "blob": "cabf10b72c2dd51a3058d79a331cbb7929417244",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_files.h",
+      "blob": "fa37f029f0a68c6d92342cdbbef73637ea52d127",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_format.cpp",
+      "blob": "956f8247de8640a7f1f49ad1c1b81b015f41ec5c",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_format.h",
+      "blob": "dec868113d966282a1ab785d226cf32d51aa8b60",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_jumps.cpp",
+      "blob": "f98b9cd6884fcb26e369bf69d1ea41ab61801377",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_jumps.h",
+      "blob": "6a11cd5a30c8dc52265bde027ef6d02ecc250a94",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_jumps_fixture.cpp",
+      "blob": "be32dd6d9707b22123f776b6e014ea60ecc116b0",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_jumps_fixture.h",
+      "blob": "79b4f4a3ca8a3b252ab32fdd7abb2988013e394f",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_jumps_smoke.cpp",
+      "blob": "94b9bf0013afb811d633810f9e3d97eef9e7d6e4",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_locales.cpp",
+      "blob": "2d261948ed4fac23e791535113c1a48546872bca",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_locales.h",
+      "blob": "386ee5181bb3697d4916b8feba44c9a49b69c3a1",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_log.cpp",
+      "blob": "b51a0f247df2a8abb0c8952a9b221160222f9289",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_log.h",
+      "blob": "2afe7f307d61de0a53fcbecd278a0f5d9870ec3f",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_mappings.cpp",
+      "blob": "68dd10994c04a7083f2ff6990c4912a5b9e855eb",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_mappings.h",
+      "blob": "3367e2a74d70f32f0bace6d72bfb60d84eb99d67",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_math.cpp",
+      "blob": "d24cde92de02cff8b7b8e52817c823e4c815cc75",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_math.h",
+      "blob": "1bd480b7d5b4589fa5b4c7875aea9099f22b893b",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_memory.cpp",
+      "blob": "df75473f1f9363c9f2bb6ce3e40e971098658b2f",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_memory.h",
+      "blob": "ae5151e0d521950f028f1d3d07dd78cba4019cad",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_memory_ops.cpp",
+      "blob": "bce35ce1403faa603cc10b3f6a7893ee869811b6",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_memory_ops.h",
+      "blob": "89ce66c40e08cace51ef40d13264487ffbbaf4ad",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_numbers.cpp",
+      "blob": "72ebf4b33269525794a67871f7d34de7cafe597b",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_numbers.h",
+      "blob": "b89e541a515e6e46b04580324076bcef2f527b0a",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_process.cpp",
+      "blob": "6ae1c82b9b7c0e6aa08a1678a193fd2d4c0a698d",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_process.h",
+      "blob": "589e59ec9cc44b778d1a772a2ac8f01f307192fb",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_properties.cpp",
+      "blob": "290455b1b5b62890cf215da6cb7f33b7e77735c3",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_properties.h",
+      "blob": "b44b2dd3d2a35ff9bb92c61cca0a2ea12da57e15",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_random.cpp",
+      "blob": "7301ff4880bfba7c5956a5d528c2544fc7a0cec2",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_random.h",
+      "blob": "89c86515a88d320db9446dcfa14990e180c11199",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_runtime.cpp",
+      "blob": "14d1847dceb0c74db179659f3b7799cf248787f2",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_runtime.h",
+      "blob": "062fa66ccb042abd7691dd4af0db8575f8d0b555",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_signals.cpp",
+      "blob": "274ada3eab3e1163b1d856535b59455c2293354e",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_signals.h",
+      "blob": "e40fd7e10d76cd6e2e1adbc776badafd4f0b43f5",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_stdio.cpp",
+      "blob": "b146b2b35c749507133c18811e618da559dc2076",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_stdio.h",
+      "blob": "82839f24686fea007cefa3709e8c50f1cc7b6594",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_sync.cpp",
+      "blob": "20aadea6330fe5ea78d07c9d32c4c11f919c8e90",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_sync.h",
+      "blob": "eb259c4b21c05349254bab539f98556edf0b2289",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_thread_state.cpp",
+      "blob": "f61098a0c669d9ed99c0b5cbef62a99b2c794364",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_thread_state.h",
+      "blob": "eaaf062e9500010c923a2cba6e3b9383e2a470ae",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_threads.cpp",
+      "blob": "5b03f301537faca3782cf529b00fbfdcd307db4d",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_threads.h",
+      "blob": "92d56621578b76dee8fd8cc05a32a571ba545b75",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_time.cpp",
+      "blob": "048683269c30b1f21c6c8e0ae0f6b38efb188ed1",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_time.h",
+      "blob": "f08923c5946548a5b6917ef9a539533ca4d2dfcf",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_tls.cpp",
+      "blob": "a1c75c016f07435b74b4fc45d69aaa38e1809bee",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_tls.h",
+      "blob": "7e01521e22198f3892249752cf64504cd0de6f0e",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/bionic_waitable_timer_smoke.cpp",
+      "blob": "9145985ff03b902c667008d17206c4b3bb4736f0",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_bridge.cpp",
+      "blob": "0746c82f65aa486f683ab1f159b070bfb6857970",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_bridge.h",
+      "blob": "d07aad6eb57e2f03246c8a4f8c94e8d8c62b3271",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_fixture.cpp",
+      "blob": "bd20ac3d7176dc0c30711bb8b3d74088701c0a94",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_fixture.h",
+      "blob": "ee1ac409c79eca49b1e5ab32fa812615f4bf34e6",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_probe.cpp",
+      "blob": "2d418c625476faf0e43fbc7560984ff63d3e8658",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_entry_smoke.cpp",
+      "blob": "cc0dee23399b567afa94bb30e24a78eb3f460fab",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_rapidjson_host.cpp",
+      "blob": "ffe4c92753982f5ff061b29b1149c916513a7d88",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_rapidjson_host.h",
+      "blob": "aadec842b2335671790aa4216b3e321eda620f1a",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_vorbis_host.cpp",
+      "blob": "2a1ed28362c67c69f14e433d5289a5ae11e856b2",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_vorbis_host.h",
+      "blob": "67f346a9fdfaac308f6d0a5751173206f873c7eb",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_webp_103_shim.cpp",
+      "blob": "a298e377edd4033568ea9f3639917b50172ad08c",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_webp_host.cpp",
+      "blob": "bc36358ac82f93be586f8d5a660801fa4b195fd0",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/candy_webp_host.h",
+      "blob": "85826ce87c132cc539ebc7d0b645a29dfe711ebf",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/chat_head_smoke.cpp",
+      "blob": "9242780e2d86507f2d460126642e490130d3fdde",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "chat head overlay",
+      "gate": "ArmrChatHeadSmoke --selftest; separate interactive check"
+    },
+    {
+      "path": "native-runtime/win/aarch64/ctr_entry_bridge.cpp",
+      "blob": "6dc479c81e80b7356169ff1fb1d12ab533a3b11b",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/ctr_entry_bridge.h",
+      "blob": "7a2445ab0bf2db9ddb719cc0a819aa02de92ae80",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/ctr_entry_probe.cpp",
+      "blob": "2d7b9a7c737bafe91303fd2d1d6c2f3bf31bc875",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/desktop_jvm.cpp",
+      "blob": "143eece17ee32a6622055f067af8d3f90fa037ca",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "JNI and JVM adapter",
+      "gate": "ArmrGuestJniDesktopSmoke and ArmrElf64Smoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/desktop_jvm.h",
+      "blob": "f8630f61db4069642023116256b2a5bc7e49aaee",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "JNI and JVM adapter",
+      "gate": "ArmrGuestJniDesktopSmoke and ArmrElf64Smoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_fixture.cpp",
+      "blob": "56266b3cbc428df3d1d54e65eefc6cc783471d09",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_fixture.h",
+      "blob": "d42493ac3146ab4a9f4514e9bea25a6fd5871b3c",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_loader.cpp",
+      "blob": "cd4bd13d6b03cf6a19a269632824f3d254f38c59",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_loader.h",
+      "blob": "313a4b30c4b398003ab54b176ff6c5356f5f8154",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_modules.cpp",
+      "blob": "57fa16aea0302817dec2458ab6398960a15d331b",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_modules.h",
+      "blob": "97e1c1587816ebedf8b313567e4bc9d8b2693b6b",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_probe.cpp",
+      "blob": "ce5e14262728ae79b3c58f87b9031939103568cb",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/elf64_smoke.cpp",
+      "blob": "0efe59bf60285f1594cac4453624e531ffe38fc2",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/game_profile.cpp",
+      "blob": "17cbb48778861e088a858f391a09e1fa2f125883",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/game_profile.h",
+      "blob": "0117732c7e34c109f9a51df69736454865975b7b",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/game_script.cpp",
+      "blob": "cf79dbea5a9c7a087dd283606308e4104f3fc126",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/game_script.h",
+      "blob": "6dafc1baba1f23558a0f819c9dd325f8e62a3124",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_address_space.cpp",
+      "blob": "7ef3277d743905a3d1683b052e20d41e4026a237",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_address_space.h",
+      "blob": "7e48ad1aefb24fab75178cb96939002b070382bb",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_function_table.cpp",
+      "blob": "4e9dff5082bcfd47c1d5ffc6fcd73d999f6178b4",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_function_table.h",
+      "blob": "66c70927197811b49e59067199376e8678ff01c0",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_heap.cpp",
+      "blob": "b3591ba99bb42ae93a1b7212ef7480101e678c71",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_heap.h",
+      "blob": "ca8cee007287636b4c93a32bbb8542272b05b30d",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_jni.cpp",
+      "blob": "f12b87f4706522520cd0625c7554b00edc8627de",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "JNI and JVM adapter",
+      "gate": "ArmrGuestJniDesktopSmoke and ArmrElf64Smoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_jni.h",
+      "blob": "80d6c08e1017b352c2d04d36d37c94bb5699a6eb",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "JNI and JVM adapter",
+      "gate": "ArmrGuestJniDesktopSmoke and ArmrElf64Smoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_jni_backend.h",
+      "blob": "43284cc91647a9c82f0c322935677f9a7f38bcbc",
+      "mode": "100644",
+      "lane": 5,
+      "contract": "JNI and JVM adapter",
+      "gate": "ArmrGuestJniDesktopSmoke and ArmrElf64Smoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_jni_desktop_smoke.cpp",
+      "blob": "7de2c09563b2d024617b90d2fe6034ab5d1697e0",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/guest_thread_stack.h",
+      "blob": "8c32420ef0ba9ae9f222b7e2eca39d4bac5b0ae6",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/host_inflate.h",
+      "blob": "2a0c8614693d00e69a814872c9347599b5f56882",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/import_registry.cpp",
+      "blob": "db35f9b3fa89bdf2b9de8374064da0b94a57d62e",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/import_registry.h",
+      "blob": "bc30bd623025c2245a1cc6ca0efca81e633335c1",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/aarch64/native_gles.cpp",
+      "blob": "0358824a93f520c34ed81b5180576f64f6e88b9a",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "GLES, input, null OpenSL ES",
+      "gate": "ArmrNativeGlesSmoke and ArmrElf64Smoke; not audible output"
+    },
+    {
+      "path": "native-runtime/win/aarch64/native_gles.h",
+      "blob": "2afe0ea03166810db395e9d198c25d3b63a87ffb",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "GLES, input, null OpenSL ES",
+      "gate": "ArmrNativeGlesSmoke and ArmrElf64Smoke; not audible output"
+    },
+    {
+      "path": "native-runtime/win/aarch64/native_gles_smoke.cpp",
+      "blob": "8b074780878a94b90140f074bc368e41bf3c215b",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/native_opensles.cpp",
+      "blob": "2f2ccf3010d9bcf3509ba3242d7f3b10c5dd7497",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "GLES, input, null OpenSL ES",
+      "gate": "ArmrNativeGlesSmoke and ArmrElf64Smoke; not audible output"
+    },
+    {
+      "path": "native-runtime/win/aarch64/native_opensles.h",
+      "blob": "48b629c69f510f4a815feb5b1ee0847ff03a82fe",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "GLES, input, null OpenSL ES",
+      "gate": "ArmrNativeGlesSmoke and ArmrElf64Smoke; not audible output"
+    },
+    {
+      "path": "native-runtime/win/aarch64/profile_probe.cpp",
+      "blob": "a67255edec202d89ca8cfc0ebbd10163ec78004e",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "native-runtime/win/aarch64/pvz_inflate_host.cpp",
+      "blob": "10cc68fcb03ca45f6db7fddfcd462d83d3f8a968",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/pvz_inflate_host.h",
+      "blob": "1b204abd09b2e8735257237704877f9f8b27a1ad",
+      "mode": "100644",
+      "lane": 3,
+      "contract": "host ABI, OS service, media shims",
+      "gate": "ArmrElf64Smoke / core suite; service-specific parity pending"
+    },
+    {
+      "path": "native-runtime/win/aarch64/thread_smoke.cpp",
+      "blob": "30b601421a986031c2e7643ebeceb21bce7e0a72",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "zero-payload fixtures/build definitions",
+      "gate": "windows/Test-NativeAarch64.ps1"
+    },
+    {
+      "path": "native-runtime/win/aarch64/worker_execution_telemetry.h",
+      "blob": "9b6917f9e12881ed009b07e8a18358a5c18b7875",
+      "mode": "100644",
+      "lane": 2,
+      "contract": "ELF, ABI, memory, CPU and imports",
+      "gate": "ArmrElf64Smoke / ArmrAarch64Smoke / ArmrThreadSmoke"
+    },
+    {
+      "path": "native-runtime/win/third_party/README.md",
+      "blob": "ae09e28eb7e28064c58f7683624d8f3de6a5a616",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "native-runtime/win/third_party/patches/dynarmic-a64-hook-hint-instructions.patch",
+      "blob": "33da5871208e2a7306e0e102b77cf41b2a303222",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "native-runtime/win/ui/chat_head_overlay.cpp",
+      "blob": "572aa5efb8f308f4f7c3738ead9f9ab74889800e",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "native-runtime/win/ui/chat_head_overlay.h",
+      "blob": "252f5ce1e4c5aa8f59a17ac9bc86799a0c347c03",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "native-runtime/win/ui/game_window.cpp",
+      "blob": "c70cc51875dde150264cde117bc1ce2dab378fd8",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "native-runtime/win/ui/game_window.h",
+      "blob": "307fdc2122a80399a0ccb5cb1c4175d875c19041",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "native-runtime/win/ui/game_window_messages.h",
+      "blob": "51dc8b21a5fd924a7d47f3054c1a4b4fd751050e",
+      "mode": "100644",
+      "lane": 4,
+      "contract": "host UI/launcher and input",
+      "gate": "full native build + interactive desktop"
+    },
+    {
+      "path": "windows/Build-ArmrAarch64.ps1",
+      "blob": "3589d1449baa165274dfe04aea46510c5e09c2c1",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "windows/CandyEntryProbeProvenance.ps1",
+      "blob": "22273f76ee1523cc361d844e4d19e7cfeff56356",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "windows/Import-ArmrGame.ps1",
+      "blob": "26952717e971cd987a0f6c622ba50fa91a85720e",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "windows/Invoke-CandyNativeEntryProbe.ps1",
+      "blob": "df8242ff972d85c418ff6c7940a232a9451e41d4",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "windows/Resolve-NativeJdk.ps1",
+      "blob": "b82f2b6d6494d7dc36262d49ddfbb032769c9e66",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "windows/Start-ArmrGame.ps1",
+      "blob": "2f7467cfa646abf1fa28d12eac0f03d8656a199e",
+      "mode": "100644",
+      "lane": 1,
+      "contract": "session + profile compatibility",
+      "gate": "profile/host; actual game unverified"
+    },
+    {
+      "path": "windows/Test-CandyEntryProbeProvenance.ps1",
+      "blob": "599a4fbdb554e86b0e46a765d56aa8ed27b511e3",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    },
+    {
+      "path": "windows/Test-NativeAarch64.ps1",
+      "blob": "a9a279542387e69db8c729a1c002480343cc181d",
+      "mode": "100644",
+      "lane": 6,
+      "contract": "build, packaging, verification or repository support",
+      "gate": "repository/build evidence; not execution"
+    }
+  ],
+  "synthetic_fixture_factories": {
+    "native-runtime/win/aarch64/bionic_jumps_fixture.h": [
+      "MakeBionicJumpsFixture"
+    ],
+    "native-runtime/win/aarch64/candy_entry_fixture.h": [
+      "MakeCandyEntryFixture"
+    ],
+    "native-runtime/win/aarch64/elf64_fixture.h": [
+      "MakeElf64Fixture",
+      "MakeElf64GnuHashFixture",
+      "MakeElf64MalformedGnuHashFixture",
+      "MakeElf64TlsExportFixture",
+      "MakeElf64AbsoluteExportFixture",
+      "MakeElf64EndMarkerExportFixture",
+      "MakeElf64HeapFixture",
+      "MakeElf64MemoryOperationFixture",
+      "MakeElf64TimeFixture",
+      "MakeElf64ThreadIdentityFixture",
+      "MakeElf64ThreadStartFixture",
+      "MakeElf64JniOnLoadFixture",
+      "MakeElf64ExclusiveMemoryFixture",
+      "MakeElf64EntryAbiFixture",
+      "MakeElf64RelrFixture",
+      "MakeElf64ProviderFixture",
+      "MakeElf64ConsumerFixture",
+      "MakeElf64UnsafeDependencyFixture",
+      "MakeElf64UnknownDependencyFixture",
+      "MakeElf64CycleAFixture",
+      "MakeElf64CycleBFixture"
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+#ifndef ARMR_ANGLE_H
+#define ARMR_ANGLE_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define ARMR_ANGLE_ABI 1u
+enum armr_angle_status {
+    ARMR_GFX_OK=0, ARMR_GFX_BAD_ARGUMENT=1, ARMR_GFX_NOT_CURRENT=2,
+    ARMR_GFX_EGL_ERROR=3, ARMR_GFX_GL_ERROR=4, ARMR_GFX_PACK_STATE=5,
+    ARMR_GFX_BOUND=6, ARMR_GFX_NOT_FRAMEBUFFER_ZERO=7
+};
+// Host-only borrowed identifiers; never transmit these to a guest. Only use on
+// the thread with this exact current EGL context and draw/read surface pair.
+typedef struct armr_angle_view_v1 {
+    uintptr_t display, context, surface;
+} armr_angle_view_v1;
+typedef struct armr_angle_extent_v1 { uint32_t width,height; } armr_angle_extent_v1;
+uint32_t armr_angle_abi_version(void);
+int32_t armr_angle_capture_current(armr_angle_view_v1 *view);
+int32_t armr_angle_extent(const armr_angle_view_v1 *view, armr_angle_extent_v1 *extent);
+// Copies exactly width*height*4 RGBA8 bytes, first row is the bottom row.
+// Requires default read framebuffer and neutral pixel-pack state. Call on the
+// owning host's GL command boundary (after guest errors have been captured).
+int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *view, uint8_t *dst, size_t len);
+int32_t armr_angle_swap(const armr_angle_view_v1 *view);
+// Host can give this table to Rust; no global symbol lookup or implicit search paths.
+typedef struct armr_angle_api_v1 {
+    uint32_t abi_version, struct_size;
+    int32_t (*capture_current)(armr_angle_view_v1 *);
+    int32_t (*extent)(const armr_angle_view_v1 *, armr_angle_extent_v1 *);
+    int32_t (*read_rgba8)(const armr_angle_view_v1 *, uint8_t *, size_t);
+    int32_t (*swap)(const armr_angle_view_v1 *);
+} armr_angle_api_v1;
+const armr_angle_api_v1 *armr_angle_get_api_v1(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

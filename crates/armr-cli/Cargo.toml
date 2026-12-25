@@ -1,0 +1,12 @@
+[package]
+name = "armr-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+[[bin]]
+name = "armr"
+path = "src/main.rs"
+[dependencies]
+armr-package = { path = "../armr-package" }
+armr-types = { path = "../armr-types" }

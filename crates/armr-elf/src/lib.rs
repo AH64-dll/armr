@@ -1,0 +1,220 @@
+//! Checked, non-executing AArch64 ET_DYN load plans. Parsing does not allocate
+//! memory proportional to guest virtual size, resolve imports, or run constructors.
+#![forbid(unsafe_code)]
+pub const EXECUTE: u32 = 1;
+pub const WRITE: u32 = 2;
+pub const READ: u32 = 4;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Header,
+    Architecture,
+    Truncated,
+    Overflow,
+    Limit,
+    Program,
+    Alignment,
+    Overlap,
+    NoSegment,
+    Permission,
+    Dynamic,
+    Relocation,
+    Unsupported(u32),
+    Symbol,
+    Unresolved(Vec<u8>),
+}
+type Result<T> = std::result::Result<T, Error>;
+fn add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b).ok_or(Error::Overflow)
+}
+fn block(data: &[u8], off: u64, len: u64) -> Result<&[u8]> {
+    let end = add(off, len)?;
+    data.get(
+        usize::try_from(off).map_err(|_| Error::Overflow)?
+            ..usize::try_from(end).map_err(|_| Error::Overflow)?,
+    )
+    .ok_or(Error::Truncated)
+}
+fn u16at(data: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes(data[i..i + 2].try_into().unwrap())
+}
+fn u32at(data: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(data[i..i + 4].try_into().unwrap())
+}
+fn u64at(data: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(data[i..i + 8].try_into().unwrap())
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub virtual_address: u64,
+    pub guest_start: u64,
+    pub memory_size: u64,
+    pub file_size: u64,
+    pub file_offset: u64,
+    pub flags: u32,
+}
+#[derive(Debug)]
+pub struct LoadPlan<'a> {
+    bytes: &'a [u8],
+    segments: Vec<Segment>,
+    bias: u64,
+    entry: Option<u64>,
+    dynamic: (u64, u64),
+}
+impl<'a> LoadPlan<'a> {
+    pub fn parse(bytes: &'a [u8], guest_base: u64) -> Result<Self> {
+        if bytes.len() as u64 > 1 << 30 {
+            return Err(Error::Limit);
+        }
+        let h = block(bytes, 0, 64)?;
+        if h[..7] != *b"\x7fELF\x02\x01\x01"
+            || u16at(h, 16) != 3
+            || u32at(h, 20) != 1
+            || u16at(h, 52) != 64
+            || u16at(h, 54) != 56
+            || u16at(h, 56) == 0
+        {
+            return Err(Error::Header);
+        }
+        if u16at(h, 18) != 183 {
+            return Err(Error::Architecture);
+        }
+        if guest_base & 0xfff != 0 {
+            return Err(Error::Alignment);
+        }
+        let mut low = u64::MAX;
+        let mut high = 0;
+        let mut largest_alignment = 1;
+        let mut segments = Vec::new();
+        let mut dynamic = None;
+        for p in block(bytes, u64at(h, 32), u64::from(u16at(h, 56)) * 56)?.chunks_exact(56) {
+            let tag = u32at(p, 0);
+            let (offset, addr, filesz, memsz, align) = (
+                u64at(p, 8),
+                u64at(p, 16),
+                u64at(p, 32),
+                u64at(p, 40),
+                u64at(p, 48),
+            );
+            if tag == 2 {
+                if dynamic.is_some() || filesz < 16 || filesz > memsz || filesz % 16 != 0 {
+                    return Err(Error::Dynamic);
+                }
+                dynamic = Some((addr, filesz));
+            }
+            if tag != 1 {
+                continue;
+            }
+            if filesz > memsz {
+                return Err(Error::Program);
+            }
+            block(bytes, offset, filesz)?;
+            if align > 1 && (!align.is_power_of_two() || addr % align != offset % align) {
+                return Err(Error::Alignment);
+            }
+            largest_alignment = largest_alignment.max(align);
+            low = low.min(addr);
+            high = high.max(add(addr, memsz)?);
+            if memsz != 0 {
+                segments.push(Segment {
+                    virtual_address: addr,
+                    guest_start: 0,
+                    memory_size: memsz,
+                    file_size: filesz,
+                    file_offset: offset,
+                    flags: u32at(p, 4),
+                });
+            }
+        }
+        if segments.is_empty() || low > guest_base {
+            return Err(Error::Program);
+        }
+        if high - low > 2 << 30 {
+            return Err(Error::Limit);
+        }
+        let bias = guest_base - low;
+        if bias % largest_alignment != 0 {
+            return Err(Error::Alignment);
+        }
+        add(bias, high)?;
+        segments.sort_unstable_by_key(|s| s.virtual_address);
+        for pair in segments.windows(2) {
+            if add(pair[0].virtual_address, pair[0].memory_size)? > pair[1].virtual_address {
+                return Err(Error::Overlap);
+            }
+        }
+        for s in &mut segments {
+            s.guest_start = add(bias, s.virtual_address)?;
+        }
+        let dynamic = dynamic.ok_or(Error::Dynamic)?;
+        let plan = Self {
+            bytes,
+            segments,
+            bias,
+            entry: if u64at(h, 24) == 0 {
+                None
+            } else {
+                Some(add(bias, u64at(h, 24))?)
+            },
+            dynamic,
+        };
+        if let Some(entry) = plan.entry {
+            if entry & 3 != 0 {
+                return Err(Error::Alignment);
+            }
+            plan.region(entry, 4, EXECUTE)?;
+        }
+        plan.region(add(bias, dynamic.0)?, dynamic.1, READ)?;
+        Ok(plan)
+    }
+    pub fn entry(&self) -> Option<u64> {
+        self.entry
+    }
+    pub fn load_bias(&self) -> u64 {
+        self.bias
+    }
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+    pub fn dynamic_range(&self) -> (u64, u64) {
+        self.dynamic
+    }
+    fn region(&self, guest: u64, n: u64, flags: u32) -> Result<(&Segment, u64)> {
+        let i = self.segments.partition_point(|s| s.guest_start <= guest);
+        let s = i
+            .checked_sub(1)
+            .and_then(|i| self.segments.get(i))
+            .ok_or(Error::NoSegment)?;
+        let d = guest - s.guest_start;
+        if add(d, n)? > s.memory_size {
+            return Err(Error::NoSegment);
+        }
+        if s.flags & flags != flags {
+            return Err(Error::Permission);
+        }
+        Ok((s, d))
+    }
+    /// Read the pre-relocation image, checking read/execute permissions and BSS
+    /// zero-fill. A range must fit one segment; a writable mapping is not necessarily readable.
+    pub fn read(&self, guest: u64, out: &mut [u8], required_flags: u32) -> Result<()> {
+        if required_flags & (READ | EXECUTE) == 0 || required_flags & !(READ | WRITE | EXECUTE) != 0
+        {
+            return Err(Error::Permission);
+        }
+        let (s, d) = self.region(guest, out.len() as u64, required_flags)?;
+        let from_file = (out.len() as u64).min(s.file_size.saturating_sub(d));
+        if from_file != 0 {
+            out[..from_file as usize].copy_from_slice(block(
+                self.bytes,
+                add(s.file_offset, d)?,
+                from_file,
+            )?);
+        }
+        out[from_file as usize..].fill(0);
+        Ok(())
+    }
+}
+mod link;
+mod packed;
+pub use link::{Dynamic, LinkedImage};
+#[cfg(test)]
+mod tests;

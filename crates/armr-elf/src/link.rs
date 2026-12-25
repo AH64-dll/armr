@@ -1,0 +1,382 @@
+//! Phase two: inspect ELF metadata, resolve symbols, and produce a sparse,
+//! read-only relocated view. This does not open files named by DT_NEEDED.
+use super::*;
+use std::collections::BTreeMap;
+const MAX_ITEMS: u64 = 1 << 20;
+const MAX_NAME: usize = 65536;
+#[derive(Debug)]
+pub struct Dynamic<'a> {
+    plan: &'a LoadPlan<'a>,
+    tags: BTreeMap<u64, u64>,
+    strings: &'a [u8],
+    symbols: &'a [u8],
+    needed: Vec<&'a [u8]>,
+    exports: BTreeMap<&'a [u8], u64>,
+}
+#[derive(Debug)]
+pub struct LinkedImage<'a> {
+    plan: &'a LoadPlan<'a>,
+    patches: BTreeMap<u64, [u8; 8]>,
+    initializers: Vec<u64>,
+    finalizers: Vec<u64>,
+}
+impl<'a> LoadPlan<'a> {
+    // Dynamic metadata is required to be file-backed; a guest BSS region is
+    // still a valid relocation target and is zero-filled for guest reads.
+    fn metadata(&self, va: u64, len: u64) -> Result<&'a [u8]> {
+        let (s, d) = self.region(add(self.bias, va)?, len, READ)?;
+        if add(d, len)? > s.file_size {
+            return Err(Error::Dynamic);
+        }
+        block(self.bytes, add(s.file_offset, d)?, len)
+    }
+    pub fn dynamic(&self) -> Result<Dynamic<'_>> {
+        Dynamic::new(self)
+    }
+}
+impl<'a> Dynamic<'a> {
+    fn new(plan: &'a LoadPlan<'a>) -> Result<Self> {
+        let (va, n) = plan.dynamic;
+        if n / 16 > MAX_ITEMS {
+            return Err(Error::Limit);
+        }
+        let mut names = Vec::new();
+        let mut tags = BTreeMap::new();
+        let mut terminated = false;
+        for p in plan.metadata(va, n)?.chunks_exact(16) {
+            let (t, v) = (u64at(p, 0), u64at(p, 8));
+            if t == 0 {
+                terminated = true;
+                break;
+            }
+            if t == 1 {
+                names.push(v);
+                continue;
+            }
+            // Only retain tags used by this loader. Unknown OS and toolchain
+            // metadata are not interpreted as a supported ABI extension.
+            if matches!(t,2|4..=13|17..=20|23|25..=28|35..=37|0x6ffffef5|0x6fffe000|0x6fffe001|0x6fffe003|0x6000000f..=0x60000012|0x6ffffffe|0x6ffffffc)
+                && tags.insert(t, v).is_some()
+            {
+                return Err(Error::Dynamic);
+            }
+        }
+        let get = |k| tags.get(&k).copied().unwrap_or(0);
+        if !terminated || get(5) == 0 || get(10) == 0 || get(6) == 0 || get(11) != 24 {
+            return Err(Error::Dynamic);
+        }
+        // Until those ABIs have an actual implementation, do not silently
+        // leave REL targets unrelocated or bind a versioned symbol by name alone.
+        for k in [18, 0x60000010, 0x6ffffffe, 0x6ffffffc] {
+            if get(k) != 0 {
+                return Err(Error::Unsupported(k as u32));
+            }
+        }
+        let count = if get(4) != 0 {
+            let h = plan.metadata(get(4), 8)?;
+            let buckets = u64::from(u32at(h, 0));
+            let chains = u64::from(u32at(h, 4));
+            if chains == 0 || chains > MAX_ITEMS {
+                return Err(Error::Dynamic);
+            }
+            plan.metadata(get(4), (2 + buckets + chains) * 4)?;
+            chains
+        } else if get(0x6ffffef5) != 0 {
+            Self::gnu_count(plan, get(0x6ffffef5))?
+        } else {
+            return Err(Error::Dynamic);
+        };
+        let strings = plan.metadata(get(5), get(10))?;
+        let symbols = plan.metadata(get(6), count * 24)?;
+        let mut this = Self {
+            plan,
+            tags,
+            strings,
+            symbols,
+            needed: Vec::new(),
+            exports: BTreeMap::new(),
+        };
+        for off in names {
+            let s = this.name(off)?;
+            if s.is_empty() {
+                return Err(Error::Dynamic);
+            }
+            this.needed.push(s);
+        }
+        for s in symbols.chunks_exact(24) {
+            if u16at(s, 6) == 0
+                || u32at(s, 0) == 0
+                || !matches!(s[4] >> 4, 1 | 2)
+                || matches!(s[5] & 3, 1 | 2)
+                || s[4] & 15 == 6
+            {
+                continue;
+            }
+            let name = this.name(u64::from(u32at(s, 0)))?;
+            let val = this.defined(s)?;
+            this.exports.entry(name).or_insert(val);
+        }
+        Ok(this)
+    }
+    fn gnu_count(p: &LoadPlan<'_>, va: u64) -> Result<u64> {
+        let h = p.metadata(va, 16)?;
+        let (nb, off, nbloom) = (
+            u64::from(u32at(h, 0)),
+            u64::from(u32at(h, 4)),
+            u64::from(u32at(h, 8)),
+        );
+        if nb == 0 || nb > MAX_ITEMS || nbloom == 0 || off == 0 || off > MAX_ITEMS {
+            return Err(Error::Dynamic);
+        }
+        let bloom = add(va, 16)?;
+        p.metadata(bloom, nbloom * 8)?;
+        let buckets = add(bloom, nbloom * 8)?;
+        let table = p.metadata(buckets, nb * 4)?;
+        let mut highest = 0;
+        for b in table.chunks_exact(4) {
+            let v = u64::from(u32at(b, 0));
+            if v != 0 && (v < off || v >= MAX_ITEMS) {
+                return Err(Error::Dynamic);
+            }
+            highest = highest.max(v);
+        }
+        if highest == 0 {
+            return Ok(off);
+        }
+        let chain = add(buckets, nb * 4)?;
+        for i in highest..MAX_ITEMS {
+            if u32at(p.metadata(add(chain, (i - off) * 4)?, 4)?, 0) & 1 != 0 {
+                return Ok(i + 1);
+            }
+        }
+        Err(Error::Dynamic)
+    }
+    fn tag(&self, k: u64) -> u64 {
+        self.tags.get(&k).copied().unwrap_or(0)
+    }
+    pub fn needed(&self) -> &[&'a [u8]] {
+        &self.needed
+    }
+    pub fn export(&self, name: &[u8]) -> Option<u64> {
+        self.exports.get(name).copied()
+    }
+    fn name(&self, offset: u64) -> Result<&'a [u8]> {
+        let s = self
+            .strings
+            .get(usize::try_from(offset).map_err(|_| Error::Symbol)?..)
+            .ok_or(Error::Symbol)?;
+        let n = s
+            .iter()
+            .take(MAX_NAME)
+            .position(|&b| b == 0)
+            .ok_or(Error::Symbol)?;
+        Ok(&s[..n])
+    }
+    fn defined(&self, s: &[u8]) -> Result<u64> {
+        let value = u64at(s, 8);
+        match u16at(s, 6) {
+            0 | 0xff00..=0xfff0 | 0xfff2..=0xffff => return Err(Error::Symbol),
+            0xfff1 => return Ok(value),
+            _ => {}
+        }
+        if s[4] & 15 == 6 {
+            return Err(Error::Symbol);
+        }
+        let g = add(self.plan.bias, value)?;
+        if self.plan.region(g, 1, 0).is_ok()
+            || (u64at(s, 16) == 0
+                && self
+                    .plan
+                    .segments
+                    .iter()
+                    .any(|seg| seg.guest_start + seg.memory_size == g))
+        {
+            Ok(g)
+        } else {
+            Err(Error::Symbol)
+        }
+    }
+    fn resolve(&self, idx: u32, resolver: &mut impl FnMut(&[u8]) -> Option<u64>) -> Result<u64> {
+        let s = block(self.symbols, u64::from(idx) * 24, 24)?;
+        if u16at(s, 6) != 0 {
+            return self.defined(s);
+        }
+        let binding = s[4] >> 4;
+        let name = self.name(u64::from(u32at(s, 0)))?;
+        if name.is_empty() || !matches!(binding, 1 | 2) {
+            return Err(Error::Symbol);
+        }
+        match resolver(name).filter(|&v| v != 0) {
+            Some(v) => Ok(v),
+            None if binding == 2 => Ok(0),
+            _ => Err(Error::Unresolved(name.to_vec())),
+        }
+    }
+    pub fn relocate(
+        &self,
+        mut resolver: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> Result<LinkedImage<'a>> {
+        let mut out = LinkedImage {
+            plan: self.plan,
+            patches: BTreeMap::new(),
+            initializers: Vec::new(),
+            finalizers: Vec::new(),
+        };
+        let mut apply =
+            |out: &mut LinkedImage<'a>, va: u64, info: u64, addend: i64| -> Result<()> {
+                let symbol = (info >> 32) as u32;
+                let base = match info as u32 {
+                    1027 if symbol == 0 => self.plan.bias,
+                    257 | 1025 | 1026 => self.resolve(symbol, &mut resolver)?,
+                    1027 => return Err(Error::Relocation),
+                    other => return Err(Error::Unsupported(other)),
+                };
+                out.patch(va, base.checked_add_signed(addend).ok_or(Error::Overflow)?)
+            };
+        for (ptr, size, plt) in [(7, 8, false), (23, 2, true)] {
+            let n = self.tag(size);
+            if n == 0 {
+                continue;
+            }
+            if self.tag(ptr) == 0
+                || !matches!(self.tag(9), 0 | 24)
+                || n % 24 != 0
+                || n / 24 > MAX_ITEMS
+                || (plt && self.tag(20) != 7)
+            {
+                return Err(Error::Relocation);
+            }
+            for r in self.plan.metadata(self.tag(ptr), n)?.chunks_exact(24) {
+                apply(&mut out, u64at(r, 0), u64at(r, 8), u64at(r, 16) as i64)?;
+            }
+        }
+        // DT_RELR (standard) and Android's older OS-specific encoding.
+        if self.tag(35) != 0 && self.tag(0x6fffe001) != 0 {
+            return Err(Error::Relocation);
+        }
+        for (ptr, size, ent) in [(36, 35, 37), (0x6fffe000, 0x6fffe001, 0x6fffe003)] {
+            let n = self.tag(size);
+            if n == 0 {
+                continue;
+            }
+            if self.tag(ptr) == 0
+                || !matches!(self.tag(ent), 0 | 8)
+                || n % 8 != 0
+                || n / 8 > MAX_ITEMS
+            {
+                return Err(Error::Relocation);
+            }
+            let mut next = None;
+            for word in self.plan.metadata(self.tag(ptr), n)?.chunks_exact(8) {
+                let e = u64at(word, 0);
+                if e & 1 == 0 {
+                    out.implicit(e)?;
+                    next = Some(add(e, 8)?);
+                } else {
+                    let start = next.ok_or(Error::Relocation)?;
+                    for bit in 0..63 {
+                        if (e >> (bit + 1)) & 1 != 0 {
+                            out.implicit(add(start, bit * 8)?)?;
+                        }
+                    }
+                    next = Some(add(start, 63 * 8)?);
+                }
+            }
+        }
+        let n = self.tag(0x60000012);
+        if n != 0 {
+            let va = self.tag(0x60000011);
+            if va == 0 {
+                return Err(Error::Relocation);
+            }
+            super::packed::decode(self.plan.metadata(va, n)?, |va, info, a| {
+                apply(&mut out, va, info, a)
+            })?;
+        }
+        // DT_INIT is before the array; DT_FINI follows the reversed fini array.
+        let one = |t: u64| -> Result<Option<u64>> {
+            let va = self.tag(t);
+            if va == 0 {
+                return Ok(None);
+            }
+            let g = add(self.plan.bias, va)?;
+            self.plan.region(g, 4, EXECUTE)?;
+            Ok(Some(g))
+        };
+        if let Some(g) = one(12)? {
+            out.initializers.push(g);
+        }
+        for (ptr, size, is_fini) in [(25, 27, false), (26, 28, true)] {
+            let n = self.tag(size);
+            if n == 0 {
+                continue;
+            }
+            if self.tag(ptr) == 0 || n % 8 != 0 || n / 8 > MAX_ITEMS {
+                return Err(Error::Dynamic);
+            }
+            let va = add(self.plan.bias, self.tag(ptr))?;
+            self.plan.region(va, n, READ)?;
+            for i in 0..n / 8 {
+                let mut raw = [0u8; 8];
+                out.read(add(va, i * 8)?, &mut raw, READ)?;
+                let g = u64::from_le_bytes(raw);
+                if g == 0 || g == u64::MAX {
+                    continue;
+                }
+                self.plan.region(g, 4, EXECUTE)?;
+                if is_fini {
+                    out.finalizers.push(g);
+                } else {
+                    out.initializers.push(g);
+                }
+            }
+        }
+        out.finalizers.reverse();
+        if let Some(g) = one(13)? {
+            out.finalizers.push(g);
+        }
+        Ok(out)
+    }
+}
+impl LinkedImage<'_> {
+    fn patch(&mut self, va: u64, value: u64) -> Result<()> {
+        let g = add(self.plan.bias, va)?;
+        self.plan.region(g, 8, WRITE)?;
+        if self.patches.len() as u64 >= MAX_ITEMS {
+            return Err(Error::Limit);
+        }
+        let end = add(g, 8)?;
+        if self
+            .patches
+            .range(g.saturating_sub(7)..end)
+            .next()
+            .is_some()
+        {
+            return Err(Error::Relocation);
+        }
+        self.patches.insert(g, value.to_le_bytes());
+        Ok(())
+    }
+    fn implicit(&mut self, va: u64) -> Result<()> {
+        let mut old = [0u8; 8];
+        self.plan.read(add(self.plan.bias, va)?, &mut old, READ)?;
+        self.patch(va, add(u64::from_le_bytes(old), self.plan.bias)?)
+    }
+    pub fn initializers(&self) -> &[u64] {
+        &self.initializers
+    }
+    pub fn finalizers(&self) -> &[u64] {
+        &self.finalizers
+    }
+    pub fn read(&self, g: u64, out: &mut [u8], flags: u32) -> Result<()> {
+        self.plan.read(g, out, flags)?;
+        let end = add(g, out.len() as u64)?;
+        for (&addr, bytes) in self.patches.range(g.saturating_sub(7)..end) {
+            let lo = g.max(addr);
+            let hi = end.min(addr + 8);
+            out[(lo - g) as usize..(hi - g) as usize]
+                .copy_from_slice(&bytes[(lo - addr) as usize..(hi - addr) as usize]);
+        }
+        Ok(())
+    }
+}

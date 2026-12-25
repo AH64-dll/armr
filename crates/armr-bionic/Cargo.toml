@@ -1,0 +1,10 @@
+[package]
+name = "armr-bionic"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+armr-platform = { path = "../armr-platform" }
+armr-memory = { path = "../armr-memory" }
