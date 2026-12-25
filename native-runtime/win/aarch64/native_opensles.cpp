@@ -3,6 +3,7 @@
 #include "bionic_threads.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
+#include "host_audio.h"
 
 #include <array>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace isomr {
 namespace {
@@ -96,7 +98,12 @@ struct PlayerConfiguration {
     std::uint32_t bytes_per_frame = 0;
     bool queue_requested = false;
     bool configuration_requested = false;
+    HostAudioFormat host_format;
 };
+
+// How long one blocked host write waits before the worker rechecks
+// stop/pause/clear. Short enough that Stop never waits noticeably.
+constexpr std::uint32_t kHostWriteSliceMs = 20;
 
 }  // namespace
 
@@ -105,6 +112,9 @@ struct NativeOpenSl::Player {
         std::uint64_t sequence = 0;
         std::uint64_t frames = 0;
         std::chrono::nanoseconds duration{};
+        // Copy of the guest PCM, taken at Enqueue, only when a host sink
+        // exists. The guest may reuse its buffer after the callback.
+        std::shared_ptr<const std::vector<std::uint8_t>> pcm;
     };
 
     std::uint32_t queue_capacity = 0;
@@ -129,6 +139,12 @@ struct NativeOpenSl::Player {
     std::uint32_t stream_type = 3;
     std::string worker_error;
     bool stop = false;
+    // Real output (crates/armr-audio-host). Null means silent timed discard.
+    // Set before the worker starts and never replaced. If the device goes
+    // away the worker sets sink_failed and playback continues silently at
+    // the right pace.
+    std::unique_ptr<HostAudioSource> sink;
+    bool sink_failed = false;
 };
 
 NativeOpenSl::NativeOpenSl(GuestHeap* heap,
@@ -708,6 +724,23 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
         (*r)[0] = kSlResultParameterInvalid;
         std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=6\n"); return true;
     }
+    config.host_format.sample_rate = format[2] / 1000U;
+    config.host_format.channels = static_cast<std::uint32_t>(channels);
+    config.host_format.container_bits = format[4];
+    config.host_format.valid_bits = format[3];
+    config.host_format.big_endian = format[6] == 1;  // SL_BYTEORDER_BIGENDIAN
+    if (format[0] == kAndroidDataFormatPcmEx) {
+        // SL_ANDROID_PCM_REPRESENTATION_{SIGNED_INT,UNSIGNED_INT,FLOAT}
+        config.host_format.kind =
+            format[7] == 3   ? HostAudioSampleKind::kFloat
+            : format[7] == 2 ? HostAudioSampleKind::kUnsigned
+                             : HostAudioSampleKind::kSigned;
+    } else {
+        // Android's plain PCM is unsigned at 8 bits, signed above.
+        config.host_format.kind = format[4] == 8
+                                      ? HostAudioSampleKind::kUnsigned
+                                      : HostAudioSampleKind::kSigned;
+    }
     config.output_mix = output_locator.output_mix;
     config.queue_capacity = queue_locator[1];
     config.sample_rate_hz = format[2] / 1000U;
@@ -783,6 +816,24 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
     player->bytes_per_frame = config.bytes_per_frame;
     player->queue_requested = config.queue_requested;
     player->configuration_requested = config.configuration_requested;
+    {
+        std::string sink_error;
+        player->sink = OpenHostAudioSource(config.host_format, &sink_error);
+        static int sink_logs = 0;
+        if (sink_logs < 8) {
+            ++sink_logs;
+            if (player->sink) {
+                std::fprintf(stderr,
+                             "ISOMR_OPENSL_SINK output=host device=%s\n",
+                             HostAudioDeviceInfo().c_str());
+            } else {
+                std::fprintf(stderr,
+                             "ISOMR_OPENSL_SINK output=silent reason=%s\n",
+                             sink_error.c_str());
+            }
+            std::fflush(stderr);
+        }
+    }
     std::uint64_t player_object = 0;
     {
         std::scoped_lock lock(mutex_);
@@ -890,6 +941,20 @@ bool NativeOpenSl::BufferQueueEnqueue(
     const std::uint64_t frames = size / player->bytes_per_frame;
     const std::uint64_t duration_ns =
         frames * 1000000000ULL / player->sample_rate_hz;
+    std::shared_ptr<const std::vector<std::uint8_t>> pcm;
+    if (player->sink) {
+        try {
+            auto copy = std::make_shared<std::vector<std::uint8_t>>(size);
+            if (!address_space_->Read((*r)[1], copy->data(), size)) {
+                (*r)[0] = kSlResultParameterInvalid;
+                return true;
+            }
+            pcm = std::move(copy);
+        } catch (...) {
+            (*r)[0] = kSlResultMemoryFailure;
+            return true;
+        }
+    }
     {
         const std::lock_guard lock(player->mutex);
         if (player->stop || !player->worker_error.empty()) {
@@ -902,7 +967,8 @@ bool NativeOpenSl::BufferQueueEnqueue(
         }
         player->queue.push_back(Player::Buffer{
             player->next_sequence++, frames,
-            std::chrono::nanoseconds(duration_ns == 0 ? 1 : duration_ns)});
+            std::chrono::nanoseconds(duration_ns == 0 ? 1 : duration_ns),
+            std::move(pcm)});
     }
     player->changed.notify_all();
     (*r)[0] = kSlResultSuccess;
@@ -923,6 +989,7 @@ bool NativeOpenSl::BufferQueueClear(
         const std::lock_guard lock(player->mutex);
         player->queue.clear();
         ++player->next_sequence;
+        if (player->sink) player->sink->Clear();
     }
     player->changed.notify_all();
     (*r)[0] = kSlResultSuccess;
@@ -990,6 +1057,11 @@ bool NativeOpenSl::PlaySetState(Aarch64ImportRegistry::Registers* r,
         }
         player->play_state = state;
         if (state == kPlayStateStopped) player->completed_frames = 0;
+        if (player->sink) {
+            player->sink->SetPlaying(state == kPlayStatePlaying);
+            // Audio already handed to the device must not resume later.
+            if (state == kPlayStateStopped) player->sink->Clear();
+        }
     }
     player->changed.notify_all();
     (*r)[0] = kSlResultSuccess;
@@ -1144,16 +1216,64 @@ void NativeOpenSl::PlayerWorkerMain(
                     });
                     if (player->stop) return true;
                     buffer = player->queue.front();
-                    const bool interrupted = player->changed.wait_for(
-                        lock, buffer.duration, [&] {
-                            return player->stop ||
-                                   player->play_state != kPlayStatePlaying ||
-                                   player->queue.empty() ||
-                                   player->queue.front().sequence !=
-                                       buffer.sequence;
-                        });
-                    if (player->stop) return true;
-                    if (interrupted) continue;
+                    const auto still_current = [&] {
+                        return !player->stop &&
+                               player->play_state == kPlayStatePlaying &&
+                               !player->queue.empty() &&
+                               player->queue.front().sequence ==
+                                   buffer.sequence;
+                    };
+                    if (player->sink && !player->sink_failed && buffer.pcm) {
+                        // Real output: hand the PCM to the device ring. The
+                        // write blocks until the device has played enough to
+                        // make room, so completions follow the sound card's
+                        // clock. Recheck stop/pause/clear between slices.
+                        HostAudioWrite written = HostAudioWrite::kTimedOut;
+                        while (written == HostAudioWrite::kTimedOut) {
+                            lock.unlock();
+                            written = player->sink->Write(
+                                buffer.pcm->data(), buffer.pcm->size(),
+                                kHostWriteSliceMs);
+                            lock.lock();
+                            if (player->stop) return true;
+                            if (written == HostAudioWrite::kTimedOut &&
+                                !still_current())
+                                break;  // paused, stopped or cleared
+                        }
+                        if (written == HostAudioWrite::kTimedOut) continue;
+                        if (written != HostAudioWrite::kAccepted) {
+                            player->sink_failed = true;
+                            std::fprintf(stderr,
+                                         "ISOMR_OPENSL_SINK output=silent "
+                                         "reason=device-lost result=%d\n",
+                                         static_cast<int>(written));
+                            std::fflush(stderr);
+                            continue;  // replay this buffer on the timed path
+                        }
+                        if (player->queue.empty() ||
+                            player->queue.front().sequence !=
+                                buffer.sequence) {
+                            // Clear or Stop raced the write. This worker is
+                            // the only writer, so flushing drops only the
+                            // stale buffer.
+                            player->sink->Clear();
+                            continue;
+                        }
+                        // Accepted and still queued: complete it now, even
+                        // if a pause arrived meanwhile (the device ring holds
+                        // it and plays it on resume).
+                    } else {
+                        const bool interrupted = player->changed.wait_for(
+                            lock, buffer.duration, [&] {
+                                return player->stop ||
+                                       player->play_state != kPlayStatePlaying ||
+                                       player->queue.empty() ||
+                                       player->queue.front().sequence !=
+                                           buffer.sequence;
+                            });
+                        if (player->stop) return true;
+                        if (interrupted) continue;
+                    }
                     player->queue.pop_front();
                     ++player->queue_index;
                     player->completed_frames += buffer.frames;

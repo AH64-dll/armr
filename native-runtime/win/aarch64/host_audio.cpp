@@ -1,0 +1,231 @@
+#include "host_audio.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <limits.h>
+#include <unistd.h>
+#endif
+
+namespace isomr {
+namespace {
+
+// Mirrors crates/armr-audio-host/include/armr_audio_host.h (ABI version 1).
+struct ArmrAudioFormatV1 {
+    std::uint32_t struct_size;
+    std::uint32_t sample_rate;
+    std::uint32_t channels;
+    std::uint32_t container_bits;
+    std::uint32_t valid_bits;
+    std::uint32_t kind;
+    std::uint32_t big_endian;
+    std::uint32_t ring_frames_hint;
+};
+static_assert(sizeof(ArmrAudioFormatV1) == 32, "ABI v1 layout");
+
+constexpr std::uint32_t kAbiVersion = 1;
+
+using AbiVersionFn = std::uint32_t (*)();
+using OpenFn = void* (*)(const ArmrAudioFormatV1*, char*, std::size_t);
+using WriteFn = int (*)(void*, const std::uint8_t*, std::size_t,
+                        std::uint32_t);
+using SetPlayingFn = void (*)(void*, int);
+using ClearFn = void (*)(void*);
+using PlayedFramesFn = std::uint64_t (*)(void*);
+using CloseFn = void (*)(void*);
+using DeviceInfoFn = int (*)(char*, std::size_t);
+
+struct Library {
+    bool loaded = false;
+    std::string failure;
+    OpenFn open = nullptr;
+    WriteFn write = nullptr;
+    SetPlayingFn set_playing = nullptr;
+    ClearFn clear = nullptr;
+    PlayedFramesFn played_frames = nullptr;
+    CloseFn close = nullptr;
+    DeviceInfoFn device_info = nullptr;
+};
+
+bool AudioDisabledByEnvironment() {
+    const char* value = std::getenv("ARMR_AUDIO");
+    return value != nullptr && value[0] == '0';
+}
+
+#ifdef _WIN32
+std::wstring DefaultLibraryPath() {
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(
+        nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0 || length >= path.size()) return L"armr_audio_host.dll";
+    path.resize(length);
+    const std::size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return L"armr_audio_host.dll";
+    return path.substr(0, slash + 1) + L"armr_audio_host.dll";
+}
+
+void* LoadSymbol(HMODULE module, const char* name) {
+    return reinterpret_cast<void*>(GetProcAddress(module, name));
+}
+#else
+std::string DefaultLibraryPath() {
+    char exe[PATH_MAX] = {0};
+    const ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (length <= 0) return "libarmr_audio_host.so";
+    std::string path(exe, static_cast<std::size_t>(length));
+    const std::size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) return "libarmr_audio_host.so";
+    return path.substr(0, slash + 1) + "libarmr_audio_host.so";
+}
+
+void* LoadSymbol(void* module, const char* name) {
+    return dlsym(module, name);
+}
+#endif
+
+Library LoadLibraryOnce() {
+    Library lib;
+    if (AudioDisabledByEnvironment()) {
+        lib.failure = "disabled by ARMR_AUDIO=0";
+        return lib;
+    }
+    const char* override_path = std::getenv("ARMR_AUDIO_HOST_LIBRARY");
+#ifdef _WIN32
+    std::wstring path;
+    if (override_path != nullptr && override_path[0] != '\0') {
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, override_path, -1,
+                                               nullptr, 0);
+        if (needed > 1) {
+            path.resize(static_cast<std::size_t>(needed));
+            MultiByteToWideChar(CP_UTF8, 0, override_path, -1, path.data(),
+                                needed);
+            path.pop_back();  // the converted terminating NUL
+        }
+    }
+    if (path.empty()) path = DefaultLibraryPath();
+    HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
+                                    LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (module == nullptr) {
+        lib.failure = "armr_audio_host.dll not found next to the runtime";
+        return lib;
+    }
+#else
+    const std::string path =
+        (override_path != nullptr && override_path[0] != '\0')
+            ? std::string(override_path)
+            : DefaultLibraryPath();
+    void* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (module == nullptr) {
+        const char* reason = dlerror();
+        lib.failure = std::string("cannot load ") + path + ": " +
+                      (reason != nullptr ? reason : "unknown error");
+        return lib;
+    }
+#endif
+    const auto version = reinterpret_cast<AbiVersionFn>(
+        LoadSymbol(module, "armr_audio_abi_version"));
+    if (version == nullptr || version() != kAbiVersion) {
+        lib.failure = "armr_audio_host has an unexpected ABI version";
+        return lib;  // the module stays loaded; it is tiny and harmless
+    }
+    lib.open = reinterpret_cast<OpenFn>(
+        LoadSymbol(module, "armr_audio_source_open"));
+    lib.write = reinterpret_cast<WriteFn>(
+        LoadSymbol(module, "armr_audio_source_write"));
+    lib.set_playing = reinterpret_cast<SetPlayingFn>(
+        LoadSymbol(module, "armr_audio_source_set_playing"));
+    lib.clear = reinterpret_cast<ClearFn>(
+        LoadSymbol(module, "armr_audio_source_clear"));
+    lib.played_frames = reinterpret_cast<PlayedFramesFn>(
+        LoadSymbol(module, "armr_audio_source_played_frames"));
+    lib.close = reinterpret_cast<CloseFn>(
+        LoadSymbol(module, "armr_audio_source_close"));
+    lib.device_info = reinterpret_cast<DeviceInfoFn>(
+        LoadSymbol(module, "armr_audio_device_info"));
+    if (lib.open == nullptr || lib.write == nullptr ||
+        lib.set_playing == nullptr || lib.clear == nullptr ||
+        lib.played_frames == nullptr || lib.close == nullptr ||
+        lib.device_info == nullptr) {
+        lib.failure = "armr_audio_host is missing an entry point";
+        return lib;
+    }
+    lib.loaded = true;
+    return lib;
+}
+
+const Library& GetLibrary() {
+    // Never destroyed: a source closed during static destruction must still
+    // find valid entry points.
+    static const Library* const library = new Library(LoadLibraryOnce());
+    return *library;
+}
+
+}  // namespace
+
+HostAudioSource::~HostAudioSource() noexcept {
+    if (handle_ != nullptr) GetLibrary().close(handle_);
+}
+
+HostAudioWrite HostAudioSource::Write(const void* data, std::size_t size,
+                                      std::uint32_t timeout_ms) noexcept {
+    return static_cast<HostAudioWrite>(GetLibrary().write(
+        handle_, static_cast<const std::uint8_t*>(data), size, timeout_ms));
+}
+
+void HostAudioSource::SetPlaying(bool playing) noexcept {
+    GetLibrary().set_playing(handle_, playing ? 1 : 0);
+}
+
+void HostAudioSource::Clear() noexcept { GetLibrary().clear(handle_); }
+
+std::uint64_t HostAudioSource::PlayedFrames() noexcept {
+    return GetLibrary().played_frames(handle_);
+}
+
+std::unique_ptr<HostAudioSource> OpenHostAudioSource(
+    const HostAudioFormat& format, std::string* error) {
+    const Library& lib = GetLibrary();
+    if (!lib.loaded) {
+        if (error != nullptr) *error = lib.failure;
+        return nullptr;
+    }
+    ArmrAudioFormatV1 abi{};
+    abi.struct_size = sizeof(abi);
+    abi.sample_rate = format.sample_rate;
+    abi.channels = format.channels;
+    abi.container_bits = format.container_bits;
+    abi.valid_bits = format.valid_bits;
+    abi.kind = static_cast<std::uint32_t>(format.kind);
+    abi.big_endian = format.big_endian ? 1U : 0U;
+    abi.ring_frames_hint = 0;
+    char message[256] = {0};
+    void* handle = lib.open(&abi, message, sizeof(message));
+    if (handle == nullptr) {
+        if (error != nullptr) *error = message;
+        return nullptr;
+    }
+    try {
+        return std::make_unique<HostAudioSource>(handle);
+    } catch (...) {
+        lib.close(handle);
+        if (error != nullptr) *error = "out of memory";
+        return nullptr;
+    }
+}
+
+std::string HostAudioDeviceInfo() {
+    const Library& lib = GetLibrary();
+    if (!lib.loaded) return {};
+    char buffer[256] = {0};
+    if (lib.device_info(buffer, sizeof(buffer)) == 0) return {};
+    return buffer;
+}
+
+}  // namespace isomr

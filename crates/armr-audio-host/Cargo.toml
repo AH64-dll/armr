@@ -1,0 +1,24 @@
+[package]
+name = "armr-audio-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Real audio output for ARMR: an OpenSL-style PCM mixer behind a small C ABI, with a cpal device backend (WASAPI on Windows, ALSA/PulseAudio/PipeWire on Linux)."
+
+[lib]
+name = "armr_audio_host"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = ["device"]
+# Without this feature the crate builds the mixer and C ABI only; opening a
+# source then reports "no audio device" and callers fall back to silence.
+device = ["dep:cpal"]
+
+[dependencies]
+cpal = { version = "0.15.3", optional = true }
+
+[[example]]
+name = "tone"

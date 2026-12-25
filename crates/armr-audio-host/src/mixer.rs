@@ -1,0 +1,350 @@
+//! The software mixer: one ring of decoded samples per guest player, linear
+//! resampling to the device rate, channel mapping and summing.
+//!
+//! The mixer holds no locks itself; [`crate::engine`] wraps it in a mutex that
+//! the device callback and the guest-facing writers share for short critical
+//! sections only (no allocation in the render path once warmed up, no I/O).
+
+use crate::format::PcmLayout;
+use std::collections::VecDeque;
+
+/// Default ring length when the writer gives no hint: 80 ms of audio.
+const DEFAULT_RING_MS: u64 = 80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceId {
+    slot: u32,
+    generation: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// The whole buffer was copied into the ring.
+    Accepted,
+    /// The ring has no room for the whole buffer yet; nothing was copied.
+    Full,
+    /// The source id is stale (closed).
+    Closed,
+    /// The buffer is not a whole number of frames.
+    Misaligned,
+}
+
+struct Source {
+    generation: u32,
+    layout: PcmLayout,
+    ring: VecDeque<f32>,
+    capacity_frames: usize,
+    playing: bool,
+    /// Fractional read position between ring frame 0 and frame 1.
+    pos: f64,
+    played_frames: u64,
+    scratch: Vec<f32>,
+}
+
+impl Source {
+    fn ring_frames(&self) -> usize {
+        self.ring.len() / self.layout.channels as usize
+    }
+}
+
+#[derive(Default)]
+pub struct Mixer {
+    slots: Vec<Option<Source>>,
+    next_generation: u32,
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn open(&mut self, layout: PcmLayout, ring_frames_hint: usize) -> SourceId {
+        let default_frames = (layout.sample_rate as u64 * DEFAULT_RING_MS / 1000) as usize;
+        let capacity_frames = ring_frames_hint.max(default_frames).max(64);
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        let source = Source {
+            generation: self.next_generation,
+            layout,
+            ring: VecDeque::with_capacity(capacity_frames * layout.channels as usize),
+            capacity_frames,
+            playing: false,
+            pos: 0.0,
+            played_frames: 0,
+            scratch: Vec::new(),
+        };
+        let slot = match self.slots.iter().position(Option::is_none) {
+            Some(i) => {
+                self.slots[i] = Some(source);
+                i
+            }
+            None => {
+                self.slots.push(Some(source));
+                self.slots.len() - 1
+            }
+        };
+        SourceId {
+            slot: slot as u32,
+            generation: self.next_generation,
+        }
+    }
+
+    fn get(&mut self, id: SourceId) -> Option<&mut Source> {
+        self.slots
+            .get_mut(id.slot as usize)
+            .and_then(Option::as_mut)
+            .filter(|s| s.generation == id.generation)
+    }
+
+    pub fn close(&mut self, id: SourceId) -> bool {
+        if self.get(id).is_some() {
+            self.slots[id.slot as usize] = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn active_sources(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Copies a whole guest buffer into the source ring, or nothing.
+    /// A buffer larger than the ring grows the ring to twice its size so that
+    /// a large first buffer can never block forever.
+    pub fn write(&mut self, id: SourceId, bytes: &[u8]) -> WriteOutcome {
+        let Some(src) = self.get(id) else {
+            return WriteOutcome::Closed;
+        };
+        let bpf = src.layout.bytes_per_frame();
+        if bytes.is_empty() || bytes.len() % bpf != 0 {
+            return WriteOutcome::Misaligned;
+        }
+        let frames = bytes.len() / bpf;
+        if frames > src.capacity_frames {
+            src.capacity_frames = frames.saturating_mul(2);
+        }
+        if src.ring_frames() + frames > src.capacity_frames {
+            return WriteOutcome::Full;
+        }
+        let mut scratch = std::mem::take(&mut src.scratch);
+        scratch.clear();
+        src.layout.decode_into(bytes, &mut scratch);
+        src.ring.extend(scratch.iter().copied());
+        src.scratch = scratch;
+        WriteOutcome::Accepted
+    }
+
+    pub fn set_playing(&mut self, id: SourceId, playing: bool) -> bool {
+        match self.get(id) {
+            Some(s) => {
+                s.playing = playing;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Drops queued audio (OpenSL `Clear`, or a stop).
+    pub fn clear(&mut self, id: SourceId) -> bool {
+        match self.get(id) {
+            Some(s) => {
+                s.ring.clear();
+                s.pos = 0.0;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn played_frames(&mut self, id: SourceId) -> Option<u64> {
+        self.get(id).map(|s| s.played_frames)
+    }
+
+    pub fn queued_frames(&mut self, id: SourceId) -> Option<usize> {
+        self.get(id).map(|s| s.ring_frames())
+    }
+
+    /// Renders interleaved `out` at the device format. Returns how many
+    /// source frames were consumed in total, so the caller can wake writers.
+    pub fn render(&mut self, out: &mut [f32], out_channels: usize, out_rate: u32) -> u64 {
+        out.iter_mut().for_each(|s| *s = 0.0);
+        if out_channels == 0 || out_rate == 0 {
+            return 0;
+        }
+        let out_frames = out.len() / out_channels;
+        let mut consumed = 0u64;
+        for src in self.slots.iter_mut().flatten() {
+            if !src.playing {
+                continue;
+            }
+            let ch = src.layout.channels as usize;
+            let step = src.layout.sample_rate as f64 / out_rate as f64;
+            for frame in 0..out_frames {
+                if src.ring.len() < 2 * ch {
+                    break; // underrun: leave silence, keep position
+                }
+                let t = src.pos as f32;
+                let dst = &mut out[frame * out_channels..(frame + 1) * out_channels];
+                mix_frame(&src.ring, ch, t, dst);
+                src.pos += step;
+                while src.pos >= 1.0 && src.ring.len() >= 2 * ch {
+                    src.ring.drain(..ch);
+                    src.pos -= 1.0;
+                    src.played_frames += 1;
+                    consumed += 1;
+                }
+            }
+        }
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+        consumed
+    }
+}
+
+/// Interpolates between ring frames 0 and 1 at `t` and adds the result into
+/// `dst`, mapping `ch` source channels onto `dst.len()` device channels.
+fn mix_frame(ring: &VecDeque<f32>, ch: usize, t: f32, dst: &mut [f32]) {
+    let sample = |c: usize| {
+        let a = ring[c];
+        let b = ring[ch + c];
+        a + (b - a) * t
+    };
+    let out_ch = dst.len();
+    if ch == out_ch {
+        for (c, d) in dst.iter_mut().enumerate() {
+            *d += sample(c);
+        }
+    } else if ch == 1 {
+        let v = sample(0);
+        // Mono goes to front left/right; extra device channels stay silent
+        // unless the device itself is mono.
+        for d in dst.iter_mut().take(out_ch.min(2)) {
+            *d += v;
+        }
+    } else if out_ch == 1 {
+        let mut sum = 0.0;
+        for c in 0..ch {
+            sum += sample(c);
+        }
+        dst[0] += sum / ch as f32;
+    } else {
+        for (c, d) in dst.iter_mut().enumerate().take(ch.min(out_ch)) {
+            *d += sample(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::SampleKind;
+
+    fn s16(rate: u32, channels: u32) -> PcmLayout {
+        PcmLayout::new(rate, channels, 16, 16, SampleKind::Signed, false).unwrap()
+    }
+
+    fn pcm16(values: &[i16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn same_rate_passthrough_and_position() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(48_000, 2), 0);
+        assert_eq!(
+            m.write(id, &pcm16(&[16384, -16384, 8192, -8192, 0, 0])),
+            WriteOutcome::Accepted
+        );
+        m.set_playing(id, true);
+        let mut out = vec![0.0; 4];
+        let consumed = m.render(&mut out, 2, 48_000);
+        assert_eq!(out, vec![0.5, -0.5, 0.25, -0.25]);
+        assert_eq!(consumed, 2);
+        assert_eq!(m.played_frames(id), Some(2));
+        assert_eq!(m.queued_frames(id), Some(1));
+    }
+
+    #[test]
+    fn paused_source_is_silent_and_keeps_data() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(48_000, 1), 0);
+        m.write(id, &pcm16(&[16384; 10]));
+        let mut out = vec![1.0; 8];
+        assert_eq!(m.render(&mut out, 2, 48_000), 0);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(m.queued_frames(id), Some(10));
+    }
+
+    #[test]
+    fn mono_duplicates_to_stereo() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(44_100, 1), 0);
+        m.write(id, &pcm16(&[16384, 16384, 16384]));
+        m.set_playing(id, true);
+        let mut out = vec![0.0; 4];
+        m.render(&mut out, 2, 44_100);
+        assert_eq!(out, vec![0.5, 0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn upsampling_interpolates_and_consumes_at_source_rate() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(24_000, 1), 0);
+        m.write(id, &pcm16(&[0, 16384, 0, 0, 0]));
+        m.set_playing(id, true);
+        let mut out = vec![0.0; 4]; // 4 mono frames at 48 kHz = 2 source frames
+        let consumed = m.render(&mut out, 1, 48_000);
+        assert_eq!(out, vec![0.0, 0.25, 0.5, 0.25]);
+        assert_eq!(consumed, 2);
+    }
+
+    #[test]
+    fn full_ring_refuses_whole_buffer_then_accepts_after_render() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(1000, 1), 0); // 80 ms default ring = 80 frames
+        assert_eq!(m.write(id, &pcm16(&[1; 75])), WriteOutcome::Accepted);
+        assert_eq!(m.write(id, &pcm16(&[1; 10])), WriteOutcome::Full);
+        assert_eq!(m.queued_frames(id), Some(75));
+        m.set_playing(id, true);
+        let mut out = vec![0.0; 20];
+        m.render(&mut out, 1, 1000);
+        assert_eq!(m.write(id, &pcm16(&[1; 10])), WriteOutcome::Accepted);
+    }
+
+    #[test]
+    fn oversized_buffer_grows_ring_instead_of_blocking_forever() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(1000, 1), 0);
+        assert_eq!(m.write(id, &pcm16(&[1; 500])), WriteOutcome::Accepted);
+    }
+
+    #[test]
+    fn clear_and_close_and_stale_ids() {
+        let mut m = Mixer::new();
+        let a = m.open(s16(8000, 1), 0);
+        m.write(a, &pcm16(&[1; 8]));
+        assert!(m.clear(a));
+        assert_eq!(m.queued_frames(a), Some(0));
+        assert!(m.close(a));
+        assert_eq!(m.write(a, &pcm16(&[1])), WriteOutcome::Closed);
+        let b = m.open(s16(8000, 1), 0);
+        assert_ne!(a, b, "a reused slot must get a new generation");
+        assert_eq!(m.active_sources(), 1);
+        assert_eq!(m.write(b, &[0u8; 3]), WriteOutcome::Misaligned);
+    }
+
+    #[test]
+    fn two_sources_sum_and_clip() {
+        let mut m = Mixer::new();
+        let a = m.open(s16(8000, 1), 0);
+        let b = m.open(s16(8000, 1), 0);
+        for id in [a, b] {
+            m.write(id, &pcm16(&[24576, 24576, 24576]));
+            m.set_playing(id, true);
+        }
+        let mut out = vec![0.0; 2];
+        m.render(&mut out, 1, 8000);
+        assert_eq!(out, vec![1.0, 1.0]);
+    }
+}

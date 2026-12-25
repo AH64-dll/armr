@@ -93,6 +93,9 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring resolved_lib, resolved_payload, resolved_data;
     std::wstring resolved_script;
     std::wstring game_compat_path;  // games/<id>.compat (tracked defaults)
+    // games/lib/play-services-absent.compat: shared, lowest-priority answers
+    // that report Google Play services as not installed.
+    std::wstring shared_compat_path;
     std::vector<std::wstring> opt_storage;
     std::vector<wchar_t*> arg_storage;
     if (argc >= 2 && argv != nullptr && argv[1] != nullptr &&
@@ -153,6 +156,11 @@ int wmain(int argc, wchar_t** argv) {
         if (GetFileAttributesW(compat_path.c_str()) !=
             INVALID_FILE_ATTRIBUTES)
             game_compat_path = compat_path;
+        const std::wstring play_services_path =
+            games_dir + L"\\lib\\play-services-absent.compat";
+        if (GetFileAttributesW(play_services_path.c_str()) !=
+            INVALID_FILE_ATTRIBUTES)
+            shared_compat_path = play_services_path;
         arg_storage.push_back(argv[0]);
         arg_storage.push_back(resolved_lib.data());
         arg_storage.push_back(resolved_payload.data());
@@ -493,9 +501,9 @@ int wmain(int argc, wchar_t** argv) {
             if (ev_len > 0 && ev_flag[0] == L'1')
                 runtime.bionic()->imports().EnableEventStream();
         }
-        // Two layers, first match wins: an optional user-local
-        // data-root/compat-overrides.txt, then the tracked per-game defaults
-        // in games/<id>.compat.
+        // Three layers, first match wins: an optional user-local
+        // data-root/compat-overrides.txt, the tracked per-game defaults in
+        // games/<id>.compat, then the shared games/lib/*.compat answers.
         std::string compat_error;
         std::size_t loaded =
             runtime.bionic()->jni().LoadCompatOverrides(
@@ -506,6 +514,13 @@ int wmain(int argc, wchar_t** argv) {
                 narrow_compat.push_back(static_cast<char>(wc));
             loaded = runtime.bionic()->jni().LoadCompatOverrides(
                 narrow_compat, &compat_error);
+        }
+        if (compat_error.empty() && !shared_compat_path.empty()) {
+            std::string narrow_shared;
+            for (const wchar_t wc : shared_compat_path)
+                narrow_shared.push_back(static_cast<char>(wc));
+            loaded = runtime.bionic()->jni().LoadCompatOverrides(
+                narrow_shared, &compat_error);
         }
         if (!compat_error.empty()) {
             std::fprintf(stderr, "ISOMR_COMPAT_OVERRIDES error=%s\n",

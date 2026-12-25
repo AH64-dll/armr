@@ -334,8 +334,28 @@ if (-not $candyProbeProvenanceStatus.Current) {
         $candyProbeProvenanceStatus.Reason
 }
 
+# Real sound: the Rust audio output library (crates/armr-audio-host), loaded
+# by the runtime from the executable's directory. Optional: without it, or
+# without an output device, games keep the old silent, timed playback.
+$audioHostOutput = Join-Path $buildDir "armr_audio_host.dll"
+$cargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
+if ($cargoCommand) {
+    & $cargoCommand.Source build --locked --release -p armr-audio-host `
+        --manifest-path (Join-Path $repoRoot "Cargo.toml")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Rust audio host build failed with exit code $LASTEXITCODE."
+    }
+    Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr_audio_host.dll") `
+        -Destination $audioHostOutput -Force
+} else {
+    Write-Warning ("cargo.exe was not found, so games will run without sound. " +
+        "Install Rust from https://rustup.rs and run this script again.")
+    $audioHostOutput = "(not built: cargo.exe missing)"
+}
+
 [pscustomobject]@{
     Build = "ok"
+    AudioHostOutput = $audioHostOutput
     Aarch64Output = $output
     Elf64Output = $elfOutput
     BionicJumpsOutput = $jumpsOutput
