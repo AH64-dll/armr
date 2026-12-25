@@ -19,14 +19,6 @@
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 
-// Dear ImGui 1.89.7 renamed AllowItemOverlap to AllowOverlap, and the vcpkg
-// baseline the build uses ships 1.92.
-#if IMGUI_VERSION_NUM >= 18970
-#define ARMR_SELECTABLE_ALLOW_OVERLAP ImGuiSelectableFlags_AllowOverlap
-#else
-#define ARMR_SELECTABLE_ALLOW_OVERLAP ImGuiSelectableFlags_AllowItemOverlap
-#endif
-
 #include <atomic>
 #include <algorithm>
 #include <cctype>
@@ -590,7 +582,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             }
             ImGui::PushID(i);
             if (ImGui::Selectable("##card", sel,
-                                  ARMR_SELECTABLE_ALLOW_OVERLAP,
+                                  ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, 74))) {
                 selected = i;
                 std::snprintf(timeout_buf, sizeof(timeout_buf), "%llu",

@@ -124,11 +124,34 @@ where
             },
             move |err| {
                 eprintln!("ARMR_AUDIO device error: {err}");
-                if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                if ends_stream(&err) {
                     errors.mark_device_lost();
                 }
             },
             None,
         )
         .map_err(|e| format!("cannot open output stream: {e}"))
+}
+
+/// Whether rendering is over for good. cpal's WASAPI thread reports an error
+/// and exits whatever its kind (for example when the Windows Audio service
+/// restarts), so waiting writers would never be released. ALSA reports
+/// recoverable underruns the same way and keeps running.
+fn ends_stream(err: &cpal::StreamError) -> bool {
+    cfg!(windows) || matches!(err, cpal::StreamError::DeviceNotAvailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backend_errors_end_the_stream_only_where_the_backend_stops() {
+        let backend = cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError {
+                description: "service stopped".into(),
+            },
+        };
+        assert_eq!(ends_stream(&backend), cfg!(windows));
+        assert!(ends_stream(&cpal::StreamError::DeviceNotAvailable));
+    }
 }

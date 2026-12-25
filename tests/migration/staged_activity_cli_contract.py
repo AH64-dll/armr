@@ -28,7 +28,7 @@ def run(exe,elf,permit_no_symlink_privilege=False,supervised=False,deadline_smok
         with package.open("xb") as f:
             write_package(f,elf,compression=zipfile.ZIP_DEFLATED)
         stage=root/"base"
-        proc=subprocess.run([str(exe),"stage-apk","--authorized-local-apk",str(package),str(stage)],capture_output=True,text=True,timeout=10)
+        proc=subprocess.run([str(exe),"stage-apk","--authorized-local-apk",str(package),str(stage)],capture_output=True,text=True,encoding="utf-8",timeout=10)
         assert proc.returncode==0 and "staged_crc_verified=4" in proc.stdout,proc.stderr
         lib=Path("payload/lib/arm64-v8a/libarmrfixture.so")
         md=Path("payload/AndroidManifest.xml")
@@ -40,7 +40,7 @@ def run(exe,elf,permit_no_symlink_privilege=False,supervised=False,deadline_smok
             args=[str(exe),"run-owned-activity"]
             if consent:args+=["--trusted-owned-fixture"]
             args+=[str(path)]
-            r=subprocess.run(args,capture_output=True,text=True,timeout=10)
+            r=subprocess.run(args,capture_output=True,text=True,encoding="utf-8",timeout=10)
             assert (r.returncode==0)==good,(path,r.returncode,r.stderr,r.stdout)
             if good: assert all(x in r.stdout for x in RECEIPT),r.stdout
             else: assert "ARMR_OWNED_STAGED_ACTIVITY PASS" not in r.stdout
@@ -89,7 +89,7 @@ def run(exe,elf,permit_no_symlink_privilege=False,supervised=False,deadline_smok
         if supervised:
             def launch(args,good=False,reason=None):
                 r=subprocess.run([str(exe),"launch-owned-activity",*map(str,args)],
-                                 capture_output=True,text=True,timeout=30)
+                                 capture_output=True,text=True,encoding="utf-8",timeout=30)
                 assert (r.returncode==0)==good,(args,r.returncode,r.stdout,r.stderr)
                 if good:
                     assert all(x in r.stdout for x in RECEIPT)

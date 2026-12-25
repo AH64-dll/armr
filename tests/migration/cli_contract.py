@@ -13,7 +13,7 @@ def main(exe):
         root=Path(tmp)
         def run(argv, success, required=()):
             nonlocal count
-            p=subprocess.run([str(executable),*argv],capture_output=True,text=True,cwd=root,timeout=10)
+            p=subprocess.run([str(executable),*argv],capture_output=True,text=True,encoding="utf-8",cwd=root,timeout=10)
             if (p.returncode==0)!=success or any(s not in p.stdout for s in required):
                 raise RuntimeError(f"{argv!r}: exit {p.returncode}: {p.stdout!r} / {p.stderr!r}")
             count+=1
@@ -43,7 +43,7 @@ def main(exe):
         run(["list-profiles","profiles"],True,['"ant"','"zin"'])
         (root/"bad.profile").write_text(allowed+"driver=unknown\n",encoding="utf-8")
         run(["profile","bad.profile"],False)
-        p=subprocess.check_output([str(executable),"list-profiles","profiles"],cwd=root,text=True,timeout=10)
+        p=subprocess.check_output([str(executable),"list-profiles","profiles"],cwd=root,text=True,encoding="utf-8",timeout=10)
         if p.find('"ant"')>=p.find('"zin"'): raise ValueError("profile order not deterministic")
         count+=1
     print(f"PASS {count} real executable checks (metadata and fail-closed routing only; no guest execution)")

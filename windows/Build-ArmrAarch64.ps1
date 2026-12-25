@@ -340,10 +340,19 @@ if (-not $candyProbeProvenanceStatus.Current) {
 $audioHostOutput = Join-Path $buildDir "armr_audio_host.dll"
 $cargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
 if ($cargoCommand) {
-    & $cargoCommand.Source build --locked --release -p armr-audio-host `
-        --manifest-path (Join-Path $repoRoot "Cargo.toml")
-    if ($LASTEXITCODE -ne 0) {
-        throw "Rust audio host build failed with exit code $LASTEXITCODE."
+    # rustup and Cargo read rust-toolchain.toml and .cargo\config.toml from the
+    # current directory, so build from the repository root. The explicit target
+    # directory overrides CARGO_TARGET_DIR, which would leave a stale DLL here.
+    Push-Location -LiteralPath $repoRoot
+    try {
+        & $cargoCommand.Source build --locked --release -p armr-audio-host `
+            --target-dir (Join-Path $repoRoot "target")
+        $cargoExitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($cargoExitCode -ne 0) {
+        throw "Rust audio host build failed with exit code $cargoExitCode."
     }
     Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr_audio_host.dll") `
         -Destination $audioHostOutput -Force

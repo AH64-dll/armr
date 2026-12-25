@@ -194,7 +194,12 @@ mod native {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+// Both the MSVC and the LLVM-MinGW (gnullvm) targets use the Universal CRT.
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    any(target_env = "msvc", target_abi = "llvm")
+))]
 mod native {
     use super::*;
     #[repr(C)]
@@ -284,7 +289,11 @@ mod native {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ),
-    all(windows, target_arch = "x86_64", target_env = "msvc")
+    all(
+        windows,
+        target_arch = "x86_64",
+        any(target_env = "msvc", target_abi = "llvm")
+    )
 )))]
 mod native {
     use super::*;

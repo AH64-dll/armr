@@ -57,6 +57,8 @@ fn parse(text: &str) -> Result<CompatInspection> {
     if text.len() as u64 > MAX_BYTES {
         return Err(invalid("compatibility file exceeds inspection cap"));
     }
+    // Notepad and Windows PowerShell 5 can save UTF-8 with a leading BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut exact = 0;
     let mut wildcard = 0;
     let mut nontrailing_wildcard = 0;
@@ -120,6 +122,11 @@ fn parse(text: &str) -> Result<CompatInspection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn utf8_bom_from_windows_editors_is_ignored() {
+        let text = concat!("\u{feff}", include_str!("../../../games/ctr.compat"));
+        assert_eq!(parse(text).unwrap().rules, 9);
+    }
     #[test]
     fn baseline_files_are_only_counted() {
         for (text, wanted, wild, nontrailing) in [

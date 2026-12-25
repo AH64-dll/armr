@@ -34,7 +34,7 @@ jobs:
           cargo +1.85.1 test --locked --workspace --all-targets
       - name: Build the audio library
         shell: bash
-        run: cargo +1.85.1 build --locked --release -p armr-audio-host --example tone
+        run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
       - name: Upload the audio library
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

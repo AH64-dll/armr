@@ -59,11 +59,17 @@ fn edit(content: &str, key: &str, value: &str) -> Result<String> {
         "host_inflate" if matches!(value, "true" | "false") => {}
         _ => return Err(invalid("unsupported launcher field or invalid value")),
     }
+    // Keep a leading UTF-8 BOM, but do not let it hide the first field.
+    let (bom, content) = match content.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", content),
+    };
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     // The legacy parser selects the last matching field. Retain all unknown
     // fields, earlier duplicates, non-target comments and line-ending bytes.
     let selected = lines.iter().rposition(|line| line_key(line) == Some(key));
     let mut out = String::with_capacity(content.len().min(MAX as usize) + value.len() + 32);
+    out.push_str(bom);
     for (i, line) in lines.into_iter().enumerate() {
         if Some(i) != selected {
             out.push_str(line);
@@ -259,5 +265,13 @@ mod tests {
             )
             .is_err());
         }
+    }
+    #[test]
+    fn utf8_bom_is_kept_and_first_field_still_matches() {
+        let content = "\u{feff}name = Old\npayload_dir=a\ndata_dir=b\nroot_lib=c\npackage_name=d\n";
+        let edited = edit(content, "name", "New").unwrap();
+        assert!(edited.starts_with("\u{feff}name = New\n"));
+        assert_eq!(edited.matches("name = ").count(), 1);
+        assert_eq!(GameProfile::parse(&edited).unwrap().name, "New");
     }
 }
