@@ -1049,7 +1049,21 @@ int main() {
     if (!lifecycle_pass) return Fail("fixture-lifecycle-evidence");
     if (!display_pass) return Fail("fixture-display-evidence");
     if (!step_pass) return Fail("fixture-step-evidence");
-    if (!input_pass) return Fail("fixture-input-evidence");
+    if (!input_pass) {
+        char detail[256];
+        std::snprintf(
+            detail, sizeof(detail),
+            "pumps=%zu pointer-events=%zu touch-index=%llu calls=%llu "
+            "touch=%llu,%llu,%llu,%llu",
+            result.owner_message_pump_count, result.pointer_event_count,
+            static_cast<unsigned long long>(state.touch_index),
+            static_cast<unsigned long long>(state.call_count),
+            static_cast<unsigned long long>(state.touch_arguments[2]),
+            static_cast<unsigned long long>(state.touch_arguments[3]),
+            static_cast<unsigned long long>(state.touch_arguments[4]),
+            static_cast<unsigned long long>(state.touch_arguments[5]));
+        return Fail("fixture-input-evidence", detail);
+    }
     if (!analytics_pass) return Fail("fixture-analytics-evidence");
     if (!age_signals_pass) return Fail("fixture-age-signals-evidence");
 
