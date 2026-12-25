@@ -86,6 +86,27 @@ jobs:
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
+      - name: On failure, list DLLs the built programs can't find
+        if: failure()
+        shell: pwsh
+        run: |
+          $build = 'native-runtime/win/build/aarch64'
+          if (-not (Test-Path $build)) { 'no build directory'; exit 0 }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          Get-ChildItem $build -Filter *.dll | ForEach-Object { "present: $($_.Name)" }
+          foreach ($file in Get-ChildItem $build -Include *.exe, *.dll -Recurse -Depth 0) {
+            $deps = & $dumpbin.FullName /nologo /dependents $file.FullName |
+              Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            foreach ($dep in $deps) {
+              if (Test-Path (Join-Path $build $dep)) { continue }
+              $handle = [IntPtr]::Zero
+              if ([System.Runtime.InteropServices.NativeLibrary]::TryLoad($dep, [ref]$handle)) { continue }
+              "MISSING: $($file.Name) needs $dep"
+            }
+          }
       - name: Upload the Windows runtime build
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
