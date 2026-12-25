@@ -4,12 +4,10 @@
 #include "bionic_assets.h"
 #include "bionic_files.h"
 #include "bionic_dynamic_loader.h"
-#include "bionic_locales.h"
 #include "bionic_log.h"
 #include "bionic_jumps.h"
 #include "bionic_mappings.h"
 #include "bionic_process.h"
-#include "bionic_random.h"
 #include "bionic_signals.h"
 #include "bionic_sync.h"
 #include "bionic_stdio.h"
@@ -23,6 +21,7 @@
 #include "import_registry.h"
 #include "native_gles.h"
 #include "native_opensles.h"
+#include "rust_modules.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -73,7 +72,7 @@ public:
     BionicTime& time() { return time_; }
     BionicDynamicLoader& dynamic_loader() { return dynamic_loader_; }
     BionicAtExit& at_exit() { return at_exit_; }
-    BionicLocales& locales() { return locales_; }
+    RustModules& rust_modules() { return rust_modules_; }
     BionicSync& sync() { return sync_; }
     BionicTls& tls() { return tls_; }
     GuestJni& jni() { return jni_; }
@@ -115,8 +114,7 @@ private:
     BionicSignals signals_;
     BionicDynamicLoader dynamic_loader_;
     BionicAtExit at_exit_;
-    BionicLocales locales_;
-    BionicRandom random_;
+    RustModules rust_modules_;
     BionicSync sync_;
     BionicTls tls_;
     GuestJni jni_;

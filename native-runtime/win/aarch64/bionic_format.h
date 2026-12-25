@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+// Implemented by the Rust formatter; see rust_modules.cpp.
 namespace isomr {
 
 class GuestAddressSpace;
@@ -32,10 +33,5 @@ bool ScanBionicBuffer(GuestAddressSpace* memory, const std::string& input,
                       const Aarch64ImportRegistry::Registers& registers,
                       std::size_t* consumed, std::uint64_t* raw_result,
                       std::string* error);
-
-bool RegisterBionicFormatImports(Aarch64ImportRegistry* registry,
-                                  GuestHeap* heap,
-                                  GuestAddressSpace* memory,
-                                  std::string* error);
 
 }  // namespace isomr

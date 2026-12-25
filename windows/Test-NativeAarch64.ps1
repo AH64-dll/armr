@@ -25,18 +25,12 @@ $jniSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_jni.cpp"
 $bionicMemorySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory.cpp"
 $atexitSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_atexit.cpp"
 $addressSpaceSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_address_space.cpp"
-$memoryOperationSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory_ops.cpp"
+$rustModulesSource = Join-Path $repoRoot "native-runtime\win\aarch64\rust_modules.cpp"
 $processSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_process.cpp"
-$propertySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_properties.cpp"
-$randomSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_random.cpp"
 $stdioSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_stdio.cpp"
 $timeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_time.cpp"
 $threadStateSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_thread_state.cpp"
 $fileSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_files.cpp"
-$formatSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_format.cpp"
-$localeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_locales.cpp"
-$mathSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_math.cpp"
-$numberSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_numbers.cpp"
 $syncSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_sync.cpp"
 $tlsSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_tls.cpp"
 $threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.cpp"
@@ -425,7 +419,7 @@ if (-not $ctrProbeText.Contains(
         'config.guest_current_directory = "/data";')) {
     throw "Retained experimental CTR lacks writable /data or cwd /data."
 }
-if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $atexitSource, $addressSpaceSource, $memoryOperationSource, $processSource, $propertySource, $randomSource, $stdioSource, $timeSource, $threadStateSource, $fileSource, $formatSource, $localeSource, $mathSource, $numberSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
+if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $atexitSource, $addressSpaceSource, $rustModulesSource, $processSource, $stdioSource, $timeSource, $threadStateSource, $fileSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
         -Pattern 'wsl\.exe|mingw|x86_64-w64|\.runtime[\\/]|candycrush|cut.the.rope').Count -gt 0) {
     throw "Native AArch64 gate contains a forbidden legacy or payload dependency."
 }

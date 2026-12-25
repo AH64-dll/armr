@@ -42,7 +42,10 @@ impl<M: GuestMemory> Input<'_, M> {
         Ok(u32::from_le_bytes(b))
     }
 }
-fn parse(
+/// Integer at guest address `p` (`width` 1 or 4 bytes a character), as C's
+/// `strtol` family reads it: value, address of the first unused character
+/// (`p` when there is no number), and whether the value was out of range.
+pub fn parse(
     m: &impl GuestMemory,
     p: u64,
     width: u64,

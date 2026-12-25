@@ -216,9 +216,22 @@ $angle = Resolve-AngleRoot -Requested $AngleRoot `
     -ResolvedBoostInclude $boost
 $jdk = Resolve-ArmrNativeJdk -Requested $JavaHome
 $vcvars64 = Resolve-MsvcEnvironment
-foreach ($tool in @("cmake.exe", "ninja.exe")) {
+foreach ($tool in @("cmake.exe", "ninja.exe", "cargo.exe")) {
     if ($null -eq (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "$tool is required for the native AArch64 execution build."
+    }
+}
+# CMake builds the Rust runtime modules (crates/armr-runtime) for the MSVC ABI,
+# whatever rustup's default host is.
+if (Get-Command rustup.exe -ErrorAction SilentlyContinue) {
+    Push-Location -LiteralPath $repoRoot
+    try {
+        & rustup.exe target add x86_64-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) {
+            throw "rustup could not install the x86_64-pc-windows-msvc target."
+        }
+    } finally {
+        Pop-Location
     }
 }
 

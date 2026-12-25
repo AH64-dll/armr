@@ -141,6 +141,14 @@ name = "armr-platform"
 version = "0.1.0"
 
 [[package]]
+name = "armr-runtime"
+version = "0.1.0"
+dependencies = [
+ "armr-bionic",
+ "miniz_oxide",
+]
+
+[[package]]
 name = "armr-session"
 version = "0.1.0"
 dependencies = [

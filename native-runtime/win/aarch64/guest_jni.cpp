@@ -1218,7 +1218,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     : (global != global_object_references_.end()
                            ? global->second.type
                            : std::string_view{});
-            const std::string_view normalized =
+            const std::string normalized =
                 NormalizeCompatibilityType(reflected_type);
             if (normalized == "java/lang/reflect/Method" ||
                 normalized == "java/lang/reflect/Constructor") {

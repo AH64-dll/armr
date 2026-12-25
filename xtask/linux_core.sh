@@ -31,6 +31,12 @@ if [[ $provision -eq 1 ]]; then
         libegl-mesa0 libgl1-mesa-dri xvfb xauth libasound2-dev
 fi
 
+# Part of the runtime is Rust (crates/armr-runtime).
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "Rust (cargo) is required; install it from https://rustup.rs" >&2
+    exit 1
+fi
+
 if [[ ! -f "$dynarmic_dir/CMakeLists.txt" ]]; then
     mkdir -p "$work_dir"
     rm -rf "$dynarmic_dir.tmp"
@@ -67,11 +73,8 @@ cmake --build "$build_dir"
 ctest --test-dir "$build_dir" --output-on-failure
 
 # The sound library (crates/armr-audio-host) sits next to the game host,
-# where host_audio.cpp looks for it. Without Rust, games run silently.
-if command -v cargo >/dev/null 2>&1; then
-    (cd "$repo_root" && cargo build --locked --release -p armr-audio-host)
-    cp "$repo_root/target/release/libarmr_audio_host.so" "$build_dir/"
-    echo "Sound library: $build_dir/libarmr_audio_host.so"
-else
-    echo "Rust (cargo) not found: games will run without sound. Install it from https://rustup.rs and re-run." >&2
-fi
+# where host_audio.cpp looks for it.
+(cd "$repo_root" && cargo build --locked --release -p armr-audio-host \
+    --target-dir "$build_dir/rust")
+cp "$build_dir/rust/release/libarmr_audio_host.so" "$build_dir/"
+echo "Sound library: $build_dir/libarmr_audio_host.so"
