@@ -4,6 +4,30 @@
 **Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Plan revision 2.0 and M0: real sound, frame pacing, Play services answers (2026-12-25 UTC)
+
+**Status: in a pull request for the owner's review; not merged.** Branch
+`rust-plan-v2-sound-linux` from `main` `7cbc53f`. The plan was rewritten (see
+[RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md), section 1 for the review of
+revision 1.1). From here on, changes land by pull request; the earlier
+direct-to-main publication arrangement below no longer applies.
+
+- **Sound:** new `crates/armr-audio-host` (Rust, cpal) plays OpenSL buffers
+  through WASAPI on Windows and ALSA/PulseAudio/PipeWire on Linux;
+  `native_opensles.cpp` uses it through `host_audio.cpp` and falls back to
+  the previous timed discard when it is missing. 20 unit tests pass on Linux;
+  Clippy clean on Linux and the Windows MSVC target; real ALSA output was
+  captured and checked. Not yet heard on Windows with a game.
+- **Speed:** `games/lib/frame.lua` sleeps only the rest of each 16 ms slot;
+  `ISOMR_PRESENT_COST` measures the GDI present fallback.
+- **Play services:** `games/lib/play-services-absent.compat` loaded as the
+  lowest-priority compat layer.
+- **Linux:** measured runtime port inventory in [LINUX-PORT.md](LINUX-PORT.md);
+  one portability include fix.
+- **CI:** `armr-pr-checks.yml` runs Rust checks on Linux and Windows and the
+  full Windows runtime build with its zero-payload gate on pull requests.
+- **Owner to verify:** milestone M1 steps in the plan.
+
 ## Publication authorization update (2026-12-25 UTC)
 
 Owner explicitly approved regular updates to existing AH64-dll/armr main as well as rust-migration. Verified safe main publication: baseline 04f69c42 → C2 remote `1c3c20729fc5fa4cb42e83cb948cf22f3d01b72f` by ordinary non-forced fast-forward; GitHub REST reread verified both main and migration branch at that SHA and exact tree 177fe347…. Original C++ default and launcher unchanged. Future main advancement must check expected tip, preserve user edits, and publish only independently verified additive checkpoints; no unverified runtime default, force push, automatic release or unrelated edits. Historical C1/C2 entries below describe what was true at their checkpoint times.

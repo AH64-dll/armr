@@ -22,6 +22,23 @@ signed or lawfully owned game is not proof its native code is safe.
    and never edit your original working profiles. If the hash or toolchain
    does not match, stop; do not change the known fixture allowlist.
 
+## Sound check (plan milestone M1, Windows)
+
+1. Install Rust with [rustup](https://rustup.rs), then build as usual with
+   `.\windows\Build-ArmrAarch64.ps1`. The summary prints `AudioHostOutput`;
+   `armr_audio_host.dll` must be in `native-runtime\win\build\aarch64\`.
+2. Tone test, no game needed:
+   `cargo run --release -p armr-audio-host --example tone`. You should hear
+   two seconds of tone (lower in the left ear, higher in the right) and see
+   "played about 88,200 frames in about 2.0 s".
+3. Start PvZ. The log should contain `ISOMR_OPENSL_SINK output=host`. Listen
+   for music and effects; pause and resume; play a level for a few minutes.
+4. Copy the `ISOMR_PRESENT_COST` lines from about a minute of play. Repeat
+   once with `$env:ISOMR_GDI_PRESENT = "0"` and note whether the game is
+   still visible in the window.
+5. If anything sounds wrong, `$env:ARMR_AUDIO = "0"` restores the old silent
+   behavior; please report what you heard.
+
 ## A. Native Windows (real Windows, VS 2022 x64 Developer PowerShell)
 
 Install the ordinary compiler/toolchain dependencies or explicitly opt

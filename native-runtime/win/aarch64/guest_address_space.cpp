@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 
 namespace isomr {
 namespace {
