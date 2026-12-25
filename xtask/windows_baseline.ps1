@@ -20,7 +20,10 @@ if ($Provision) {
     New-Item -ItemType Directory $work | Out-Null
     Write-Host "Dependency workspace (preserved after run): $work"
     $vp = Join-Path $work 'vcpkg'
-    Fetch-Pin 'https://github.com/microsoft/vcpkg.git' 'ce613c41372b23b1f51333815feb3edd87ef8a8b' $vp
+    # vcpkg release 2026.10.16. The earlier pin (ce613c41) asks for an MSYS2
+    # runtime package the MSYS2 mirrors no longer host, so zlib (an ANGLE
+    # dependency) failed to install.
+    Fetch-Pin 'https://github.com/microsoft/vcpkg.git' '5d4a3dc90c0b3773f3bac81bf41297b54328f471' $vp
     & (Join-Path $vp 'bootstrap-vcpkg.bat') -disableMetrics
     $exe = Join-Path $vp 'vcpkg.exe'
     $env:VCPKG_DISABLE_METRICS = '1'

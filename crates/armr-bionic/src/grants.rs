@@ -299,6 +299,14 @@ impl Grants {
                 let (file, rights) = self.directory_open(name)?;
                 crate::stat::directory_bytes(&file, rights)
             }
+            // Windows refuses to open a directory as a file with "access
+            // denied" rather than EISDIR; try it as a directory, and keep the
+            // original error if it is not one.
+            #[cfg(windows)]
+            Err(e) if e == Errno::ACCES => match self.directory_open(name) {
+                Ok((file, rights)) => crate::stat::directory_bytes(&file, rights),
+                Err(_) => Err(e),
+            },
             Err(e) => Err(e),
         }
     }
