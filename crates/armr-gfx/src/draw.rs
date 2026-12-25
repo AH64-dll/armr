@@ -80,6 +80,22 @@ pub const IMPORTS: &[&str] = &[
     "glTexParameteriv",
     "glGetTexParameterfv",
     "glGetTexParameteriv",
+    "glIsBuffer",
+    "glIsShader",
+    "glIsProgram",
+    "glIsEnabled",
+    "glValidateProgram",
+    "glReleaseShaderCompiler",
+    "glGetBufferParameteriv",
+    "glVertexAttrib1f",
+    "glVertexAttrib2f",
+    "glVertexAttrib3f",
+    "glVertexAttrib4f",
+    "glVertexAttrib1fv",
+    "glVertexAttrib2fv",
+    "glVertexAttrib3fv",
+    "glVertexAttrib4fv",
+    "glGetVertexAttribPointerv",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -289,6 +305,15 @@ impl Objects {
             _ => None,
         }
     }
+    pub(crate) fn virtual_shader(&self, native: u32) -> R<u32> {
+        self.sh
+            .iter()
+            .find_map(|(id, s)| (s.name == native).then_some(*id))
+            .ok_or(DrawError::Backend(GfxError::Abi))
+    }
+    pub(crate) fn vertex_binding(&self, index: usize) -> R<u32> {
+        Ok(self.attr.get(index).ok_or(DrawError::Guest(VALUE))?.buffer)
+    }
     pub(crate) fn target(&self) -> (u32, u32, u32) {
         self.fb.target(&self.tex)
     }
@@ -391,6 +416,68 @@ impl Objects {
             return self.fb.call(&mut self.tex, opcode, x, io, invoke);
         }
         match name {
+            "glIsBuffer" | "glIsShader" | "glIsProgram" => {
+                let native = match opcode {
+                    74 => self.bf.get(&a[0]).map(|b| b.name),
+                    75 => self.sh.get(&a[0]).map(|s| s.name),
+                    _ => self.pg.get(&a[0]).map(|p| p.name),
+                };
+                if let Some(h) = native {
+                    invoke(opcode, [h, 0, 0, 0, 0, 0], &[])
+                } else {
+                    Ok(0)
+                }
+            }
+            "glIsEnabled" | "glReleaseShaderCompiler" => invoke(opcode, a, &[]),
+            "glValidateProgram" => invoke(opcode, [self.program(a[0])?, 0, 0, 0, 0, 0], &[]),
+            "glGetBufferParameteriv" => {
+                let id = self.bound(a[0])?;
+                if id == 0 {
+                    return Err(DrawError::Guest(OP));
+                }
+                if !matches!(a[1], 0x8764 | 0x8765) {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                if x[2] == 0 || !io.writable(x[2], 4) {
+                    return Err(DrawError::Memory);
+                }
+                let value = invoke(opcode, a, &[])?;
+                out(io, x[2], value)?;
+                Ok(0)
+            }
+            _ if (81..=88).contains(&opcode) => {
+                if a[0] >= 8 {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                if opcode >= 85 {
+                    let n = (opcode - 84) as usize;
+                    let mut args = [0; 6];
+                    args[0] = a[0];
+                    for i in 0..n {
+                        args[i + 1] = u32::from_le_bytes(get(io, x[1], i)?);
+                    }
+                    invoke(opcode, args, &[])
+                } else {
+                    invoke(opcode, a, &[])
+                }
+            }
+            "glGetVertexAttribPointerv" => {
+                let att = self
+                    .attr
+                    .get(a[0] as usize)
+                    .ok_or(DrawError::Guest(VALUE))?;
+                if a[1] != 0x8645 {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                // Only an offset in an owned buffer was ever installed; never expose driver pointers.
+                if x[2] == 0
+                    || !io.writable(x[2], 8)
+                    || !io.write(x[2], &(att.offset as u64).to_le_bytes())
+                {
+                    return Err(DrawError::Memory);
+                }
+                Ok(0)
+            }
             "glCreateShader" | "glCreateProgram" => {
                 self.room(1)?;
                 let i = id()?;
@@ -593,20 +680,23 @@ impl Objects {
                 if !self.bf.contains_key(&self.array) {
                     return Err(DrawError::Guest(OP));
                 }
-                if a[2] != FLOAT {
-                    return Err(DrawError::Guest(ENUM));
-                }
+                let element_width = match a[2] {
+                    0x1400 | 0x1401 => 1u32,
+                    0x1402 | 0x1403 => 2,
+                    FLOAT | 0x140c => 4,
+                    _ => return Err(DrawError::Guest(ENUM)),
+                };
                 if !(1..=4).contains(&a[1]) || !(0..=255).contains(&argi(x[4])) || x[5] > BUF as u64
                 {
                     return Err(DrawError::Guest(VALUE));
                 }
-                if a[4] % 4 != 0 || x[5] % 4 != 0 {
+                if a[4] % element_width != 0 || x[5] % u64::from(element_width) != 0 {
                     return Err(DrawError::Guest(OP));
                 }
                 invoke(opcode, a, &[])?;
                 att.buffer = self.array;
                 att.offset = x[5] as usize;
-                att.w = a[1] as usize * 4;
+                att.w = (a[1] * element_width) as usize;
                 att.stride = if a[4] == 0 { att.w } else { a[4] as usize };
                 Ok(0)
             }

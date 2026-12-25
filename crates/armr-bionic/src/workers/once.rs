@@ -8,6 +8,80 @@ use super::{
 use std::sync::Arc;
 
 impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
+    /// Only invoked after Bionic's exact table refuses a different site. This
+    /// checks a genuine yielded SVC instruction and live thread/stack receipt;
+    /// extension must independently prove its own exact mapped call cell.
+    fn dispatch_hook(
+        &self,
+        tid: u32,
+        imm: u32,
+        paused: &Registers,
+        stack: &GuestStack,
+    ) -> Result<Action, Error> {
+        let hooks = self
+            .hooks
+            .as_ref()
+            .ok_or(Error::Import(ImportError::WrongSite))?;
+        if imm == 0 || imm > u16::MAX as u32 || paused.pc % 4 != 0 {
+            return Err(Error::Import(ImportError::WrongSite));
+        }
+        let site = paused
+            .pc
+            .checked_sub(4)
+            .ok_or(Error::Import(ImportError::WrongSite))?;
+        let opcode = 0xd4000001 | (imm << 5);
+        let (storage, key) = self
+            .services
+            .threads
+            .lock()
+            .map_err(|_| Error::Cleanup)?
+            .begin_call(tid)
+            .map_err(|e| Error::Import(ImportError::Dispatch(e)))?;
+        struct Lease<'a>(&'a std::sync::Mutex<crate::tls::Threads>, u32);
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .end_call(self.1);
+            }
+        }
+        let _lease = Lease(&self.services.threads, tid);
+        let valid = |m: &armr_memory::AddressSpace| {
+            key.matches(m, storage, 64)
+                && m.check_write(storage, 64).is_ok()
+                && paused.thread_pointer == storage
+                && stack.validate_sp(m, paused.sp).is_ok()
+                && m.permissions(site, 4) == Ok(armr_memory::Permissions::RX)
+                && m.instruction(site) == Ok(opcode)
+        };
+        let svc_key = self
+            .machine
+            .inspect(|m| {
+                if !valid(m) {
+                    return Err(Error::Import(ImportError::WrongSite));
+                }
+                m.mapping_key(site, 4).map_err(|_| Error::Memory)
+            })
+            .map_err(Error::Cpu)??;
+        // No guest-map lock during extension work. It may acquire short checked
+        // map views but is prohibited from reentering the CPU or detaching A3.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hooks.dispatch(tid, imm, paused, &self.machine)
+        }))
+        .map_err(|_| Error::WorkerPanic)?
+        .map_err(Error::Hook)?;
+        if !self
+            .machine
+            .inspect(|m| valid(m) && svc_key.matches(m, site, 4))
+            .map_err(Error::Cpu)?
+        {
+            return Err(Error::Memory);
+        }
+        result
+            .map(Action::Return)
+            .ok_or(Error::Import(ImportError::WrongSite))
+    }
     /// Call this variant from the native owner at an exact SVC boundary.
     /// It supports nested guest callbacks using the paused frame; no host
     /// memory pointer or foreign evaluator is called. Caller applies returned
@@ -32,11 +106,17 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         depth: usize,
     ) -> Result<Action, Error> {
         let _active = self.begin_dispatch()?;
-        let name = self
+        let name = match self
             .machine
             .inspect(|m| self.imports.name(imm, paused.pc, m))
             .map_err(Error::Cpu)?
-            .map_err(Error::Import)?;
+        {
+            Ok(name) => name,
+            Err(ImportError::WrongSite) if self.hooks.is_some() => {
+                return self.dispatch_hook(tid, imm, paused, stack)
+            }
+            Err(e) => return Err(Error::Import(e)),
+        };
         if name != "pthread_once" {
             return self.dispatch(tid, imm, paused.pc, paused.x[..6].try_into().unwrap());
         }

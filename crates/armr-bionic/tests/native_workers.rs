@@ -173,6 +173,27 @@ fn elf() -> Vec<u8> {
         p32(&mut b, 0xa80 + i * 4, w);
     }
 
+    // Query inherited mask through actual pthread_sigmask; then clear the
+    // child mask and return the original value. Parent's mask must remain.
+    // args point at {sigmask stub, previous out, empty mask}.
+    for (i, w) in [
+        0xaa1e03f3, 0xaa0003f4, 0xf940028a, 0xf9400682, 0xd2800040, 0xd2800001, 0xd63f0140,
+        0xf940028a, 0xf9400a81, 0xd2800040, 0xd2800002, 0xd63f0140, 0xf9400689, 0xf9400120,
+        0xd61f0260,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0xac0 + i * 4, w);
+    }
+    // Extension worker receives its independently admitted import-cell address,
+    // passes 37, and returns actual scalar result after SVC resumes.
+    for (i, w) in [0xaa1e03f3, 0xaa0003ea, 0xd28004a0, 0xd63f0140, 0xd61f0260]
+        .into_iter()
+        .enumerate()
+    {
+        p32(&mut b, 0xb00 + i * 4, w);
+    }
     b
 }
 fn run_case(exit: bool, destructor: bool, detach: bool, stop: bool, invalid: bool) {
@@ -928,4 +949,366 @@ fn actual_guest_worker_calendar_pin_is_released_on_detach_before_join() {
         .unwrap();
     runtime.shutdown(Duration::from_secs(2)).unwrap();
     services.detach_thread(tid, true, &machine).unwrap();
+}
+
+#[test]
+fn actual_guest_pthread_inherits_parent_signal_mask_but_changes_stay_local() {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let mask = builder.register("pthread_sigmask").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = elf();
+    let catalog = BTreeMap::from([("worker.so", bytes.as_slice())]);
+    let mods = PreparedModules::prepare("worker.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+    let image = mods
+        .link(|n| imports.resolve(n))
+        .unwrap()
+        .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+        .unwrap();
+    let mut m = image.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 128, Permissions::RW, &[]).unwrap();
+    m.map(TP, 64, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    let stack = GuestStack::map(&mut m, STACK, 65536).unwrap();
+    let services = Arc::new(Services::new(SystemClocks));
+    let tid = services.attach_serial(TP, &mut m).unwrap();
+    let wanted = 1u64 << 9;
+    m.write(DATA + 48, &wanted.to_le_bytes()).unwrap();
+    assert_eq!(
+        services.invoke_serial(tid, "pthread_sigmask", [2, DATA + 48, 0, 0, 0, 0], &mut m),
+        Ok(0)
+    );
+    m.write(DATA + 64, &mask.to_le_bytes()).unwrap();
+    m.write(DATA + 72, &(DATA + 96).to_le_bytes()).unwrap();
+    m.write(DATA + 80, &(DATA + 104).to_le_bytes()).unwrap();
+    let machine = Machine::new(m, 3).unwrap();
+    let runtime = ThreadRuntime::new(
+        machine.clone(),
+        services.clone(),
+        imports,
+        image.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 2,
+            max_created: 4,
+            return_gate: TERM,
+            slice_ticks: 4096,
+            max_slices: 1024,
+        },
+    )
+    .unwrap();
+    let mut cpu = machine.attach().unwrap();
+    let mut regs = cpu
+        .prepare_call(
+            image.entry,
+            TERM,
+            &stack,
+            &[
+                Arg::Gpr(DATA),
+                Arg::Gpr(BASE + 0xac0),
+                Arg::Gpr(DATA + 64),
+                Arg::Gpr(create),
+                Arg::Gpr(join),
+            ],
+            TP,
+        )
+        .unwrap();
+    let mut completed = false;
+    for _ in 0..32 {
+        match cpu.run(&mut regs, 4096).unwrap().exit {
+            Exit::Svc(0) => {
+                assert_eq!(regs.pc, TERM + 4);
+                completed = true;
+                break;
+            }
+            Exit::Svc(imm) => match runtime
+                .dispatch(tid, imm, regs.pc, regs.x[..6].try_into().unwrap())
+                .unwrap()
+            {
+                Action::Return(x) => regs.x[0] = x,
+                _ => panic!("parent exit"),
+            },
+            other => panic!("unexpected parent exit {other:?}"),
+        }
+    }
+    assert!(completed);
+    assert_eq!(
+        services.invoke(
+            tid,
+            "pthread_sigmask",
+            [2, 0, DATA + 112, 0, 0, 0],
+            &machine
+        ),
+        Ok(0)
+    );
+    machine
+        .inspect(|m| {
+            let read = |at| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            };
+            assert_eq!(read(DATA + 8), 0);
+            assert_eq!(read(DATA + 24), 0);
+            assert_eq!(read(DATA + 16), wanted);
+            assert_eq!(read(DATA + 96), wanted);
+            assert_eq!(read(DATA + 112), wanted); // child clear did not affect parent
+        })
+        .unwrap();
+    runtime.shutdown(Duration::from_secs(2)).unwrap();
+    services.detach_thread(tid, true, &machine).unwrap();
+}
+
+#[test]
+fn genuine_native_extension_hook_worker_lifecycle_and_refusal() {
+    use armr_bionic::{
+        imports::Error as ImportError,
+        workers::{Error, HookError, ThreadHooks},
+    };
+    use armr_cpu::owned::Registers;
+    use armr_memory::MappingKey;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+    const EXT: u64 = 0x9000_0000;
+    const IMM: u32 = 500;
+    struct Probe {
+        code: MappingKey,
+        deny: bool,
+        fail_finish: bool,
+        threads: Mutex<BTreeMap<u32, (u64, MappingKey)>>,
+        admitted: AtomicUsize,
+        called: AtomicUsize,
+        finished: AtomicUsize,
+    }
+    impl ThreadHooks for Probe {
+        fn admit(&self, tid: u32, tp: u64, machine: &Machine) -> Result<(), HookError> {
+            if self.deny {
+                return Err(HookError::State);
+            }
+            let key = machine
+                .inspect(|m| m.mapping_key(tp, 64))
+                .map_err(|_| HookError::Memory)?
+                .map_err(|_| HookError::Memory)?;
+            let mut threads = self.threads.lock().map_err(|_| HookError::State)?;
+            if threads.contains_key(&tid) {
+                return Err(HookError::State);
+            }
+            threads.insert(tid, (tp, key));
+            self.admitted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn dispatch(
+            &self,
+            tid: u32,
+            imm: u32,
+            r: &Registers,
+            machine: &Machine,
+        ) -> Result<Option<u64>, HookError> {
+            if imm != IMM || r.pc != EXT + 4 {
+                return Ok(None);
+            }
+            let threads = self.threads.lock().map_err(|_| HookError::State)?;
+            let (tp, key) = threads.get(&tid).ok_or(HookError::State)?;
+            let valid = machine
+                .inspect(|m| {
+                    self.code.matches(m, EXT, 16)
+                        && m.instruction(EXT) == Ok(0xd4000001 | (IMM << 5))
+                        && m.instruction(EXT + 4) == Ok(0xd65f03c0)
+                        && key.matches(m, *tp, 64)
+                })
+                .map_err(|_| HookError::Memory)?;
+            if !valid || r.thread_pointer != *tp {
+                return Err(HookError::InvalidCall);
+            }
+            self.called.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(r.x[0] + 5))
+        }
+        fn finish(&self, tid: u32, tp: u64, machine: &Machine) -> Result<(), HookError> {
+            let mut threads = self.threads.lock().map_err(|_| HookError::State)?;
+            let (stored, key) = threads.get(&tid).ok_or(HookError::State)?;
+            if *stored != tp
+                || !machine
+                    .inspect(|m| key.matches(m, tp, 64) && m.check_read(tp, 64).is_ok())
+                    .map_err(|_| HookError::Memory)?
+            {
+                return Err(HookError::Memory);
+            }
+            self.finished.fetch_add(1, Ordering::SeqCst);
+            if self.fail_finish {
+                return Err(HookError::State);
+            }
+            threads.remove(&tid);
+            Ok(())
+        }
+    }
+    // Successful extension, valid-but-unadmitted second cell, live Stop,
+    // transactionally rejected admission, and failed extension teardown.
+    // Each is a fresh actual JIT.
+    for mode in 0..5 {
+        let mut builder = ImportBuilder::new(IMPORT).unwrap();
+        let create = builder.register("pthread_create").unwrap();
+        let join = builder.register("pthread_join").unwrap();
+        let imports = Arc::new(builder.seal().unwrap());
+        let bytes = elf();
+        let catalog = BTreeMap::from([("worker.so", bytes.as_slice())]);
+        let mods = PreparedModules::prepare("worker.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+        let image = mods
+            .link(|n| imports.resolve(n))
+            .unwrap()
+            .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+            .unwrap();
+        let mut m = image.memory;
+        imports.map(&mut m).unwrap();
+        m.map(DATA, 128, Permissions::RW, &[]).unwrap();
+        m.map(TP, 64, Permissions::RW, &[]).unwrap();
+        m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+            .unwrap();
+        let mut cells = [0; 16];
+        for i in [0, 8] {
+            p32(&mut cells, i, 0xd4000001 | (IMM << 5));
+            p32(&mut cells, i + 4, 0xd65f03c0);
+        }
+        m.map(EXT, 16, Permissions::RX, &cells).unwrap();
+        let code = m.mapping_key(EXT, 16).unwrap();
+        let stack = GuestStack::map(&mut m, STACK, 65536).unwrap();
+        let services = Arc::new(Services::new(SystemClocks));
+        let tid = services.attach_serial(TP, &mut m).unwrap();
+        let machine = Machine::new(m, 3).unwrap();
+        let hooks = Arc::new(Probe {
+            code,
+            deny: mode == 3,
+            fail_finish: mode == 4,
+            threads: Mutex::default(),
+            admitted: AtomicUsize::new(0),
+            called: AtomicUsize::new(0),
+            finished: AtomicUsize::new(0),
+        });
+        let runtime = ThreadRuntime::new_with_hooks(
+            machine.clone(),
+            services.clone(),
+            imports,
+            image.code,
+            WorkerConfig {
+                arena: ARENA,
+                stack_size: 65536,
+                max_workers: 2,
+                max_created: 4,
+                return_gate: TERM,
+                slice_ticks: 4096,
+                max_slices: 1024,
+            },
+            None,
+            hooks.clone(),
+        )
+        .unwrap();
+        let mut cpu = machine.attach().unwrap();
+        let worker = if matches!(mode, 2 | 4) {
+            BASE + 0x980
+        } else {
+            BASE + 0xb00
+        };
+        let arg = if mode == 1 { EXT + 8 } else { EXT };
+        let mut regs = cpu
+            .prepare_call(
+                image.entry,
+                TERM,
+                &stack,
+                &[
+                    Arg::Gpr(DATA),
+                    Arg::Gpr(worker),
+                    Arg::Gpr(arg),
+                    Arg::Gpr(create),
+                    Arg::Gpr(join),
+                ],
+                TP,
+            )
+            .unwrap();
+        let mut finished = false;
+        for _ in 0..32 {
+            match cpu.run(&mut regs, 4096).unwrap().exit {
+                Exit::Svc(0) => {
+                    assert_eq!(mode, 0);
+                    assert_eq!(regs.pc, TERM + 4);
+                    finished = true;
+                    break;
+                }
+                Exit::Svc(imm) => {
+                    let result = runtime.dispatch_frame(tid, imm, &mut cpu, &regs, &stack);
+                    if mode == 3 {
+                        assert_eq!(result, Err(Error::Hook(HookError::State)));
+                        finished = true;
+                        break;
+                    }
+                    if mode == 1 && result == Err(Error::Import(ImportError::WrongSite)) {
+                        finished = true;
+                        break;
+                    }
+                    match result.unwrap() {
+                        Action::Return(x) => regs.x[0] = x,
+                        _ => panic!("parent exit"),
+                    };
+                    if matches!(mode, 2 | 4) {
+                        let shutdown = runtime.shutdown(Duration::from_secs(2));
+                        if mode == 4 {
+                            assert!(shutdown.is_err());
+                            assert!(runtime.shutdown(Duration::from_secs(2)).is_err());
+                        } else {
+                            shutdown.unwrap();
+                        }
+                        finished = true;
+                        break;
+                    }
+                }
+                other => panic!("unexpected exit {other:?}"),
+            }
+        }
+        assert!(finished);
+        machine
+            .inspect(|m| {
+                let read = |at| {
+                    let mut out = [0; 8];
+                    m.read(at, &mut out).unwrap();
+                    u64::from_le_bytes(out)
+                };
+                let handle = read(DATA);
+                if mode == 3 {
+                    assert_eq!(handle, 0);
+                } else {
+                    assert_ne!(handle, 0);
+                    if mode == 4 {
+                        assert!(m.read(handle, &mut [0; 1]).is_ok());
+                    } else {
+                        assert!(m.read(handle, &mut [0; 1]).is_err());
+                    }
+                }
+                if mode == 0 {
+                    assert_eq!(read(DATA + 8), 0);
+                    assert_eq!(read(DATA + 24), 0);
+                    assert_eq!(read(DATA + 16), 42);
+                }
+            })
+            .unwrap();
+        if mode == 4 {
+            assert!(runtime.shutdown(Duration::from_secs(2)).is_err());
+        } else {
+            runtime.shutdown(Duration::from_secs(2)).unwrap();
+        }
+        assert_eq!(
+            hooks.admitted.load(Ordering::SeqCst),
+            usize::from(mode != 3)
+        );
+        assert_eq!(
+            hooks.finished.load(Ordering::SeqCst),
+            usize::from(mode != 3)
+        );
+        assert_eq!(hooks.called.load(Ordering::SeqCst), usize::from(mode == 0));
+        assert_eq!(hooks.threads.lock().unwrap().len(), usize::from(mode == 4));
+        services.detach_thread(tid, true, &machine).unwrap();
+    }
 }

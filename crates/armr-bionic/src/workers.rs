@@ -1,7 +1,8 @@
 //! Opt-in bounded guest pthread worker owner, backed by actual shared native
 //! Dynarmic processors. All host-facing startup/cleanup remains in Rust.
-//! This runtime owns only bionic workers; sessions with Java must separately
-//! attach/detach JNIEnv via their verified JNI worker hooks before enabling it.
+//! Bionic workers remain the default. Only an opt-in, first-party checked
+//! ThreadHooks extension may admit an independent guest-runtime SVC domain;
+//! no host JVM or automatic Java attachment is introduced.
 use crate::{
     imports::{Error as ImportError, Imports},
     Errno, Services,
@@ -50,11 +51,44 @@ impl Attr {
     }
 }
 
+/// Optional first-party runtime extension. A3 owns thread lifecycle and
+/// validates logical identity, native frame and guarded stack before allowing
+/// another admitted SVC domain. Implementations must validate the exact live
+/// mapping/call cell of their own domain; guest pointers never become host
+/// function pointers. Only scalar x0 returns are supported here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookError {
+    State,
+    Memory,
+    InvalidCall,
+    Unsupported,
+}
+pub trait ThreadHooks: Send + Sync + 'static {
+    /// Authorize the scheduler's actual new logical worker (initially detached
+    /// from a VM). Failure must rollback any new state; no guest execution here.
+    fn admit(&self, tid: u32, tp: u64, machine: &Machine) -> Result<(), HookError>;
+    /// Return Some only for the extension's own verified SVC/PC and trusted
+    /// admitted thread; None means no matching domain and no side effects.
+    /// Do not reenter the native CPU, hold map locks across waits, or release
+    /// the worker's Bionic TLS/stack. A3 still owns its thread-call lease.
+    fn dispatch(
+        &self,
+        tid: u32,
+        imm: u32,
+        paused: &Registers,
+        machine: &Machine,
+    ) -> Result<Option<u64>, HookError>;
+    /// Retire all guest-thread extension state once, before Bionic detach or
+    /// storage reclamation, including worker fault/Stop and already self-detached
+    /// VM states. A failed cleanup is fatal; A3 retains the affected storage.
+    fn finish(&self, tid: u32, tp: u64, machine: &Machine) -> Result<(), HookError>;
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidConfiguration,
     Memory,
     Import(ImportError),
+    Hook(HookError),
     Cpu(NativeError),
     InvalidStart,
     UnexpectedExit,
@@ -130,6 +164,7 @@ pub struct ThreadRuntime<C> {
     config: WorkerConfig,
     return_key: MappingKey,
     tls_template: Option<StaticTls>,
+    hooks: Option<Arc<dyn ThreadHooks>>,
     tls_span: u64,
     stride: u64,
     state: Mutex<State>,
@@ -145,7 +180,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         code: CodeMap,
         config: WorkerConfig,
     ) -> Result<Arc<Self>, Error> {
-        Self::new_scoped(machine, services, imports, code, config, None)
+        Self::new_scoped(machine, services, imports, code, config, None, None)
     }
     /// A pinned static initial-exec ELF TLS template from the authorized
     /// module graph. Dynamic TLS loading remains unsupported.
@@ -157,7 +192,22 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         config: WorkerConfig,
         tls: StaticTls,
     ) -> Result<Arc<Self>, Error> {
-        Self::new_scoped(machine, services, imports, code, config, Some(tls))
+        Self::new_scoped(machine, services, imports, code, config, Some(tls), None)
+    }
+    /// Opt-in trusted runtime domain (e.g. a session-owned JavaVM bridge).
+    /// Main-thread admission/retirement belongs to the caller, which already
+    /// owns its Bionic attachment and guarded stack. Only new pthread workers
+    /// are admitted/finished automatically by this scheduler.
+    pub fn new_with_hooks(
+        machine: Machine,
+        services: Arc<Services<C>>,
+        imports: Arc<Imports>,
+        code: CodeMap,
+        config: WorkerConfig,
+        tls: Option<StaticTls>,
+        hooks: Arc<dyn ThreadHooks>,
+    ) -> Result<Arc<Self>, Error> {
+        Self::new_scoped(machine, services, imports, code, config, tls, Some(hooks))
     }
     fn new_scoped(
         machine: Machine,
@@ -166,6 +216,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         code: CodeMap,
         config: WorkerConfig,
         tls_template: Option<StaticTls>,
+        hooks: Option<Arc<dyn ThreadHooks>>,
     ) -> Result<Arc<Self>, Error> {
         let align = tls_template
             .as_ref()
@@ -224,6 +275,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             config,
             return_key,
             tls_template,
+            hooks,
             tls_span,
             stride,
             state: Mutex::default(),
@@ -302,10 +354,20 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             }
         }
     }
-    fn detach_tls(&self, res: &Resources) -> Result<(), Error> {
+    fn detach_bionic(&self, res: &Resources) -> Result<(), Error> {
         self.services
             .detach_thread(res.tid, true, &self.machine)
             .map_err(|_| Error::Cleanup)
+    }
+    fn detach_tls(&self, res: &Resources) -> Result<(), Error> {
+        if let Some(hooks) = &self.hooks {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hooks.finish(res.tid, res.tp, &self.machine)
+            }))
+            .map_err(|_| Error::WorkerPanic)?
+            .map_err(Error::Hook)?;
+        }
+        self.detach_bionic(res)
     }
     fn release_memory(&self, res: &Resources) -> Result<(), Error> {
         if self
@@ -328,6 +390,26 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             })
             .map_err(Error::Cpu)?
             .map_err(|_| Error::Cleanup)
+    }
+    /// No native worker exists yet. If cleanup fails retain its resource
+    /// receipt and stop the session rather than dropping an unreleased record.
+    fn cleanup_unstarted(&self, res: &Resources, hook_admitted: bool) -> Result<(), Error> {
+        let detach = if hook_admitted {
+            self.detach_tls(res)
+        } else {
+            self.detach_bionic(res)
+        };
+        match detach.and_then(|()| self.release_memory(res)) {
+            Ok(()) => {
+                self.discard_reservation(res.tp);
+                Ok(())
+            }
+            Err(e) => {
+                self.complete(res.tp, Outcome::Failed(e));
+                self.request_stop();
+                Err(e)
+            }
+        }
     }
     fn discard_reservation(&self, tp: u64) {
         if let Ok(mut s) = self.state.lock() {
@@ -498,11 +580,21 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
     }
     fn create(
         self: &Arc<Self>,
+        parent: u32,
         out: u64,
         attr: u64,
         start: u64,
         arg: u64,
     ) -> Result<Result<u64, Errno>, Error> {
+        // POSIX pthread_create inherits only the parent's blocked mask, not
+        // its alternate signal stack or arbitrary host signal state.
+        let parent_mask = self
+            .services
+            .threads
+            .lock()
+            .map_err(|_| Error::Cleanup)?
+            .signal_mask(parent)
+            .map_err(|_| Error::Cleanup)?;
         let attributes = if attr == 0 {
             self.default_attr()
         } else {
@@ -557,6 +649,49 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             .get_mut(&tp)
             .ok_or(Error::Cleanup)?
             .resources = Some(resources.clone());
+        let inherited = self
+            .services
+            .threads
+            .lock()
+            .map_err(|_| Error::Cleanup)?
+            .set_signal_mask(resources.tid, parent_mask);
+        if inherited.is_err() {
+            self.cleanup_unstarted(&resources, false)?;
+            return Err(Error::Cleanup);
+        }
+        // A failed admission is required to have no extension state. A panic
+        // is unknown state, so preserve all storage and stop this session.
+        if let Some(hooks) = &self.hooks {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hooks.admit(resources.tid, resources.tp, &self.machine)
+            })) {
+                Ok(Ok(())) => {
+                    let live = self
+                        .machine
+                        .inspect(|m| {
+                            resources.tp_key.matches(m, resources.tp, resources.tp_len)
+                                && resources
+                                    .stack
+                                    .validate_sp(m, resources.stack.top())
+                                    .is_ok()
+                        })
+                        .map_err(Error::Cpu)?;
+                    if !live {
+                        self.cleanup_unstarted(&resources, true)?;
+                        return Err(Error::Memory);
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.cleanup_unstarted(&resources, false)?;
+                    return Err(Error::Hook(e));
+                }
+                Err(_) => {
+                    self.complete(tp, Outcome::Failed(Error::WorkerPanic));
+                    self.request_stop();
+                    return Err(Error::WorkerPanic);
+                }
+            }
+        }
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (gate_tx, gate_rx) = mpsc::sync_channel::<bool>(1);
         let runtime = Arc::clone(self);
@@ -586,23 +721,26 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                         }
                     }))
                     .unwrap_or(Err(Error::WorkerPanic));
-                let outcome = match runtime.detach_tls(&res) {
-                    Ok(()) => match result {
-                        Ok(v) => Outcome::Returned(v),
-                        Err(e) => Outcome::Failed(e),
-                    },
-                    Err(e) => Outcome::Failed(e),
-                };
-                runtime.complete(tp, outcome);
+                match runtime.detach_tls(&res) {
+                    Ok(()) => runtime.complete(
+                        tp,
+                        match result {
+                            Ok(v) => Outcome::Returned(v),
+                            Err(e) => Outcome::Failed(e),
+                        },
+                    ),
+                    Err(e) => {
+                        // Unknown extension/Bionic teardown state is terminal.
+                        // Do not resume another guest task with orphaned refs.
+                        runtime.request_stop();
+                        runtime.complete(tp, Outcome::Failed(e));
+                    }
+                }
             });
         let host = match host {
             Ok(h) => h,
             Err(_) => {
-                let cleanup = self
-                    .detach_tls(&resources)
-                    .and_then(|()| self.release_memory(&resources));
-                self.discard_reservation(tp);
-                cleanup?;
+                self.cleanup_unstarted(&resources, true)?;
                 return Ok(Err(Errno::AGAIN));
             }
         };
@@ -842,7 +980,9 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         }
         let code = |r: Result<u64, Errno>| Action::Return(r.unwrap_or_else(|e| e.0 as u64));
         let result = match name {
-            "pthread_create" => self.create(args[0], args[1], args[2], args[3]).map(code),
+            "pthread_create" => self
+                .create(tid, args[0], args[1], args[2], args[3])
+                .map(code),
             "pthread_join" => self.join(tid, args[0], args[1]).map(code),
             "pthread_detach" => self.detach(args[0]).map(code),
             "pthread_exit" => Ok(Action::Exit(args[0])),
@@ -1002,6 +1142,12 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             }
         }
         if let Some(e) = failure {
+            // A partially drained failed shutdown remains terminal, and a
+            // repeated shutdown cannot report false success after records were
+            // consumed. The caller must discard this entire process/session.
+            if let Ok(mut s) = self.state.lock() {
+                s.detached_failure.get_or_insert(e);
+            }
             return Err(e);
         }
         Ok(())

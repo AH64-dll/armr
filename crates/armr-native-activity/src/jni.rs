@@ -106,8 +106,10 @@ impl Jni {
             "java/lang/String",
             "java/lang/Class",
             "java/lang/Object",
-            "java/lang/NoClassDefFoundError",
-        ] {
+        ]
+        .into_iter()
+        .chain(armr_jni::vm::THROWABLE_CLASSES.iter().copied())
+        {
             vm.register_class(c).map_err(|_| fault())?;
         }
         let inv = Invocation::new(VM, VM + 4096).map_err(|_| fault())?;
@@ -205,6 +207,14 @@ impl Jni {
                 .table
                 .resume_slot(TRAP, r.pc, r.x[0], self.t, self.e)
                 .map_err(|_| fault())?;
+            if slot == 219 {
+                if r.x[1] == 0 || r.x[1] & 7 != 0 || !m.write(r.x[1], &VM.to_le_bytes()) {
+                    return Err(Fault::Service("invalid GetJavaVM output"));
+                }
+                r.x[0] = 0;
+                self.calls = self.calls.saturating_add(1);
+                return Ok(());
+            }
             if let Some(op) = arrays::operation(slot) {
                 r.x[0] = self.arrays.call(
                     &self.vm,
@@ -224,18 +234,6 @@ impl Jni {
                     Encoding::ModifiedUtf8
                 };
                 let mut buffers = Buffers(&mut self.loan_heap, m.0);
-                if let Some(op) = arrays::operation(slot) {
-                    r.x[0] = self.arrays.call(
-                        &self.vm,
-                        (self.t, self.e),
-                        op,
-                        r.x[1..4].try_into().unwrap(),
-                        &mut self.loan_heap,
-                        m.0,
-                    )?;
-                    self.calls = self.calls.saturating_add(1);
-                    return Ok(());
-                }
                 if matches!(slot, 165 | 169) {
                     r.x[0] = self
                         .loans

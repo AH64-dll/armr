@@ -132,6 +132,8 @@ fn main() {
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
+    let reflect = std::env::args().nth(2).as_deref() == Some("reflect");
+    let state = std::env::args().nth(2).as_deref() == Some("state");
     let mips = std::env::args().nth(2).as_deref() == Some("mips");
     let fbo = std::env::args().nth(2).as_deref() == Some("framebuffer");
     let mut cap = Capture(Vec::new(), Vec::new());
@@ -155,7 +157,7 @@ fn main() {
             }
             if INFO.contains(&name) {
                 unsafe {
-                    guest.dispatch_info(info, name, r.x[..4].try_into().unwrap(), &mut Io(mem))
+                    guest.dispatch_info_regs(info, name, r.x[..8].try_into().unwrap(), &mut Io(mem))
                 }
                 .unwrap();
                 return 0;
@@ -245,7 +247,15 @@ fn main() {
                 guest.successful_swaps(),
                 before + if fbo || mips { 2 } else { 1 }
             );
-            if mips {
+            if reflect || state {
+                let color = if phase == 0 {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                assert_eq!(cap.0.len(), 16 * 16 * 4);
+                assert!(cap.0.chunks_exact(4).all(|p| p == color));
+            } else if mips {
                 let color = if phase == 0 {
                     [0, 255, 0, 255]
                 } else {
@@ -361,6 +371,14 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if reflect {
+        println!("PASS: real AArch64 shader reflection, virtual attached IDs, exact matrix/array-element/vector/int uniform queries and canaries; 512 rendered Mesa pixels.");
+        return;
+    }
+    if state {
+        println!("PASS: AArch64 real normalized SHORT VBO geometry, scalar/vector attribute colors and driver state, buffer/object, source and precision queries. 512 Mesa pixels; no native pointer disclosure.");
+        return;
+    }
     if mips {
         println!("PASS: AArch64 actual RGB565 mip sampling and update plus generated red mips, 1024 exact Mesa pixels; alpha/luminance/LA/4444/5551 pixel controls and checked out-of-level bounds.");
         return;

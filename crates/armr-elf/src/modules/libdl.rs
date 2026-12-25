@@ -175,13 +175,13 @@ impl GuestLibDl {
                 } else {
                     guest_string(mem, args[0]).map(Some)
                 };
-                let was_pending = self.handles.registry().has_pending();
+                let previous_depth = self.handles.registry().pending_depth();
                 let result = match (name, u32::try_from(args[1])) {
                     (Err(e), _) => Err(e),
                     (Ok(_), Err(_)) => Err(DlError::Flags),
                     (Ok(n), Ok(flags)) => self.handles.open(tid, n.as_deref(), flags, catalog, mem),
                 };
-                if !was_pending && self.handles.registry().has_pending() && result.is_err() {
+                if self.handles.registry().pending_depth() > previous_depth && result.is_err() {
                     return Err(DlError::Storage);
                 }
                 self.open_result(tid, result)

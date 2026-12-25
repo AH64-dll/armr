@@ -10,6 +10,8 @@ version = "0.1.0"
 name = "armr-bionic"
 version = "0.1.0"
 dependencies = [
+ "armr-cpu",
+ "armr-elf",
  "armr-memory",
  "armr-platform",
 ]
@@ -61,11 +63,15 @@ name = "armr-native-activity-abi-fixture"
 version = "0.1.0"
 dependencies = [
  "armr-android",
+ "armr-bionic",
  "armr-cpu",
+ "armr-elf",
  "armr-input",
  "armr-memory",
  "armr-native-activity",
  "armr-package",
+ "armr-platform",
+ "sha2",
 ]
 
 [[package]]

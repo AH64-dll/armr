@@ -24,3 +24,6 @@ pub mod owned_graph;
 
 #[cfg(feature = "native-jit")]
 pub mod owned_namespace;
+
+#[cfg(feature = "worker-jni")]
+pub mod workers;

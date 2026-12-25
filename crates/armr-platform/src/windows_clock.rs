@@ -16,8 +16,6 @@ impl Filetime {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetSystemTimePreciseAsFileTime(time: *mut Filetime);
-    fn QueryUnbiasedInterruptTimePrecise(time: *mut u64);
-    fn QueryInterruptTimePrecise(time: *mut u64);
     fn GetCurrentProcess() -> Handle;
     fn GetCurrentThread() -> Handle;
     fn GetProcessTimes(
@@ -34,6 +32,16 @@ extern "system" {
         kernel: *mut Filetime,
         user: *mut Filetime,
     ) -> i32;
+}
+// Both APIs are exported by Kernel32.dll at runtime, but the Windows SDK
+// documents their import symbols in Mincore.lib (not Kernel32.lib). The
+// native x64 MSVC release link must name that library explicitly.
+// https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttimeprecise
+// https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise
+#[link(name = "mincore")]
+extern "system" {
+    fn QueryUnbiasedInterruptTimePrecise(time: *mut u64);
+    fn QueryInterruptTimePrecise(time: *mut u64);
 }
 impl ClockSource for SystemClocks {
     fn now(&self, clock: Clock) -> io::Result<Stamp> {

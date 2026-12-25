@@ -32,3 +32,29 @@ open their own pending handles and inspect the pending graph without exposing it
 handles to another logical thread. Only after both real callbacks return is the
 root published to subsequent calls. Both constructors run once, three phdr
 callbacks return correctly, and the retained handle cleanup is still one.
+
+## Fresh nested graph
+
+The optional build flag --nested adds a separately linked original nested.so.
+The plugin's real constructor opens this new admitted graph; the nested
+constructor has a genuine PLT relocation to its not-yet-public ancestor,
+opens its own and ancestor handles, and calls four guest phdr callbacks.
+The ancestor already called three callbacks before the new child was opened.
+With --startup the same chain happens while the complete startup graph is
+pending, and the root's own constructor also executes. Invoke the runner
+with --nested (and optionally --startup) plus the fourth nested.so path.
+No new TLS allocation is admitted for any late graph.
+
+With build flags --nested --nested-fault (not --startup), the generated child
+deliberately raises an actual ARM64 BRK after the seven verified callbacks.
+Invoke the runner with --nested --nested-fault and the four paths. The
+single owner must quarantine both child and ancestor transactions, remove
+their memory/metadata/handle receipts, leave only the original committed root,
+and reject attempted reloads of both faulted modules. This checks the real
+fault path, not simply an error returned by a mock import.
+
+The registry limits nesting to eight owner transactions and publishes descendants
+into the parent pending namespace until its actual constructor returns.
+Unrelated logical threads cannot see these pending handles or symbols.
+External side effects already performed by a failed arbitrary initializer
+are not magically rolled back; the embedding must discard the failed session.

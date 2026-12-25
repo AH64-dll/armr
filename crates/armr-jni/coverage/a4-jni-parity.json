@@ -8,11 +8,11 @@
   "basis": "C++ IsImplementedEnvironmentSlot and slot names; Rust serial native Driver plus optional fixed Probe; absence of an actual_guest_fixtures entry means this inventory does not claim an individually verified guest call. Count is not game or JNI conformance.",
   "cpp_declared_JNIEnv": 121,
   "rust_JNIEnv_status_counts": {
-    "implemented-scoped": 34,
-    "not-dispatched": 76,
-    "partial": 11
+    "implemented-scoped": 36,
+    "not-dispatched": 72,
+    "partial": 13
   },
-  "individually_exercised_via_original_guest": 40,
+  "individually_exercised_via_original_guest": 45,
   "JNIEnv": [
     {
       "slot": 4,
@@ -30,6 +30,7 @@
       "scope": "Only explicitly modeled classes, no general class loader.",
       "actual_guest_fixtures": [
         "jni-lifecycle",
+        "throwable-lifecycle",
         "array-lifecycle"
       ]
     },
@@ -50,23 +51,29 @@
     {
       "slot": 13,
       "cpp_name": "Throw",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "throwable-lifecycle"
+      ]
     },
     {
       "slot": 14,
       "cpp_name": "ThrowNew",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Only explicitly modeled built-in Throwable classes and capped modified-UTF8 message, no guest constructors or stacktrace.",
+      "actual_guest_fixtures": [
+        "throwable-lifecycle"
+      ]
     },
     {
       "slot": 15,
       "cpp_name": "ExceptionOccurred",
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
-      "actual_guest_fixtures": []
+      "actual_guest_fixtures": [
+        "throwable-lifecycle"
+      ]
     },
     {
       "slot": 17,
@@ -74,6 +81,7 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
+        "throwable-lifecycle",
         "string-lifecycle",
         "array-lifecycle"
       ]
@@ -131,6 +139,7 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "jni-lifecycle",
+        "throwable-lifecycle",
         "array-lifecycle"
       ]
     },
@@ -178,9 +187,11 @@
     {
       "slot": 32,
       "cpp_name": "IsInstanceOf",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or array covariance.",
+      "actual_guest_fixtures": [
+        "throwable-lifecycle"
+      ]
     },
     {
       "slot": 33,
@@ -907,9 +918,11 @@
     {
       "slot": 219,
       "cpp_name": "GetJavaVm",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "throwable-lifecycle"
+      ]
     },
     {
       "slot": 222,
@@ -945,6 +958,7 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
+        "throwable-lifecycle",
         "string-lifecycle",
         "array-lifecycle"
       ]
@@ -954,14 +968,14 @@
     {
       "slot": 4,
       "cpp_name": "AttachCurrentThread",
-      "rust": "not-dispatched",
-      "detail": "Trusted portable VM attach exists; guest worker must not supply its own logical identity."
+      "rust": "implemented-scoped-worker-route",
+      "detail": "Genuine source-owned pthreads attach to optional shared worker VM; existing serial NativeActivity route does not use this scheduler. Null name/group only; fresh non-reused guest-env address on reattach."
     },
     {
       "slot": 5,
       "cpp_name": "DetachCurrentThread",
-      "rust": "not-dispatched",
-      "detail": "Portable detach tested; no integrated real guest worker detach yet."
+      "rust": "implemented-scoped-worker-route",
+      "detail": "Actual guest worker detaches on shared scheduler; local refs/exception die, deliberate omitted detach explicitly counted and recovered on exit. No ART or managed-Java frames."
     },
     {
       "slot": 6,

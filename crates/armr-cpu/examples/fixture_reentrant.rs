@@ -137,21 +137,41 @@ impl Run<'_> {
 }
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let startup = args.first().is_some_and(|s| s == "--startup");
-    if startup {
-        args.remove(0);
+    let mut startup = false;
+    let mut nested = false;
+    let mut fault = false;
+    while let Some(arg) = args.first() {
+        if arg == "--startup" && !startup {
+            startup = true;
+            args.remove(0);
+        } else if arg == "--nested" && !nested {
+            nested = true;
+            args.remove(0);
+        } else if arg == "--nested-fault" && !fault {
+            fault = true;
+            args.remove(0);
+        } else {
+            break;
+        }
     }
-    if args.len() != 3 {
-        return Err("fixture_reentrant <owned root.so> <plugin.so> <dep.so>".into());
+    if fault && (!nested || startup) {
+        return Err("nested fault requires --nested without --startup".into());
     }
-    let root = read(&args[0])?;
-    let plugin = read(&args[1])?;
-    let dep = read(&args[2])?;
-    let cat = BTreeMap::from([
-        ("root.so", root.as_slice()),
-        ("plugin.so", plugin.as_slice()),
-        ("dep.so", dep.as_slice()),
-    ]);
+    if args.len() != if nested { 4 } else { 3 } {
+        return Err(
+            "fixture_reentrant [--startup] [--nested] <root.so> <plugin.so> <dep.so> [nested.so]"
+                .into(),
+        );
+    }
+    let blobs = args
+        .iter()
+        .map(|p| read(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let names = ["root.so", "plugin.so", "dep.so", "nested.so"];
+    let cat = names
+        .into_iter()
+        .zip(blobs.iter().map(Vec::as_slice))
+        .collect::<BTreeMap<_, _>>();
     let mut mem = AddressSpace::new(8 << 20, 256);
     mem.map(GATE, 4, Permissions::RX, &0xd40000e1u32.to_le_bytes())
         .map_err(err)?;
@@ -219,8 +239,53 @@ fn main() -> Result<(), String> {
         .registry()
         .export("root.so", b"fixture_reentrant")
         .ok_or("missing root entry")?;
-    let v = run.call(0, entry, &[])?;
-    if (v, run.ctors, run.callbacks) != (79, if startup { 2 } else { 1 }, 3) {
+    let before = run.cpu.memory().mapped_bytes();
+    let result = run.call(0, entry, &[]);
+    if fault {
+        let e = result
+            .err()
+            .ok_or("injected guest exception falsely succeeded")?;
+        if !e.contains("Exception")
+            || run.ctors != 2
+            || run.callbacks != 7
+            || run.dl.handles().registry().has_pending()
+            || run.cpu.memory().mapped_bytes() != before
+            || run
+                .dl
+                .handles()
+                .registry()
+                .committed_names()
+                .collect::<Vec<_>>()
+                != ["root.so"]
+        {
+            return Err(format!("nested failure not fully reclaimed: {e}"));
+        }
+        let mut addr = AREA + 512;
+        for name in [b"plugin.so\0" as &[u8], b"nested.so\0"] {
+            run.cpu.memory_mut().write(addr, name).map_err(err)?;
+            if !matches!(
+                run.dl
+                    .dispatch(TID, Import::Open, [addr, 2], &run.cat, run.cpu.memory_mut())
+                    .map_err(err)?,
+                Reply::Return(0)
+            ) {
+                return Err("faulted graph reloaded".into());
+            }
+            addr += 32;
+        }
+        run.dl.detach_thread(TID).map_err(err)?;
+        if run.dl.discard_for_exit(run.cpu.memory_mut()).map_err(err)? != 0
+            || run.cpu.memory().mapped_bytes() != before
+        {
+            return Err("nested fault leaked handle or memory".into());
+        }
+        println!("ARMR_OWNED_NESTED_FAULT guest_exception=true constructors=2 callbacks=7 parent_child_rolled_back=true quarantined=true no_leak=true synthetic=true");
+        return Ok(());
+    }
+    let v = result?;
+    let expected_ctors = 1 + u32::from(startup) + u32::from(nested);
+    let expected_callbacks = if nested { 7 } else { 3 };
+    if (v, run.ctors, run.callbacks) != (79, expected_ctors, expected_callbacks) {
         return Err(format!(
             "guest result {v}, ctors {}, callbacks {}",
             run.ctors, run.callbacks
@@ -230,7 +295,9 @@ fn main() -> Result<(), String> {
     if run.dl.discard_for_exit(run.cpu.memory_mut()).map_err(err)? != 1 {
         return Err("incorrect retained ref cleanup".into());
     }
-    if startup {
+    if nested {
+        println!("ARMR_OWNED_NESTED result=79 startup={startup} constructors={expected_ctors} callbacks={expected_callbacks} discarded_handles=1 fresh_child=true ancestor_binding=true synthetic=true")
+    } else if startup {
         println!("ARMR_OWNED_STARTUP result=79 constructors=2 callbacks=3 discarded_handles=1 root_and_dependency_reentrant=true synthetic=true")
     } else {
         println!("ARMR_OWNED_REENTRANT result=79 constructors=1 callbacks=3 discarded_handles=1 reentrant=true synthetic=true")

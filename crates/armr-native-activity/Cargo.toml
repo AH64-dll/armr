@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 [features]
 default = []
+worker-jni = ["native-jit","armr-bionic/thread-runtime","armr-cpu/multi-cpu"]
 desktop-probe = ["native-jit"]
 native-jit = ["dep:sha2","dep:armr-jni","dep:armr-package","dep:armr-android","dep:armr-cpu","dep:armr-memory","dep:armr-elf","dep:armr-input","dep:armr-bionic","dep:armr-platform","armr-cpu/native-jit","armr-elf/mapped-memory"]
 [dependencies]

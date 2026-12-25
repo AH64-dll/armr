@@ -22,5 +22,11 @@ __attribute__((constructor)) static void init(void){
     if(dlsym(self_handle,"owned_nonexistent"))return;
     if(!dlerror()||dlerror())return;
     u64 visited=0;if(dl_iterate_phdr(visit,&visited)||visited!=3)return;
+#ifdef ARMR_NESTED
+    void *child=dlopen("nested.so",2);if(!child)return;
+    value_fn child_ready=(value_fn)dlsym(child,"nested_ready");
+    value_fn child_value=(value_fn)dlsym(child,"nested_value");
+    if(!child_ready||!child_value||child_ready()!=1||child_value()!=40||dlclose(child))return;
+#endif
     ok=1;
 }

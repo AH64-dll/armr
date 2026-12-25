@@ -16,6 +16,7 @@ mod memory;
 mod numbers;
 mod properties;
 mod random;
+mod signals;
 mod stat;
 mod stdio;
 mod strings;
@@ -144,6 +145,16 @@ pub enum DispatchError {
     HeapFault(armr_memory::Fault),
 }
 pub const IMPORTS: &[&str] = &[
+    "sigemptyset",
+    "sigfillset",
+    "sigaddset",
+    "sigdelset",
+    "sigismember",
+    "sigaltstack",
+    "pthread_sigmask",
+    "sigprocmask",
+    "pthread_kill",
+    "sigaction",
     "gmtime",
     "gmtime_r",
     "localtime",
@@ -331,6 +342,7 @@ pub struct Services<C> {
     pub stop: StopGate,
     pub futexes: futex::Futexes,
     synchronization: sync::SyncObjects,
+    signals: Mutex<signals::Signals>,
     pub fds: Mutex<Fds>,
     streams: Mutex<stdio::Streams>,
     pub finalizers: Mutex<atexit::Finalizers>,
@@ -351,6 +363,7 @@ impl<C: ClockSource> Services<C> {
             stop: StopGate::default(),
             futexes: Default::default(),
             synchronization: Default::default(),
+            signals: Mutex::default(),
             fds: Mutex::default(),
             streams: Mutex::default(),
             finalizers: Mutex::default(),
@@ -412,6 +425,13 @@ impl<C: ClockSource> Services<C> {
         let mut ts = self.threads.lock().unwrap_or_else(|p| p.into_inner());
         if !ts.attached(tid) {
             return Err(DispatchError::UnattachedThread);
+        }
+        if signals::NAMES.contains(&name) {
+            return Ok(self
+                .signals
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .call(tid, &mut ts, name, a, mem));
         }
         let tls = match name {
             "pthread_key_create" => Some((|| {

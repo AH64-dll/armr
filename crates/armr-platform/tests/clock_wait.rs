@@ -47,3 +47,15 @@ fn stop_cancels_current_and_future_waits() {
         Wait::Interrupted(_)
     ));
 }
+
+#[cfg(windows)]
+#[test]
+fn native_windows_interrupt_clock_domains_use_real_sdk_exports() {
+    // Read monotonic first; boottime includes sleep/hibernation, unbiased
+    // monotonic excludes it. No sleep is forced on the host for this check.
+    let mono = SystemClocks.now(Clock::Monotonic).unwrap();
+    let boot = SystemClocks.now(Clock::Boottime).unwrap();
+    assert!(boot >= mono);
+    assert!(SystemClocks.now(Clock::Boottime).unwrap() >= boot);
+    assert!(SystemClocks.now(Clock::Monotonic).unwrap() >= mono);
+}

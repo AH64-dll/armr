@@ -146,10 +146,10 @@ impl<B: Blit> Media for NativeGles<B> {
         } else if INFO.contains(&name) {
             // SAFETY: info table belongs to the same private native EGL adapter.
             unsafe {
-                self.guest.dispatch_info(
+                self.guest.dispatch_info_regs(
                     self.info,
                     name,
-                    r.x[..4].try_into().unwrap(),
+                    r.x[..8].try_into().unwrap(),
                     &mut Io(mem),
                 )
             }

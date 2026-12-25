@@ -201,3 +201,32 @@ pub(crate) fn read_graph(path: &Path) -> io::Result<GraphFixture> {
         grants,
     })
 }
+
+/// Identify only the four currently admitted private stage canaries without
+/// executing a single guest instruction. All admission checks are repeated
+/// independently by a subsequent explicit launch. No arbitrary discovery or
+/// generic eligibility is inferred from the classification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedStageKind {
+    Cpu,
+    Egl,
+    Assets,
+    Graph,
+}
+pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
+    if read(root, Variant::Cpu).is_ok() {
+        return Ok(OwnedStageKind::Cpu);
+    }
+    if read(root, Variant::Egl).is_ok() {
+        return Ok(OwnedStageKind::Egl);
+    }
+    if read_assets(root).is_ok() {
+        return Ok(OwnedStageKind::Assets);
+    }
+    if read_graph(root).is_ok() {
+        return Ok(OwnedStageKind::Graph);
+    }
+    Err(bad(
+        "stage does not satisfy any exact owned canary admission recipe",
+    ))
+}

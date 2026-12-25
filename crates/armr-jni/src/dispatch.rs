@@ -70,6 +70,21 @@ pub fn call(
             }
             vm.find_class(thread, env, s)?.raw()
         }
+        13 => {
+            vm.throw_object(thread, env, r)?;
+            0
+        }
+        14 => {
+            let msg = if args[1] == 0 {
+                None
+            } else {
+                let b = cstr(mem, args[1], MAX_NEW_STRING_UTF_BYTES)?;
+                Some(JavaString::from_modified_utf8(&b).map_err(Error::from)?)
+            };
+            vm.throw_class(thread, env, r, msg)?;
+            0
+        }
+        32 => u64::from(vm.instance_of(thread, env, r, Ref::from_raw(args[1]))?),
         15 => vm.exception_occurred(thread, env)?.raw(),
         17 => {
             vm.exception_clear(thread, env)?;

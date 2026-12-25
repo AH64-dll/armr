@@ -254,3 +254,34 @@ layouts/modifier metadata and Android global input injection remain unsupported.
 The freestanding AArch64 `input.c` check actually drains seven key/motion
 events through guest import slots, verifies timestamps/repeat/cancel flags and
 ensures unseen events are discarded. It does not capture physical input.
+
+### ES2 vertex constants and state observations
+
+Explicit VBO attributes accept the ES2 byte, short, fixed and float scalar
+widths with alignment and byte-range checking. Guest scalar/array
+glVertexAttrib*f[v] calls populate driver constant attributes, respecting the
+independent AAPCS64 FP/integer register banks. Buffer/object identities,
+glIsEnabled, program validation, source and precision queries, scalar
+blend/depth/stencil state and float attribute-state queries are observation
+paths backed by the native driver. Guest buffer names and attribute offsets
+stay in the guest namespace; no host pointer is returned. The guest state.c
+fixture draws a normalized SHORT quad using real constant attributes (512
+exact software-Mesa pixels), checks source and compiler precision, object
+creation/deletion, buffer size/usage and pointer offset. This is a scoped
+ES2 route, not ES3 integer attributes/VAOs/client arrays or hardware results.
+
+### Bounded shader reflection
+
+Driver-backed GLES2 active uniform/attribute queries use all seven guest
+arguments and write bounded name, type, size and optional length. Attached
+shader names from the native driver are reverse-mapped to the existing guest
+objects even after deferred shader deletion. Uniform float/int readback
+resolves the actual native location through active program declarations and
+exact indexed names (not guessed consecutive GL locations): one scalar,
+vector, or matrix value with checked output width. Reflection is capped to
+4096 inspected ES2 array elements and 256-byte names per query; unsupported
+ES3 types fail explicitly and no caller pointer reaches the driver. The
+original reflect.c guest observes real active declarations, two shader IDs,
+truncated/zero-capacity names, matrix and individual array-element values,
+with canaries and invalid-location controls. The same program renders 512
+exact Mesa pixels. Repeated reflection cost is not a benchmark claim.

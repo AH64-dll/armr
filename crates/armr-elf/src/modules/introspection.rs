@@ -141,12 +141,7 @@ impl Registry {
         Ok(())
     }
     fn all_visible(&self, pending: Option<u64>) -> impl Iterator<Item = &super::Record> {
-        self.records.iter().chain(
-            pending
-                .and_then(|t| self.pending(t).ok())
-                .into_iter()
-                .flat_map(|p| p.records.iter()),
-        )
+        self.visible_records(pending)
     }
     pub(in crate::modules) fn phdr_snapshot_for(
         &self,

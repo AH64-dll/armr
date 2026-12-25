@@ -68,6 +68,11 @@ impl GuestTable {
         b
     }
     pub fn trampolines(&self) -> Vec<u8> {
+        Self::stub_image()
+    }
+    /// All environments may share this immutable RX image. Each table object
+    /// still has a unique address/owner and must be checked on every yield.
+    pub fn stub_image() -> Vec<u8> {
         let trap = 0xd4000001u32 | (u32::from(TRAP) << 5);
         [trap.to_le_bytes(), 0xd65f03c0u32.to_le_bytes()]
             .concat()

@@ -26,6 +26,12 @@ u64 fixture_reentrant(void){
     if(dlclose(one)!=-1||!dlerror()||dlerror())return 6;
     void *again=dlopen("plugin.so",1);if(!again||again==one||count()!=1)return 7;
     if(dlopen("/unapproved/libdl.so",2)||!dlerror()||dlerror())return 8;
+#ifdef ARMR_NESTED
+    void*child=dlopen("nested.so",2);if(!child)return 10;
+    value_fn child_count=(value_fn)dlsym(child,"nested_count");
+    value_fn child_value=(value_fn)dlsym(child,"nested_value");
+    if(!child_count||!child_value||child_count()!=1||child_value()!=40||dlclose(child))return 11;
+#endif
     // Retain the reopened handle until process teardown: the host should
     // discard it exactly once, without running the constructor again.
     return 79;

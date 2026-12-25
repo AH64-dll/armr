@@ -141,6 +141,17 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 71:glTexParameteri(GL_TEXTURE_2D,a[1],(GLint)a[2]);break;
     case 72:{GLfloat f=0;glGetTexParameterfv(GL_TEXTURE_2D,a[1],&f);memcpy(value,&f,4);break;}
     case 73:glGetTexParameteriv(GL_TEXTURE_2D,a[1],&i);*value=(uint32_t)i;break;
+    case 74:*value=glIsBuffer(a[0])?1u:0u;break;
+    case 75:*value=glIsShader(a[0])?1u:0u;break;
+    case 76:*value=glIsProgram(a[0])?1u:0u;break;
+    case 77:*value=glIsEnabled(a[0])?1u:0u;break;
+    case 78:glValidateProgram(a[0]);break;
+    case 79:glReleaseShaderCompiler();break;
+    case 80:glGetBufferParameteriv(a[0],a[1],&i);*value=(uint32_t)i;break;
+    case 81:case 85:glVertexAttrib1f(a[0],float32(a[1]));break;
+    case 82:case 86:glVertexAttrib2f(a[0],float32(a[1]),float32(a[2]));break;
+    case 83:case 87:glVertexAttrib3f(a[0],float32(a[1]),float32(a[2]),float32(a[3]));break;
+    case 84:case 88:glVertexAttrib4f(a[0],float32(a[1]),float32(a[2]),float32(a[3]),float32(a[4]));break;
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

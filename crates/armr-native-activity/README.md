@@ -191,3 +191,31 @@ claim same-stack backtracing/unwinding across loader callbacks. Libraries stay
 mapped until process exit; closing the last guest handle is not an unload.
 Build hashes depend on exact clang/lld/headers; unknown bytes are refused and
 must not be accepted just to make the test pass.
+
+### C9: guest-created pthreads and the JavaVM
+
+Enable `worker-jni` for this **separate** source-owned x86-64 Linux JIT
+diagnostic. Compile `worker_jni.c` with `activity-abi/build.py --worker-jni`
+and the same pinned AOSP header and tools. Use the multicore native bridge
+with the shared-monitor ABI, not the older serial-only library, then run:
+
+    cargo run --release --manifest-path crates/armr-android/fixtures/activity-abi/Cargo.toml --features worker-jni --bin worker-jni -- /path/to/verified/guest.so
+
+The AArch64 JNI_OnLoad actually calls pthread_create and pthread_join twice.
+One worker gets JNI_EDETACHED before its first attach, rejects an unsupported
+version, attaches idempotently, reads a genuine shared global string, raises
+a private exception, detaches, and reattaches with a fresh env and no pending
+exception. The other worker deliberately omits detach; cleanup is explicitly
+recorded, before Bionic reclaims its TLS/stack. The primary checks its own
+exception state was not changed and releases the global. No owner, reference
+or VM table survives normal close. Every env is tied to the logical TID,
+its confirmed guest TLS allocation and a nonrecycled read-only object-table
+mapping; shared SVC stubs are read/execute only. No JVM work holds the
+machine lock across any guest instruction, join or callback.
+
+This doesn't yet merge this optional scheduler with the normal serial media
+or NativeActivity Driver. No host JVM or ART is used. A restricted JNI object/
+exception/string subset is backed, not all serial JNI operations. Optional
+attach arguments permit supported versions and null name/group only. Daemon
+attach, Java thread naming/groups, arbitrary Java frames, desktop JNI on
+worker threads and arbitrary app execution remain unverified/unsupported.

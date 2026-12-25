@@ -265,6 +265,15 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             self.asset_import(name, a, map)?
         } else if crate::environment::NAMES.contains(&name) {
             self.environment_import(name, a, map)?
+        } else if crate::signals::NAMES.contains(&name) {
+            let mut threads = self
+                .threads
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+            self.signals
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+                .call_mapped(tid, &mut threads, name, a, map)
         } else if crate::calendar::NAMES.contains(&name) {
             let prepared = crate::calendar::stage(name, a, map)
                 .and_then(|input| crate::calendar::compute(name, input));
@@ -420,6 +429,22 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             map.with_write(|m| {
                 validate_thread(m, storage, &allocation)?;
                 self.allocate(name, a, m)
+            })
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)??
+        } else if crate::signals::NAMES.contains(&name) {
+            // No native I/O, callback or waits in signal metadata operations.
+            // Registry-first lock order matches attached thread lifecycle.
+            let mut threads = self
+                .threads
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+            let mut signals = self
+                .signals
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+            map.with_write(|m| {
+                validate_thread(m, storage, &allocation)?;
+                Ok(signals.call_mapped(tid, &mut threads, name, a, m))
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::sync::NAMES.contains(&name) {

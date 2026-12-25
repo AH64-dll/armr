@@ -68,7 +68,10 @@ enum Object {
     Class(String),
     Instance(String),
     Text(JavaString),
-    Throwable(String),
+    Throwable {
+        class: String,
+        message: Option<JavaString>,
+    },
     Array(Array),
 }
 
@@ -114,6 +117,45 @@ pub struct Vm {
     array_bytes: Arc<AtomicUsize>,
 }
 
+/// Core built-in Java exception families supported in this model. We do not
+/// infer type from a class-name suffix or instantiate guest-supplied classes.
+pub const THROWABLE_CLASSES: &[&str] = &[
+    "java/lang/Throwable",
+    "java/lang/Exception",
+    "java/lang/RuntimeException",
+    "java/lang/IllegalStateException",
+    "java/lang/IllegalArgumentException",
+    "java/lang/NullPointerException",
+    "java/lang/Error",
+    "java/lang/LinkageError",
+    "java/lang/NoClassDefFoundError",
+    "java/lang/IncompatibleClassChangeError",
+    "java/lang/NoSuchMethodError",
+];
+fn modeled_assignable(actual: &str, want: &str) -> bool {
+    if want == "java/lang/Object" {
+        return true;
+    }
+    let mut n = actual;
+    loop {
+        if n == want {
+            return true;
+        }
+        n = match n {
+            "java/lang/IllegalStateException"
+            | "java/lang/IllegalArgumentException"
+            | "java/lang/NullPointerException" => "java/lang/RuntimeException",
+            "java/lang/RuntimeException" => "java/lang/Exception",
+            "java/lang/NoSuchMethodError" => "java/lang/IncompatibleClassChangeError",
+            "java/lang/NoClassDefFoundError" | "java/lang/IncompatibleClassChangeError" => {
+                "java/lang/LinkageError"
+            }
+            "java/lang/LinkageError" => "java/lang/Error",
+            "java/lang/Error" | "java/lang/Exception" => "java/lang/Throwable",
+            _ => return false,
+        };
+    }
+}
 impl Vm {
     pub fn new() -> Self {
         Self::default()
@@ -325,14 +367,14 @@ impl Vm {
         Ok(
             match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
                 Object::Class(_) => "java/lang/Class",
-                Object::Instance(n) | Object::Throwable(n) => n,
+                Object::Instance(n) | Object::Throwable { class: n, .. } => n,
                 Object::Text(_) => "java/lang/String",
                 Object::Array(a) => a.descriptor(),
             },
         )
     }
-    /// Only exact reference type and universal Object are implemented.
-    /// No app-defined class hierarchy, interface or array covariance yet.
+    /// Exact type, universal Object and the explicitly modeled exception
+    /// superclass chain. No arbitrary application class loader/hierarchy.
     pub fn assignable(
         &self,
         t: ThreadKey,
@@ -352,7 +394,7 @@ impl Vm {
             .strip_prefix('L')
             .and_then(|x| x.strip_suffix(';'))
             .unwrap_or(descriptor);
-        Ok(actual == want || want == "java/lang/Object")
+        Ok(modeled_assignable(actual, want))
     }
     pub fn new_string(&mut self, t: ThreadKey, e: Env, value: JavaString) -> Result<Ref, Error> {
         self.ready(t, e)?;
@@ -448,13 +490,62 @@ impl Vm {
         if class_name.is_empty() || class_name.len() > 1024 {
             return Err(Error::InvalidClass);
         }
-        self.threads.get_mut(&t).expect("checked").pending =
-            Some(Arc::new(Object::Throwable(class_name.into())));
+        self.threads.get_mut(&t).expect("checked").pending = Some(Arc::new(Object::Throwable {
+            class: class_name.into(),
+            message: None,
+        }));
         Ok(())
+    }
+    pub fn instance_of(&self, t: ThreadKey, e: Env, obj: Ref, class: Ref) -> Result<bool, Error> {
+        let want = self.class_name(t, e, class)?;
+        if obj == Ref::NULL {
+            return Ok(true);
+        }
+        Ok(modeled_assignable(self.object_type(t, e, obj)?, want))
+    }
+    pub fn throw_class(
+        &mut self,
+        t: ThreadKey,
+        e: Env,
+        class: Ref,
+        message: Option<JavaString>,
+    ) -> Result<(), Error> {
+        let name = self.class_name(t, e, class)?;
+        if !THROWABLE_CLASSES.contains(&name) {
+            return Err(Error::WrongKind);
+        }
+        let value = Arc::new(Object::Throwable {
+            class: name.to_owned(),
+            message,
+        });
+        self.threads.get_mut(&t).ok_or(Error::Detached)?.pending = Some(value);
+        Ok(())
+    }
+    pub fn throw_object(&mut self, t: ThreadKey, e: Env, r: Ref) -> Result<(), Error> {
+        self.ready(t, e)?;
+        let value = self.object(t, r)?;
+        if !matches!(&*value, Object::Throwable { .. }) {
+            return Err(Error::WrongKind);
+        }
+        self.threads.get_mut(&t).ok_or(Error::Detached)?.pending = Some(value);
+        Ok(())
+    }
+    /// An owned-model observer, not a generic Java Throwable.getMessage bridge.
+    pub fn throwable_message(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        r: Ref,
+    ) -> Result<Option<&JavaString>, Error> {
+        self.ready(t, e)?;
+        match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
+            Object::Throwable { message, .. } => Ok(message.as_ref()),
+            _ => Err(Error::WrongKind),
+        }
     }
     pub fn exception(&self, t: ThreadKey, e: Env) -> Result<Option<&str>, Error> {
         Ok(self.state(t, e)?.pending.as_deref().and_then(|v| match v {
-            Object::Throwable(c) => Some(c.as_str()),
+            Object::Throwable { class, .. } => Some(class.as_str()),
             _ => None,
         }))
     }

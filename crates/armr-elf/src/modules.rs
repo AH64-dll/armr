@@ -36,6 +36,11 @@ pub struct PreparedModules<'a> {
     order: Vec<(&'a str, LoadPlan<'a>)>,
     host_dependencies: BTreeSet<String>,
 }
+fn unversioned(
+    mut host: impl FnMut(&[u8]) -> Option<u64>,
+) -> impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64> {
+    move |name, version| if version.is_none() { host(name) } else { None }
+}
 impl<'a> PreparedModules<'a> {
     pub fn prepare(
         root: &str,
@@ -95,30 +100,38 @@ impl<'a> PreparedModules<'a> {
         &self,
         host: impl FnMut(&[u8]) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
-        self.link_with_prior(|_, _| None, host)
+        self.link_with_prior(|_, _| None, unversioned(host))
+    }
+    pub fn link_bound(
+        &self,
+        host: &host::HostBindings,
+    ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
+        self.link_with_prior(|_, _| None, |n, v| host.resolve(n, v))
     }
     /// Build one immutable initial-exec TLS layout for the startup graph.
     /// Every owner thread must map its own copy before entering the guest.
     pub fn link_static_tls(
         &self,
-        mut host: impl FnMut(&[u8]) -> Option<u64>,
+        host: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> std::result::Result<(ModuleSet<'_>, static_tls::StaticTls), ModuleError> {
+        self.link_static_tls_versioned(unversioned(host))
+    }
+    pub fn link_static_tls_bound(
+        &self,
+        host: &host::HostBindings,
+    ) -> std::result::Result<(ModuleSet<'_>, static_tls::StaticTls), ModuleError> {
+        self.link_static_tls_versioned(|n, v| host.resolve(n, v))
+    }
+    pub(crate) fn link_static_tls_versioned(
+        &self,
+        mut host: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
     ) -> std::result::Result<(ModuleSet<'_>, static_tls::StaticTls), ModuleError> {
         let mut tls = static_tls::StaticTls::from_plans(&self.order)?;
         let mut ready: Vec<LoadedModule<'_>> = Vec::new();
         for (name, p) in &self.order {
             let metadata = p.dynamic()?;
             let image = metadata.relocate_initial_exec(
-                |sym, version| match version {
-                    Some(r) => ready
-                        .iter()
-                        .find(|m| m.name.as_bytes() == r.library)?
-                        .metadata
-                        .versioned_export(sym, r.version),
-                    None => ready
-                        .iter()
-                        .find_map(|m| m.metadata.export(sym))
-                        .or_else(|| host(sym)),
-                },
+                |sym, version| self.resolve_ready(&ready, sym, version, &mut host),
                 tls.target(name, 0),
                 |sym, version| match version {
                     Some(r) => {
@@ -141,11 +154,38 @@ impl<'a> PreparedModules<'a> {
     }
     /// Open later TLS-free objects that may use initial-exec references into
     /// a committed startup template. No module may enlarge that template.
+    fn resolve_ready(
+        &self,
+        ready: &[LoadedModule<'_>],
+        sym: &[u8],
+        version: Option<VersionRequirement<'_>>,
+        host: &mut impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+    ) -> Option<u64> {
+        match version {
+            Some(r)
+                if self
+                    .order
+                    .iter()
+                    .any(|(name, _)| name.as_bytes() == r.library) =>
+            {
+                ready
+                    .iter()
+                    .find(|m| m.name.as_bytes() == r.library)?
+                    .metadata
+                    .versioned_export(sym, r.version)
+            }
+            Some(r) => host(sym, Some(r)),
+            None => ready
+                .iter()
+                .find_map(|m| m.metadata.export(sym))
+                .or_else(|| host(sym, None)),
+        }
+    }
     pub(crate) fn link_with_prior_tls(
         &self,
         mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
         mut tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<static_tls::TlsTarget>,
-        mut host: impl FnMut(&[u8]) -> Option<u64>,
+        mut host: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
         let mut ready: Vec<LoadedModule<'_>> = Vec::new();
         for (name, p) in &self.order {
@@ -155,17 +195,8 @@ impl<'a> PreparedModules<'a> {
             let metadata = p.dynamic()?;
             let image = metadata.relocate_initial_exec(
                 |sym, version| {
-                    prior(sym, version).or_else(|| match version {
-                        Some(r) => ready
-                            .iter()
-                            .find(|m| m.name.as_bytes() == r.library)?
-                            .metadata
-                            .versioned_export(sym, r.version),
-                        None => ready
-                            .iter()
-                            .find_map(|m| m.metadata.export(sym))
-                            .or_else(|| host(sym)),
-                    })
+                    prior(sym, version)
+                        .or_else(|| self.resolve_ready(&ready, sym, version, &mut host))
                 },
                 None,
                 &mut tls,
@@ -181,23 +212,13 @@ impl<'a> PreparedModules<'a> {
     pub(crate) fn link_with_prior(
         &self,
         mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
-        mut host: impl FnMut(&[u8]) -> Option<u64>,
+        mut host: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
         let mut ready: Vec<LoadedModule<'_>> = Vec::new();
         for (name, p) in &self.order {
             let metadata = p.dynamic()?;
             let image = metadata.relocate_versioned(|sym, version| {
-                prior(sym, version).or_else(|| match version {
-                    Some(r) => ready
-                        .iter()
-                        .find(|m| m.name.as_bytes() == r.library)?
-                        .metadata
-                        .versioned_export(sym, r.version),
-                    None => ready
-                        .iter()
-                        .find_map(|m| m.metadata.export(sym))
-                        .or_else(|| host(sym)),
-                })
+                prior(sym, version).or_else(|| self.resolve_ready(&ready, sym, version, &mut host))
             })?;
             ready.push(LoadedModule {
                 name,
@@ -265,3 +286,5 @@ pub mod catalog;
 pub mod libdl;
 
 pub mod static_tls;
+
+pub mod host;

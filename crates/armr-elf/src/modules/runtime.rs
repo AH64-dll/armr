@@ -2,14 +2,16 @@
 //! matched only against the owning session's explicit in-memory catalog.
 use super::{
     filename,
+    host::HostBindings,
     static_tls::{StaticTls, TlsTarget},
-    ModuleError, ModuleSet, PreparedModules, MAX_MODULES, STRIDE,
+    unversioned, ModuleError, ModuleSet, PreparedModules, MAX_MODULES, STRIDE,
 };
 use crate::VersionRequirement;
 use armr_memory::{batch::Batch, AddressSpace, Fault};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "introspection.rs"]
 pub mod inspect;
+const MAX_PENDING: usize = 8;
 const SYMBOLS_MAX: usize = 1 << 16;
 const NAME_BYTES_MAX: usize = 8 << 20;
 #[derive(Debug)]
@@ -53,7 +55,8 @@ struct Record {
 }
 struct Pending {
     token: u64,
-    batch: Batch,
+    batches: Vec<Batch>,
+    root_name: String,
     records: Vec<Record>,
     next: u64,
     init: Vec<u64>,
@@ -67,8 +70,9 @@ pub struct Registry {
     batches: Vec<Batch>,
     next: u64,
     serial: u64,
-    pending: Option<Pending>,
+    pending: Vec<Pending>,
     tls: Option<StaticTls>,
+    host_policy: Option<HostBindings>,
 }
 impl Registry {
     pub fn new(first_base: u64) -> Result<Self, OpenError> {
@@ -82,12 +86,13 @@ impl Registry {
             batches: Vec::new(),
             next: first_base,
             serial: 0,
-            pending: None,
+            pending: Vec::new(),
             tls: None,
+            host_policy: None,
         })
     }
     pub fn has_pending(&self) -> bool {
-        self.pending.is_some()
+        !self.pending.is_empty()
     }
     /// Verify live committed mappings before handing out addresses. The trusted
     /// runtime owns their contents and permissions; stale remaps are rejected.
@@ -137,62 +142,137 @@ impl Registry {
         host: impl FnMut(&[u8]) -> Option<u64>,
         mem: &mut AddressSpace,
     ) -> Result<Open, OpenError> {
-        if self.pending.is_some() {
+        if self.host_policy.is_some() {
+            return Err(OpenError::Stale);
+        }
+        self.stage_inner(None, root, catalog, host_deps, unversioned(host), mem)
+    }
+    /// Pin actual explicitly granted host contracts to this loader namespace.
+    /// A later operation cannot replace the addresses or add versions behind
+    /// existing relocated guest code.
+    pub(super) fn check_host(&self, host: &HostBindings) -> Result<(), OpenError> {
+        if self.host_policy.as_ref().is_some_and(|h| h != host) {
+            return Err(OpenError::Stale);
+        }
+        Ok(())
+    }
+    fn pin_host(&mut self, host: &HostBindings) {
+        if self.host_policy.is_none() {
+            self.host_policy = Some(host.clone())
+        }
+    }
+    pub fn stage_bound(
+        &mut self,
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        host: &HostBindings,
+        mem: &mut AddressSpace,
+    ) -> Result<Open, OpenError> {
+        self.check_host(host)?;
+        let v = self.stage_inner(
+            None,
+            root,
+            catalog,
+            &host.dependencies(),
+            |n, v| host.resolve(n, v),
+            mem,
+        )?;
+        self.pin_host(host);
+        Ok(v)
+    }
+    pub(super) fn stage_nested<'a>(
+        &mut self,
+        parent: u64,
+        root: &str,
+        catalog: &BTreeMap<&'a str, &'a [u8]>,
+        host: &HostBindings,
+        mem: &mut AddressSpace,
+    ) -> Result<Open, OpenError> {
+        self.check_host(host)?;
+        let v = self.stage_inner(
+            Some(parent),
+            root,
+            catalog,
+            &host.dependencies(),
+            |n, v| host.resolve(n, v),
+            mem,
+        )?;
+        self.pin_host(host);
+        Ok(v)
+    }
+    fn stage_inner<'a>(
+        &mut self,
+        parent: Option<u64>,
+        root: &str,
+        catalog: &BTreeMap<&'a str, &'a [u8]>,
+        host_deps: &BTreeSet<&str>,
+        mut host: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        mem: &mut AddressSpace,
+    ) -> Result<Open, OpenError> {
+        if self.pending.last().map(|p| p.token) != parent {
             return Err(OpenError::Busy);
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return Err(OpenError::Limit);
         }
         filename(root.as_bytes())?;
         if self.failed.contains(root) {
             return Err(OpenError::Quarantined);
         }
-        for b in &self.batches {
-            mem.validate_batch(b)?;
+        self.validate(mem)?;
+        if let Some(token) = parent {
+            self.validate_pending(token, mem)?
         }
-        if self.records.iter().any(|m| m.name == root) {
+        if self.visible_records(parent).any(|m| m.name == root) {
             return Ok(Open::Existing);
         }
         let mut already = host_deps.clone();
-        already.extend(self.records.iter().map(|m| m.name.as_str()));
-        // A guest initializer fault cannot be undone in arbitrary external
-        // state. Do not silently reload the same failed module or its dependency.
+        already.extend(self.visible_records(parent).map(|m| m.name.as_str()));
         let filtered = catalog
             .iter()
             .filter_map(|(&name, &bytes)| (!self.failed.contains(name)).then_some((name, bytes)))
             .collect();
-        let plans = PreparedModules::prepare(root, &filtered, self.next, &already)?;
+        let base = self.pending.last().map(|p| p.next).unwrap_or(self.next);
+        let plans = PreparedModules::prepare(root, &filtered, base, &already)?;
         let prior = |sym: &[u8], version: Option<VersionRequirement<'_>>| match version {
             Some(r) => self
-                .records
-                .iter()
+                .visible_records(parent)
                 .find(|m| m.name.as_bytes() == r.library)?
                 .versions
                 .get(sym)?
                 .get(r.version)
                 .copied(),
             None => self
-                .records
-                .iter()
+                .visible_records(parent)
                 .find_map(|m| m.exports.get(sym).copied()),
         };
-        let set = if let Some(tls) = &self.tls {
+        let checked_host = |sym: &[u8], version: Option<VersionRequirement<'_>>| {
+            if version.is_some_and(|r| {
+                self.visible_records(parent)
+                    .any(|m| m.name.as_bytes() == r.library)
+            }) {
+                return None;
+            }
+            host(sym, version)
+        };
+        let set = if let Some(tls) = self.tls_for(parent) {
             plans.link_with_prior_tls(
                 prior,
                 |sym, version| match version {
                     Some(r) => {
                         let m = self
-                            .records
-                            .iter()
+                            .visible_records(parent)
                             .find(|m| m.name.as_bytes() == r.library)?;
                         tls.target(&m.name, *m.tls_versions.get(sym)?.get(r.version)?)
                     }
                     None => self
-                        .records
-                        .iter()
+                        .visible_records(parent)
                         .find_map(|m| tls.target(&m.name, *m.tls.get(sym)?)),
                 },
-                host,
+                checked_host,
             )?
         } else {
-            plans.link_with_prior(prior, host)?
+            plans.link_with_prior(prior, checked_host)?
         };
         self.publish(set, None, mem)
     }
@@ -206,7 +286,38 @@ impl Registry {
         host: impl FnMut(&[u8]) -> Option<u64>,
         mem: &mut AddressSpace,
     ) -> Result<(u64, StaticTls), OpenError> {
-        if self.pending.is_some()
+        if self.host_policy.is_some() {
+            return Err(OpenError::Stale);
+        }
+        self.stage_static_tls_versioned(root, catalog, host_deps, unversioned(host), mem)
+    }
+    pub fn stage_static_tls_bound(
+        &mut self,
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        host: &HostBindings,
+        mem: &mut AddressSpace,
+    ) -> Result<(u64, StaticTls), OpenError> {
+        self.check_host(host)?;
+        let r = self.stage_static_tls_versioned(
+            root,
+            catalog,
+            &host.dependencies(),
+            |n, v| host.resolve(n, v),
+            mem,
+        )?;
+        self.pin_host(host);
+        Ok(r)
+    }
+    fn stage_static_tls_versioned(
+        &mut self,
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        host_deps: &BTreeSet<&str>,
+        host: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        mem: &mut AddressSpace,
+    ) -> Result<(u64, StaticTls), OpenError> {
+        if !self.pending.is_empty()
             || !self.records.is_empty()
             || !self.failed.is_empty()
             || self.tls.is_some()
@@ -214,7 +325,7 @@ impl Registry {
             return Err(OpenError::Busy);
         }
         let plans = PreparedModules::prepare(root, catalog, self.next, host_deps)?;
-        let (set, tls) = plans.link_static_tls(host)?;
+        let (set, tls) = plans.link_static_tls_versioned(host)?;
         let Open::Staged(token) = self.publish(set, Some(tls.clone()), mem)? else {
             return Err(OpenError::Busy);
         };
@@ -224,9 +335,12 @@ impl Registry {
         self.tls.as_ref()
     }
     pub(super) fn tls_for(&self, token: Option<u64>) -> Option<&StaticTls> {
-        self.tls
-            .as_ref()
-            .or_else(|| token.and_then(|t| self.pending(t).ok()?.tls.as_ref()))
+        self.tls.as_ref().or_else(|| {
+            token.and_then(|t| {
+                self.pending_index(t)
+                    .and_then(|i| self.pending[..=i].iter().find_map(|p| p.tls.as_ref()))
+            })
+        })
     }
     fn publish(
         &mut self,
@@ -234,18 +348,24 @@ impl Registry {
         tls: Option<StaticTls>,
         mem: &mut AddressSpace,
     ) -> Result<Open, OpenError> {
-        if set.modules().len() + self.records.len() + self.failed.len() > MAX_MODULES {
+        let parent = self.pending.last().map(|p| p.token);
+        if set.modules().len() + self.visible_records(parent).count() + self.failed.len()
+            > MAX_MODULES
+        {
             return Err(OpenError::Limit);
         }
         let next = self
-            .next
+            .pending
+            .last()
+            .map(|p| p.next)
+            .unwrap_or(self.next)
             .checked_add(STRIDE * (set.modules().len() as u64))
             .ok_or(OpenError::Limit)?;
         let token = self.serial.checked_add(1).ok_or(OpenError::Limit)?;
         // Cap retained names across the session, not separately per object.
         let mut syms = 0usize;
         let mut name_bytes = 0usize;
-        for m in &self.records {
+        for m in self.visible_records(parent) {
             syms += m.exports.len();
             name_bytes += m.exports.keys().map(Vec::len).sum::<usize>();
             syms += m.tls.len();
@@ -257,7 +377,7 @@ impl Registry {
         }
         let mut records = Vec::new();
         let mut image = set.address_space(mem.remaining_bytes(), mem.remaining_regions())?;
-        let mut retained = self.records.iter().map(|r| r.info.size).sum();
+        let mut retained = self.visible_records(parent).map(|r| r.info.size).sum();
         for m in set.modules() {
             let mut exports = BTreeMap::new();
             for (name, address) in m.metadata.exports() {
@@ -319,9 +439,10 @@ impl Registry {
         let init = set.initializers().collect::<Vec<_>>();
         let batch = mem.install_batch(image)?;
         self.serial = token;
-        self.pending = Some(Pending {
+        self.pending.push(Pending {
             token,
-            batch,
+            batches: vec![batch],
+            root_name: set.root().name.to_owned(),
             records,
             next,
             init,
@@ -330,15 +451,32 @@ impl Registry {
         });
         Ok(Open::Staged(token))
     }
+    fn pending_index(&self, token: u64) -> Option<usize> {
+        self.pending.iter().position(|p| p.token == token)
+    }
     fn pending(&self, token: u64) -> Result<&Pending, OpenError> {
         self.pending
-            .as_ref()
+            .last()
             .filter(|p| p.token == token)
             .ok_or(OpenError::Stale)
     }
-    pub(super) fn pending_name(&self, token: u64, name: &str) -> bool {
-        self.pending(token)
-            .is_ok_and(|p| p.records.iter().any(|m| m.name == name))
+    fn visible_records(&self, token: Option<u64>) -> impl Iterator<Item = &Record> {
+        let n = token
+            .and_then(|t| self.pending_index(t))
+            .map_or(0, |i| i + 1);
+        self.records
+            .iter()
+            .chain(self.pending[..n].iter().flat_map(|p| p.records.iter()))
+    }
+    pub(super) fn pending_name_token(&self, token: u64, name: &str) -> Option<u64> {
+        let n = self.pending_index(token)? + 1;
+        self.pending[..n]
+            .iter()
+            .find(|p| p.records.iter().any(|m| m.name == name))
+            .map(|p| p.token)
+    }
+    pub(super) fn pending_depth(&self) -> usize {
+        self.pending.len()
     }
     pub(super) fn resolve_symbol(
         &self,
@@ -346,12 +484,7 @@ impl Registry {
         scope: Option<&str>,
         symbol: &[u8],
     ) -> Option<GuestSymbol> {
-        let pending = token.and_then(|t| self.pending(t).ok());
-        let all = || {
-            self.records
-                .iter()
-                .chain(pending.into_iter().flat_map(|p| p.records.iter()))
-        };
+        let all = || self.visible_records(token);
         let value = |m: &Record| {
             m.exports
                 .get(symbol)
@@ -381,15 +514,17 @@ impl Registry {
         if self.root.is_some() {
             return None;
         }
-        self.pending(token)
-            .ok()?
-            .records
-            .last()
-            .map(|m| m.name.as_str())
+        self.pending_index(token)?;
+        self.pending.first().map(|p| p.root_name.as_str())
     }
     pub(super) fn validate_pending(&self, token: u64, mem: &AddressSpace) -> Result<(), OpenError> {
-        mem.validate_batch(&self.pending(token)?.batch)
-            .map_err(Into::into)
+        let n = self.pending_index(token).ok_or(OpenError::Stale)? + 1;
+        for p in &self.pending[..n] {
+            for b in &p.batches {
+                mem.validate_batch(b)?
+            }
+        }
+        Ok(())
     }
     pub fn next_initializer(&self, token: u64) -> Result<Option<u64>, OpenError> {
         let p = self.pending(token)?;
@@ -400,24 +535,34 @@ impl Registry {
         if self.next_initializer(token)? != Some(pc) {
             return Err(OpenError::InitOrder);
         }
-        self.pending.as_mut().expect("checked").cursor += 1;
+        self.pending.last_mut().expect("checked").cursor += 1;
         Ok(())
     }
     pub fn commit(&mut self, token: u64, mem: &AddressSpace) -> Result<(), OpenError> {
         if self.next_initializer(token)?.is_some() {
             return Err(OpenError::NotInitialized);
         }
-        mem.validate_batch(&self.pending(token)?.batch)?;
-        let p = self.pending.take().expect("checked");
-        self.next = p.next;
-        if self.root.is_none() {
-            self.root = p.records.last().map(|m| m.name.clone());
+        self.validate(mem)?;
+        self.validate_pending(token, mem)?;
+        let p = self.pending.pop().expect("checked");
+        if let Some(parent) = self.pending.last_mut() {
+            // No externally visible publication until the outermost owner
+            // has returned from all initializers. Descendants join its receipt.
+            debug_assert!(p.tls.is_none());
+            parent.next = p.next;
+            parent.records.extend(p.records);
+            parent.batches.extend(p.batches);
+        } else {
+            self.next = p.next;
+            if self.root.is_none() {
+                self.root = Some(p.root_name)
+            }
+            if p.tls.is_some() {
+                self.tls = p.tls
+            }
+            self.records.extend(p.records);
+            self.batches.extend(p.batches);
         }
-        if p.tls.is_some() {
-            self.tls = p.tls
-        }
-        self.records.extend(p.records);
-        self.batches.push(p.batch);
         Ok(())
     }
     /// Roll back these mappings, not arbitrary side effects of guest code. If a
@@ -433,13 +578,17 @@ impl Registry {
         mem: &mut AddressSpace,
     ) -> Result<(), OpenError> {
         let p = self.pending(token)?;
-        let mut all = Vec::with_capacity(extras.len() + 1);
-        all.push(&p.batch);
+        let mut all = Vec::with_capacity(extras.len() + p.batches.len());
+        all.extend(p.batches.iter());
         all.extend_from_slice(extras);
         mem.remove_batches(&all)?;
-        let p = self.pending.take().expect("preflighted");
+        let p = self.pending.pop().expect("preflighted");
         if failed {
-            self.next = p.next;
+            if let Some(parent) = self.pending.last_mut() {
+                parent.next = p.next
+            } else {
+                self.next = p.next
+            }
             self.failed.extend(p.records.into_iter().map(|m| m.name));
         }
         Ok(())

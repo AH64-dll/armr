@@ -341,7 +341,7 @@ impl<'a> Dynamic<'a> {
         };
         match resolver(name, req).filter(|&v| v != 0) {
             Some(v) => Ok(v),
-            None if binding == 2 => Ok(0),
+            None if binding == 2 && req.is_none() => Ok(0),
             _ => Err(Error::Unresolved(name.to_vec())),
         }
     }

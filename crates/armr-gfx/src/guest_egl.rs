@@ -625,6 +625,14 @@ impl<'a> GuestEgl<'a> {
                 x[i + 1] = u64::from(bits);
             }
         }
+        if matches!(
+            name,
+            "glVertexAttrib1f" | "glVertexAttrib2f" | "glVertexAttrib3f" | "glVertexAttrib4f"
+        ) {
+            for (i, bits) in fp.into_iter().enumerate() {
+                x[i + 1] = u64::from(bits);
+            }
+        }
         if name == "glTexParameterf" {
             x[2] = u64::from(fp[0]);
         }
@@ -646,6 +654,21 @@ impl<'a> GuestEgl<'a> {
         api: &crate::info::InfoApi,
         name: &str,
         x: [u64; 4],
+        io: &mut impl ObjectIo,
+    ) -> Result<(), Error> {
+        let mut args = [0; 8];
+        args[..4].copy_from_slice(&x);
+        // SAFETY: same caller contract as the full register variant.
+        unsafe { self.dispatch_info_regs(api, name, args, io) }
+    }
+    /// # Safety
+    /// Same private API-table contract as dispatch_info. All eight GP words
+    /// are available for reflection queries with seven arguments.
+    pub unsafe fn dispatch_info_regs(
+        &mut self,
+        api: &crate::info::InfoApi,
+        name: &str,
+        x: [u64; 8],
         io: &mut impl ObjectIo,
     ) -> Result<(), Error> {
         let s = self.ses.current().map_err(Error::Backend)?;

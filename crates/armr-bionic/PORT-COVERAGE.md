@@ -207,3 +207,49 @@ with checked narrower 1970–3000 range, and is cross-compiled/linted only;
 it has not reproduced the predecessor's pre-epoch FileTime local range
 on Windows. `strftime`, `strptime`, full locale handling, difftime FP
 return, and native Windows testing remain open.
+
+Signal metadata slice: baseline `bionic_signals` 10 imports now perform
+checked real guest 64-bit sigsets, per-logical-thread blocked masks and
+24-byte alternate-stack metadata, process-scoped 32-byte action records,
+and attached pthread_t presence queries. Actions remain opaque guest
+bytes, never native function pointers. Actual native guest-created worker
+inherits parent's mask and changes only its own mask; alternate stack is
+not inherited. `pthread_sigmask` returns the correct pthread error number
+(no errno mutation) and SIGKILL/SIGSTOP cannot be blocked/caught, unlike
+some predecessor metadata shortcuts. Alternate-stack enable checks whole
+readable/writable guest range, not just endpoints; invalid previous-output
+write leaves metadata unchanged. `pthread_kill(...,0)` checks attached
+logical storage; every nonzero supported-number signal returns ENOTSUP
+for explicit lack of delivery, matching predecessor's boundary. This does
+not implement actual signal delivery or interrupt a guest instruction, and
+never dispatches signals to the host. Linux metadata + real inherited-mask
+native guest fixture verify thread isolation and refusal paths; native
+Windows execution remains unverified.
+
+Opt-in first-party runtime thread hooks: `ThreadRuntime::new_with_hooks`
+can admit an independent checked SVC domain without broadening Bionic
+imports. Existing constructors have no hooks. The trusted scheduler calls
+`ThreadHooks::admit` for the actual mapped logical worker (initially VM
+detached by contract) before spawn, uses `dispatch_frame` for its exact
+paused native SVC (Bionic WrongSite only, checked RX instruction, original
+SVC MappingKey, attached thread lease, TP and guarded SP before/after),
+and calls `finish` exactly once after successfully admitted worker exit,
+Stop, fault or spawn failure, before Bionic teardown and storage release.
+Hook implementation must separately prove its own live call-cell receipt,
+return None only without side effects, not run the CPU or hold map locks
+across waits, and transactionally rollback failed admission. Caller still
+owns externally admitted main-thread hook lifecycle. Cleanup failure or
+admission panic keeps stale-able storage and stops the session; repeat
+shutdown cannot report false success. An actual native guest fixture
+exercises a distinct verified extension SVC returning 42, refusal of an
+identical unadmitted site, Stop, rejected admission, and explicit failed
+finish with retained storage and terminal shutdown. This is an extension
+contract fixture only, not itself JavaVM/JNI compatibility; lane5 owns the
+actual JNI VM/env/ref implementation and independently admitted stubs.
+
+Signal target receipt follow-up: actual serial/shared `pthread_kill`
+presence query also verifies the target's original TLS MappingKey and
+writable live range, not merely the registry's numeric pthread_t. A
+synthetic same-address target remap is absent (ESRCH) and replacement
+bytes untouched; invalid signal numbers retain EINVAL ordering. No host
+signal delivery was added.

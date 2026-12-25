@@ -14,6 +14,8 @@ struct Thread {
     pending: VecDeque<Destructor>,
     storage: Option<(u64, MappingKey)>,
     in_call: bool,
+    signal_mask: u64,
+    signal_stack: Option<[u8; 24]>,
 }
 pub struct Threads {
     keys: Vec<Option<u64>>,
@@ -126,6 +128,45 @@ impl Threads {
         if let Some(t) = self.threads.get_mut(&id) {
             t.in_call = false;
         }
+    }
+    pub(crate) fn has_storage(&self, ptr: u64) -> bool {
+        ptr != 0
+            && self
+                .threads
+                .values()
+                .any(|t| t.storage.as_ref().is_some_and(|s| s.0 == ptr))
+    }
+    pub(crate) fn storage_matches(&self, ptr: u64, mem: &AddressSpace) -> bool {
+        ptr != 0
+            && self.threads.values().any(|t| {
+                t.storage.as_ref().is_some_and(|(addr, key)| {
+                    *addr == ptr && key.matches(mem, ptr, 64) && mem.check_write(ptr, 64).is_ok()
+                })
+            })
+    }
+    pub(crate) fn signal_mask(&self, id: u32) -> Result<u64, Errno> {
+        self.threads
+            .get(&id)
+            .map(|t| t.signal_mask)
+            .ok_or(Errno::INVAL)
+    }
+    pub(crate) fn set_signal_mask(&mut self, id: u32, mask: u64) -> Result<(), Errno> {
+        self.threads.get_mut(&id).ok_or(Errno::INVAL)?.signal_mask = mask;
+        Ok(())
+    }
+    pub(crate) fn signal_stack(&self, id: u32) -> Result<Option<[u8; 24]>, Errno> {
+        self.threads
+            .get(&id)
+            .map(|t| t.signal_stack)
+            .ok_or(Errno::INVAL)
+    }
+    pub(crate) fn set_signal_stack(
+        &mut self,
+        id: u32,
+        stack: Option<[u8; 24]>,
+    ) -> Result<(), Errno> {
+        self.threads.get_mut(&id).ok_or(Errno::INVAL)?.signal_stack = stack;
+        Ok(())
     }
     pub fn attached(&self, id: u32) -> bool {
         self.threads.contains_key(&id)

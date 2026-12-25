@@ -875,3 +875,232 @@ fn initial_graph_only_owner_reenters_until_dependency_then_root_complete() {
     dl.close(1, root, &mut m).unwrap();
     dl.close(1, global, &mut m).unwrap();
 }
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn owner_nested_fresh_graph_is_transactional_across_descendant_initializers() {
+    use armr_memory::AddressSpace;
+    use modules::{
+        handles::{DlError, Handles, OpenReply},
+        runtime::{Open, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = linker_fixture();
+    let mut child = b.clone();
+    child[0x401..0x406].copy_from_slice(b"outer");
+    child[0x409..0x411].copy_from_slice(b"f\0\0\0\0\0\0\0");
+    let cat = BTreeMap::from([
+        ("root", b.as_slice()),
+        ("outer", b.as_slice()),
+        ("child", child.as_slice()),
+    ]);
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let host = BTreeMap::from([(
+        "owned".into(),
+        BTreeMap::from([(b"service".to_vec(), 0xc800)]),
+    )]);
+    let mut r = Registry::new(0x10000).unwrap();
+    let Open::Staged(t) = r
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut mem,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    r.initializer_returned(t, r.next_initializer(t).unwrap().unwrap())
+        .unwrap();
+    r.commit(t, &mem).unwrap();
+    let mut dl = Handles::new(r, host, 0xf0000, 16, 4096).unwrap();
+    dl.attach_thread(1).unwrap();
+    dl.attach_thread(2).unwrap();
+    let used = mem.mapped_bytes();
+    let OpenReply::CallInitializer {
+        token: outer,
+        address: op,
+    } = dl.open(1, Some(b"outer"), 2, &cat, &mut mem).unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::CallInitializer {
+        token: inner,
+        address: ip,
+    } = dl.open(1, Some(b"child"), 2, &cat, &mut mem).unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(outer, inner);
+    assert_ne!(op, ip);
+    assert_eq!(
+        dl.initializer_returned(1, outer, op, &mem),
+        Err(DlError::Stale)
+    );
+    assert!(dl.callback_allowed(1, &mem, ip).unwrap());
+    assert!(!dl.callback_allowed(2, &mem, ip).unwrap());
+    assert_eq!(
+        dl.open(2, Some(b"child"), 2, &cat, &mut mem),
+        Err(DlError::Busy)
+    );
+    let OpenReply::Handle(child_handle) = dl.initializer_returned(1, inner, ip, &mem).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(dl.symbol(1, child_handle, b"f", &mem), Ok(ip));
+    assert_eq!(dl.symbol(2, child_handle, b"f", &mem), Err(DlError::Busy));
+    assert!(!dl.registry().committed_names().any(|n| n == "child"));
+    assert_eq!(dl.phdr_snapshot(1, &mem).unwrap().len(), 3);
+    assert_eq!(dl.phdr_snapshot(2, &mem).unwrap().len(), 1);
+    let mapped = dl.code_map(1, &mem).unwrap();
+    assert!(mapped.accepts(&mem, ip));
+    // Faulting outer constructor must roll back the already initialized nested
+    // child and its retained handles as one transaction.
+    dl.fail_initializer(1, outer, &mut mem).unwrap();
+    assert_eq!(mem.mapped_bytes(), used);
+    assert!(!mapped.accepts(&mem, ip));
+    assert!(!mapped.accepts(&mem, op));
+    assert_eq!(dl.symbol(1, child_handle, b"f", &mem), Err(DlError::Stale));
+    assert_eq!(
+        dl.open(1, Some(b"child"), 2, &cat, &mut mem),
+        Err(DlError::Guest)
+    );
+    assert!(matches!(
+        dl.open(1, Some(b"outer"), 2, &cat, &mut mem),
+        Err(DlError::Guest)
+    ));
+}
+
+#[test]
+fn explicit_host_versions_are_exact_library_symbol_contracts() {
+    use modules::host::{Error as BindingError, HostBindings};
+    use std::collections::BTreeMap;
+    let mut h = HostBindings::new(BTreeMap::from([
+        (
+            "libc.so".to_owned(),
+            BTreeMap::from([(b"malloc".to_vec(), 0x8000), (b"free".to_vec(), 0x8008)]),
+        ),
+        (
+            "other.so".to_owned(),
+            BTreeMap::from([(b"malloc".to_vec(), 0x9000)]),
+        ),
+    ]))
+    .unwrap();
+    assert_eq!(
+        h.resolve(
+            b"malloc",
+            Some(VersionRequirement {
+                library: b"libc.so",
+                version: b"LIBC"
+            })
+        ),
+        None
+    );
+    assert_eq!(
+        h.authorize_version("libc.so", b"unregistered", b"LIBC"),
+        Err(BindingError::Missing)
+    );
+    assert_eq!(
+        h.authorize_version("unknown.so", b"malloc", b"LIBC"),
+        Err(BindingError::Missing)
+    );
+    assert_eq!(
+        h.authorize_version("libc.so", b"malloc", b"\0"),
+        Err(BindingError::Invalid)
+    );
+    h.authorize_version("libc.so", b"malloc", b"LIBC").unwrap();
+    assert_eq!(
+        h.resolve(
+            b"malloc",
+            Some(VersionRequirement {
+                library: b"libc.so",
+                version: b"LIBC"
+            })
+        ),
+        Some(0x8000)
+    );
+    assert_eq!(
+        h.resolve(
+            b"malloc",
+            Some(VersionRequirement {
+                library: b"other.so",
+                version: b"LIBC"
+            })
+        ),
+        None
+    );
+    assert_eq!(
+        h.resolve(
+            b"malloc",
+            Some(VersionRequirement {
+                library: b"libc.so",
+                version: b"LIBC_NEW"
+            })
+        ),
+        None
+    );
+    assert_eq!(
+        h.resolve(
+            b"free",
+            Some(VersionRequirement {
+                library: b"libc.so",
+                version: b"LIBC"
+            })
+        ),
+        None
+    );
+    assert_eq!(h.resolve(b"free", None), Some(0x8008));
+    assert_eq!(h.resolve(b"malloc", None), None); // two distinct host providers are ambiguous without scope/version
+}
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn host_version_capability_set_cannot_mutate_after_startup_relocation() {
+    use armr_memory::AddressSpace;
+    use modules::{
+        handles::{DlError, Handles},
+        host::HostBindings,
+        runtime::{OpenError, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let input = linker_fixture();
+    let cat = BTreeMap::from([("root", input.as_slice())]);
+    let mut good = HostBindings::new(BTreeMap::from([(
+        "owned".to_string(),
+        BTreeMap::from([(b"service".to_vec(), 0x8000)]),
+    )]))
+    .unwrap();
+    good.authorize_version("owned", b"service", b"V1").unwrap();
+    let mut changed = good.clone();
+    changed
+        .authorize_version("owned", b"service", b"V2")
+        .unwrap();
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut r = Registry::new(0x10000).unwrap();
+    let (token, _) = r
+        .stage_static_tls_bound("root", &cat, &good, &mut mem)
+        .unwrap();
+    r.initializer_returned(token, r.next_initializer(token).unwrap().unwrap())
+        .unwrap();
+    r.commit(token, &mem).unwrap();
+    assert!(matches!(
+        r.stage_bound("root", &cat, &changed, &mut mem),
+        Err(OpenError::Stale)
+    ));
+    assert!(matches!(
+        r.stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0x8000),
+            &mut mem
+        ),
+        Err(OpenError::Stale)
+    ));
+    assert!(matches!(
+        Handles::new_bound(r, changed, 0xf0000, 8, 4096),
+        Err(DlError::Stale)
+    ));
+}

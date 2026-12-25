@@ -1,13 +1,15 @@
 //! Guest libdl handle lifecycle. Host names and bytes are explicitly provided by
 //! the embedding session; guest path strings never access the host filesystem.
+pub use super::host::HostLibraries;
 use super::{
     filename,
-    runtime::{GuestSymbol, Open, Registry},
+    host::{Error as HostError, HostBindings},
+    runtime::{GuestSymbol, Open, OpenError, Registry},
     static_tls::StaticTls,
+    ModuleError,
 };
 use armr_memory::{batch::Batch, AddressSpace, Permissions};
-use std::collections::{BTreeMap, BTreeSet};
-pub type HostLibraries = BTreeMap<String, BTreeMap<Vec<u8>, u64>>;
+use std::collections::BTreeMap;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DlError {
     NoThread,
@@ -61,14 +63,34 @@ struct Work {
 }
 pub struct Handles {
     registry: Registry,
-    host: HostLibraries,
+    host: HostBindings,
     slots: BTreeMap<u64, Slot>,
     ids: BTreeMap<Scope, u64>,
     errors: BTreeMap<u32, Option<DlError>>,
-    work: Option<Work>,
+    work: Vec<Work>,
     next: u64,
     limit: usize,
     end: u64,
+}
+fn host_error(e: HostError) -> DlError {
+    match e {
+        HostError::Limit => DlError::Capacity,
+        HostError::Missing => DlError::Missing,
+        HostError::Invalid => DlError::Name,
+    }
+}
+fn stage_error(e: OpenError) -> DlError {
+    match e {
+        OpenError::Busy => DlError::Busy,
+        OpenError::Stale => DlError::Stale,
+        OpenError::Limit
+        | OpenError::Elf(ModuleError::Limit)
+        | OpenError::Map(armr_memory::Fault::Limit | armr_memory::Fault::Exhausted) => {
+            DlError::Capacity
+        }
+        OpenError::Elf(ModuleError::Missing(_)) => DlError::Missing,
+        _ => DlError::Guest,
+    }
 }
 fn base_name(input: &[u8]) -> Result<&str, DlError> {
     if input.is_empty() || input.len() > 4096 || input.iter().any(|b| matches!(b, 0 | b'\\' | b':'))
@@ -91,10 +113,25 @@ impl Handles {
         capacity: usize,
         span: u64,
     ) -> Result<Self, DlError> {
+        Self::new_bound(
+            registry,
+            HostBindings::new(host).map_err(host_error)?,
+            base,
+            capacity,
+            span,
+        )
+    }
+    pub fn new_bound(
+        registry: Registry,
+        host: HostBindings,
+        base: u64,
+        capacity: usize,
+        span: u64,
+    ) -> Result<Self, DlError> {
         if registry.has_pending() || registry.committed_names().next().is_none() {
             return Err(DlError::Capacity);
         }
-        Self::configured(registry, host, base, capacity, span, None)
+        Self::configured(registry, host, base, capacity, span, Vec::new())
     }
     /// Construct an initial graph loader with one trusted owner. The root and
     /// dependencies have been mapped but their constructors have not run.
@@ -103,6 +140,25 @@ impl Handles {
         token: u64,
         tid: u32,
         host: HostLibraries,
+        base: u64,
+        capacity: usize,
+        span: u64,
+    ) -> Result<Self, DlError> {
+        Self::new_startup_bound(
+            registry,
+            token,
+            tid,
+            HostBindings::new(host).map_err(host_error)?,
+            base,
+            capacity,
+            span,
+        )
+    }
+    pub fn new_startup_bound(
+        registry: Registry,
+        token: u64,
+        tid: u32,
+        host: HostBindings,
         base: u64,
         capacity: usize,
         span: u64,
@@ -119,20 +175,20 @@ impl Handles {
             base,
             capacity,
             span,
-            Some(Work {
+            vec![Work {
                 tid,
                 token,
                 handle: None,
-            }),
+            }],
         )
     }
     fn configured(
         registry: Registry,
-        host: HostLibraries,
+        host: HostBindings,
         base: u64,
         capacity: usize,
         span: u64,
-        work: Option<Work>,
+        work: Vec<Work>,
     ) -> Result<Self, DlError> {
         if base == 0
             || base % 16 != 0
@@ -144,14 +200,7 @@ impl Handles {
             return Err(DlError::Capacity);
         }
         let end = base.checked_add(span).ok_or(DlError::Capacity)?;
-        for (n, s) in &host {
-            filename(n.as_bytes()).map_err(|_| DlError::Name)?;
-            if s.iter()
-                .any(|(k, v)| k.is_empty() || k.contains(&0) || *v == 0)
-            {
-                return Err(DlError::Name);
-            }
-        }
+        registry.check_host(&host).map_err(|_| DlError::Stale)?;
         Ok(Self {
             registry,
             host,
@@ -171,7 +220,7 @@ impl Handles {
         if !self.errors.contains_key(&tid) {
             return Err(DlError::NoThread);
         }
-        Ok(self.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token))
+        Ok(self.work.last().filter(|w| w.tid == tid).map(|w| w.token))
     }
     pub fn phdr_snapshot(
         &self,
@@ -219,13 +268,13 @@ impl Handles {
             .map_err(|_| DlError::Storage)
     }
     pub(super) fn tls_template_for(&self, tid: u32) -> Option<&StaticTls> {
-        let token = self.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token);
+        let token = self.work.last().filter(|w| w.tid == tid).map(|w| w.token);
         self.registry.tls_for(token)
     }
     pub fn attach_thread(&mut self, tid: u32) -> Result<(), DlError> {
         if self
             .work
-            .as_ref()
+            .first()
             .is_some_and(|w| w.handle.is_none() && w.tid != tid)
         {
             return Err(DlError::Busy);
@@ -240,7 +289,7 @@ impl Handles {
         Ok(())
     }
     pub fn detach_thread(&mut self, tid: u32) -> Result<(), DlError> {
-        if self.work.as_ref().is_some_and(|w| w.tid == tid) {
+        if self.work.iter().any(|w| w.tid == tid) {
             return Err(DlError::Busy);
         }
         self.errors
@@ -326,23 +375,23 @@ impl Handles {
                 let n = base_name(raw)?;
                 if d.registry.committed_names().any(|v| v == n) {
                     Scope::Guest(n.to_owned())
-                } else if let Some(w) = d
-                    .work
-                    .as_ref()
-                    .filter(|w| d.registry.pending_name(w.token, n))
-                {
-                    if w.tid != tid {
+                } else if let Some((owner, top, token)) = d.work.last().and_then(|w| {
+                    d.registry
+                        .pending_name_token(w.token, n)
+                        .map(|t| (w.tid, w.token, t))
+                }) {
+                    if owner != tid {
                         return Err(DlError::Busy);
                     }
                     d.registry
-                        .validate_pending(w.token, mem)
+                        .validate_pending(top, mem)
                         .map_err(|_| DlError::Stale)?;
-                    provisional = Some((tid, w.token));
+                    provisional = Some((tid, token));
                     Scope::Guest(n.to_owned())
                 } else if catalog.contains_key(n) {
                     fresh = true;
                     Scope::Guest(n.to_owned())
-                } else if !raw.contains(&b'/') && d.host.contains_key(n) {
+                } else if !raw.contains(&b'/') && d.host.library(n).is_some() {
                     Scope::Host(n.to_owned())
                 } else {
                     return Err(DlError::Missing);
@@ -359,7 +408,7 @@ impl Handles {
                 s.references = s.references.checked_add(1).ok_or(DlError::Capacity)?;
                 return Ok(OpenReply::Handle(h));
             }
-            if fresh && d.work.is_some() {
+            if fresh && d.work.last().is_some_and(|w| w.tid != tid) {
                 return Err(DlError::Busy);
             }
             let (h, mut s) = d.reserve(scope, mem)?;
@@ -370,21 +419,23 @@ impl Handles {
             let Scope::Guest(ref n) = s.scope else {
                 unreachable!()
             };
-            let names = d.host.keys().map(String::as_str).collect::<BTreeSet<_>>();
-            let token = match d.registry.stage(
-                n,
-                catalog,
-                &names,
-                |k| d.host.values().find_map(|v| v.get(k).copied()),
-                mem,
-            ) {
+            let staged = if let Some(parent) = d.work.last().map(|w| w.token) {
+                d.registry.stage_nested(parent, n, catalog, &d.host, mem)
+            } else {
+                d.registry.stage_bound(n, catalog, &d.host, mem)
+            };
+            let token = match staged {
                 Ok(Open::Staged(t)) => t,
-                _ => {
+                Err(e) => {
                     mem.remove_batch(&s.map).map_err(|_| DlError::Storage)?;
-                    return Err(DlError::Guest);
+                    return Err(stage_error(e));
+                }
+                Ok(Open::Existing) => {
+                    mem.remove_batch(&s.map).map_err(|_| DlError::Storage)?;
+                    return Err(DlError::Stale);
                 }
             };
-            d.work = Some(Work {
+            d.work.push(Work {
                 tid,
                 token,
                 handle: Some(h),
@@ -405,7 +456,7 @@ impl Handles {
         {
             return Ok(OpenReply::CallInitializer { token, address });
         }
-        let w = self.work.as_ref().ok_or(DlError::Stale)?;
+        let w = self.work.last().ok_or(DlError::Stale)?;
         for s in self
             .slots
             .values()
@@ -416,20 +467,21 @@ impl Handles {
         self.registry
             .commit(token, mem)
             .map_err(|_| DlError::Guest)?;
-        let w = self.work.take().expect("commit checked");
+        let w = self.work.pop().expect("commit checked");
+        let parent = self.work.last().map(|p| (p.tid, p.token));
         for s in self
             .slots
             .values_mut()
             .filter(|s| s.provisional == Some((w.tid, token)))
         {
-            s.provisional = None;
+            s.provisional = parent;
         }
         Ok(OpenReply::Handle(w.handle.unwrap_or(0)))
     }
     fn owner(&self, tid: u32, t: u64) -> Result<(), DlError> {
         let w = self
             .work
-            .as_ref()
+            .last()
             .filter(|w| w.token == t)
             .ok_or(DlError::Stale)?;
         if w.tid != tid {
@@ -447,7 +499,7 @@ impl Handles {
     ) -> Result<OpenReply, DlError> {
         self.checked(tid, |d| {
             d.owner(tid, token)?;
-            if d.work.as_ref().is_none_or(|w| w.handle.is_some()) {
+            if d.work.last().is_none_or(|w| w.handle.is_some()) {
                 return Err(DlError::Stale);
             }
             d.advance(token, mem)
@@ -506,14 +558,14 @@ impl Handles {
                 let s = d.slots.remove(&h).expect("preflighted");
                 d.ids.remove(&s.scope);
             }
-            d.work = None;
+            d.work.pop();
             Ok(())
         })
     }
     /// Reclaim every handle exactly once after all guest threads and
     /// introspection callbacks have stopped. Initializers cannot be running.
     pub fn discard_for_exit(&mut self, mem: &mut AddressSpace) -> Result<usize, DlError> {
-        if self.work.is_some() {
+        if !self.work.is_empty() {
             return Err(DlError::Busy);
         }
         let count = self.slots.len();
@@ -549,14 +601,14 @@ impl Handles {
                 return Err(DlError::Busy);
             }
             if d.work
-                .as_ref()
-                .is_some_and(|w| w.handle == Some(h) && s.references == 1)
+                .iter()
+                .any(|w| w.handle == Some(h) && s.references == 1)
             {
                 return Err(DlError::Stale);
             }
             mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
             d.registry.validate(mem).map_err(|_| DlError::Stale)?;
-            let owner_token = d.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token);
+            let owner_token = d.work.last().filter(|w| w.tid == tid).map(|w| w.token);
             if let Some(token) = owner_token {
                 d.registry
                     .validate_pending(token, mem)
@@ -573,13 +625,13 @@ impl Handles {
             let found = match &s.scope {
                 Scope::Global => match d.registry.resolve_symbol(owner_token, None, symbol) {
                     Some(v) => guest_value(v),
-                    None => d.host.values().find_map(|lib| lib.get(symbol).copied()),
+                    None => d.host.resolve(symbol, None),
                 },
                 Scope::Guest(n) => d
                     .registry
                     .resolve_symbol(owner_token, Some(n), symbol)
                     .and_then(guest_value),
-                Scope::Host(n) => d.host[n].get(symbol).copied(),
+                Scope::Host(n) => d.host.library(n).and_then(|lib| lib.get(symbol).copied()),
             };
             found.ok_or(DlError::Missing)
         })
@@ -593,8 +645,8 @@ impl Handles {
                 return Err(DlError::Busy);
             }
             if d.work
-                .as_ref()
-                .is_some_and(|w| w.handle == Some(h) && slot.references == 1)
+                .iter()
+                .any(|w| w.handle == Some(h) && slot.references == 1)
             {
                 return Err(DlError::Stale);
             }

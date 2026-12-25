@@ -20,6 +20,8 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
             );
             #[cfg(feature = "native-activity-fixture")]
+            println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>");
+            #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged NativeActivity (headless fixture): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged asset canary: armr run-owned-assets --trusted-owned-fixture <fresh-staged-dir>");
@@ -41,6 +43,32 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("manifest-apk"), 2) => {
             let m = armr_package::manifest_from_apk(path(1)?, InspectionLimits::default())?;
             println!("package={:?} version_code={:?} version_name={:?} min_sdk={:?} target_sdk={:?} has_code={} native_activities={:?} signature=unverified execution=not_attempted",m.package,m.version_code,m.version_name,m.min_sdk,m.target_sdk,m.has_code,m.native_activities);
+        }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("classify-owned-stage"), 3) if args[1] == "--trusted-private-stage" => {
+            use armr_native_activity::owned_stage::{classify, OwnedStageKind};
+            let kind = classify(path(2)?)?;
+            let (kind, checked, launch) = match kind {
+                OwnedStageKind::Cpu => {
+                    ("cpu", "exact_elf_manifest_selection", "run-owned-activity")
+                }
+                OwnedStageKind::Egl => (
+                    "egl",
+                    "exact_elf_manifest_selection",
+                    "optional_desktop_or_offscreen",
+                ),
+                OwnedStageKind::Assets => (
+                    "assets",
+                    "exact_elf_two_assets_manifest_selection",
+                    "run-owned-assets",
+                ),
+                OwnedStageKind::Graph => (
+                    "graph",
+                    "exact_two_elf_two_assets_manifest",
+                    "run-owned-graph",
+                ),
+            };
+            println!("owned_stage_kind={kind} admission_checked={checked} optional_launch={launch} signer=unverified execution=not_attempted general_apk=unsupported");
         }
         #[cfg(feature = "native-activity-fixture")]
         (Some("run-owned-activity"), 3) if args[1] == "--trusted-owned-fixture" => {
