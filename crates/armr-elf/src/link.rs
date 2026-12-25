@@ -55,7 +55,7 @@ impl<'a> Dynamic<'a> {
             }
             // Only retain tags used by this loader. Unknown OS and toolchain
             // metadata are not interpreted as a supported ABI extension.
-            if matches!(t,2|4..=13|17..=20|23|25..=28|35..=37|0x6ffffef5|0x6fffe000|0x6fffe001|0x6fffe003|0x6000000f..=0x60000012|0x6ffffffe|0x6ffffffc)
+            if matches!(t,2|4..=13|17..=20|23|25..=28|35..=37|0x6ffffef5|0x6fffe000|0x6fffe001|0x6fffe003|0x6000000f..=0x60000012|0x6ffffff0|0x6ffffffc..=0x6fffffff)
                 && tags.insert(t, v).is_some()
             {
                 return Err(Error::Dynamic);
@@ -67,7 +67,9 @@ impl<'a> Dynamic<'a> {
         }
         // Until those ABIs have an actual implementation, do not silently
         // leave REL targets unrelocated or bind a versioned symbol by name alone.
-        for k in [18, 0x60000010, 0x6ffffffe, 0x6ffffffc] {
+        for k in [
+            18, 0x60000010, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff,
+        ] {
             if get(k) != 0 {
                 return Err(Error::Unsupported(k as u32));
             }
@@ -86,6 +88,19 @@ impl<'a> Dynamic<'a> {
         } else {
             return Err(Error::Dynamic);
         };
+        if tags.contains_key(&0x6ffffff0) {
+            let address = get(0x6ffffff0);
+            // No version resolution yet. Permit only the implicit local and
+            // global indices, never a hidden/named version bound by name alone.
+            if address == 0
+                || plan
+                    .metadata(address, count * 2)?
+                    .chunks_exact(2)
+                    .any(|s| u16at(s, 0) > 1)
+            {
+                return Err(Error::Unsupported(0x6ffffff0));
+            }
+        }
         let strings = plan.metadata(get(5), get(10))?;
         let symbols = plan.metadata(get(6), count * 24)?;
         let mut this = Self {
@@ -108,7 +123,7 @@ impl<'a> Dynamic<'a> {
                 || u32at(s, 0) == 0
                 || !matches!(s[4] >> 4, 1 | 2)
                 || matches!(s[5] & 3, 1 | 2)
-                || s[4] & 15 == 6
+                || matches!(s[4] & 15, 6 | 10)
             {
                 continue;
             }
@@ -157,6 +172,9 @@ impl<'a> Dynamic<'a> {
     pub fn needed(&self) -> &[&'a [u8]] {
         &self.needed
     }
+    pub fn exports(&self) -> impl Iterator<Item = (&[u8], u64)> + '_ {
+        self.exports.iter().map(|(&name, &value)| (name, value))
+    }
     pub fn export(&self, name: &[u8]) -> Option<u64> {
         self.exports.get(name).copied()
     }
@@ -173,14 +191,15 @@ impl<'a> Dynamic<'a> {
         Ok(&s[..n])
     }
     fn defined(&self, s: &[u8]) -> Result<u64> {
+        // TLS values are offsets, and GNU IFUNCs name resolvers, not their result.
+        if matches!(s[4] & 15, 6 | 10) {
+            return Err(Error::Symbol);
+        }
         let value = u64at(s, 8);
         match u16at(s, 6) {
             0 | 0xff00..=0xfff0 | 0xfff2..=0xffff => return Err(Error::Symbol),
             0xfff1 => return Ok(value),
             _ => {}
-        }
-        if s[4] & 15 == 6 {
-            return Err(Error::Symbol);
         }
         let g = add(self.plan.bias, value)?;
         if self.plan.region(g, 1, 0).is_ok()
@@ -200,6 +219,9 @@ impl<'a> Dynamic<'a> {
         let s = block(self.symbols, u64::from(idx) * 24, 24)?;
         if u16at(s, 6) != 0 {
             return self.defined(s);
+        }
+        if matches!(s[4] & 15, 6 | 10) || s[5] & 3 != 0 {
+            return Err(Error::Symbol);
         }
         let binding = s[4] >> 4;
         let name = self.name(u64::from(u32at(s, 0)))?;
@@ -300,6 +322,9 @@ impl<'a> Dynamic<'a> {
                 return Ok(None);
             }
             let g = add(self.plan.bias, va)?;
+            if g & 3 != 0 {
+                return Err(Error::Alignment);
+            }
             self.plan.region(g, 4, EXECUTE)?;
             Ok(Some(g))
         };
@@ -322,6 +347,9 @@ impl<'a> Dynamic<'a> {
                 let g = u64::from_le_bytes(raw);
                 if g == 0 || g == u64::MAX {
                     continue;
+                }
+                if g & 3 != 0 {
+                    return Err(Error::Alignment);
                 }
                 self.plan.region(g, 4, EXECUTE)?;
                 if is_fini {

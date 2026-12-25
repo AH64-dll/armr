@@ -199,10 +199,21 @@ pub struct OwnedCpu {
 }
 impl OwnedCpu {
     pub fn new(memory: AddressSpace) -> Result<Self, NativeError> {
+        Self::construct(memory, Arc::default(), Instant::now(), |cb| {
+            // SAFETY: construct keeps the copied callback table and its data alive.
+            unsafe { armr_owned_create_v1(cb) }
+        })
+    }
+    fn construct(
+        memory: AddressSpace,
+        stop: Arc<AtomicBool>,
+        epoch: Instant,
+        create: impl FnOnce(&Callbacks) -> *mut c_void,
+    ) -> Result<Self, NativeError> {
         let ctx = Box::new(UnsafeCell::new(Context {
             memory,
-            stop: Arc::default(),
-            epoch: Instant::now(),
+            stop,
+            epoch,
         }));
         let cb = Callbacks {
             version: 1,
@@ -215,8 +226,7 @@ impl OwnedCpu {
             counter_ns: counter,
         };
         // SAFETY: native copies table by value; Box remains stable until Drop.
-        let native =
-            NonNull::new(unsafe { armr_owned_create_v1(&cb) }).ok_or(NativeError::Unavailable)?;
+        let native = NonNull::new(create(&cb)).ok_or(NativeError::Unavailable)?;
         Ok(Self {
             native,
             ctx,
@@ -537,3 +547,6 @@ mod call_tests {
         assert_eq!(r.x[0], 55);
     }
 }
+
+#[cfg(feature = "multi-cpu")]
+pub mod shared;

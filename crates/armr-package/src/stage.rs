@@ -1,0 +1,315 @@
+//! Explicit bounded staging of one local, authorized APK. Never opens code or
+//! overwrites an existing payload/data directory. A failed staging retains an
+//! INCOMPLETE marker; only successful CRC/size checks create COMPLETE receipt.
+//! The new staging root is private to this process under ordinary cooperative
+//! local filesystem use, not safe against a malicious same-user process.
+use crate::archive::{parse_archive, ArchiveEntry, ArchiveInfo, ArchiveKind, InspectionLimits};
+use armr_types::{ArmrError, ErrorKind, Result};
+use flate2::bufread::DeflateDecoder;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+fn invalid(message: impl Into<String>) -> ArmrError {
+    ArmrError::new(ErrorKind::InvalidInput, message)
+}
+fn create_root(path: &Path) -> Result<()> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    Ok(())
+}
+fn create_path(root: &Path, name: &str) -> Result<PathBuf> {
+    let path = root.join(name);
+    let mut base = root.to_owned();
+    if let Some(parent) = Path::new(name).parent() {
+        for component in parent.components() {
+            base.push(component);
+            match fs::create_dir(&base) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let md = fs::symlink_metadata(&base)?;
+                    if !md.is_dir() || md.file_type().is_symlink() {
+                        return Err(invalid("non-directory in staging path"));
+                    }
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if md.file_attributes() & 0x400 != 0 {
+                            return Err(invalid("reparse point in staging path"));
+                        }
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(path)
+}
+fn stream(r: &mut impl Read, w: &mut impl Write, plain: u64, crc: u32) -> Result<()> {
+    let mut hash = crc32fast::Hasher::new();
+    let mut count = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        count = count
+            .checked_add(n as u64)
+            .ok_or_else(|| invalid("expansion overflow"))?;
+        if count > plain {
+            return Err(invalid("entry exceeds advertised uncompressed size"));
+        }
+        hash.update(&buf[..n]);
+        w.write_all(&buf[..n])?;
+    }
+    if count != plain || hash.finalize() != crc {
+        return Err(invalid("entry length or CRC mismatch"));
+    }
+    Ok(())
+}
+fn extract(f: &mut File, entry: &ArchiveEntry, out: &mut impl Write) -> Result<()> {
+    f.seek(SeekFrom::Start(entry.offset))?;
+    match entry.method {
+        0 => {
+            if entry.packed != entry.plain {
+                return Err(invalid("stored entry sizes disagree"));
+            }
+            let mut input = (&mut *f).take(entry.packed);
+            stream(&mut input, out, entry.plain, entry.crc)?;
+            if input.limit() != 0 {
+                return Err(invalid("truncated stored payload"));
+            }
+        }
+        8 => {
+            // Limit the physical compressed bytes and output size independently.
+            let input = BufReader::new((&mut *f).take(entry.packed));
+            let mut decoder = DeflateDecoder::new(input);
+            stream(&mut decoder, out, entry.plain, entry.crc)?;
+            if decoder.total_in() != entry.packed {
+                return Err(invalid(
+                    "deflate stream did not consume exact compressed payload",
+                ));
+            }
+        }
+        _ => {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                format!("ZIP method {} is not staged", entry.method),
+            ))
+        }
+    }
+    Ok(())
+}
+fn keep_entry(name: &str) -> bool {
+    let mut p = name.split('/');
+    // Match legacy ARM64-only staging. All non-library assets are retained.
+    if p.next() == Some("lib") {
+        p.next() == Some("arm64-v8a")
+    } else {
+        true
+    }
+}
+#[derive(Debug)]
+pub struct StageReceipt {
+    pub report: ArchiveInfo,
+    pub files_written: usize,
+    pub skipped_foreign: usize,
+}
+/// Stage a single APK. The caller must choose a new destination under a trusted
+/// parent directory. No forced replace, split merging, profile repacking,
+/// APK signature verification, network or code execution.
+pub fn stage_apk(
+    source: &Path,
+    destination: &Path,
+    limits: InspectionLimits,
+) -> Result<StageReceipt> {
+    let mut file = File::open(source)?;
+    let (parsed, entries) = parse_archive(&mut file, limits)?;
+    if parsed.kind != ArchiveKind::Apk {
+        return Err(ArmrError::new(
+            ErrorKind::Unsupported,
+            "plain APK required; split bundle staging is not implemented",
+        ));
+    }
+    // Reject unsupported methods before creating any destination.
+    for e in entries.iter().filter(|e| keep_entry(&e.name)) {
+        if !matches!(e.method, 0 | 8) {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                "unsupported compression method",
+            ));
+        }
+    }
+    create_root(destination)?;
+    let incomplete = destination.join("INCOMPLETE");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&incomplete)?
+        .write_all(b"Unverified incomplete import. Never launch.\n")?;
+    let payload = destination.join("payload");
+    create_root(&payload)?;
+    let (mut files_written, mut skipped_foreign) = (0, 0);
+    for e in &entries {
+        if !keep_entry(&e.name) {
+            skipped_foreign += 1;
+            continue;
+        }
+        let target = create_path(&payload, &e.name)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        extract(&mut file, e, &mut output)?;
+        output.sync_all()?;
+        files_written += 1;
+    }
+    let complete = destination.join("COMPLETE");
+    let mut receipt = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&complete)?;
+    writeln!(receipt,"files_crc_verified={files_written}\nforeign_abi_skipped={skipped_foreign}\napk_signature=unverified\ncode_execution=not_attempted")?;
+    receipt.sync_all()?;
+    // The marker was created exclusively in this staging directory by this call.
+    fs::remove_file(incomplete)?;
+    Ok(StageReceipt {
+        report: parsed,
+        files_written,
+        skipped_foreign,
+    })
+}
+/// Read and CRC-check the manifest without extracting the APK or touching other files.
+pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crate::ManifestInfo> {
+    let mut file = File::open(source)?;
+    let (report, entries) = parse_archive(&mut file, limits)?;
+    if report.kind != ArchiveKind::Apk {
+        return Err(ArmrError::new(
+            ErrorKind::Unsupported,
+            "manifest requires a plain APK",
+        ));
+    }
+    let m = entries
+        .iter()
+        .find(|e| e.name == "AndroidManifest.xml")
+        .ok_or_else(|| invalid("manifest not found"))?;
+    if m.plain > 8 * 1024 * 1024 {
+        return Err(invalid("manifest expansion limit"));
+    }
+    let mut bytes = Vec::new();
+    extract(&mut file, m, &mut bytes)?;
+    crate::parse_binary_manifest(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::DeflateEncoder, Compression};
+    fn make_fixture(entries: &[(&str, &[u8], bool)], corrupt: bool) -> Vec<u8> {
+        let mut local = vec![];
+        let mut central = vec![];
+        for (idx, (name, plain, compressed)) in entries.iter().enumerate() {
+            let method = if *compressed { 8u16 } else { 0u16 };
+            let payload = if *compressed {
+                let mut e = DeflateEncoder::new(Vec::new(), Compression::default());
+                e.write_all(plain).unwrap();
+                e.finish().unwrap()
+            } else {
+                plain.to_vec()
+            };
+            let offset = local.len() as u32;
+            let mut crc = crc32fast::hash(plain);
+            if corrupt && idx == 0 {
+                crc ^= 1;
+            }
+            let mut l = vec![0; 30];
+            l[..4].copy_from_slice(b"PK\x03\x04");
+            l[8..10].copy_from_slice(&method.to_le_bytes());
+            l[14..18].copy_from_slice(&crc.to_le_bytes());
+            l[18..22].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            l[22..26].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+            l[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            local.extend(l);
+            local.extend(name.as_bytes());
+            local.extend(&payload);
+            let mut c = vec![0; 46];
+            c[..4].copy_from_slice(b"PK\x01\x02");
+            c[10..12].copy_from_slice(&method.to_le_bytes());
+            c[16..20].copy_from_slice(&crc.to_le_bytes());
+            c[20..24].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            c[24..28].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+            c[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            c[42..46].copy_from_slice(&offset.to_le_bytes());
+            central.extend(c);
+            central.extend(name.as_bytes());
+        }
+        let off = local.len() as u32;
+        let sz = central.len() as u32;
+        local.extend(central);
+        let mut e = vec![0; 22];
+        e[..4].copy_from_slice(b"PK\x05\x06");
+        for n in [8, 10] {
+            e[n..n + 2].copy_from_slice(&(entries.len() as u16).to_le_bytes())
+        }
+        e[12..16].copy_from_slice(&sz.to_le_bytes());
+        e[16..20].copy_from_slice(&off.to_le_bytes());
+        local.extend(e);
+        local
+    }
+    #[test]
+    fn original_staging_and_refusals() {
+        let dir = std::env::temp_dir().join(format!(
+            "armr-stage-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        create_root(&dir).unwrap();
+        let apk = dir.join("owned.apk");
+        let fixture = [
+            (
+                "AndroidManifest.xml",
+                b"original fixture manifest".as_slice(),
+                true,
+            ),
+            (
+                "lib/arm64-v8a/libfixture.so",
+                b"fixture, not loadable".as_slice(),
+                false,
+            ),
+            ("lib/x86_64/unused.so", b"unused".as_slice(), true),
+        ];
+        fs::write(&apk, make_fixture(&fixture, false)).unwrap();
+        let payload = dir.join("new");
+        let receipt = stage_apk(&apk, &payload, InspectionLimits::default()).unwrap();
+        assert_eq!((receipt.files_written, receipt.skipped_foreign), (2, 1));
+        assert_eq!(
+            fs::read(payload.join("payload/AndroidManifest.xml")).unwrap(),
+            b"original fixture manifest"
+        );
+        assert!(payload.join("COMPLETE").is_file());
+        assert!(!payload.join("INCOMPLETE").exists());
+        assert!(!payload.join("payload/lib/x86_64/unused.so").exists());
+        assert!(stage_apk(&apk, &payload, InspectionLimits::default()).is_err());
+        fs::write(&apk, make_fixture(&fixture, true)).unwrap();
+        let bad = dir.join("bad");
+        assert!(stage_apk(&apk, &bad, InspectionLimits::default()).is_err());
+        assert!(bad.join("INCOMPLETE").is_file());
+        assert!(!bad.join("COMPLETE").exists());
+        fs::write(&apk, make_fixture(&[("../escape", b"no", false)], false)).unwrap();
+        assert!(stage_apk(&apk, &dir.join("unsafe"), InspectionLimits::default()).is_err());
+        assert!(!dir.join("unsafe").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -619,6 +619,12 @@ fn stat_wire_and_truncate_observe_actual_regular_file() {
     let (_tmp, mut file) = Scratch::new();
     use std::io::Write;
     file.write_all(b"abcde").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o666))
+            .unwrap();
+    }
     let s = Services::new(Fixed);
     s.grants
         .lock()

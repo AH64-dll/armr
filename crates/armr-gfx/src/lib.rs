@@ -4,6 +4,7 @@
 use std::{marker::PhantomData, rc::Rc};
 
 pub mod gles;
+pub mod guest_egl;
 pub mod pacing;
 pub mod session;
 

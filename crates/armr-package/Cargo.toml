@@ -6,3 +6,9 @@ rust-version = "1.85"
 license = "MIT"
 [dependencies]
 armr-types = { path = "../armr-types" }
+flate2 = { version = "=1.1.11", default-features = false, features = ["miniz_oxide"], optional = true }
+crc32fast = { version = "=1.5.6", default-features = false, optional = true }
+
+[features]
+default = []
+import-apk = ["dep:flate2", "dep:crc32fast"]

@@ -2,6 +2,7 @@
 //! occur inside window callbacks. Pointer delivery needs FIFO acknowledgement;
 //! UTF-16/key transitions are drained once, as in the Windows reference runtime.
 #![forbid(unsafe_code)]
+pub mod guest;
 use std::{collections::VecDeque, marker::PhantomData, rc::Rc};
 
 pub const LIMIT: usize = 256;

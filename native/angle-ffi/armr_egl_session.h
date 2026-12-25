@@ -25,6 +25,12 @@ typedef struct armr_egl_session_api_v1 {
     int32_t (*terminate)(uintptr_t d);
 } armr_egl_session_api_v1;
 const armr_egl_session_api_v1 *armr_egl_get_session_api_v1(void);
+typedef struct armr_egl_query_api_v1 {
+    uint32_t abi_version,struct_size;
+    int32_t (*attribute)(uintptr_t d,uintptr_t config,int32_t key,int32_t *value);
+    int32_t (*surface)(uintptr_t d,uintptr_t surface,int32_t key,int32_t *value);
+} armr_egl_query_api_v1;
+const armr_egl_query_api_v1 *armr_egl_get_query_api_v1(void);
 #ifdef __cplusplus
 }
 #endif

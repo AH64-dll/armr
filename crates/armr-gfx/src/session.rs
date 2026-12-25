@@ -58,16 +58,51 @@ pub enum InitError {
     Teardown,
 }
 pub struct Session<'a> {
-    api: &'a SessionApi,
-    gfx: &'a AngleApi,
-    d: usize,
-    s: usize,
-    c: usize,
-    initialized: bool,
-    bound: bool,
+    pub(crate) api: &'a SessionApi,
+    pub(crate) gfx: &'a AngleApi,
+    pub(crate) d: usize,
+    pub(crate) s: usize,
+    pub(crate) c: usize,
+    pub(crate) initialized: bool,
+    pub(crate) bound: bool,
     _owner: PhantomData<Rc<()>>,
 }
+impl Target {
+    pub(crate) fn parts(self) -> Result<(u32, usize, usize, u32, u32, u32), InitError> {
+        Ok(match self {
+            Target::MesaPbuffer { width, height }
+                if (1..=4096).contains(&width) && (1..=4096).contains(&height) =>
+            {
+                (0, 0, 0, 0, width, height)
+            }
+            Target::MesaPbuffer { .. } => return Err(InitError::InvalidDimensions),
+            Target::X11Window {
+                display,
+                window,
+                visual_id,
+            } if visual_id != 0 => (1, display.get(), window.get(), visual_id, 0, 0),
+            Target::X11Window { .. } => return Err(InitError::InvalidVisual),
+            Target::WaylandWindow { display, window } => (2, display.get(), window.get(), 0, 0, 0),
+            Target::D3d11Window {
+                device_context,
+                window,
+            } => (3, device_context.get(), window.get(), 0, 0, 0),
+        })
+    }
+}
 impl<'a> Session<'a> {
+    pub(crate) fn empty(api: &'a SessionApi, gfx: &'a AngleApi) -> Self {
+        Self {
+            api,
+            gfx,
+            d: 0,
+            s: 0,
+            c: 0,
+            initialized: false,
+            bound: false,
+            _owner: PhantomData,
+        }
+    }
     /// Open on a dedicated worker/owner thread. Any partially acquired resources
     /// are unwound on failure; a cleanup failure is reported as Teardown.
     ///
@@ -89,37 +124,10 @@ impl<'a> Session<'a> {
         {
             return Err(InitError::Abi);
         }
-        let (k, nd, nw, visual, w, h) = match target {
-            Target::MesaPbuffer { width, height }
-                if (1..=4096).contains(&width) && (1..=4096).contains(&height) =>
-            {
-                (0, 0, 0, 0, width, height)
-            }
-            Target::MesaPbuffer { .. } => return Err(InitError::InvalidDimensions),
-            Target::X11Window {
-                display,
-                window,
-                visual_id,
-            } if visual_id != 0 => (1, display.get(), window.get(), visual_id, 0, 0),
-            Target::X11Window { .. } => return Err(InitError::InvalidVisual),
-            Target::WaylandWindow { display, window } => (2, display.get(), window.get(), 0, 0, 0),
-            Target::D3d11Window {
-                device_context,
-                window,
-            } => (3, device_context.get(), window.get(), 0, 0, 0),
-        };
+        let (k, nd, nw, visual, w, h) = target.parts()?;
         // SAFETY: caller owns a dedicated worker. Each subsequent call receives
         // handles previously created here; rollback handles only completed steps.
-        let mut session = Self {
-            api,
-            gfx,
-            d: 0,
-            s: 0,
-            c: 0,
-            initialized: false,
-            bound: false,
-            _owner: PhantomData,
-        };
+        let mut session = Self::empty(api, gfx);
         let attempt = (|| unsafe {
             if (api.thread_idle)() == 0 {
                 return Err(InitError::ThreadBusy);
@@ -167,12 +175,19 @@ impl<'a> Session<'a> {
     pub fn current(&mut self) -> Result<CurrentSurface<'_>, GfxError> {
         // SAFETY: the owned session keeps the current native objects alive for
         // this exclusive borrow. C checks current identity at every operation.
-        unsafe { CurrentSurface::capture(self.gfx) }
+        if !self.bound {
+            return Err(GfxError::NotCurrent);
+        }
+        let view = unsafe { CurrentSurface::capture(self.gfx) }?;
+        if (view.view.display, view.view.surface, view.view.context) != (self.d, self.s, self.c) {
+            return Err(GfxError::NotCurrent);
+        }
+        Ok(view)
     }
     pub fn close(mut self) -> Result<(), InitError> {
         self.release()
     }
-    fn release(&mut self) -> Result<(), InitError> {
+    pub(crate) fn release(&mut self) -> Result<(), InitError> {
         let mut ok = true;
         // SAFETY: session is owner-thread-only. Unbind before destroying objects,
         // then terminate its exclusively owned display. Try every release even

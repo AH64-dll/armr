@@ -58,3 +58,50 @@ Linux validation used Rust 1.85.1, GCC 14, Boost 1.83, CMake 3.31.6 and Ninja.
 return trampoline, not an APK or arbitrary Android host services. For native
 Windows use the checked-out pin, MSVC x64, and the matching import library and
 DLL search path; actual native Windows execution is still a separate gate.
+
+### Shared checked reference scheduler
+
+With `armr-cpu/multi-cpu`, `armr_cpu::owned::shared::Machine` owns one guest
+address space and one process-wide monitor. Attach a persistent `Processor` on
+each worker thread. Processor slots are bounded, cleared on retirement and
+cannot be reused while live. Native CPU objects stay thread-affine. The
+reference scheduler serializes **bounded translated-block slices**; this is not
+parallel JIT execution and makes no performance claim. Host calls and waits
+run after a slice returns. Use short non-reentrant `inspect`/`edit` closures
+only for memory; a mutable closure invalidates cached translations and local
+reservations before each worker runs again. Host edits in flight are never
+visible to executing code. All cores share a cancellation token and monotonic
+counter origin. Ordinary guest stores conservatively invalidate reservations,
+which can cause permitted spurious exclusive-store failure; checking the actual
+stored values alone would miss writes that restored the old value. This backend
+keeps translated arithmetic optimizations but disables fast dispatch, return
+prediction and block linking so scheduler fuel checks also cover indirect
+branches. Use the later performance stage to optimize only against the same
+control cases. No unapproved native or Android service is loaded by this API.
+
+Run the existing native build commands above, then
+`cargo test --locked -p armr-cpu --features multi-cpu`. Tests cover cross-host-
+thread writes, atomic winner/loser, unchanged-value writeback, per-worker
+translation-cache invalidation, resource limits and process cancellation.
+
+### Module lifetime control
+
+`fixture_modules` is an opt-in Linux-tested diagnostic for a small **owned**
+ET_DYN fixture with one position-independent constructor that stores `0x93`
+at writable virtual address `0x1000`, and one destructor that stores `0x71`.
+It stages two independent named copies, uses the guarded stack and real native
+CPU to return from each constructor, and only then publishes that module's
+symbols. It checks the observable data effects and invokes destructors in
+reverse object order. The memory primitives can reject stale commit/rollback
+tokens and remove only unchanged original allocations. This is not a claim
+that all guest `dlopen`/TLS/destructor semantics or game startup work.
+
+For a guest-initiated loader control, supply the QA-owned root and plugin to
+`cargo run -p armr-cpu --features native-jit --example fixture_dlopen -- ROOT PLUGIN`.
+The root is real AArch64 ELF with three `R_AARCH64_JUMP_SLOT` imports from
+`libdl.so`. It opens the catalogued plugin by name, resolves a symbol, executes
+the returned **guest** function and closes the handle. The host validates the
+specific admitted SVC slot, a checked guest C string, an attached thread's
+transaction, and exact return gate/stack. The plugin's constructor/destructor
+must write their own distinct markers. No host .so file is opened through
+`dlopen`; both test ELF files are supplied explicitly by the operator at startup.

@@ -1,0 +1,30 @@
+# ARMR migration branch — first use
+
+**This branch is a Rust migration work in progress, not a general-purpose Android player.** The original Windows C++ build remains available unchanged through the existing instructions. Do not overwrite a working installation or its user data.
+
+## Source/build
+```sh
+git clone --branch rust-migration https://github.com/AH64-dll/armr.git
+cd armr
+rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+cargo test --locked --workspace --all-targets
+cargo run --locked -p armr-cli -- doctor
+cargo run --locked -p armr-cli -- list-profiles games
+```
+These default commands do not execute an Android application, load an external provider or download game files. Build dependency downloads come only from the pinned Cargo lockfile and toolchain.
+
+## Explicit local package inspection/staging
+```sh
+cargo run --locked -p armr-cli --features import-apk -- manifest-apk /path/to/authorized.apk
+cargo run --locked -p armr-cli --features import-apk -- stage-apk --authorized-local-apk /path/to/authorized.apk /path/to/new-staging-directory
+```
+A fresh destination is mandatory; old payloads and save data are never overwritten. A valid `COMPLETE` receipt plus absence of `INCOMPLETE` means the selected local entries were CRC/length checked, **not** that the APK signature or contents are trustworthy. Plain APK stored/DEFLATE entries only; split merging, OBB transforms, Java/Android framework and general package launch remain incomplete. Use only authorized packages.
+
+## Opt-in native synthetic execution (Linux)
+See [native Dynarmic build](../../native/dynarmic-ffi/README.md) and [synthetic fixture gate](../../xtask/check_owned_linux.sh). The optional native path compiles the pinned external JIT and executes self-authored bounded ARM64 fixture code from Rust-managed guest memory. The real guest functions, selected bionic imports, JNI, pbuffer and input/lifecycle tests are separate from all-app compatibility and are **not** a security sandbox. Do not point a test runner at an arbitrary downloaded APK or ELF.
+
+C3 adds a narrowly allowlisted native lifecycle canary: after the original synthetic fixture is built from its checked-in source and staged with the explicit command above, `armr run-owned-activity --trusted-owned-fixture /path/to/new-staging-directory` (root CLI built with `native-jit` and `import-apk`) verifies that exact ELF and runs the headless CPU-memory lifecycle. See [QA fixture instructions](../../fixtures/migration/native-activity/README.md); arbitrary, modified or unrecognized payloads are refused. Separate software EGL canary tests demonstrate guest drawing, but not a playable game or native window.
+
+Windows native linking/runtime, visible window and physical GPU/audio are independent gates; a Rust Windows target type-check does not prove native Windows playback. No official Game/Google integration is claimed.
+
+For exact current remote checkpoint, test results, remaining blockers, and the six parallel review lanes, read [PROGRESS.md](PROGRESS.md) and [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md).

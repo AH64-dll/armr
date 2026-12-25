@@ -1,8 +1,12 @@
 # ARMR Rust migration — living progress ledger
 
-**Baseline:** `04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5`  
-**Integration:** `rust-migration` (separate from main; fast-forward checkpoint pushes only)  
+**Baseline:** `04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5`
+**Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
+
+## Publication authorization update (2026-12-25 UTC)
+
+Owner explicitly approved regular updates to existing AH64-dll/armr main as well as rust-migration. Verified safe main publication: baseline 04f69c42 → C2 remote `1c3c20729fc5fa4cb42e83cb948cf22f3d01b72f` by ordinary non-forced fast-forward; GitHub REST reread verified both main and migration branch at that SHA and exact tree 177fe347…. Original C++ default and launcher unchanged. Future main advancement must check expected tip, preserve user edits, and publish only independently verified additive checkpoints; no unverified runtime default, force push, automatic release or unrelated edits. Historical C1/C2 entries below describe what was true at their checkpoint times.
 
 ## Checkpoint C1 — Rust component foundation (2026-12-25 UTC)
 
@@ -37,6 +41,19 @@ Status **IN_PROGRESS**, component tests only. Source integration SHA `556dfdf3b5
 
 **Next:** continue A2 multi-core/guest-memory correctness; A3 contained OS/libc services; A4 NativeActivity callback ABI, runtime linking and lawful package staging; A5 guest EGL activity lifecycle; A6 real fixture APK and visible window/audio-device acceptance, Windows user/CI test. Stage B speed/audio/Google frameworks and game compatibility not started because A6 is not met. All six active at checkpoint; no protected packages, real accounts, device integrity bypass or unsupported service impersonation.
 
+## Checkpoint C3 — owned staged native activity, multi-worker and real imports (2026-12-25 UTC)
+
+**Status: independent scoped publication APPROVED, A6 HOLD, Stage B not entered.** Exact implementation reviewed from clean local archive `f3bb33da6980143e61b3321e701e4d521686fac8`; evidence-only coverage update followed. Previous C2 remote both migration/main head `1c3c20729fc5fa4cb42e83cb948cf22f3d01b72f`, tree `177fe3477de406b81aae4741141cb54286c077a8`. Original Windows C++ default launcher/runtime remains intact.
+
+- **A0/A1:** bounded binary Android AXML manifest decoder (UTF8/UTF16) and consented local APK staging; validated exact selected entries, CRC, compression and path/receipt controls. The first-party unsigned synthetic APK is constructed locally from source, not distributed or authenticated. Native activity root CLI executes only the exact owned ELF allowlist, refuses unknown/truncated/changed payloads, inconsistent receipts, path/symlink and manifest controls. No generic launch claim or security boundary.
+- **A2:** independent real guest imported `dlopen/dlsym`, indirect call (57) and close; two distinct mapped DSOs run actual initialization/finalization in order. Rust memory supports guarded stack/heap, bounded private page mapping, validated relocation/linking and shared memory multi-vCPU global exclusives with serialized finite slices; not parallel-speed evidence or general loader/ART parity.
+- **A3:** 118 named host/libc imports implemented in scoped Rust services, including actual virtual FD and clock operations, contained file grants, TLS and errno, private futex/condition/mutex/semaphore services, heap/mapping and asset/env primitives. Two genuine ARM64 worker routines used private futex wait/wake, distinct TLS and Stop/EINTR; full pthread creation/general libc still open. Frozen original C++ atexit traces matched 24/24. Native Windows locks/files unverified.
+- **A4:** genuine `ANativeActivity_onCreate`, callbacks, touch, state save/restoration and destruction through staged exact native payload. CPU memory surface receipt: two creates, three posted frames, 192 pixel comparisons, two handled guest touch events, saved `AQ1!:01`, two destroys and no leaked guest allocations. This is not an Android installer, general APK, ART or desktop JVM.
+- **A5:** same owned source EGL variant runs on real software Mesa pbuffer through actual guest EGL/GLES, with three swaps/768 pixel comparisons, input down/up, save/restore, no extra paused redraw, two destroys and no leaked allocations. No visible physical desktop/hardware result. Actual first-party guest OpenSL engine/mix/player uses 80 silent PCM frames at 8 kHz with completion callback, 10ms position, reset/stop/destroy and stale-handle rejection; still silent, no audible output.
+- **A6:** exact final C3 independent clean archive Linux default **120/120**, opt-in native all-features **134/134** inclusive, no failures. Actual package binary-manifest/staging 29/29, root staged CPU activity 18/18 (two valid lifecycle runs plus sixteen negative controls). Frozen Dynarmic native library SHA256 `6c88aac21a9c8d758661339c8f353789a6db3cb85d3b445b3341bc54f1949a9e`. Strict Windows MSVC cross-target Clippy all-targets/all-features passes; **not** a native Windows link or run. Independent Linux OpenSL and pbuffer traces, and declared coverage matrix contain scoped evidence. Native Windows opt-in source/build recipe included; no job submitted.
+
+**Remaining:** general/owned non-canary APK admission and launch, broad JNI/ART/Android/framework/profile parity, complete guest pthread/scheduler and dynamic linker compatibility, physical Linux GUI/Windows native and real hardware/audio, repeatable long-run and performance baseline. A6 and all Stage B gates therefore remain open; no real games, Google services, credentials or proprietary content used. Continue C4 reusable app/runtime ownership, guest JNI/linked module integration and native host shell without replacing the working default.
+
 ## Checkpoint protocol
-Only lead advances remote rust-migration, with no force push. Record UTC, task ID, lane, exact parent/base/change SHA, coverage delta, actual checks/platform, reviewer and blockers; preserve last verified SHA. A commit cannot contain its own hash: its file history identifies the ledger checkpoint. See full plan for criteria and resume workflow.
+Only lead advances remote rust-migration and verified authorized main checkpoints, with no force push. Check previous main head and preserve user edits; never publish WIP defaults. Record UTC, task ID, lane, exact parent/base/change SHA, coverage delta, actual checks/platform, reviewer and blockers; preserve last verified SHA. A commit cannot contain its own hash: its file history identifies the ledger checkpoint. See full plan for criteria and resume workflow.
 

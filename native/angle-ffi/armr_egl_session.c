@@ -81,3 +81,15 @@ const armr_egl_session_api_v1 *armr_egl_get_session_api_v1(void){
         display,init,gles,config,surface,context,bind,configure,destroy_c,destroy_s,term};
     return &api;
 }
+static int32_t config_attr(uintptr_t d,uintptr_t cfg,int32_t key,int32_t *value){
+    EGLint v=0;if(!value || !eglGetConfigAttrib((EGLDisplay)d,(EGLConfig)cfg,key,&v))return 0;
+    *value=(int32_t)v;return 1;
+}
+static int32_t surface_query(uintptr_t d,uintptr_t s,int32_t key,int32_t *value){
+    EGLint v=0;if(!value || !eglQuerySurface((EGLDisplay)d,(EGLSurface)s,key,&v))return 0;
+    *value=(int32_t)v;return 1;
+}
+const armr_egl_query_api_v1 *armr_egl_get_query_api_v1(void){
+    static const armr_egl_query_api_v1 api={1,sizeof(armr_egl_query_api_v1),config_attr,surface_query};
+    return &api;
+}

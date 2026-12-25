@@ -89,3 +89,21 @@ swaps and rejection of a bad guest surface token, which must not count as a
 successful frame. The test creates only a genuine Mesa offscreen surface with
 a pre-bound host context; it does not establish an Android lifecycle, APK
 loader, visible window, hardware acceleration or game performance.
+
+Set `ARMR_CHECK_EGL_LIFECYCLE=1` and provide an ARM64 C compiler
+(`AARCH64_CC`, and `GUEST_CPPFLAGS` for Khronos EGL/GLES headers) to additionally
+compile **the same `egl_scene.h` used by the QA NativeActivity fixture** into a
+freestanding ARM64 ELF. The guest issues actual EGL init, configuration, window
+surface and ES2 context creation/binding, queries, drawing, swap and teardown.
+The host never passes a native pointer back to the APK. The two fixture phases
+must match all 512 pixel comparisons and reject the retired surface and a
+different native-window token. This is real guest rendering, not yet a packaged
+NativeActivity, touch dispatch, physical display, Windows run or performance test.
+
+The supported guest EGL subset is deliberately small: one worker thread, one
+RGBA8 surface/config, one unshared ES2 context. Unbind before destroying.
+Unimplemented attributes/operations fail explicitly; the selected headless
+fixture backs its *virtual Android window* with a Mesa pbuffer. CPU buffer lock
+returns `-ENOSYS`. Other buffer geometries are not acknowledged as applied.
+
+The [optional NativeActivity graphics adapter](activity/README.md) connects the same guest EGL/GLES implementation to the actual ARM64 activity lifecycle and input callbacks, rather than calling a drawing entry point directly.

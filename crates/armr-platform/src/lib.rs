@@ -130,6 +130,8 @@ impl StopGate {
         }
     }
 }
+pub mod contained;
 pub mod entropy;
+pub mod locks;
 pub mod metadata;
 pub mod positioned;

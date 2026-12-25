@@ -93,15 +93,21 @@ impl<'a> PreparedModules<'a> {
     }
     pub fn link(
         &self,
+        host: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
+        self.link_with_prior(|_| None, host)
+    }
+    pub(crate) fn link_with_prior(
+        &self,
+        mut prior: impl FnMut(&[u8]) -> Option<u64>,
         mut host: impl FnMut(&[u8]) -> Option<u64>,
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
         let mut ready: Vec<LoadedModule<'_>> = Vec::new();
         for (name, p) in &self.order {
             let metadata = p.dynamic()?;
             let image = metadata.relocate(|sym| {
-                ready
-                    .iter()
-                    .find_map(|m| m.metadata.export(sym))
+                prior(sym)
+                    .or_else(|| ready.iter().find_map(|m| m.metadata.export(sym)))
                     .or_else(|| host(sym))
             })?;
             ready.push(LoadedModule {
@@ -156,3 +162,9 @@ impl ModuleSet<'_> {
         Ok(mem)
     }
 }
+
+#[cfg(feature = "mapped-memory")]
+pub mod runtime;
+
+#[cfg(feature = "mapped-memory")]
+pub mod handles;

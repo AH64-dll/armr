@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "armr-native-activity-abi-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+armr-android = {path = "../.."}
+armr-cpu = {path = "../../../armr-cpu", features = ["native-jit"]}
+armr-memory = {path = "../../../armr-memory"}
+armr-native-activity = {path = "../../../armr-native-activity", features=["native-jit"]}
+armr-package = {path = "../../../armr-package"}
+armr-input = {path = "../../../armr-input"}

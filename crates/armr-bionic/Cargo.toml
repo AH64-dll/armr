@@ -13,7 +13,12 @@ armr-elf = { path = "../armr-elf", features = ["mapped-memory"], optional = true
 
 [features]
 native-jit-fixture = ["dep:armr-cpu", "dep:armr-elf", "armr-cpu/native-jit"]
+multi-cpu-fixture = ["native-jit-fixture", "armr-cpu/multi-cpu"]
 
 [[test]]
 name = "native_jit"
 required-features = ["native-jit-fixture"]
+
+[[test]]
+name = "native_threads"
+required-features = ["multi-cpu-fixture"]

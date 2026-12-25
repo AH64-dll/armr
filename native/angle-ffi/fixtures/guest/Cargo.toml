@@ -12,3 +12,7 @@ armr-cpu = { path = "../../../../crates/armr-cpu", features=["native-jit"] }
 armr-memory = { path = "../../../../crates/armr-memory" }
 armr-elf = { path = "../../../../crates/armr-elf", features=["mapped-memory"] }
 armr-gfx = { path = "../../../../crates/armr-gfx" }
+
+[[bin]]
+name="armr-guest-egl-lifecycle"
+path="lifecycle.rs"

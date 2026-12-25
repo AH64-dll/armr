@@ -17,3 +17,5 @@ pub mod methods;
 pub mod table;
 
 pub mod invocation;
+
+pub mod loans;

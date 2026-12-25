@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "scope": "Verification classification for the A0/A1 foundation; not a release or current device compatibility claim.",
+  "scope": "Verification classification for staged Rust migration; not a release or a device compatibility claim.",
   "cpp_reference": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
   "results_are_not_inherited_after_change": true,
   "stage_b_promotion": "blocked_until_A6",
@@ -10,28 +10,28 @@
       "title": "Package inspection",
       "status": "partial",
       "scope": "Windows and Linux",
-      "acceptance_gap": "Read central metadata, identify ABI hints and candidates; must parse binary manifest/resource/split dependencies before advertising installable apps."
+      "acceptance_gap": "Linux actual CLI reads central metadata, binary AXML for supported typed fields, and explicitly stages stored/deflated ARM64 archives with CRC/size/path checks; signatures, general Android resources and split dependencies not implemented. Native Windows unverified."
     },
     {
       "tier": "T1",
       "title": "Native ARM64",
       "status": "partial",
       "scope": "Linux only for new code evidence",
-      "acceptance_gap": "Original synthetic loader/linker fixtures compared with C++; no full JNI/bionic/Dynarmic task parity."
+      "acceptance_gap": "Linux owned guest Dynarmic calls, linked libdl lifecycle, constructor/finalizer controls, JNI_OnLoad and selected bionic/JNI imports. No full task parity or native Windows run."
     },
     {
       "tier": "T2",
       "title": "First meaningful frame",
-      "status": "unverified",
-      "scope": "both",
-      "acceptance_gap": "Requires real normal launch route and readable frame from owned app; host-painted pbuffer is not guest rendering."
+      "status": "partial",
+      "scope": "Linux headless CPU and software EGL owned fixture only",
+      "acceptance_gap": "Exact original ARM64 NativeActivity from a locally generated, unsigned allowlisted staged package produced confirmed guest-drawn pixels on both CPU and optional Mesa routes. General APK launch, signer validity, real visible window and native Windows remain required."
     },
     {
       "tier": "T3",
       "title": "Interactive lifecycle",
-      "status": "unverified",
-      "scope": "both",
-      "acceptance_gap": "Requires 30 minutes of input, focus/pause/resume, save/reopen and clean Stop; no component test substitutes."
+      "status": "partial",
+      "scope": "Linux original bounded synthetic lifecycle and injected touch",
+      "acceptance_gap": "Original callbacks and phase-save/recreation/teardown check passed with controlled input and release of allocations. Still needs 30 minutes of real input, display focus/pause/resume, storage, Stop and restart on required platforms; no arbitrary app or hardware claim."
     },
     {
       "tier": "T4",

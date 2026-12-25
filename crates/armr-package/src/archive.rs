@@ -75,6 +75,25 @@ fn read32(v: &[u8], o: usize) -> Result<u32> {
 /// Reject ambiguous ZIP64/spanned metadata rather than interpreting incorrectly.
 pub fn inspect(path: &Path, limits: InspectionLimits) -> Result<ArchiveInfo> {
     let mut f = File::open(path)?;
+    parse_archive(&mut f, limits).map(|(info, _)| info)
+}
+#[cfg_attr(not(feature = "import-apk"), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) struct ArchiveEntry {
+    pub(crate) name: String,
+    pub(crate) method: u16,
+    pub(crate) offset: u64,
+    pub(crate) packed: u64,
+    pub(crate) plain: u64,
+    pub(crate) crc: u32,
+}
+#[cfg(not(feature = "import-apk"))]
+#[allow(dead_code)]
+const _ENTRY_SCHEMA: usize = std::mem::size_of::<ArchiveEntry>();
+pub(crate) fn parse_archive(
+    f: &mut File,
+    limits: InspectionLimits,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
     let file_len = f.seek(SeekFrom::End(0))?;
     let tail_len = file_len.min(65_557) as usize;
     if tail_len < 22 {
@@ -120,6 +139,7 @@ pub fn inspect(path: &Path, limits: InspectionLimits) -> Result<ArchiveInfo> {
     let mut cursor = 0usize;
     let mut seen = HashMap::new();
     let mut local_ranges = Vec::with_capacity(entries);
+    let mut files = Vec::with_capacity(entries);
     let mut abis = BTreeSet::new();
     let (mut has_manifest, mut has_dex) = (false, false);
     let mut nested_apks = Vec::new();
@@ -223,6 +243,14 @@ pub fn inspect(path: &Path, limits: InspectionLimits) -> Result<ArchiveInfo> {
         if is_directory {
             continue;
         }
+        files.push(ArchiveEntry {
+            name: name.to_owned(),
+            method: read16(h, 10)?,
+            offset: payload_end - u64::from(packed),
+            packed: u64::from(packed),
+            plain: u64::from(plain),
+            crc: read32(h, 16)?,
+        });
         has_manifest |= name == "AndroidManifest.xml";
         has_dex |= name == "classes.dex"
             || name
@@ -270,15 +298,18 @@ pub fn inspect(path: &Path, limits: InspectionLimits) -> Result<ArchiveInfo> {
     } else {
         ArchiveKind::OtherZip
     };
-    Ok(ArchiveInfo {
-        kind,
-        entries,
-        abis,
-        has_manifest,
-        has_dex,
-        nested_apks,
-        advertised_unpacked_bytes: unpacked,
-    })
+    Ok((
+        ArchiveInfo {
+            kind,
+            entries,
+            abis,
+            has_manifest,
+            has_dex,
+            nested_apks,
+            advertised_unpacked_bytes: unpacked,
+        },
+        files,
+    ))
 }
 #[cfg(test)]
 mod tests {

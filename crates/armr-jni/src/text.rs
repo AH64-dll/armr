@@ -61,9 +61,21 @@ impl JavaString {
         &self.0
     }
 
+    /// JNI GetStringUTFLength does not allocate or encode a temporary buffer.
+    pub fn modified_utf8_len(&self) -> usize {
+        self.0
+            .iter()
+            .map(|u| match *u {
+                1..=0x7f => 1,
+                0..=0x7ff => 2,
+                _ => 3,
+            })
+            .sum()
+    }
+
     /// Does not append a terminator; GetStringUTFLength excludes it.
     pub fn modified_utf8(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.0.len());
+        let mut bytes = Vec::with_capacity(self.modified_utf8_len());
         for &u in &self.0 {
             match u {
                 0 => bytes.extend_from_slice(&[0xc0, 0x80]),

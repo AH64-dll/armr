@@ -33,7 +33,7 @@ pub enum DispatchError {
 pub struct ScalarGles<'a> {
     api: &'a ScalarApi,
     surface: CurrentSurface<'a>,
-    errors: [u32; 8],
+    pub(crate) errors: [u32; 8],
 }
 impl<'a> ScalarGles<'a> {
     /// # Safety

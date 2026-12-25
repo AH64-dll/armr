@@ -23,6 +23,7 @@ pub enum Event {
     Destroy,
     WindowCreated(u64),
     WindowResized(u64, u32, u32),
+    WindowRedraw(u64),
     WindowDestroyed(u64),
     InputQueueCreated(u64),
     InputQueueDestroyed(u64),
@@ -107,6 +108,7 @@ impl Activity {
                 }
                 self.size = Some((w, h));
             }
+            (_, WindowRedraw(id)) if self.window == Some(id) => {}
             (_, WindowDestroyed(id)) if self.window == Some(id) => {
                 self.window = None;
                 self.size = None;
@@ -117,6 +119,7 @@ impl Activity {
             (
                 _,
                 WindowCreated(_)
+                | WindowRedraw(_)
                 | WindowResized(..)
                 | WindowDestroyed(_)
                 | InputQueueCreated(_)
@@ -129,3 +132,5 @@ impl Activity {
         Ok(())
     }
 }
+
+pub mod native;

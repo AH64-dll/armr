@@ -1,0 +1,11 @@
+[workspace]
+[package]
+name = "armr-audio-guest-abi-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[dependencies]
+armr-cpu = { path="../../../armr-cpu", features=["native-jit"] }
+armr-elf = { path="../../../armr-elf", features=["mapped-memory"] }
+armr-memory = { path="../../../armr-memory" }
+armr-audio = { path="../.." }

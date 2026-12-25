@@ -18,3 +18,18 @@ The pure C pixel oracle is separately checkable without the NDK:
     /tmp/pattern-test
 
 This verifies orientation, phase colors, padding and invalid stride only; do not report a built APK or a successful Android session from that test. The C oracle does not call EGL or OpenSL ES, verify a real Android lifecycle, or play sound.
+
+For validation on a supported machine, save four **independently captured**, top-down RGB8 content frames without scaling, overlays, system bars or a color transform: initial blue, after one touch-up orange, after lifecycle restore still orange, after a second touch-up blue. Losslessly convert each to a basic binary PPM (P6, no comments) and run from repo root:
+
+    python tests/migration/activity_frames.py --initial 1.ppm --after-up 2.ppm --restored 3.ppm --after-second-up 4.ppm
+
+The checker verifies every pixel, including asymmetric markers, integer corner boundaries and content sizes, emits dimensions and raw RGB SHA-256s, and fails on swapped phases, flipped rows, malformed frames or trailing bytes. Keep separate receipts identifying the actual APK SHA, host executable, device, capture method, input timing, lifecycle events and Stop behavior; pixels supplied to a verifier are **not authentication or proof of any of those**. For color-managed or scaled screenshots use an unaltered content-surface capture and report desktop-display behavior separately, rather than silently accepting deviations. To test the verifier itself, run `python tests/migration/activity_frames_test.py`; that uses tiny hand-authored inputs, never proof of app execution.
+
+### SDK-independent unsigned package staging control
+
+When no authorized SDK installation is available, the deliberately small `build_unsigned_fixture.py` encodes this fixture's source manifest as ordinary Android binary XML and packages a **self-authored** little-endian ARM64 ET_DYN selected by the engineer. It also includes two tiny original binary/text assets and preserves 16 KiB local-header alignment of the stored native library. Both UTF8/UTF16 string pools and stored/deflated metadata/assets are supported. The manifest attribute IDs and layout follow the public Android definitions in [public-final.xml](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/res/res/values/public-final.xml) and [ResourceTypes.h](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h). The generator is our original implementation, not an Android packaging tool.
+
+    python fixtures/migration/native-activity/build_unsigned_fixture.py --trusted-owned-elf /tmp/owned-fixture.so --storage deflate --out /tmp/armr-staging-fixture.apk
+    python tests/migration/unsigned_package_test.py
+
+The latter independently decodes every generated element, attribute, resource-map and string-pool reference to match the plain source manifest; it checks reproducible ZIP bytes, CRC detection through Python's ZIP reader, a genuinely aligned ELF payload and the two assets. It uses the existing arithmetic-only ELF as inert staging payload, not a NativeActivity substitute. A real native fixture should export **ANativeActivity_onCreate** and be built with the appropriate Android ABI, with the native entry point and dependency route verified separately. This package recipe does not produce a signed or SDK-validated Android application and never installs it. Treat its output exclusively as owned ARMR import/staging test input. Do not check the generated APK, SO, signing material or external APK contents into Git.

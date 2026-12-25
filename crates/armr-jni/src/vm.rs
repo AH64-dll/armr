@@ -72,6 +72,13 @@ enum Object {
     Array(Array),
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct Identity(Arc<Object>);
+impl Identity {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefKind {
     Local,
@@ -355,6 +362,14 @@ impl Vm {
             _ => Err(Error::WrongKind),
         }
     }
+    pub(crate) fn string_identity(&self, t: ThreadKey, e: Env, r: Ref) -> Result<Identity, Error> {
+        self.state(t, e)?;
+        let object = self.object(t, r)?;
+        if !matches!(&*object, Object::Text(_)) {
+            return Err(Error::WrongKind);
+        }
+        Ok(Identity(object))
+    }
     pub fn push_frame(&mut self, t: ThreadKey, e: Env, capacity: i32) -> Result<(), Error> {
         let s = self.state(t, e)?;
         let cap = usize::try_from(capacity).map_err(|_| Error::Capacity)?;
@@ -432,6 +447,10 @@ impl Vm {
         length: i32,
     ) -> Result<Ref, Error> {
         self.ready(t, e)?;
+        let frame = self.threads[&t].frames.last().expect("root frame exists");
+        if frame.reserved() == 0 && self.available() == 0 {
+            return Err(Error::Capacity);
+        }
         let array = Array::new(element, length, self.array_bytes.clone())?;
         self.local(t, e, Arc::new(Object::Array(array)))
     }

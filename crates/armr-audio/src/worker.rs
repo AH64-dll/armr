@@ -28,9 +28,11 @@ impl From<AudioError> for WorkerError {
 pub struct Receipt {
     owner: u64,
     pub completion: Completion,
+    pub(crate) callback: Option<(u64, u64, u64)>,
     serial: u64,
 }
 struct State {
+    hook: Option<(u64, u64, u64)>,
     sink: SilentSink,
     closed: bool,
     serial: u64,
@@ -79,6 +81,7 @@ impl TimedWorker {
             owner,
             origin: Instant::now(),
             state: Mutex::new(State {
+                hook: None,
                 sink,
                 closed: false,
                 serial: 0,
@@ -119,6 +122,12 @@ impl TimedWorker {
     /// Only call after full readable guest-range validation, not endpoint checks.
     pub fn enqueue(&self, validated_bytes: u32) -> Result<(), WorkerError> {
         self.update(|s, n| Ok(s.sink.enqueue(validated_bytes, n)?))
+    }
+    pub(crate) fn register_hook(&self, hook: Option<(u64, u64, u64)>) -> Result<(), WorkerError> {
+        self.update(|s, _| {
+            s.hook = hook;
+            Ok(())
+        })
     }
     pub fn set_state(&self, state: PlayState) -> Result<(), WorkerError> {
         self.update(|s, n| Ok(s.sink.set_state(state, n)?))
@@ -205,6 +214,7 @@ fn run(shared: &Shared) -> Result<(), WorkerError> {
             s.serial = s.serial.checked_add(1).ok_or(AudioError::Overflow)?;
             s.ready = Some(Receipt {
                 owner: shared.owner,
+                callback: s.hook,
                 completion,
                 serial: s.serial,
             });

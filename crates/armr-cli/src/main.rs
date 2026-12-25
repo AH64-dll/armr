@@ -15,11 +15,33 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     match (args.first().and_then(|x| x.to_str()), args.len()) {
         (None, 0) | (Some("--help" | "help" | "-h"), 1) => {
             println!("{HELP}");
+            #[cfg(feature = "import-apk")]
+            println!(
+                "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
+            );
+            #[cfg(feature = "native-activity-fixture")]
+            println!("Owned staged NativeActivity (headless Linux): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "native-fixture")]
             println!("Optional trusted fixture: armr fixture-run --trusted-owned-fixture <local-elf> <entry-export> <decimal-u64> [decimal-u64...]");
         }
         #[cfg(feature = "native-fixture")]
         (Some("fixture-run"), _) => return native_fixture::run(args),
+        #[cfg(feature = "import-apk")]
+        (Some("stage-apk"), 4) if args[1] == "--authorized-local-apk" => {
+            let r = armr_package::stage_apk(path(2)?, path(3)?, InspectionLimits::default())?;
+            println!("staged_crc_verified={} skipped_foreign={} signature=unverified execution=not_attempted",r.files_written,r.skipped_foreign);
+        }
+        #[cfg(feature = "import-apk")]
+        (Some("manifest-apk"), 2) => {
+            let m = armr_package::manifest_from_apk(path(1)?, InspectionLimits::default())?;
+            println!("package={:?} version_code={:?} version_name={:?} min_sdk={:?} target_sdk={:?} has_code={} native_activities={:?} signature=unverified execution=not_attempted",m.package,m.version_code,m.version_name,m.min_sdk,m.target_sdk,m.has_code,m.native_activities);
+        }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("run-owned-activity"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt = armr_native_activity::owned_cpu::run_staged(path(2)?)
+                .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned activity: {e}")))?;
+            println!("ARMR_OWNED_STAGED_ACTIVITY PASS posts={} pixels={} handled={} saved={:?} destroyed={} display=cpu_memory_headless signature=unverified general_apk=unsupported", receipt.posts, receipt.pixels, receipt.handled, receipt.saved, receipt.destroyed);
+        }
         (Some("doctor"), 1) => {
             println!(
                 "host.os={} host.arch={} stage=inspection_only",

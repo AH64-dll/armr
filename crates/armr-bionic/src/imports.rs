@@ -111,4 +111,22 @@ impl Imports {
             .invoke_serial(tid, name, args, memory)
             .map_err(Error::Dispatch)
     }
+    /// Stage A multi-worker host-call path. Validate executable import bytes
+    /// under a short read view, then release it before executing any service.
+    pub fn dispatch_shared<C: ClockSource>(
+        &self,
+        imm: u32,
+        pc_after: u64,
+        args: [u64; 6],
+        tid: u32,
+        services: &Services<C>,
+        map: &impl armr_memory::broker::GuestMemoryBroker,
+    ) -> Result<u64, Error> {
+        let name = map
+            .with_read(|m| self.name(imm, pc_after, m))
+            .map_err(|_| Error::Dispatch(DispatchError::MemoryUnavailable))??;
+        services
+            .invoke(tid, name, args, map)
+            .map_err(Error::Dispatch)
+    }
 }

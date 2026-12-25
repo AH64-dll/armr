@@ -1,0 +1,11 @@
+//! Opt-in single-owner AArch64 NativeActivity harness. See README for limits.
+#![forbid(unsafe_code)]
+#[cfg(feature = "native-jit")]
+mod driver;
+#[cfg(feature = "native-jit")]
+pub use driver::*;
+
+#[cfg(feature = "native-jit")]
+pub mod owned_cpu;
+#[cfg(feature = "native-jit")]
+pub mod owned_stage;

@@ -1,0 +1,14 @@
+[package]
+name = "armr-native-gles"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[workspace]
+
+[dependencies]
+armr-native-activity = { path="../../../crates/armr-native-activity", features=["native-jit"] }
+armr-android = {path="../../../crates/armr-android"}
+armr-cpu = {path="../../../crates/armr-cpu",features=["native-jit"]}
+armr-memory = {path="../../../crates/armr-memory"}
+armr-gfx = {path="../../../crates/armr-gfx"}
+armr-input = {path="../../../crates/armr-input"}

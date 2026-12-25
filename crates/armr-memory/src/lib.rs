@@ -33,12 +33,15 @@ pub enum Fault {
     Invalid,
 }
 struct Region {
+    // Only pages owned by the same mmap arena can participate in cross-region copies.
+    join: Option<std::sync::Arc<()>>,
     allocation_id: u64,
     bytes: Vec<u8>,
     perm: Permissions,
 }
 pub struct AddressSpace {
     regions: BTreeMap<u64, Region>,
+    identity: std::sync::Arc<()>,
     limit: usize,
     mapped: usize,
     generation: u64,
@@ -49,6 +52,7 @@ impl AddressSpace {
     pub fn new(limit: usize, max_regions: usize) -> Self {
         Self {
             regions: BTreeMap::new(),
+            identity: std::sync::Arc::new(()),
             limit,
             mapped: 0,
             generation: 0,
@@ -100,6 +104,7 @@ impl AddressSpace {
         self.regions.insert(
             base,
             Region {
+                join: None,
                 bytes,
                 perm,
                 allocation_id: g,
@@ -150,26 +155,59 @@ impl AddressSpace {
         let (base, _) = self.locate(addr, len, Permissions::NONE)?;
         Ok(self.regions[&base].allocation_id)
     }
-    /// Preflight an entire guest read without touching the output. Zero-length
-    /// host I/O has no guest dereference, including for a null buffer.
-    pub fn check_read(&self, addr: u64, len: usize) -> Result<(), Fault> {
+    /// Byte ranges may span adjacent live pages of the same explicit mmap
+    /// arena. Ordinary independent heap allocations/ELF regions remain isolated.
+    fn extent(&self, at: u64, perm: Permissions) -> Result<(u64, usize, usize), Fault> {
+        let (base, off) = self.locate(at, 1, perm)?;
+        Ok((base, off, self.regions[&base].bytes.len() - off))
+    }
+    fn check_span(&self, addr: u64, len: usize, p: Permissions) -> Result<(), Fault> {
         if len == 0 {
             return Ok(());
         }
-        self.locate(addr, len, Permissions::R).map(|_| ())
+        addr.checked_add(len as u64).ok_or(Fault::Overflow)?;
+        let (base, _, chunk) = self.extent(addr, p)?;
+        if chunk >= len {
+            return Ok(());
+        }
+        let join = self.regions[&base].join.as_ref().ok_or(Fault::Unmapped)?;
+        let mut used = chunk;
+        while used < len {
+            let (next, _, n) = self.extent(addr + used as u64, p)?;
+            if !self.regions[&next]
+                .join
+                .as_ref()
+                .is_some_and(|id| std::sync::Arc::ptr_eq(id, join))
+            {
+                return Err(Fault::Unmapped);
+            }
+            used += n.min(len - used);
+        }
+        Ok(())
+    }
+    /// Preflight the entire request before touching any caller or guest bytes.
+    pub fn check_read(&self, addr: u64, len: usize) -> Result<(), Fault> {
+        self.check_span(addr, len, Permissions::R)
     }
     pub fn check_write(&self, addr: u64, len: usize) -> Result<(), Fault> {
-        if len == 0 {
-            return Ok(());
-        }
-        self.locate(addr, len, Permissions::W).map(|_| ())
+        self.check_span(addr, len, Permissions::W)
     }
     pub fn read(&self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
         if out.is_empty() {
             return Ok(());
         }
-        let (base, off) = self.locate(addr, out.len(), Permissions::R)?;
-        out.copy_from_slice(&self.regions[&base].bytes[off..off + out.len()]);
+        if let Ok((base, off)) = self.locate(addr, out.len(), Permissions::R) {
+            out.copy_from_slice(&self.regions[&base].bytes[off..off + out.len()]);
+            return Ok(());
+        }
+        self.check_read(addr, out.len())?;
+        let mut pos = 0;
+        while pos < out.len() {
+            let (base, off, available) = self.extent(addr + pos as u64, Permissions::R)?;
+            let n = available.min(out.len() - pos);
+            out[pos..pos + n].copy_from_slice(&self.regions[&base].bytes[off..off + n]);
+            pos += n;
+        }
         Ok(())
     }
     pub fn instruction(&self, pc: u64) -> Result<u32, Fault> {
@@ -185,8 +223,19 @@ impl AddressSpace {
         if data.is_empty() {
             return Ok(());
         }
-        let (base, off) = self.locate(addr, data.len(), Permissions::W)?;
-        self.regions.get_mut(&base).unwrap().bytes[off..off + data.len()].copy_from_slice(data);
+        if let Ok((base, off)) = self.locate(addr, data.len(), Permissions::W) {
+            self.regions.get_mut(&base).unwrap().bytes[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        self.check_write(addr, data.len())?;
+        let mut pos = 0;
+        while pos < data.len() {
+            let (base, off, available) = self.extent(addr + pos as u64, Permissions::W)?;
+            let n = available.min(data.len() - pos);
+            self.regions.get_mut(&base).unwrap().bytes[off..off + n]
+                .copy_from_slice(&data[pos..pos + n]);
+            pos += n;
+        }
         Ok(())
     }
     /// Checked CAS substrate for native exclusive callbacks. Dynarmic's monitor
@@ -262,3 +311,9 @@ impl AddressSpace {
         Ok(self.regions[&base].perm)
     }
 }
+
+pub mod broker;
+
+pub mod batch;
+
+pub mod pages;

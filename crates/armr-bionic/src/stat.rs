@@ -18,11 +18,12 @@ pub(crate) fn bytes(file: &File, access: Access) -> Result<[u8; 128], Errno> {
     put(&mut b, 0, m.device);
     put(&mut b, 8, m.inode);
     let mode = 0o100000u32
-        | match access {
-            Access::Read => 0o444,
-            Access::Write => 0o222,
-            Access::ReadWrite => 0o666,
-        };
+        | (m.permission_bits
+            & match access {
+                Access::Read => 0o444,
+                Access::Write => 0o222,
+                Access::ReadWrite => 0o666,
+            });
     let links = u32::try_from(m.links).map_err(|_| Errno::OVERFLOW)?;
     b[16..20].copy_from_slice(&mode.to_le_bytes());
     b[20..24].copy_from_slice(&links.to_le_bytes());
@@ -46,4 +47,12 @@ pub(crate) fn bytes(file: &File, access: Access) -> Result<[u8; 128], Errno> {
     timestamp(&mut b, 88, m.modified);
     timestamp(&mut b, 104, m.changed);
     Ok(b)
+}
+
+pub(crate) fn random_bytes() -> [u8; 128] {
+    let mut b = [0; 128];
+    b[16..20].copy_from_slice(&0o020444u32.to_le_bytes());
+    b[20..24].copy_from_slice(&1u32.to_le_bytes());
+    b[56..60].copy_from_slice(&4096u32.to_le_bytes());
+    b
 }

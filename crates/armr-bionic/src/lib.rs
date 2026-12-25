@@ -1,15 +1,21 @@
 //! Stage A3 host-call services (not a guest CPU). All guest address access is
 //! routed through checked memory; no C layout, pointer or errno is borrowed from the host.
 #![forbid(unsafe_code)]
+mod alloc;
+mod assets;
 pub mod atexit;
+mod environment;
 pub mod fd;
 pub mod futex;
 pub mod grants;
 pub mod imports;
+mod mappings;
 mod memops;
 mod memory;
+mod random;
 mod stat;
 mod strings;
+mod sync;
 pub mod tls;
 use armr_platform::{Clock, ClockSource, StopGate, Wait};
 use fd::Fds;
@@ -123,6 +129,12 @@ pub enum DispatchError {
     GuestMemory(Errno),
     Fortify,
     StringScanLimit,
+    HeapUnavailable,
+    InvalidAsset,
+    MappingsUnavailable,
+    MemoryUnavailable,
+    SharedMemoryRequired,
+    HeapFault(armr_memory::Fault),
 }
 pub const IMPORTS: &[&str] = &[
     "strlen",
@@ -136,7 +148,67 @@ pub const IMPORTS: &[&str] = &[
     "strcpy",
     "__strcpy_chk",
     "strlcpy",
+    "syscall",
+    "sem_init",
+    "sem_wait",
+    "sem_trywait",
+    "sem_timedwait",
+    "sem_post",
+    "sem_destroy",
+    "pthread_mutex_init",
+    "pthread_mutex_destroy",
+    "pthread_mutex_lock",
+    "pthread_mutex_trylock",
+    "pthread_mutex_unlock",
+    "pthread_mutexattr_init",
+    "pthread_mutexattr_destroy",
+    "pthread_mutexattr_settype",
+    "pthread_mutexattr_setpshared",
+    "pthread_cond_init",
+    "pthread_cond_destroy",
+    "pthread_cond_wait",
+    "pthread_cond_timedwait",
+    "pthread_cond_signal",
+    "pthread_cond_broadcast",
+    "pthread_condattr_init",
+    "pthread_condattr_destroy",
+    "pthread_condattr_setclock",
+    "pthread_condattr_setpshared",
+    "rand",
+    "srand",
+    "srand48",
+    "lrand48",
+    "mrand48",
     "__cxa_atexit",
+    "mmap",
+    "mmap64",
+    "munmap",
+    "mprotect",
+    "madvise",
+    "getenv",
+    "setenv",
+    "unsetenv",
+    "clearenv",
+    "getpagesize",
+    "sysconf",
+    "getauxval",
+    "getpid",
+    "sched_yield",
+    "usleep",
+    "AAssetManager_open",
+    "AAsset_getLength64",
+    "AAsset_getRemainingLength64",
+    "AAsset_read",
+    "AAsset_seek64",
+    "AAsset_getBuffer",
+    "AAsset_close",
+    "malloc",
+    "calloc",
+    "realloc",
+    "memalign",
+    "aligned_alloc",
+    "posix_memalign",
+    "free",
     "memcpy",
     "__memcpy_chk",
     "memmove",
@@ -168,6 +240,8 @@ pub const IMPORTS: &[&str] = &[
     "lstat64",
     "ftruncate",
     "ftruncate64",
+    "fcntl",
+    "fcntl64",
     "access",
     "getcwd",
     "read",
@@ -190,8 +264,14 @@ pub struct Services<C> {
     pub clocks: C,
     pub stop: StopGate,
     pub futexes: futex::Futexes,
+    synchronization: sync::SyncObjects,
     pub fds: Mutex<Fds>,
     pub finalizers: Mutex<atexit::Finalizers>,
+    heap: Mutex<Option<armr_memory::heap::GuestHeap>>,
+    environment: Mutex<environment::Environment>,
+    assets: Mutex<assets::Assets>,
+    mappings: Mutex<Option<armr_memory::pages::AnonymousMappings>>,
+    random: Mutex<random::Random>,
     pub grants: Mutex<grants::Grants>,
     pub threads: Mutex<Threads>,
 }
@@ -201,8 +281,14 @@ impl<C: ClockSource> Services<C> {
             clocks,
             stop: StopGate::default(),
             futexes: Default::default(),
+            synchronization: Default::default(),
             fds: Mutex::default(),
             finalizers: Mutex::default(),
+            heap: Mutex::default(),
+            environment: Mutex::default(),
+            assets: Mutex::default(),
+            mappings: Mutex::default(),
+            random: Mutex::default(),
             grants: Mutex::default(),
             threads: Mutex::default(),
         }
@@ -211,6 +297,7 @@ impl<C: ClockSource> Services<C> {
     pub fn request_stop(&self) {
         self.stop.stop();
         self.futexes.stop();
+        self.synchronization.stop();
     }
     /// Unlike file/clock calls this may block. `load` must acquire/release the shared
     /// address-space lock for one checked little-endian u32; do not pass an exclusive
@@ -274,6 +361,40 @@ impl<C: ClockSource> Services<C> {
             return Ok(Return::from_pthread(result));
         }
         drop(ts);
+        if random::NAMES.contains(&name) {
+            return Ok(Return {
+                x0: self
+                    .random
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .next(name, a[0]),
+                set_errno: None,
+            });
+        }
+        if name == "syscall" || sync::NAMES.contains(&name) {
+            return Err(DispatchError::SharedMemoryRequired);
+        }
+        if assets::NAMES.contains(&name) {
+            return Err(DispatchError::HeapUnavailable);
+        }
+        if environment::NAMES.contains(&name) {
+            return Err(DispatchError::HeapUnavailable);
+        }
+        if name == "getauxval" {
+            let (x0, set_errno) = match a[0] {
+                6 => (4096, None),
+                17 => (100, None),
+                16 | 26 => (0, None),
+                _ => (0, Some(Errno::NOENT)),
+            };
+            return Ok(Return { x0, set_errno });
+        }
+        if mappings::NAMES.contains(&name) {
+            return Err(DispatchError::MappingsUnavailable);
+        }
+        if alloc::NAMES.contains(&name) {
+            return Err(DispatchError::HeapUnavailable);
+        }
         if name == "__cxa_atexit" {
             let registered = self
                 .finalizers
@@ -306,6 +427,28 @@ impl<C: ClockSource> Services<C> {
         }
         let r: Result<u64, Errno> = (|| {
             match name {
+                "getpid" => Ok(u64::from(std::process::id())),
+                "getpagesize" => Ok(4096),
+                "sysconf" => match a[0] as i32 {
+                    6 => Ok(100),
+                    0x27 | 0x28 => Ok(4096),
+                    _ => Err(Errno::INVAL),
+                },
+                "sched_yield" => {
+                    std::thread::yield_now();
+                    Ok(0)
+                }
+                "usleep" => {
+                    let micros = a[0] as u32;
+                    match self
+                        .stop
+                        .wait(Duration::from_micros(micros as u64))
+                        .map_err(fd::map_io)?
+                    {
+                        Wait::Elapsed => Ok(0),
+                        Wait::Interrupted(_) => Err(Errno::INTR),
+                    }
+                }
                 "clock_gettime" | "clock_getres" => {
                     let id = Clock::try_from(a[0] as i32).map_err(|_| Errno::INVAL)?;
                     let val = if name == "clock_getres" {
@@ -407,10 +550,15 @@ impl<C: ClockSource> Services<C> {
                     Ok(a[0])
                 }
                 "open" | "open64" | "__open_2" => {
+                    if name == "__open_2" && (a[1] as u32 & 0x40 != 0) {
+                        return Err(Errno::INVAL);
+                    }
                     let path = grants::guest_name(mem, a[0])?;
                     let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
                     let mut fds = self.fds.lock().unwrap_or_else(|p| p.into_inner());
-                    grants.open(&path, a[1] as u32, &mut fds).map(|n| n as u64)
+                    grants
+                        .open(&path, a[1] as u32, a[2] as u32, &mut fds)
+                        .map(|n| n as u64)
                 }
                 "close" | "dup" | "dup2" | "dup3" => {
                     let mut fd = self.fds.lock().unwrap_or_else(|p| p.into_inner());
@@ -425,13 +573,29 @@ impl<C: ClockSource> Services<C> {
                     }
                 }
                 "lseek" | "lseek64" | "fsync" | "read" | "pread64" | "write" | "pwrite64"
-                | "fstat" | "fstat64" | "ftruncate" | "ftruncate64" => {
+                | "fstat" | "fstat64" | "ftruncate" | "ftruncate64" | "fcntl" | "fcntl64" => {
                     let fd = self
                         .fds
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .get(a[0] as i32)?;
                     let mut file = fd.lock().unwrap_or_else(|p| p.into_inner());
+                    if matches!(name, "fcntl" | "fcntl64") {
+                        let cmd = a[1] as i32;
+                        if cmd != 5 && cmd != 6 {
+                            return Err(Errno::INVAL);
+                        }
+                        let mut bytes = [0; 32];
+                        mem.read(a[2], &mut bytes)?;
+                        if cmd == 5 {
+                            mem.check_write(a[2], 32)?;
+                        }
+                        file.file_control(cmd, &mut bytes)?;
+                        if cmd == 5 {
+                            mem.write(a[2], &bytes)?;
+                        }
+                        return Ok(0);
+                    }
                     if matches!(name, "fstat" | "fstat64") {
                         mem.check_write(a[1], 128)?;
                         let bytes = file.stat()?;
@@ -481,13 +645,20 @@ impl<C: ClockSource> Services<C> {
                             // Read positionally, advance the shared FD cursor only after a
                             // successful writeback into the original validated guest map.
                             let pos = offset.unwrap_or_else(|| file.cursor());
-                            file.read(&mut buf[..chunk], Some(pos)).and_then(|got| {
-                                mem.write(addr, &buf[..got])?;
-                                if offset.is_none() {
-                                    file.seek((pos + got as u64) as i64, 0)?;
-                                }
-                                Ok(got)
-                            })
+                            if file.is_random() {
+                                file.read(&mut buf[..chunk], offset).and_then(|got| {
+                                    mem.write(addr, &buf[..got])?;
+                                    Ok(got)
+                                })
+                            } else {
+                                file.read(&mut buf[..chunk], Some(pos)).and_then(|got| {
+                                    mem.write(addr, &buf[..got])?;
+                                    if offset.is_none() {
+                                        file.seek((pos + got as u64) as i64, 0)?;
+                                    }
+                                    Ok(got)
+                                })
+                            }
                         } else {
                             mem.read(addr, &mut buf[..chunk])
                                 .and_then(|()| file.write(&buf[..chunk], offset))

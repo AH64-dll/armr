@@ -1,0 +1,7 @@
+# Guest OpenSL ES timed-discard ABI check
+
+An original AArch64 C program uses public Android OpenSL headers to open an engine, connect an output mix and mono 8 kHz player, register a guest callback, and enqueue 80 zero samples. The loader resolves `slCreateEngine` as code and the four requested IID symbols as data. Real Dynarmic instructions follow the guest vtables and call the timed-discard service. On completion the original guest callback checks queue state; a second entry point verifies its position (10 ms), returns to zero on Stop, and checks that its retired queue cannot enqueue again.
+
+**No audible playback is intended or claimed.** This is not an APK, media playback demo, benchmark or native Android/Windows test. No recorded sound or third-party game files are used. Readable buffers are validated across their whole range; only the frame count crosses to the clock thread. Native/OS audio devices remain a separate gated feature.
+
+Point `OPENSL_HEADERS` at public `include/` from AOSP [frameworks/wilhelm, android-15.0.0_r1](https://android.googlesource.com/platform/frameworks/wilhelm/+/refs/tags/android-15.0.0_r1/include/SLES/). Five unmodified headers are pinned by SHA-256. Supply `AARCH64_CLANG` (Android target), `AARCH64_LLD` and `ARMR_JIT_LIB` (the directory with the verified Dynarmic adapter). Then run `crates/armr-audio/fixtures/guest/run-linux.sh`. No downloading, signing, real-world assets or SDK-license acceptance occurs in this script.

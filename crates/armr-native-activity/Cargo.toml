@@ -1,0 +1,18 @@
+[package]
+name = "armr-native-activity"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+[features]
+default = []
+native-jit = ["dep:armr-package","dep:armr-android","dep:armr-cpu","dep:armr-memory","dep:armr-elf","dep:armr-input","dep:armr-bionic","dep:armr-platform","armr-cpu/native-jit","armr-elf/mapped-memory"]
+[dependencies]
+armr-android = {path="../armr-android",optional=true}
+armr-cpu = {path="../armr-cpu",optional=true}
+armr-memory = {path="../armr-memory",optional=true}
+armr-elf = {path="../armr-elf",optional=true}
+armr-input = {path="../armr-input",optional=true}
+armr-bionic = {path="../armr-bionic",optional=true}
+armr-platform = {path="../armr-platform",optional=true}
+armr-package={path="../armr-package",optional=true}

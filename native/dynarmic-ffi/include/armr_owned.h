@@ -11,6 +11,7 @@
 extern "C" {
 #endif
 typedef struct armr_owned_cpu armr_owned_cpu;
+typedef struct armr_monitor_group armr_monitor_group;
 typedef struct armr_callbacks_v1 {
     uint32_t version, size;
     void* user;
@@ -39,6 +40,12 @@ typedef struct armr_exit_v1 {
 /* All retained callbacks + userdata must live until destroy. Serial owner thread
  * only. Callbacks must not panic, throw, re-enter, modify code, or destroy CPU. */
 ARMR_OWNED_API armr_owned_cpu* armr_owned_create_v1(const armr_callbacks_v1*);
+/* Optional explicit monitor shared between processors of one guest address space.
+ * Serialize their run calls and host-memory changes; each processor keeps its
+ * creating thread. Live children retain their monitor after group destruction. */
+ARMR_OWNED_API armr_monitor_group* armr_monitor_create_v1(uint32_t capacity);
+ARMR_OWNED_API void armr_monitor_destroy_v1(armr_monitor_group*);
+ARMR_OWNED_API armr_owned_cpu* armr_owned_create_group_v1(armr_monitor_group*,const armr_callbacks_v1*);
 ARMR_OWNED_API uint32_t armr_owned_run_v1(armr_owned_cpu*,armr_regs_v1*,uint64_t budget,uint32_t invalidate,armr_exit_v1*);
 ARMR_OWNED_API void armr_owned_destroy_v1(armr_owned_cpu*);
 #ifdef __cplusplus

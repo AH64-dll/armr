@@ -52,3 +52,22 @@ fn two_waiters_one_wake_then_stop() {
     }
     assert_eq!(f.wait(0x1000, 88, None, |_| Ok(88)), Err(Errno::INTR));
 }
+#[test]
+fn old_allocation_waiter_is_not_woken_by_reused_virtual_address() {
+    let f = Arc::new(Futexes::default());
+    let (start, ready) = mpsc::channel();
+    let worker = {
+        let f = f.clone();
+        thread::spawn(move || {
+            f.wait_identified(4, 0, Some(Duration::from_secs(2)), |_| {
+                start.send(()).unwrap();
+                Ok((0, 1))
+            })
+        })
+    };
+    ready.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(f.wake_identified(4, 1, |_| Ok((1, 2))), Ok(0));
+    assert_eq!(f.pending(4), 1);
+    f.stop();
+    assert_eq!(worker.join().unwrap(), Err(Errno::INTR));
+}

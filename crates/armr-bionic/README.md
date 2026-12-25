@@ -126,3 +126,133 @@ Win32 4K-block/512-byte-count/creation-time mapping. Guest mode reflects
 grant rights, not host ACLs or the predecessor's always-read-only stat
 bits. No general mkdir, link, directory walk, or host lock emulation is
 claimed by these functions.
+
+Optional directory capabilities now admit regular-file opens/creation and
+truncation inside a trusted app-managed root (Linux x64 openat/O_NOFOLLOW;
+Windows x64 handle-relative NtCreateFile/FILE_OPEN_REPARSE_POINT). Session
+owner supplies preopened roots; longest component-prefix wins. Reject
+traversal, symlinks/reparse targets, alternate streams, invalid name
+components, special files and multiple hard links. Truncation happens only
+after file metadata checks and a descriptor-capacity preflight. The host
+must exclusively control the mounted directory tree and prevent outside
+processes from moving directories, adding device files or remounting it;
+this is not a certified OS sandbox. Linux fixture tests creation,
+exclusive open, real storage contents, read-only mount, and refusal of
+traversal/symlinks/hardlinks without modifying target files. Windows code
+has target type-check only. Directory enumeration, renames, directory
+creation, symlink handling, and append still require separate semantics.
+
+`fcntl`/`fcntl64` commands 5/6 implement the predecessor's nonblocking
+record-lock model for independently opened mounted regular files. Native
+Linux OFD lock calls give real contention and release when the final
+description closes; native Win32 range-lock code implements split/convert
+and rollback with an explicit poisoned state if restore fails. A Win32
+query overlapping the same description's own lock is unsupported (cannot
+safely probe it by acquiring another lock). Directly supplied arbitrary
+file handles may share an existing host open description, so these do
+not expose range locking. This is predecessor/open-description semantics,
+not full POSIX process-owned `fcntl` parity; other commands are rejected.
+Linux fixtures cover contention, query, split/partial unlock, conversion
+and final-close release. Windows checks remain source/target compilation.
+
+The seven allocator imports use the core Rust `GuestHeap` only when the
+loader installs a separately reserved arena with `Services::install_heap`.
+Malloc/calloc/realloc and aligned forms return NULL+guest errno on
+allocation exhaustion; posix_memalign returns its error directly and
+preserves errno, free faults on an invalid/stale address. No generic
+script-side allocation or host pointer. This uses the same map owned by
+the paused CPU, or locks it for the bounded mutation in the shared entry.
+The low-level generic `call` cannot allocate and reports HeapUnavailable.
+
+Stat mode bits now intersect underlying native permission bits with the
+mount/grant authority, separately from each descriptor's requested open
+mode. The Linux readonly-file fixture verifies that stat and read-only-FD
+fstat agree even under a writable mount. Native ACL checks remain the OS's
+authority; mode bits do not imply successful access by a particular user.
+
+The shared host dispatcher uses the core `GuestMemoryBroker` on a real
+multi-vCPU Machine or Mutex-backed map, with short read/write transactions;
+ordinary blocking waits and regular file I/O happen outside the broker.
+The AArch64 libc `syscall` import supports private futex wait/wake
+(98/0x80, 98/0x81) in the shared session; other syscall IDs or ops return
+ENOSYS and a serial-only entry explicitly refuses this shared-memory
+service. Actual futex queues use the checked allocation ID with the address,
+so reusing an unmapped numeric address cannot wake an old allocation's
+waiters. Session Stop interrupts all pending waits.
+
+Opt-in `cargo test -p armr-bionic --features multi-cpu-fixture` (same native
+bridge linkage as before, using the multi-CPU bridge) executes two actual
+ARM64 workers: one enters futex wait through an RX import callback, another
+executes a guest store and wakes it, and each reads its own pthread TLS
+value. An independent scenario stops a real guest's pending wait, resumes
+solely to check the interrupted import's errno, and observes EINTR.
+This is not general guest pthread creation/JNI-callback scheduling:
+the harness attaches two explicit host workers, not arbitrary guest
+`pthread_create` calls. Both tests run real native Dynarmic code.
+
+Deterministic session-local rand/srand and 48-bit integer random streams
+match the predecessor recurrence; mrand48 returns the signed Android
+long (the old unsigned-looking negative case is corrected). FP-result
+`drand48` remains outside the current GPR-only named import surface.
+A special read-only `/dev/urandom` descriptor uses native platform entropy
+rather than opening ambient guest-selected paths or returning fake bytes;
+it rejects write, seek, positioned reads and unsupported device controls.
+The existing stack guard uses the same OS entropy abstraction, never the
+deterministic PRNG. Tests exercise both streams and checked random-file
+buffer access.
+
+Shared session pthread mutexes (normal, recursive, error-check),
+condition variables (including realtime/monotonic attr clock), and
+unnamed process-private semaphores are now implemented. The broker view
+is held only for checked object reads/writes, not condition/lock waits.
+Condition registration and mutex release share one registry lock;
+ordinary signal selects only an enrolled waiter and drops signals when
+none exist, eliminating the predecessor's synthetic pending-signal
+behavior. Timed normal/timeout exits reacquire the mutex; Stop-only
+interruption is terminal session control. Tests check ownership, recursion,
+wrong-thread unlock, destroy while held/waiting, no phantom signal,
+actual host wait/post and condition wait/wake, timeouts, overflow and
+errno. Objects use the predecessor's first-word marker convention; this
+does not establish compatibility with arbitrary inline/foreign Android
+pthread object layouts. Realtime absolute deadlines are translated once
+to relative monotonic waits (as in the predecessor); wall-clock changes
+during a wait remain unverified. Process-shared objects/other attrs and
+pthread rwlocks are explicit gaps.
+
+The session owner may install the core checked `AnonymousMappings`
+arena using `Services::install_mappings`. Five imports expose actual
+bounded private anonymous mmap/mmap64, page-range munmap, mprotect and
+madvise NORMAL/DONTNEED; the same authoritative guest map is used in
+serial or broker paths. Refuse W+X, fixed replacement, shared/file
+mappings and grow-down stack flags rather than treating them as
+ordinary mappings. The Linux fixture checks cross-page access,
+write protection with atomic preflight, invalid flags, partial
+unmap, errno, and genuinely discarded/zero-filled pages. No
+host executable mapping or raw host pointer enters the guest.
+
+Guest getenv/setenv/unsetenv/clearenv use bounded pinned guest-heap strings
+and an entirely session-local environment (no host PATH or secrets copied).
+Explicit profile values may be seeded with `Services::seed_environment`;
+values are invalidated on replacement/removal. Unsupported putenv aliasing
+and environ data symbol remain gaps. getpid reports the host process ID like
+the predecessor; getpagesize and supported sysconf/auxv constants reflect
+the guest page geometry, clock tick contract and conservative CPU feature
+set. Unknown auxv entries (including AT_SECURE) return zero+ENOENT rather
+than assert an unsupported security environment. Host processor and memory
+topology are not fabricated. sched_yield and cancellable usleep expose the
+actual host scheduler/wait operation. The environment fixture verifies
+seeded value, overwrite rules, pinned-memory refusal on guest free, no
+ambient host PATH, clearenv invalidation and auxv errno.
+
+The seven native asset manager imports operate on explicit immutable
+session assets. Host supplies authorized package asset bytes with
+`bind_asset(relative_name, data)` (128 MiB total resident bound) and places
+`asset_manager()` opaque token into the NativeActivity struct or an
+authenticated JNI bridge. No arbitrary adopted manager, host path fallback,
+or direct guest access to local files. Each asset open has its own position;
+getBuffer returns a pinned read-only guest mapping, invalidated on close.
+Handles are session-checked and never reused. Linux tests cover provenance,
+seek/read/length, failed read preserving position, two independent opens,
+read-only buffer and invalidation on close, and traversal rejection.
+AAssetManager_fromJava needs the actual JNI reference provenance adapter;
+directory enumeration and streaming huge assets remain open.

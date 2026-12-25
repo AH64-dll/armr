@@ -6,6 +6,7 @@ pub struct GuestStack {
     size: usize,
     body_id: u64,
     guards: [u64; 2],
+    owner: std::sync::Arc<()>,
 }
 impl GuestStack {
     /// base is the first RW byte, not the lower guard. Reserves [base-PAGE, top+PAGE).
@@ -29,12 +30,14 @@ impl GuestStack {
         Ok(Self {
             base,
             size,
+            owner: mem.identity.clone(),
             body_id: mem.allocation_id(base, size)?,
             guards: [mem.allocation_id(lo, PAGE)?, mem.allocation_id(hi, PAGE)?],
         })
     }
     fn validate(&self, m: &AddressSpace) -> Result<(), Fault> {
-        if m.allocation_id(self.base, self.size)? != self.body_id
+        if !std::sync::Arc::ptr_eq(&self.owner, &m.identity)
+            || m.allocation_id(self.base, self.size)? != self.body_id
             || m.allocation_id(self.base - PAGE as u64, PAGE)? != self.guards[0]
             || m.allocation_id(self.top(), PAGE)? != self.guards[1]
         {

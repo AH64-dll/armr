@@ -174,3 +174,148 @@ fn guarded_stack_reuses_checked_frame_only() {
     assert!(GuestStack::map(&mut tiny, 0x2000, 4096).is_err());
     assert_eq!(tiny.mapped_bytes(), 0);
 }
+
+#[test]
+fn module_mapping_transactions_rollback_without_aba_or_partial_publish() {
+    let mut host = AddressSpace::new(128, 4);
+    host.map(80, 8, Permissions::RW, &[7]).unwrap();
+    let batch = || {
+        let mut m = AddressSpace::new(128, 2);
+        m.map(16, 8, Permissions::RX, &[9]).unwrap();
+        m.map(32, 8, Permissions::RW, &[4]).unwrap();
+        m
+    };
+    let mut conflicting = batch();
+    conflicting.map(80, 8, Permissions::R, &[]).unwrap_err(); // it has reached its limit
+    let mut overlap = AddressSpace::new(128, 3);
+    overlap.map(16, 8, Permissions::RX, &[]).unwrap();
+    overlap.map(78, 8, Permissions::RX, &[]).unwrap();
+    let gen = host.generation();
+    assert!(matches!(host.install_batch(overlap), Err(Fault::Overlap)));
+    assert_eq!((host.generation(), host.mapped_bytes()), (gen, 8));
+    let keep = host.install_batch(batch()).unwrap();
+    assert_eq!(keep.len(), 2);
+    let mut different = AddressSpace::new(128, 4);
+    different.map(80, 8, Permissions::RW, &[7]).unwrap();
+    different.install_batch(batch()).unwrap();
+    assert_eq!(different.remove_batch(&keep), Err(Fault::Unmapped));
+    host.remove_batch(&keep).unwrap();
+    assert_eq!(host.mapped_bytes(), 8);
+    let second = host.install_batch(batch()).unwrap();
+    host.unmap(32).unwrap();
+    host.map(32, 8, Permissions::RW, &[1]).unwrap();
+    assert_eq!(host.remove_batch(&second), Err(Fault::Unmapped));
+    assert!(host.instruction(16).is_ok());
+}
+
+#[test]
+fn anonymous_partial_protection_and_no_cross_page_partial_copy() {
+    use super::pages::AnonymousMappings;
+    let mut m = AddressSpace::new(1 << 20, 64);
+    let mut a = AnonymousMappings::new(&m, 0x10000, 0x20000).unwrap();
+    let start = a.map(&mut m, 0, 4097, 3).unwrap();
+    assert_eq!(start, 0x10000);
+    m.write(start + 4094, b"abcd").unwrap();
+    let mut b = [0; 4];
+    m.read(start + 4094, &mut b).unwrap();
+    assert_eq!(&b, b"abcd");
+    a.protect(&mut m, start + 4096, 1, 1).unwrap();
+    assert_eq!(m.write(start + 4094, b"oops"), Err(Fault::Denied));
+    m.read(start + 4094, &mut b).unwrap();
+    assert_eq!(&b, b"abcd");
+    assert_eq!(a.protect(&mut m, start + 4096, 1, 7), Err(Fault::Denied));
+    a.protect(&mut m, start + 4096, 1, 4).unwrap();
+    assert_eq!(m.instruction(start + 4096).unwrap(), 0x6463);
+    a.advise(&mut m, start + 4096, 4096, true).unwrap();
+    assert_eq!(m.instruction(start + 4096).unwrap(), 0);
+    assert!(m.write(start + 4096, &[1]).is_err());
+    a.unmap(&mut m, start + 4096, 1).unwrap();
+    let mut previous = [0xa5; 4];
+    assert_eq!(m.read(start + 4094, &mut previous), Err(Fault::Unmapped));
+    assert_eq!(previous, [0xa5; 4]);
+    let before = m.generation();
+    assert_eq!(a.protect(&mut m, start, 8192, 0), Err(Fault::Unmapped));
+    assert_eq!(m.generation(), before);
+    assert!(m.write(start, &[1]).is_ok());
+    let smaller = a.map(&mut m, start + 4096, 1, 1).unwrap();
+    assert_eq!(smaller, start + 4096);
+    let mut r = [1; 3];
+    m.read(smaller, &mut r).unwrap();
+    assert_eq!(r, [0; 3]);
+    a.unmap(&mut m, start, 16384).unwrap();
+    assert_eq!(m.mapped_bytes(), 0);
+}
+#[test]
+fn anonymous_hint_conflicts_and_stale_allocations_are_safe() {
+    use super::pages::AnonymousMappings;
+    let mut m = AddressSpace::new(16384, 4);
+    m.map(0x11000, 4096, Permissions::RW, &[0x67]).unwrap();
+    let mut a = AnonymousMappings::new(&m, 0x10000, 65536).unwrap();
+    let p = a.map(&mut m, 0x11000, 8192, 3).unwrap();
+    assert_eq!(p, 0x12000);
+    assert!(a.map(&mut m, 0, 0, 3).is_err());
+    assert!(a.map(&mut m, 0, u64::MAX, 3).is_err());
+    assert!(a.map(&mut m, 0, 8192, 3).is_err());
+    m.unmap(p + 4096).unwrap();
+    m.map(p + 4096, 4096, Permissions::RW, &[99]).unwrap();
+    assert_eq!(a.unmap(&mut m, p, 8192), Err(Fault::Unmapped));
+    assert!(m.write(p, &[7]).is_ok());
+    let mut o = [0];
+    m.read(p + 4096, &mut o).unwrap();
+    assert_eq!(o, [99]);
+    // Independent neighboring region is not part of the same page arena.
+    assert_eq!(m.write(0x11fff, &[2; 4]), Err(Fault::Unmapped));
+}
+
+#[test]
+fn explicitly_granted_private_file_pages_revert_without_writeback_or_exec_escalation() {
+    use crate::pages::{AnonymousMappings, FileGrant};
+    let mut mem = AddressSpace::new(32768, 16);
+    let mut arena = AnonymousMappings::new(&mem, 0x2000, 32768).unwrap();
+    let mut file = vec![0x42; 4096 + 4100];
+    file[4096] = 0x51;
+    file[8192] = 0x61;
+    let p = arena
+        .map_private_file(
+            &mut mem,
+            0,
+            4100,
+            3,
+            FileGrant {
+                bytes: &file,
+                offset: 4096,
+                allow_execute: false,
+            },
+        )
+        .unwrap();
+    file[4096] = 0; // caller's buffer is neither borrowed nor writable through guest changes
+    let mut b = [0; 8];
+    mem.read(p + 4096, &mut b).unwrap();
+    assert_eq!(b, [0x61, 0x42, 0x42, 0x42, 0, 0, 0, 0]);
+    mem.write(p, &[0xff]).unwrap();
+    assert_eq!(file[4096], 0);
+    assert_eq!(arena.protect(&mut mem, p, 8192, 5), Err(Fault::Denied));
+    arena.protect(&mut mem, p, 8192, 1).unwrap();
+    arena.advise(&mut mem, p, 8192, true).unwrap();
+    mem.read(p, &mut b).unwrap();
+    assert_eq!(b[0], 0x51);
+    assert_eq!(mem.write(p, &[1]), Err(Fault::Denied));
+    arena.unmap(&mut mem, p, 8192).unwrap();
+    assert_eq!(mem.mapped_bytes(), 0);
+    for (len, off) in [(12288, 4096), (8, 4097), (8, 12288)] {
+        assert!(arena
+            .map_private_file(
+                &mut mem,
+                0,
+                len,
+                1,
+                FileGrant {
+                    bytes: &file,
+                    offset: off,
+                    allow_execute: false
+                }
+            )
+            .is_err());
+        assert_eq!(mem.mapped_bytes(), 0);
+    }
+}

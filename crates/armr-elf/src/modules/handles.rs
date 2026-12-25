@@ -1,0 +1,365 @@
+//! Guest libdl handle lifecycle. Host names and bytes are explicitly provided by
+//! the embedding session; guest path strings never access the host filesystem.
+use super::{
+    filename,
+    runtime::{Open, Registry},
+};
+use armr_memory::{batch::Batch, AddressSpace, Permissions};
+use std::collections::{BTreeMap, BTreeSet};
+pub type HostLibraries = BTreeMap<String, BTreeMap<Vec<u8>, u64>>;
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DlError {
+    NoThread,
+    Flags,
+    Name,
+    Missing,
+    Capacity,
+    Busy,
+    Stale,
+    WrongOwner,
+    Guest,
+    Storage,
+}
+impl DlError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoThread => "dynamic loader: thread is not attached",
+            Self::Flags => "dlopen: unsupported flags",
+            Self::Name => "dynamic loader: invalid name",
+            Self::Missing => "dynamic loader: object or symbol not found",
+            Self::Capacity => "dynamic loader: resource limit",
+            Self::Busy => "dynamic loader: initialization in progress",
+            Self::Stale => "dynamic loader: stale or unknown handle",
+            Self::WrongOwner => "dynamic loader: not transaction owner",
+            Self::Guest => "dynamic loader: module or initializer rejected",
+            Self::Storage => "dynamic loader: mapping unavailable",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Global,
+    Guest(String),
+    Host(String),
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenReply {
+    Handle(u64),
+    CallInitializer { token: u64, address: u64 },
+}
+struct Slot {
+    scope: Scope,
+    references: u32,
+    map: Batch,
+}
+struct Work {
+    tid: u32,
+    token: u64,
+    handle: u64,
+    slot: Slot,
+}
+pub struct Handles {
+    registry: Registry,
+    host: HostLibraries,
+    slots: BTreeMap<u64, Slot>,
+    ids: BTreeMap<Scope, u64>,
+    errors: BTreeMap<u32, Option<DlError>>,
+    work: Option<Work>,
+    next: u64,
+    limit: usize,
+    end: u64,
+}
+fn base_name(input: &[u8]) -> Result<&str, DlError> {
+    if input.is_empty() || input.len() > 4096 || input.iter().any(|b| matches!(b, 0 | b'\\' | b':'))
+    {
+        return Err(DlError::Name);
+    }
+    let s = std::str::from_utf8(input).map_err(|_| DlError::Name)?;
+    if s.split('/').any(|p| p == "." || p == "..") {
+        return Err(DlError::Name);
+    }
+    filename(s.rsplit('/').next().unwrap_or("").as_bytes()).map_err(|_| DlError::Name)
+}
+impl Handles {
+    /// Reserve a private, non-overlapping handle-address range. A closed slot is
+    /// never recycled, preventing an old guest handle from opening a different object.
+    pub fn new(
+        registry: Registry,
+        host: HostLibraries,
+        base: u64,
+        capacity: usize,
+        span: u64,
+    ) -> Result<Self, DlError> {
+        if registry.has_pending()
+            || registry.committed_names().next().is_none()
+            || base == 0
+            || base % 16 != 0
+            || capacity == 0
+            || capacity > 4096
+            || span < 16
+            || span % 16 != 0
+        {
+            return Err(DlError::Capacity);
+        }
+        let end = base.checked_add(span).ok_or(DlError::Capacity)?;
+        for (n, s) in &host {
+            filename(n.as_bytes()).map_err(|_| DlError::Name)?;
+            if s.iter()
+                .any(|(k, v)| k.is_empty() || k.contains(&0) || *v == 0)
+            {
+                return Err(DlError::Name);
+            }
+        }
+        Ok(Self {
+            registry,
+            host,
+            slots: BTreeMap::new(),
+            ids: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            work: None,
+            next: base,
+            limit: capacity,
+            end,
+        })
+    }
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+    pub fn attach_thread(&mut self, tid: u32) -> Result<(), DlError> {
+        if tid == 0 || self.errors.contains_key(&tid) {
+            return Err(DlError::NoThread);
+        }
+        if self.errors.len() >= 1024 {
+            return Err(DlError::Capacity);
+        }
+        self.errors.insert(tid, None);
+        Ok(())
+    }
+    pub fn detach_thread(&mut self, tid: u32) -> Result<(), DlError> {
+        if self.work.as_ref().is_some_and(|w| w.tid == tid) {
+            return Err(DlError::Busy);
+        }
+        self.errors
+            .remove(&tid)
+            .map(|_| ())
+            .ok_or(DlError::NoThread)
+    }
+    fn checked<T>(
+        &mut self,
+        tid: u32,
+        f: impl FnOnce(&mut Self) -> Result<T, DlError>,
+    ) -> Result<T, DlError> {
+        if !self.errors.contains_key(&tid) {
+            return Err(DlError::NoThread);
+        }
+        let val = f(self);
+        if let Err(e) = val {
+            self.errors.insert(tid, Some(e));
+        }
+        val
+    }
+    /// Consume the calling thread's previous error. ABI adapters copy the
+    /// returned bounded static message into that thread's guest error buffer.
+    pub fn take_error(&mut self, tid: u32) -> Result<Option<&'static str>, DlError> {
+        Ok(self
+            .errors
+            .get_mut(&tid)
+            .ok_or(DlError::NoThread)?
+            .take()
+            .map(DlError::message))
+    }
+    fn reserve(&mut self, scope: Scope, mem: &mut AddressSpace) -> Result<(u64, Slot), DlError> {
+        if self.slots.len() + usize::from(self.work.is_some()) >= self.limit {
+            return Err(DlError::Capacity);
+        }
+        let next = self
+            .next
+            .checked_add(16)
+            .filter(|&a| a <= self.end)
+            .ok_or(DlError::Capacity)?;
+        let mut temp = AddressSpace::new(16, 1);
+        temp.map(self.next, 16, Permissions::R, &[])
+            .map_err(|_| DlError::Storage)?;
+        let receipt = mem.install_batch(temp).map_err(|_| DlError::Storage)?;
+        let at = self.next;
+        self.next = next;
+        Ok((
+            at,
+            Slot {
+                scope,
+                references: 1,
+                map: receipt,
+            },
+        ))
+    }
+    fn publish(&mut self, h: u64, s: Slot) -> OpenReply {
+        self.ids.insert(s.scope.clone(), h);
+        self.slots.insert(h, s);
+        OpenReply::Handle(h)
+    }
+    pub fn open<'a>(
+        &mut self,
+        tid: u32,
+        name: Option<&[u8]>,
+        flags: u32,
+        catalog: &BTreeMap<&'a str, &'a [u8]>,
+        mem: &mut AddressSpace,
+    ) -> Result<OpenReply, DlError> {
+        self.checked(tid, |d| {
+            if !matches!(flags, 1 | 2) {
+                return Err(DlError::Flags);
+            }
+            let mut fresh = false;
+            let scope = if let Some(raw) = name {
+                let n = base_name(raw)?;
+                if d.registry.committed_names().any(|v| v == n) {
+                    Scope::Guest(n.to_owned())
+                } else if catalog.contains_key(n) {
+                    fresh = true;
+                    Scope::Guest(n.to_owned())
+                } else if d.host.contains_key(n) {
+                    Scope::Host(n.to_owned())
+                } else {
+                    return Err(DlError::Missing);
+                }
+            } else {
+                Scope::Global
+            };
+            if let Some(&h) = d.ids.get(&scope) {
+                let s = d.slots.get_mut(&h).ok_or(DlError::Stale)?;
+                mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
+                s.references = s.references.checked_add(1).ok_or(DlError::Capacity)?;
+                return Ok(OpenReply::Handle(h));
+            }
+            if fresh && d.work.is_some() {
+                return Err(DlError::Busy);
+            }
+            let (h, s) = d.reserve(scope, mem)?;
+            if !fresh {
+                return Ok(d.publish(h, s));
+            }
+            let Scope::Guest(ref n) = s.scope else {
+                unreachable!()
+            };
+            let names = d.host.keys().map(String::as_str).collect::<BTreeSet<_>>();
+            let token = match d.registry.stage(
+                n,
+                catalog,
+                &names,
+                |k| d.host.values().find_map(|v| v.get(k).copied()),
+                mem,
+            ) {
+                Ok(Open::Staged(t)) => t,
+                _ => {
+                    mem.remove_batch(&s.map).map_err(|_| DlError::Storage)?;
+                    return Err(DlError::Guest);
+                }
+            };
+            d.work = Some(Work {
+                tid,
+                token,
+                handle: h,
+                slot: s,
+            });
+            d.advance(token, mem)
+        })
+    }
+    fn advance(&mut self, token: u64, mem: &AddressSpace) -> Result<OpenReply, DlError> {
+        if let Some(address) = self
+            .registry
+            .next_initializer(token)
+            .map_err(|_| DlError::Stale)?
+        {
+            return Ok(OpenReply::CallInitializer { token, address });
+        }
+        mem.validate_batch(&self.work.as_ref().ok_or(DlError::Stale)?.slot.map)
+            .map_err(|_| DlError::Stale)?;
+        self.registry
+            .commit(token, mem)
+            .map_err(|_| DlError::Guest)?;
+        let w = self.work.take().expect("commit checked");
+        Ok(self.publish(w.handle, w.slot))
+    }
+    fn owner(&self, tid: u32, t: u64) -> Result<(), DlError> {
+        let w = self
+            .work
+            .as_ref()
+            .filter(|w| w.token == t)
+            .ok_or(DlError::Stale)?;
+        if w.tid != tid {
+            return Err(DlError::WrongOwner);
+        }
+        Ok(())
+    }
+    /// The trusted processor owner supplies the address only after a real balanced return.
+    pub fn initializer_returned(
+        &mut self,
+        tid: u32,
+        token: u64,
+        pc: u64,
+        mem: &AddressSpace,
+    ) -> Result<OpenReply, DlError> {
+        self.checked(tid, |d| {
+            d.owner(tid, token)?;
+            d.registry
+                .initializer_returned(token, pc)
+                .map_err(|_| DlError::Guest)?;
+            d.advance(token, mem)
+        })
+    }
+    pub fn abort(&mut self, tid: u32, token: u64, mem: &mut AddressSpace) -> Result<(), DlError> {
+        self.checked(tid, |d| {
+            d.owner(tid, token)?;
+            let slot = &d.work.as_ref().unwrap().slot;
+            mem.validate_batch(&slot.map)
+                .map_err(|_| DlError::Storage)?;
+            d.registry
+                .rollback(token, mem)
+                .map_err(|_| DlError::Storage)?;
+            mem.remove_batch(&slot.map).map_err(|_| DlError::Storage)?;
+            d.work = None;
+            Ok(())
+        })
+    }
+    pub fn symbol(
+        &mut self,
+        tid: u32,
+        h: u64,
+        symbol: &[u8],
+        mem: &AddressSpace,
+    ) -> Result<u64, DlError> {
+        self.checked(tid, |d| {
+            if symbol.is_empty() || symbol.len() > 65535 || symbol.contains(&0) {
+                return Err(DlError::Name);
+            }
+            let s = d.slots.get(&h).ok_or(DlError::Stale)?;
+            mem.validate_batch(&s.map).map_err(|_| DlError::Stale)?;
+            d.registry.validate(mem).map_err(|_| DlError::Stale)?;
+            let found = match &s.scope {
+                Scope::Global => d
+                    .registry
+                    .global_export(symbol)
+                    .or_else(|| d.host.values().find_map(|lib| lib.get(symbol).copied())),
+                Scope::Guest(n) => d.registry.export(n, symbol),
+                Scope::Host(n) => d.host[n].get(symbol).copied(),
+            };
+            found.ok_or(DlError::Missing)
+        })
+    }
+    /// Closing the last reference releases only the handle. As on the C++
+    /// reference, initialized guest images live until process teardown.
+    pub fn close(&mut self, tid: u32, h: u64, mem: &mut AddressSpace) -> Result<(), DlError> {
+        self.checked(tid, |d| {
+            let slot = d.slots.get_mut(&h).ok_or(DlError::Stale)?;
+            mem.validate_batch(&slot.map).map_err(|_| DlError::Stale)?;
+            if slot.references > 1 {
+                slot.references -= 1;
+                return Ok(());
+            }
+            mem.remove_batch(&slot.map).map_err(|_| DlError::Storage)?;
+            d.ids.remove(&slot.scope);
+            d.slots.remove(&h);
+            Ok(())
+        })
+    }
+}

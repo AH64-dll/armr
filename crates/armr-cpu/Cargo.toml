@@ -8,6 +8,7 @@ license = "MIT"
 [features]
 default = []
 native-jit = ["dep:armr-memory"]
+multi-cpu = ["native-jit"]
 
 [dependencies]
 armr-memory = { path = "../armr-memory", optional = true }
@@ -17,4 +18,12 @@ armr-elf = { path = "../armr-elf", features = ["mapped-memory"] }
 
 [[example]]
 name = "fixture_call"
+required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_modules"
+required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_dlopen"
 required-features = ["native-jit"]

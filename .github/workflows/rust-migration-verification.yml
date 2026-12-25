@@ -7,6 +7,10 @@ on:
         type: boolean
         description: Provision pinned native dependencies and run the original Windows core/full gate
         default: false
+      rust_windows:
+        type: boolean
+        description: Build pinned MSVC native Rust bridge and execute owned Windows fixtures
+        default: false
 permissions:
   contents: read
 jobs:
@@ -59,3 +63,15 @@ jobs:
       - name: Full native host and launcher, then original core suite
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
+  native-rust-windows:
+    if: inputs.rust_windows
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Native MSVC Rust migration synthetic gate (not desktop acceptance)
+        shell: pwsh
+        run: ./xtask/windows_rust_native.ps1 -Provision

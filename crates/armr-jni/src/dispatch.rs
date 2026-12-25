@@ -126,7 +126,7 @@ pub fn call(
             )?
             .raw()
         }
-        168 => vm.string(thread, env, r)?.modified_utf8().len() as u64,
+        168 => vm.string(thread, env, r)?.modified_utf8_len() as u64,
         171 => vm.array(thread, env, r)?.len() as u64,
         176 | 179 | 180 => vm
             .new_array(

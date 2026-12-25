@@ -260,3 +260,189 @@ fn dependency_order_root_shadowing_and_transactional_failures() {
         Err(ModuleError::BadName)
     ));
 }
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn sibling_dynamic_stage_constructor_visibility_and_rollback() {
+    use armr_memory::{AddressSpace, Permissions};
+    use modules::runtime::{Open, OpenError, Registry};
+    use std::collections::{BTreeMap, BTreeSet};
+    let base = linker_fixture();
+    let mut child = base.clone();
+    child[0x401..0x406].copy_from_slice(b"base1"); // catalogued existing sibling, not host DLL
+    child[0x409..0x411].copy_from_slice(b"f\0\0\0\0\0\0\0"); // resolve original base export f
+    let input = BTreeMap::from([("base1", base.as_slice()), ("child", child.as_slice())]);
+    let allowed = BTreeSet::from(["owned"]);
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut r = Registry::new(0x10000).unwrap();
+    let host = |s: &[u8]| (s == b"service").then_some(0x8000);
+    let Open::Staged(t) = r.stage("base1", &input, &allowed, host, &mut mem).unwrap() else {
+        panic!()
+    };
+    assert!(r.export("base1", b"f").is_none());
+    assert!(matches!(r.commit(t, &mem), Err(OpenError::NotInitialized)));
+    assert!(matches!(
+        r.stage("other", &input, &allowed, host, &mut mem),
+        Err(OpenError::Busy)
+    ));
+    let init = r.next_initializer(t).unwrap().unwrap();
+    assert_eq!(init, 0x10800);
+    assert!(r.initializer_returned(t, init + 4).is_err());
+    r.initializer_returned(t, init).unwrap();
+    r.commit(t, &mem).unwrap();
+    assert_eq!(r.export("base1", b"f"), Some(0x10800));
+    assert_eq!(
+        r.stage("base1", &input, &allowed, host, &mut mem).unwrap(),
+        Open::Existing
+    );
+    let was = mem.mapped_bytes();
+    let Open::Staged(c) = r.stage("child", &input, &allowed, host, &mut mem).unwrap() else {
+        panic!()
+    };
+    assert!(mem.mapped_bytes() > was);
+    assert!(r.export("child", b"f").is_none());
+    let bind = 0x10000 + (1_u64 << 32) + 0x1030;
+    let mut target = [0; 8];
+    mem.read(bind, &mut target).unwrap();
+    assert_eq!(u64::from_le_bytes(target), 0x10800);
+    r.rollback(c, &mut mem).unwrap();
+    assert_eq!(mem.mapped_bytes(), was);
+    assert!(mem.read(bind, &mut target).is_err());
+    let Open::Staged(c2) = r.stage("child", &input, &allowed, host, &mut mem).unwrap() else {
+        panic!()
+    };
+    assert_ne!(c, c2);
+    assert!(r.rollback(c, &mut mem).is_err());
+    assert!(r.next_initializer(c).is_err());
+    let pc = r.next_initializer(c2).unwrap().unwrap();
+    assert_eq!(pc, 0x10800 + (1_u64 << 32));
+    r.initializer_returned(c2, pc).unwrap();
+    r.commit(c2, &mem).unwrap();
+    assert_eq!(r.committed_names().collect::<Vec<_>>(), ["base1", "child"]);
+    mem.unmap(0x10000).unwrap();
+    mem.map(0x10000, 0x1000, Permissions::RX, &[]).unwrap();
+    assert!(r.stage("base1", &input, &allowed, host, &mut mem).is_err());
+}
+
+#[test]
+fn never_bind_an_unimplemented_version_ifunc_or_tls_as_a_plain_address() {
+    // Replace the first optional DT_NEEDED with a VERSYM table of three entries.
+    let mut b = linker_fixture();
+    put64(&mut b, 0x250, 0x6ffffff0);
+    put64(&mut b, 0x258, 0x690);
+    put16(&mut b, 0x692, 1);
+    put16(&mut b, 0x694, 1);
+    let p = LoadPlan::parse(&b, 0x10000).unwrap();
+    assert!(p.dynamic().is_ok());
+    for value in [2, 0x8001] {
+        put16(&mut b, 0x694, value);
+        let p = LoadPlan::parse(&b, 0x10000).unwrap();
+        assert!(matches!(p.dynamic(), Err(Error::Unsupported(0x6ffffff0))));
+    }
+    for kind in [6, 10] {
+        let mut b = linker_fixture();
+        b[0x474] = 0x10 | kind;
+        let p = LoadPlan::parse(&b, 0x10000).unwrap();
+        assert!(matches!(
+            p.dynamic().unwrap().relocate(|_| Some(0x8000)),
+            Err(Error::Symbol)
+        ));
+    }
+}
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn guest_dynamic_handles_refcount_error_isolation_scopes_and_unknown_names() {
+    use armr_memory::AddressSpace;
+    use modules::{
+        handles::{DlError, Handles, OpenReply},
+        runtime::{Open, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = linker_fixture();
+    let cat = BTreeMap::from([("root", b.as_slice()), ("sibling", b.as_slice())]);
+    let lib = BTreeMap::from([(
+        "owned".to_owned(),
+        BTreeMap::from([(b"service".to_vec(), 0xc800u64)]),
+    )]);
+    let mut m = AddressSpace::new(4 << 20, 64);
+    let mut r = Registry::new(0x10000).unwrap();
+    let Open::Staged(t) = r
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut m,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    r.initializer_returned(t, r.next_initializer(t).unwrap().unwrap())
+        .unwrap();
+    r.commit(t, &m).unwrap();
+    let mut dl = Handles::new(r, lib, 0xf0000, 6, 4096).unwrap();
+    dl.attach_thread(7).unwrap();
+    dl.attach_thread(8).unwrap();
+    let OpenReply::Handle(root) = dl
+        .open(7, Some(b"/some/packed/root"), 2, &cat, &mut m)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::Handle(global) = dl.open(8, None, 1, &cat, &mut m).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        dl.open(8, Some(b"root"), 2, &cat, &mut m).unwrap(),
+        OpenReply::Handle(root)
+    );
+    assert_eq!(dl.symbol(7, root, b"f", &m), Ok(0x10800));
+    assert_eq!(dl.symbol(7, root, b"service", &m), Err(DlError::Missing));
+    assert_eq!(dl.take_error(8).unwrap(), None);
+    assert_eq!(dl.take_error(7).unwrap(), Some(DlError::Missing.message()));
+    assert_eq!(dl.take_error(7).unwrap(), None);
+    assert_eq!(dl.symbol(8, global, b"service", &m), Ok(0xc800));
+    let OpenReply::CallInitializer { token, address } =
+        dl.open(7, Some(b"sibling"), 2, &cat, &mut m).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(dl.registry().export("sibling", b"f"), None);
+    assert_eq!(
+        dl.initializer_returned(8, token, address, &m),
+        Err(DlError::WrongOwner)
+    );
+    assert_eq!(dl.abort(8, token, &mut m), Err(DlError::WrongOwner));
+    dl.abort(7, token, &mut m).unwrap();
+    assert!(dl.registry().export("sibling", b"f").is_none());
+    let OpenReply::CallInitializer { token, address } =
+        dl.open(7, Some(b"sibling"), 1, &cat, &mut m).unwrap()
+    else {
+        panic!()
+    };
+    let OpenReply::Handle(sibling) = dl.initializer_returned(7, token, address, &m).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dl.symbol(7, sibling, b"f", &m), Ok(address));
+    assert_eq!(dl.symbol(7, global, b"f", &m), Ok(0x10800));
+    dl.close(7, root, &mut m).unwrap();
+    assert!(dl.symbol(8, root, b"f", &m).is_ok());
+    dl.close(8, root, &mut m).unwrap();
+    assert_eq!(dl.symbol(7, root, b"f", &m), Err(DlError::Stale));
+    let OpenReply::Handle(new) = dl.open(7, Some(b"root"), 2, &cat, &mut m).unwrap() else {
+        panic!()
+    };
+    assert_ne!(new, root);
+    assert_eq!(
+        dl.open(7, Some(b"../root"), 2, &cat, &mut m),
+        Err(DlError::Name)
+    );
+    assert_eq!(
+        dl.open(7, Some(b"missing.so"), 2, &cat, &mut m),
+        Err(DlError::Missing)
+    );
+    assert_eq!(dl.open(7, None, 0x400, &cat, &mut m), Err(DlError::Flags));
+    dl.detach_thread(8).unwrap();
+    assert_eq!(dl.close(8, sibling, &mut m), Err(DlError::NoThread));
+}
