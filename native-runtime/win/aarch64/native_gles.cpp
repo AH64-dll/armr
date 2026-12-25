@@ -11898,6 +11898,9 @@ bool NativeGles::Uniform1fv(std::int32_t location, std::int32_t count,
         SetError(error, "native GLES glUniform1fv guest values are invalid");
         return false;
     }
+    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
+    // the null value pointer that goes with it, so skip the call.
+    if (count == 0) return true;
     ClearGlErrors();
     glUniform1fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
                  host_values.empty() ? nullptr : host_values.data());
@@ -11928,6 +11931,9 @@ bool NativeGles::Uniform2fv(std::int32_t location, std::int32_t count,
         SetError(error, "native GLES glUniform2fv guest values are invalid");
         return false;
     }
+    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
+    // the null value pointer that goes with it, so skip the call.
+    if (count == 0) return true;
     ClearGlErrors();
     glUniform2fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
                  host_values.empty() ? nullptr : host_values.data());
@@ -11973,6 +11979,9 @@ bool NativeGles::Uniform4fv(std::int32_t location, std::int32_t count,
         SetError(error, "native GLES glUniform4fv guest values are invalid");
         return false;
     }
+    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
+    // the null value pointer that goes with it, so skip the call.
+    if (count == 0) return true;
     ClearGlErrors();
     glUniform4fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
                  host_values.empty() ? nullptr : host_values.data());
@@ -12013,6 +12022,9 @@ bool NativeGles::UniformMatrix4fv(std::int32_t location,
                  "native GLES glUniformMatrix4fv guest values are invalid");
         return false;
     }
+    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
+    // the null value pointer that goes with it, so skip the call.
+    if (count == 0) return true;
     ClearGlErrors();
     glUniformMatrix4fv(
         static_cast<GLint>(location), static_cast<GLsizei>(count), GL_FALSE,
