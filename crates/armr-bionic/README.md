@@ -307,3 +307,14 @@ without a frame refuses pthread_once. The two native tests verify
 concurrent once runs exactly one actual initializer with both live
 stack sentinels preserved, and a genuine failed initializer rolls back
 before a successful native retry.
+
+For startup initial-exec ELF static TLS, the loader must pair core
+PreparedModules::link_static_tls's exact linked image and StaticTls
+template. Map the main template explicitly before attaching its thread
+prefix. ThreadRuntime::new_with_tls makes fresh independently aligned
+template blocks for spawned workers and places guarded stacks after the
+full mapped TLS span. Both guard and errno initialization preserve ELF
+module data. The real guest fixture proves two independently spawned
+workers access private TLS through the native TPIDR register and actual
+TLS relocation, main TLS remains unchanged, and full worker blocks
+release at join. TLS loaded later by dlopen/TLSDESC/GD/LD is not claimed.

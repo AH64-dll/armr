@@ -37,6 +37,19 @@ fn bad() -> Fault {
     Fault::Service("invalid guest JNI array elements lease")
 }
 impl Elements {
+    /// Cancelling the process discards uncommitted guest copies. Never free a
+    /// replacement mapping and never call guest code during this cleanup.
+    pub(super) fn discard(&mut self, heap: &mut GuestHeap, mem: &mut AddressSpace) -> usize {
+        let mut stale = 0;
+        for (ptr, l) in self.live.drain() {
+            if mem.allocation_id(ptr, l.len.max(1)) != Ok(l.allocation)
+                || heap.unpin(mem, ptr).is_err()
+            {
+                stale += 1;
+            }
+        }
+        stale
+    }
     pub(super) fn count(&self) -> usize {
         self.live.len()
     }

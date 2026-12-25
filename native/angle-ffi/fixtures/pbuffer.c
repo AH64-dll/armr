@@ -52,3 +52,9 @@ int fixture_unpack_bounds(void){
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT,4);glDeleteTextures(1,&tex);return glGetError()==GL_NO_ERROR;
 }
+
+int fixture_pack_alignment(void){GLint a=0;glGetIntegerv(GL_PACK_ALIGNMENT,&a);return glGetError()==GL_NO_ERROR?a:0;}
+// Only offered on actual ES3 contexts. Eagerly verify the invalid state here
+// to make a pack-state refusal independent of the implementation under test.
+int fixture_pack_rows(GLint n){const char *v=(const char*)glGetString(GL_VERSION);if(!v||strncmp(v,"OpenGL ES 3.",12)!=0)return 0;
+    glPixelStorei(0x0d02,n);GLint observed=-1;glGetIntegerv(0x0d02,&observed);return glGetError()==GL_NO_ERROR&&observed==n;}

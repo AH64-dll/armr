@@ -218,6 +218,7 @@ fn check_driver(mut h: Driver<Window>) -> Result<Receipt, Fault> {
         restored == saved && h.media().frames.len() == 3,
         "restored output differs",
     )?;
+    h.finish_process()?;
     Ok(Receipt {
         posts: h.media().frames.len(),
         pixels: h.media().frames.len() * WIDTH * HEIGHT,

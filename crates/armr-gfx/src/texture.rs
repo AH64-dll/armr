@@ -115,14 +115,18 @@ impl Textures {
                 invoke(op, args, &[])
             }
             26 => {
-                if a[0] != 0x0cf5 {
+                if !matches!(a[0], 0x0cf5 | 0x0d05) {
                     return Err(DrawError::Guest(ENUM));
                 }
                 if !matches!(a[1], 1 | 2 | 4 | 8) {
                     return Err(DrawError::Guest(VALUE));
                 }
-                invoke(op, args, &[])?;
-                self.unpack = a[1];
+                if a[0] == 0x0d05 {
+                    invoke(0x1002, args, &[])?;
+                } else {
+                    invoke(op, args, &[])?;
+                    self.unpack = a[1];
+                }
                 Ok(0)
             }
             27 | 28 => {

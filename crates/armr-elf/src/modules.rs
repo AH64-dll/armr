@@ -97,6 +97,48 @@ impl<'a> PreparedModules<'a> {
     ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
         self.link_with_prior(|_, _| None, host)
     }
+    /// Build one immutable initial-exec TLS layout for the startup graph.
+    /// Every owner thread must map its own copy before entering the guest.
+    pub fn link_static_tls(
+        &self,
+        mut host: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> std::result::Result<(ModuleSet<'_>, static_tls::StaticTls), ModuleError> {
+        let mut tls = static_tls::StaticTls::from_plans(&self.order)?;
+        let mut ready: Vec<LoadedModule<'_>> = Vec::new();
+        for (name, p) in &self.order {
+            let metadata = p.dynamic()?;
+            let image = metadata.relocate_initial_exec(
+                |sym, version| match version {
+                    Some(r) => ready
+                        .iter()
+                        .find(|m| m.name.as_bytes() == r.library)?
+                        .metadata
+                        .versioned_export(sym, r.version),
+                    None => ready
+                        .iter()
+                        .find_map(|m| m.metadata.export(sym))
+                        .or_else(|| host(sym)),
+                },
+                tls.target(name, 0),
+                |sym, version| match version {
+                    Some(r) => {
+                        let m = ready.iter().find(|m| m.name.as_bytes() == r.library)?;
+                        tls.target(m.name, m.metadata.tls_export(sym, Some(r.version))?)
+                    }
+                    None => ready
+                        .iter()
+                        .find_map(|m| tls.target(m.name, m.metadata.tls_export(sym, None)?)),
+                },
+            )?;
+            tls.refresh(name, p, &image)?;
+            ready.push(LoadedModule {
+                name,
+                metadata,
+                image,
+            });
+        }
+        Ok((ModuleSet { ready }, tls))
+    }
     pub(crate) fn link_with_prior(
         &self,
         mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
@@ -182,3 +224,5 @@ pub mod catalog;
 
 #[cfg(feature = "mapped-memory")]
 pub mod libdl;
+
+pub mod static_tls;

@@ -1,12 +1,10 @@
 //! Page-aligned guest stack with explicit inaccessible guards on both sides.
-use super::{AddressSpace, Fault, Permissions};
+use super::{batch::Batch, AddressSpace, Fault, Permissions};
 const PAGE: usize = 4096;
 pub struct GuestStack {
     base: u64,
     size: usize,
-    body_id: u64,
-    guards: [u64; 2],
-    owner: std::sync::Arc<()>,
+    receipt: Batch,
 }
 impl GuestStack {
     /// base is the first RW byte, not the lower guard. Reserves [base-PAGE, top+PAGE).
@@ -17,32 +15,23 @@ impl GuestStack {
         let lo = base - PAGE as u64;
         let hi = base.checked_add(size as u64).ok_or(Fault::Overflow)?;
         hi.checked_add(PAGE as u64).ok_or(Fault::Overflow)?;
-        mem.map(lo, PAGE, Permissions::NONE, &[])?;
-        if let Err(e) = mem.map(base, size, Permissions::RW, &[]) {
-            mem.unmap(lo)?;
-            return Err(e);
+        let full = size.checked_add(PAGE * 2).ok_or(Fault::Overflow)?;
+        if full > mem.remaining_bytes() || mem.remaining_regions() < 3 {
+            return Err(Fault::Limit);
         }
-        if let Err(e) = mem.map(hi, PAGE, Permissions::NONE, &[]) {
-            mem.unmap(base)?;
-            mem.unmap(lo)?;
-            return Err(e);
-        }
+        let mut incoming = AddressSpace::new(full, 3);
+        incoming.map(lo, PAGE, Permissions::NONE, &[])?;
+        incoming.map(base, size, Permissions::RW, &[])?;
+        incoming.map(hi, PAGE, Permissions::NONE, &[])?;
+        let receipt = mem.install_batch(incoming)?;
         Ok(Self {
             base,
             size,
-            owner: mem.identity.clone(),
-            body_id: mem.allocation_id(base, size)?,
-            guards: [mem.allocation_id(lo, PAGE)?, mem.allocation_id(hi, PAGE)?],
+            receipt,
         })
     }
     fn validate(&self, m: &AddressSpace) -> Result<(), Fault> {
-        if !std::sync::Arc::ptr_eq(&self.owner, &m.identity)
-            || m.allocation_id(self.base, self.size)? != self.body_id
-            || m.allocation_id(self.base - PAGE as u64, PAGE)? != self.guards[0]
-            || m.allocation_id(self.top(), PAGE)? != self.guards[1]
-        {
-            return Err(Fault::Unmapped);
-        }
+        m.validate_batch(&self.receipt)?;
         if m.permissions(self.base, self.size)? != Permissions::RW
             || m.permissions(self.base - PAGE as u64, PAGE)? != Permissions::NONE
             || m.permissions(self.top(), PAGE)? != Permissions::NONE
@@ -89,9 +78,6 @@ impl GuestStack {
     }
     pub fn release(&self, m: &mut AddressSpace) -> Result<(), Fault> {
         self.validate(m)?;
-        m.unmap(self.base - PAGE as u64)?;
-        m.unmap(self.base)?;
-        m.unmap(self.top())?;
-        Ok(())
+        m.remove_batch(&self.receipt)
     }
 }

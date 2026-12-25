@@ -1,6 +1,7 @@
 //! Phase two: inspect ELF metadata, resolve symbols, and produce a sparse,
 //! read-only relocated view. This does not open files named by DT_NEEDED.
 use super::*;
+use modules::static_tls::TlsTarget;
 use std::collections::BTreeMap;
 use versions::{Version, Versions};
 const MAX_ITEMS: u64 = 1 << 20;
@@ -15,6 +16,8 @@ pub struct Dynamic<'a> {
     needed: Vec<&'a [u8]>,
     exports: BTreeMap<&'a [u8], u64>,
     versioned_exports: VersionExports<'a>,
+    tls_exports: BTreeMap<&'a [u8], u64>,
+    tls_versions: VersionExports<'a>,
     versions: Versions<'a>,
 }
 #[derive(Debug)]
@@ -100,6 +103,8 @@ impl<'a> Dynamic<'a> {
             needed: Vec::new(),
             exports: BTreeMap::new(),
             versioned_exports: BTreeMap::new(),
+            tls_exports: BTreeMap::new(),
+            tls_versions: BTreeMap::new(),
             versions: Versions::default(),
         };
         for off in names {
@@ -116,36 +121,44 @@ impl<'a> Dynamic<'a> {
                 || u32at(s, 0) == 0
                 || !matches!(s[4] >> 4, 1 | 2)
                 || matches!(s[5] & 3, 1 | 2)
-                || matches!(s[4] & 15, 6 | 10)
+                || s[4] & 15 == 10
+                || (s[4] & 15 == 6 && plan.tls.is_none())
             {
                 continue;
             }
             let name = this.name(u64::from(u32at(s, 0)))?;
-            let val = this.defined(s)?;
+            let is_tls = s[4] & 15 == 6;
+            let val = if is_tls {
+                this.tls_defined(s)?
+            } else {
+                this.defined(s)?
+            };
+            let (exports, versioned) = if is_tls {
+                (&mut this.tls_exports, &mut this.tls_versions)
+            } else {
+                (&mut this.exports, &mut this.versioned_exports)
+            };
+            let explicit_versions = this.versions.indices_present();
             match version {
                 Version::Local => {}
                 Version::Unversioned => {
-                    if let Some(prior) = this.exports.get(name) {
-                        if this.has_tag(versions::VERSYM) && *prior != val {
+                    if let Some(prior) = exports.get(name) {
+                        if explicit_versions && *prior != val {
                             return Err(Error::Symbol);
                         }
                     }
-                    this.exports.entry(name).or_insert(val);
+                    exports.entry(name).or_insert(val);
                 }
                 Version::Definition { version, hidden } => {
-                    let old = this
-                        .versioned_exports
-                        .entry(name)
-                        .or_default()
-                        .insert(version, val);
+                    let old = versioned.entry(name).or_default().insert(version, val);
                     if old.is_some_and(|v| v != val) {
                         return Err(Error::Symbol);
                     }
                     if !hidden {
-                        if this.exports.get(name).is_some_and(|&v| v != val) {
+                        if exports.get(name).is_some_and(|&v| v != val) {
                             return Err(Error::Symbol);
                         }
-                        this.exports.entry(name).or_insert(val);
+                        exports.entry(name).or_insert(val);
                     }
                 }
                 Version::Required(_) => return Err(Error::Symbol),
@@ -211,6 +224,53 @@ impl<'a> Dynamic<'a> {
     }
     pub fn versioned_export(&self, name: &[u8], version: &[u8]) -> Option<u64> {
         self.versioned_exports.get(name)?.get(version).copied()
+    }
+    pub(crate) fn tls_export(&self, name: &[u8], version: Option<&[u8]>) -> Option<u64> {
+        match version {
+            Some(v) => self.tls_versions.get(name)?.get(v).copied(),
+            None => self.tls_exports.get(name).copied(),
+        }
+    }
+    fn tls_defined(&self, s: &[u8]) -> Result<u64> {
+        let tls = self.plan.tls.ok_or(Error::Symbol)?;
+        let offset = u64at(s, 8);
+        if s[4] & 15 != 6
+            || !matches!(u16at(s, 6), 1..=0xfeff)
+            || offset >= tls.memory_size
+            || add(offset, u64at(s, 16))? > tls.memory_size
+        {
+            return Err(Error::Symbol);
+        }
+        Ok(offset)
+    }
+    fn tls_resolve(
+        &self,
+        idx: u32,
+        local: Option<TlsTarget>,
+        resolver: &mut impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<TlsTarget>,
+    ) -> Result<TlsTarget> {
+        if idx == 0 {
+            return local.ok_or(Error::Symbol);
+        }
+        let s = block(self.symbols, u64::from(idx) * 24, 24)?;
+        if u16at(s, 6) != 0 {
+            let mut t = local.ok_or(Error::Symbol)?;
+            t.addr = add(t.first, self.tls_defined(s)?)?;
+            return Ok(t);
+        }
+        if s[4] & 15 != 6 || !matches!(s[4] >> 4, 1 | 2) || s[5] & 3 != 0 {
+            return Err(Error::Symbol);
+        }
+        let name = self.name(u64::from(u32at(s, 0)))?;
+        if name.is_empty() {
+            return Err(Error::Symbol);
+        }
+        let version = match self.versions.get(idx, false)? {
+            Version::Unversioned => None,
+            Version::Required(r) => Some(r),
+            _ => return Err(Error::Symbol),
+        };
+        resolver(name, version).ok_or_else(|| Error::Unresolved(name.to_vec()))
     }
     pub(crate) fn name(&self, offset: u64) -> Result<&'a [u8]> {
         let s = self
@@ -285,8 +345,28 @@ impl<'a> Dynamic<'a> {
     }
     pub fn relocate_versioned(
         &self,
-        mut resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
     ) -> Result<LinkedImage<'a>> {
+        self.relocate_inner(resolver, false, None, |_, _| None)
+    }
+    pub(crate) fn relocate_initial_exec(
+        &self,
+        resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        local: Option<TlsTarget>,
+        tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<TlsTarget>,
+    ) -> Result<LinkedImage<'a>> {
+        self.relocate_inner(resolver, true, local, tls)
+    }
+    fn relocate_inner(
+        &self,
+        mut resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        allow_static_tls: bool,
+        local: Option<TlsTarget>,
+        mut tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<TlsTarget>,
+    ) -> Result<LinkedImage<'a>> {
+        if self.plan.tls.is_some() && (!allow_static_tls || local.is_none()) {
+            return Err(Error::Unsupported(1030));
+        }
         let mut out = LinkedImage {
             plan: self.plan,
             patches: BTreeMap::new(),
@@ -296,6 +376,15 @@ impl<'a> Dynamic<'a> {
         let mut apply =
             |out: &mut LinkedImage<'a>, va: u64, info: u64, addend: i64| -> Result<()> {
                 let symbol = (info >> 32) as u32;
+                if info as u32 == 1030 && allow_static_tls {
+                    let t = self.tls_resolve(symbol, local, &mut tls)?;
+                    let value = t
+                        .addr
+                        .checked_add_signed(addend)
+                        .filter(|&a| a >= t.first && a < t.end)
+                        .ok_or(Error::Relocation)?;
+                    return out.patch(va, value);
+                }
                 let base = match info as u32 {
                     1027 if symbol == 0 => self.plan.bias,
                     257 | 1025 | 1026 => self.resolve(symbol, &mut resolver)?,

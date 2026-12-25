@@ -375,6 +375,21 @@ impl Jni {
     pub(crate) fn array_loans(&self) -> usize {
         self.arrays.count()
     }
+    pub(crate) fn shutdown(&mut self, mem: &mut AddressSpace) -> Result<(), Fault> {
+        #[cfg(feature = "desktop-probe")]
+        let probe_ok = self.close_probe().is_ok();
+        #[cfg(not(feature = "desktop-probe"))]
+        let probe_ok = true;
+        let bad_strings = self.loans.drain(&mut Buffers(&mut self.loan_heap, mem));
+        let bad_arrays = self.arrays.discard(&mut self.loan_heap, mem);
+        self.activity = None;
+        self.natives = Natives::default();
+        self.vm = Vm::new();
+        if !probe_ok || bad_strings != 0 || bad_arrays != 0 {
+            return Err(Fault::Service("stale JNI resource at shutdown"));
+        }
+        Ok(())
+    }
     pub(crate) fn refs(&self) -> usize {
         self.vm.reference_count()
     }

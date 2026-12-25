@@ -48,6 +48,9 @@ pub fn run_staged(root: &Path) -> Result<Receipt, String> {
     {
         return Err("guest did not confirm complete expected data and teardown".into());
     }
+    guest
+        .finish_process()
+        .map_err(|e| format!("owned asset process close: {e:?}"))?;
     Ok(Receipt {
         assets: count,
         bytes: total,

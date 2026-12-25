@@ -114,3 +114,16 @@ sentinels while only one initializer updates shared memory; a separate
 actual faulting initializer resets the control and a second worker
 successfully retries. Host-level dispatch without the paused stack
 frame cannot silently execute it and returns FrameRequired.
+
+Static ELF TLS follow-up: optional ThreadRuntime::new_with_tls receives the
+exact StaticTls paired with core link_static_tls's ModuleSet (2184981),
+maps a fresh initialized/zero-filled block for every real spawned worker,
+keeps the first 64-byte Bionic TLS prefix/errno/guard contract, aligns
+worker slots and guarded stacks after full TLS span, and validates the
+entire block's MappingKey before join/detached/Stop reclamation. Actual
+owned ELF fixture with PT_TLS and R_AARCH64_TLS_TPREL64 (4 KiB alignment,
+8 KiB zero span) makes two guest-created AArch64 workers read/increment
+private TLS using TPIDR_EL0. Both return 42 from their independent seed 41,
+main thread stays 41, joined full blocks become unmapped. This is
+startup initial-exec TLS only, not a generic dynamic TLS vector or later
+dlopen TLS, nor Java worker attachment.

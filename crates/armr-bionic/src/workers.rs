@@ -13,7 +13,7 @@ use armr_cpu::{
     },
     Arg,
 };
-use armr_elf::modules::catalog::CodeMap;
+use armr_elf::modules::{catalog::CodeMap, static_tls::StaticTls};
 use armr_memory::{stack::GuestStack, Fault, MappingKey, Permissions};
 use armr_platform::ClockSource;
 use std::{
@@ -101,6 +101,7 @@ struct Resources {
     tid: u32,
     tp: u64,
     tp_key: MappingKey,
+    tp_len: usize,
     stack: GuestStack,
 }
 struct Active<'a>(&'a Mutex<State>, &'a Condvar);
@@ -128,6 +129,9 @@ pub struct ThreadRuntime<C> {
     code: CodeMap,
     config: WorkerConfig,
     return_key: MappingKey,
+    tls_template: Option<StaticTls>,
+    tls_span: u64,
+    stride: u64,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -141,8 +145,44 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         code: CodeMap,
         config: WorkerConfig,
     ) -> Result<Arc<Self>, Error> {
+        Self::new_scoped(machine, services, imports, code, config, None)
+    }
+    /// A pinned static initial-exec ELF TLS template from the authorized
+    /// module graph. Dynamic TLS loading remains unsupported.
+    pub fn new_with_tls(
+        machine: Machine,
+        services: Arc<Services<C>>,
+        imports: Arc<Imports>,
+        code: CodeMap,
+        config: WorkerConfig,
+        tls: StaticTls,
+    ) -> Result<Arc<Self>, Error> {
+        Self::new_scoped(machine, services, imports, code, config, Some(tls))
+    }
+    fn new_scoped(
+        machine: Machine,
+        services: Arc<Services<C>>,
+        imports: Arc<Imports>,
+        code: CodeMap,
+        config: WorkerConfig,
+        tls_template: Option<StaticTls>,
+    ) -> Result<Arc<Self>, Error> {
+        let align = tls_template
+            .as_ref()
+            .map(|t| t.alignment().max(PAGE))
+            .unwrap_or(PAGE);
+        let aligned = |n: u64, a: u64| {
+            n.checked_add(a - 1)
+                .map(|x| x & !(a - 1))
+                .ok_or(Error::InvalidConfiguration)
+        };
+        let tls_len = tls_template.as_ref().map(|t| t.bytes().len()).unwrap_or(64);
+        if tls_len < 64 || !align.is_power_of_two() {
+            return Err(Error::InvalidConfiguration);
+        }
+        let tls_span = aligned(tls_len as u64, PAGE)?;
         let valid = config.arena != 0
-            && config.arena % PAGE == 0
+            && config.arena % align == 0
             && config.stack_size >= 4096
             && config.stack_size <= 8 * 1024 * 1024
             && config.stack_size % 4096 == 0
@@ -153,7 +193,12 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         if !valid {
             return Err(Error::InvalidConfiguration);
         }
-        let stride = config.stack_size as u64 + 3 * PAGE;
+        let stride = aligned(
+            tls_span
+                .checked_add(2 * PAGE + config.stack_size as u64)
+                .ok_or(Error::InvalidConfiguration)?,
+            align,
+        )?;
         config
             .arena
             .checked_add(
@@ -178,6 +223,9 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             code,
             config,
             return_key,
+            tls_template,
+            tls_span,
+            stride,
             state: Mutex::default(),
             changed: Condvar::new(),
         }))
@@ -190,7 +238,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         {
             return Err(Errno::AGAIN);
         }
-        let tp = self.config.arena + s.next * (self.config.stack_size as u64 + 3 * PAGE);
+        let tp = self.config.arena + s.next * self.stride;
         s.next += 1;
         s.records.insert(
             tp,
@@ -206,12 +254,21 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         Ok(tp)
     }
     fn allocate(&self, tp: u64, stack_size: usize) -> Result<Resources, Errno> {
+        let tp_len = self
+            .tls_template
+            .as_ref()
+            .map(|t| t.bytes().len())
+            .unwrap_or(64);
         let (stack, tp_key) = self
             .machine
             .edit(|m| {
-                m.map(tp, 64, Permissions::RW, &[])?;
-                let key = m.mapping_key(tp, 64)?;
-                let stack = match GuestStack::map(m, tp + 2 * PAGE, stack_size) {
+                let key = if let Some(t) = self.tls_template.as_ref() {
+                    t.map(m, tp)?
+                } else {
+                    m.map(tp, 64, Permissions::RW, &[])?;
+                    m.mapping_key(tp, 64)?
+                };
+                let stack = match GuestStack::map(m, tp + self.tls_span + PAGE, stack_size) {
                     Ok(s) => s,
                     Err(e) => {
                         m.unmap(tp)?;
@@ -227,12 +284,13 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                 tid,
                 tp,
                 tp_key,
+                tp_len,
                 stack,
             }),
             Err(e) => {
                 self.machine
                     .edit(|m| {
-                        if !tp_key.matches(m, tp, 64) {
+                        if !tp_key.matches(m, tp, tp_len) {
                             return Err(Fault::Unmapped);
                         }
                         stack.release(m)?;
@@ -265,7 +323,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
 
         self.machine
             .edit(|m| {
-                if !res.tp_key.matches(m, res.tp, 64) {
+                if !res.tp_key.matches(m, res.tp, res.tp_len) {
                     return Err(Fault::Unmapped);
                 }
                 res.stack.release(m)?;

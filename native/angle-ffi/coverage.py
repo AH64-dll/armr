@@ -22,7 +22,7 @@ def report():
         if re.search(r'registry->Register\(\s*'+v+r'\s*,',body):
             registered.update(re.findall(r'"(\w+)"',text))
     current=set()
-    for f in ['crates/armr-gfx/src/gles.rs','crates/armr-gfx/src/draw.rs','crates/armr-gfx/src/proc_slot.rs','crates/armr-gfx/src/info.rs','crates/armr-gfx/src/strings.rs','crates/armr-gfx/src/guest_egl.rs','crates/armr-input/src/guest.rs']:
+    for f in ['crates/armr-gfx/src/gles.rs','crates/armr-gfx/src/draw.rs','crates/armr-gfx/src/proc_slot.rs','crates/armr-gfx/src/info.rs','crates/armr-gfx/src/strings.rs','crates/armr-gfx/src/pixels.rs','crates/armr-gfx/src/guest_egl.rs','crates/armr-input/src/guest.rs']:
         current.update(names((ROOT/f).read_text(),'IMPORTS'))
     deferred={'ANativeWindow_lock','ANativeWindow_unlockAndPost'}
     lines=['# Named graphics/input registration audit','',

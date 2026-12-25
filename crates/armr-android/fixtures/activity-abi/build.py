@@ -24,9 +24,18 @@ def main():
     p.add_argument("--strings-probe", action="store_true", help="original UTF16/modified-UTF8 buffer test")
     p.add_argument("--staged-asset-probe", action="store_true", help="read the two original unsigned fixture package assets")
     p.add_argument("--array-probe", action="store_true", help="primitive array elements modes and guest class identity fixture")
+    p.add_argument("--process-probe", action="store_true", help="owned ordered ELF constructors + JNI load/unload + finalizers")
+    p.add_argument("--process-helper-out", type=Path, help="build matching two-DSO initializer/finalizer variant")
+    p.add_argument("--process-tls", action="store_true", help="two DSO original activity using native initial-exec static TLS")
+    p.add_argument("--shutdown-probe", action="store_true", help="release intentionally outstanding JNI buffers on stop")
     a = p.parse_args()
-    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe,a.strings_probe,a.staged_asset_probe,a.array_probe)))>1: p.error("incompatible fixture variants")
-    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (HERE/"strings_lifecycle.c") if a.strings_probe else (HERE/"staged_asset_canary.c") if a.staged_asset_probe else (HERE/"array_lifecycle.c") if a.array_probe else (a.source_dir/"activity.c")
+    if a.process_tls and not a.process_helper_out: p.error("--process-tls requires --process-helper-out")
+
+    if a.process_helper_out and (not a.process_probe or a.process_helper_out.exists() or a.process_helper_out.absolute()==a.out.absolute()):
+        p.error("--process-helper-out requires distinct fresh output and --process-probe")
+
+    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe,a.strings_probe,a.staged_asset_probe,a.array_probe,a.process_probe,a.shutdown_probe)))>1: p.error("incompatible fixture variants")
+    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (HERE/"strings_lifecycle.c") if a.strings_probe else (HERE/"staged_asset_canary.c") if a.staged_asset_probe else (HERE/"array_lifecycle.c") if a.array_probe else (HERE/"process_lifecycle.c") if a.process_probe else (HERE/"shutdown_lifecycle.c") if a.shutdown_probe else (a.source_dir/"activity.c")
     if a.out.exists():
         p.error("destination exists")
     if hashlib.sha256(a.native_header.read_bytes()).hexdigest() != HEADER:
@@ -57,10 +66,24 @@ OFF(ANativeActivityCallbacks,onConfigurationChanged,112);OFF(ANativeActivityCall
         o=d/"guest.o"; image=d/"activity.so"
         variant = ["-DARMR_EGL_VARIANT","-DEGL_NO_PLATFORM_SPECIFIC_TYPES","-I",a.egl_headers] if a.egl_headers else []
         if a.negative_jni_version: variant.append("-DARMR_NEGATIVE_JNI_VERSION")
-        subprocess.run([str(a.clang),*variant,"--target=aarch64-linux-android26","-ffreestanding","-nostdinc","-include",h,"-I",d,
+        if a.process_helper_out: variant.append("-DARMR_HELPER")
+        if a.process_tls: variant.extend(["-DARMR_STATIC_TLS","-fno-emulated-tls","-ftls-model=initial-exec"])
+        cc = [str(a.clang),*variant,("--target=aarch64-linux-android29" if a.process_tls else "--target=aarch64-linux-android26"),"-ffreestanding","-nostdinc","-include",h,"-I",d,
             "-O1","-fPIC","-fno-builtin","-fno-stack-protector","-fno-vectorize","-fno-slp-vectorize",
-            "-fvisibility=hidden","-Wall","-Wextra","-Werror","-std=c11","-c",source,"-o",o],check=True)
-        subprocess.run([str(a.lld),"-shared","--hash-style=sysv","-z","max-page-size=4096","-soname","libarmrfixture.so","-o",image,o],check=True)
+            "-fvisibility=hidden","-Wall","-Wextra","-Werror","-std=c11","-c"]
+        linker = [str(a.lld),"-shared","--hash-style=sysv","-z","max-page-size=4096"]
+        deps=[]
+        if a.process_helper_out:
+            helper=d/"libarmrprocess.so"
+            subprocess.run([*cc,HERE/"process_helper.c","-o",d/"helper.o"],check=True)
+            subprocess.run([*linker,"-soname",helper.name,"-o",helper,d/"helper.o"],check=True)
+            deps=[helper]
+        subprocess.run([*cc,source,"-o",o],check=True)
+        subprocess.run([*linker,"-soname","libarmrfixture.so","-o",image,o,*deps],check=True)
+        if a.process_helper_out:
+            with a.process_helper_out.open("xb") as dst, helper.open("rb") as src:
+                shutil.copyfileobj(src,dst)
+            print("helper_elf",hashlib.sha256(helper.read_bytes()).hexdigest())
         with a.out.open("xb") as dst, image.open("rb") as src:
             shutil.copyfileobj(src,dst)
         print("source",hashlib.sha256(source.read_bytes()).hexdigest(),"elf",hashlib.sha256(image.read_bytes()).hexdigest())

@@ -183,3 +183,13 @@ not an underlying ES3 driver as full guest ES3; it advertises no extension
 strings without implemented coverage. Repeated lookups validate content,
 read-only status and mapping identity before returning the same guest pointer.
 On context loss the call fails, rather than exposing a cached host pointer.
+
+Guest `glReadPixels` supports an explicitly bounded **in-surface** rectangle,
+RGBA/unsigned-byte and default framebuffer. It reads only that rectangle, then
+writes the guest pixel rows without touching padding. Ordinary 1/2/4/8 pack
+alignment is supported: an odd-width read may temporarily request tight native
+rows, with the original alignment restored before returning. The fallback
+presenter uses the same safe rule rather than failing solely on odd-width
+8-byte alignment. Non-neutral skip/PBO and non-default framebuffer remain
+explicitly unsupported here. The guest verifies a six-pixel crop crossing two
+texture rows, padding/canaries, preserved pack state, and out-of-surface refusal.

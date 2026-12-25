@@ -211,6 +211,9 @@ impl<'a> Versions<'a> {
         }
         Ok(this)
     }
+    pub(crate) fn indices_present(&self) -> bool {
+        self.indices.is_some()
+    }
     pub(crate) fn get(&self, idx: u32, defined: bool) -> Result<Version<'a>> {
         let Some(indices) = self.indices else {
             return Ok(Version::Unversioned);

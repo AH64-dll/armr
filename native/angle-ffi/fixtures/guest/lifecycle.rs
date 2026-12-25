@@ -5,6 +5,7 @@ use armr_gfx::guest_egl::{
     DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
 };
 use armr_gfx::info::{InfoApi, IMPORTS as INFO};
+use armr_gfx::pixels::{PixelApi, IMPORTS as PIXELS};
 use armr_gfx::proc_slot::{ProcTable, IMPORTS as PROC};
 use armr_gfx::session::{SessionApi, Target};
 use armr_gfx::strings::IMPORTS as STRINGS;
@@ -15,6 +16,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_gl_get_pixel_api_v1() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
@@ -97,6 +99,7 @@ fn main() {
         GL.iter()
             .chain(DRAW)
             .chain(INFO)
+            .chain(PIXELS)
             .chain(STRINGS)
             .chain(PROC)
             .chain(EGL)
@@ -122,6 +125,7 @@ fn main() {
         )
     }
     .unwrap();
+    let pixels = unsafe { armr_gl_get_pixel_api_v1().as_ref() }.unwrap();
     let info = unsafe { armr_gl_get_info_api_v1().as_ref() }.unwrap();
     let draw = unsafe { armr_gl_get_draw_api_v1().as_ref() }.unwrap();
     let textures = std::env::args().nth(2).as_deref() == Some("texture");
@@ -134,6 +138,11 @@ fn main() {
         let before = guest.successful_swaps();
         let mut surface_ids = Vec::new();
         let ok = image.call([phase, token, 0], |name, r, mem| {
+            if PIXELS.contains(&name) {
+                unsafe { guest.read_pixels(pixels, r.x[..7].try_into().unwrap(), &mut Io(mem)) }
+                    .unwrap();
+                return 0;
+            }
             if STRINGS.contains(&name) {
                 let p = unsafe { guest.get_string(info, r.x[0] as u32, &mut Io(mem)) }.unwrap();
                 if p != 0 {

@@ -7,6 +7,7 @@ use armr_gfx::guest_egl::{
     DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
 };
 use armr_gfx::info::{InfoApi, IMPORTS as INFO};
+use armr_gfx::pixels::{PixelApi, IMPORTS as PIXELS};
 use armr_gfx::proc_slot::{ProcTable, IMPORTS as PROC};
 use armr_gfx::session::{SessionApi, Target};
 use armr_gfx::strings::IMPORTS as STRINGS;
@@ -18,6 +19,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_gl_get_pixel_api_v1() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
@@ -57,6 +59,7 @@ impl GuestIo for Io<'_> {
 pub struct NativeGles<B> {
     draw: &'static DrawApi,
     info: &'static InfoApi,
+    pixels: &'static PixelApi,
     guest: GuestEgl<'static>,
     path: PresentPath,
     sink: Option<B>,
@@ -84,6 +87,8 @@ impl<B: Blit> NativeGles<B> {
         };
         // SAFETY: caller provides the appropriate native target lifetime/thread.
         Ok(Self {
+            pixels: unsafe { armr_gl_get_pixel_api_v1().as_ref() }
+                .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             info: unsafe { armr_gl_get_info_api_v1().as_ref() }
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             draw: unsafe { armr_gl_get_draw_api_v1().as_ref() }
@@ -109,6 +114,7 @@ impl<B: Blit> Media for NativeGles<B> {
                 GL.iter()
                     .chain(DRAW)
                     .chain(INFO)
+                    .chain(PIXELS)
                     .chain(STRINGS)
                     .chain(PROC)
                     .chain(EGL)
@@ -123,7 +129,14 @@ impl<B: Blit> Media for NativeGles<B> {
             .map_err(|_| Fault::Service("duplicate or invalid guest graphics procedure slots"))
     }
     fn call(&mut self, name: &str, r: &mut Registers, mem: &mut AddressSpace) -> Result<(), Fault> {
-        if STRINGS.contains(&name) {
+        if PIXELS.contains(&name) {
+            // SAFETY: checked private target and typed native query/copy table.
+            unsafe {
+                self.guest
+                    .read_pixels(self.pixels, r.x[..7].try_into().unwrap(), &mut Io(mem))
+            }
+            .map_err(|_| Fault::Service("private GLES readback or guest destination"))?;
+        } else if STRINGS.contains(&name) {
             // SAFETY: linked native info table and private worker context.
             r.x[0] = unsafe {
                 self.guest

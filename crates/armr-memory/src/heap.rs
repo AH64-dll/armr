@@ -14,6 +14,7 @@ pub struct GuestHeap {
     free: BTreeMap<u64, usize>,
     blocks: BTreeMap<u64, Block>,
     capacity: usize,
+    owner: Option<std::sync::Arc<()>>,
 }
 impl GuestHeap {
     pub fn new(base: u64, capacity: usize) -> Result<Self, Fault> {
@@ -26,7 +27,18 @@ impl GuestHeap {
             free: BTreeMap::from([(base, cap)]),
             blocks: BTreeMap::new(),
             capacity: cap,
+            owner: None,
         })
+    }
+    fn validate_owner(&self, m: &AddressSpace) -> Result<(), Fault> {
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| !std::sync::Arc::ptr_eq(owner, &m.identity))
+        {
+            return Err(Fault::Unmapped);
+        }
+        Ok(())
     }
     fn normalized(&self, n: u64) -> Result<usize, Fault> {
         let len = n.max(1).checked_add(15).ok_or(Fault::Overflow)? & !15;
@@ -57,6 +69,7 @@ impl GuestHeap {
         alignment: u64,
         pinned: bool,
     ) -> Result<u64, Fault> {
+        self.validate_owner(m)?;
         if alignment < 8 || !alignment.is_power_of_two() {
             return Err(Fault::Invalid);
         }
@@ -72,6 +85,7 @@ impl GuestHeap {
             .ok_or(Fault::Limit)?;
         m.map(addr, len, Permissions::RW, &[])?;
         let id = m.allocation_id(addr, len)?;
+        self.owner.get_or_insert_with(|| m.identity.clone());
         self.free.remove(&begin);
         if addr > begin {
             self.free.insert(begin, (addr - begin) as usize);
@@ -105,6 +119,7 @@ impl GuestHeap {
         self.allocate(m, n, ALIGN, true)
     }
     fn active(&self, m: &AddressSpace, addr: u64, pinned: bool) -> Result<Block, Fault> {
+        self.validate_owner(m)?;
         let b = *self.blocks.get(&addr).ok_or(Fault::Unmapped)?;
         if b.pinned != pinned {
             return Err(Fault::Denied);

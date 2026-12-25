@@ -675,6 +675,18 @@ impl<'a> GuestEgl<'a> {
             }
         }
     }
+    /// # Safety
+    /// `api` must belong to this session's authenticated native adapter.
+    pub unsafe fn read_pixels(
+        &mut self,
+        api: &crate::pixels::PixelApi,
+        x: [u64; 7],
+        io: &mut impl ObjectIo,
+    ) -> Result<(), Error> {
+        let s = self.ses.current().map_err(Error::Backend)?;
+        let result = crate::pixels::read(api, &s, x, io);
+        self.finish_graphics(result)
+    }
     pub fn dispatch_gl(&mut self, name: &str, x: [u64; 4], v: [u64; 4]) -> Result<u32, Error> {
         let surface = self.ses.current().map_err(Error::Backend)?;
         // SAFETY: retained table belongs to the session, per checked constructor.

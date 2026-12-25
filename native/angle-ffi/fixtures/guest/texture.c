@@ -39,6 +39,14 @@ int armr_fixture_cycle(unsigned phase,ANativeWindow *w){
     GLuint b=0;glGenBuffers(1,&b);glBindBuffer(GL_ARRAY_BUFFER,b);glBufferData(GL_ARRAY_BUFFER,sizeof verts,verts,GL_STATIC_DRAW);
     glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,0,NULL);
     glViewport(0,0,16,16);glDisable(GL_DITHER);draw(GL_TRIANGLE_STRIP,0,4);
+    glPixelStorei(GL_PACK_ALIGNMENT,8);unsigned char readback[32];for(unsigned i=0;i<32;i++)readback[i]=0x5a;
+    glReadPixels(16,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,readback);if(glGetError()!=GL_INVALID_VALUE||readback[0]!=0x5a)goto done;
+    glReadPixels(4,7,3,2,GL_RGBA,GL_UNSIGNED_BYTE,readback);
+    const unsigned char row0[]={255,0,0,255, 0,255,0,255, 0,255,0,255};
+    unsigned char row1[]={255,255,0,255, 255,0,255,255, 255,0,255,255};if(phase){row1[5]=row1[9]=255;}
+    for(unsigned i=0;i<12;i++){if(readback[i]!=row0[i]||readback[16+i]!=row1[i])goto done;}
+    for(unsigned i=0;i<4;i++){if(readback[12+i]!=0x5a||readback[28+i]!=0x5a)goto done;}
+    GLint pack=0;glGetIntegerv(GL_PACK_ALIGNMENT,&pack);if(pack!=8)goto done;
     if(glGetError()!=GL_NO_ERROR||!eglSwapBuffers(g.d,g.s))goto done;
     glDeleteTextures(1,&tex);yes=glGetError()==GL_NO_ERROR;
 done:release_egl(&g);return yes;

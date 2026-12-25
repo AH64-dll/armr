@@ -1,0 +1,132 @@
+{
+  "scope": "headless owned synthetic subprocess latency; warm OS cache, new process per sample; not FPS, device timing, general games or speedup claims",
+  "host": {
+    "system": "Linux",
+    "release": "6.18.64",
+    "machine": "x86_64",
+    "logical_cpus": 9
+  },
+  "protocol": "two warmups per case; alternate order per sample; same copied native translator and staged bytes; wall-clock includes CLI startup and subprocess exit",
+  "samples_per_case": 10,
+  "reference": {
+    "binary_sha256": "01757183407350a7f3fc74c8e755e524d46392ddf44d695bed296504f4939b0b",
+    "source_revision_declared": "6adb19d"
+  },
+  "candidate": {
+    "binary_sha256": "e3a7615cd3716f69552bd06fbd867eac23b1ca0f2d1253c11ffa84135f07c0f8",
+    "source_revision_declared": "a37c94f"
+  },
+  "synthetic_elf_sha256": "ce43604adeda6a77d388a41820280626da0d049632bbcb359630a183cc5d5ab8",
+  "owned_cpu_elf_sha256": "dd513e735a8975283bc509d5552270977ca1d925ad71d1a598179908aef7dc61",
+  "wrapper_sha256": "6c88aac21a9c8d758661339c8f353789a6db3cb85d3b445b3341bc54f1949a9e",
+  "cases": {
+    "arithmetic": {
+      "reference": {
+        "raw_ms": [
+          106.5275,
+          135.951647,
+          105.828768,
+          149.88166,
+          113.234004,
+          119.55776,
+          154.697095,
+          116.159673,
+          117.637269,
+          144.550256
+        ],
+        "median_ms": 118.5975145,
+        "p95_ms": 154.697095,
+        "max_ms": 154.697095
+      },
+      "candidate": {
+        "raw_ms": [
+          97.63529,
+          115.511634,
+          334.496289,
+          371.717678,
+          118.376642,
+          114.123713,
+          115.383434,
+          135.792424,
+          103.076809,
+          100.244164
+        ],
+        "median_ms": 115.44753399999999,
+        "p95_ms": 371.717678,
+        "max_ms": 371.717678
+      }
+    },
+    "cpu_lifecycle": {
+      "reference": {
+        "raw_ms": [
+          107.709275,
+          100.946308,
+          313.442506,
+          92.764831,
+          104.139995,
+          200.017957,
+          225.185088,
+          105.178426,
+          100.166784,
+          101.808532
+        ],
+        "median_ms": 104.6592105,
+        "p95_ms": 313.442506,
+        "max_ms": 313.442506
+      },
+      "candidate": {
+        "raw_ms": [
+          96.728019,
+          106.423806,
+          100.136338,
+          161.292911,
+          103.095687,
+          127.160327,
+          130.119751,
+          96.806658,
+          106.903662,
+          100.058665
+        ],
+        "median_ms": 104.7597465,
+        "p95_ms": 161.292911,
+        "max_ms": 161.292911
+      }
+    },
+    "supervised_lifecycle": {
+      "reference": {
+        "raw_ms": [
+          105.469138,
+          126.026257,
+          130.936723,
+          106.127811,
+          115.782314,
+          105.307267,
+          116.170583,
+          116.561637,
+          105.724894,
+          105.835594
+        ],
+        "median_ms": 110.9550625,
+        "p95_ms": 130.936723,
+        "max_ms": 130.936723
+      },
+      "candidate": {
+        "raw_ms": [
+          105.781694,
+          106.393372,
+          118.442615,
+          195.110996,
+          105.031134,
+          128.745206,
+          106.774165,
+          105.663087,
+          105.457414,
+          116.435251
+        ],
+        "median_ms": 106.58376849999999,
+        "p95_ms": 195.110996,
+        "max_ms": 195.110996
+      }
+    }
+  }
+}

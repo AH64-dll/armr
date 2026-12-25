@@ -45,13 +45,11 @@ static int has_ext(const char *s, const char *name) {
 static int is_zero(GLenum key) {
     GLint val=-1; glGetIntegerv(key,&val); return val==0 && glGetError()==GL_NO_ERROR;
 }
-int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *v, uint8_t *dst, size_t len) {
-    if(!dst) return ARMR_GFX_BAD_ARGUMENT;
-    armr_angle_extent_v1 ext;
-    int32_t r=armr_angle_extent(v,&ext); if(r!=ARMR_GFX_OK) return r;
-    if(ext.width>ARMR_MAX_READBACK/4u || ext.height>ARMR_MAX_READBACK/(4u*ext.width) ||
-        len!=(size_t)ext.width*ext.height*4u) return ARMR_GFX_BOUND;
-
+static int32_t layout_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint32_t *alignment){
+    if(!rect||!alignment)return ARMR_GFX_BAD_ARGUMENT;
+    uint32_t x=rect[0],y=rect[1],w=rect[2],h=rect[3];
+    if(x>ext.width||y>ext.height||w>ext.width-x||h>ext.height-y||
+       (w&&h>ARMR_MAX_READBACK/(4ull*w)))return ARMR_GFX_BOUND;
     // Refuse rather than clear existing errors or overwrite guest pack state.
     if(glGetError()!=GL_NO_ERROR) return ARMR_GFX_GL_ERROR;
     // EGL_CONTEXT_CLIENT_VERSION can be 2 for a driver actually exposing ES3.
@@ -67,7 +65,7 @@ int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *v, uint8_t *dst, size_t 
                     ? 0x8caa /* READ_FRAMEBUFFER_BINDING */ : GL_FRAMEBUFFER_BINDING))
         return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
     GLint align=0; glGetIntegerv(GL_PACK_ALIGNMENT,&align);
-    if(glGetError()!=GL_NO_ERROR || !(align==1||align==2||align==4||(align==8 && ext.width%2==0)))
+    if(glGetError()!=GL_NO_ERROR || !(align==1||align==2||align==4||align==8))
         return ARMR_GFX_PACK_STATE;
     if(maj>=3 || has_ext(ex,"GL_NV_pack_subimage")){
         if(!is_zero(0x0d02) || !is_zero(0x0d03) || !is_zero(0x0d04)) return ARMR_GFX_PACK_STATE;
@@ -77,8 +75,32 @@ int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *v, uint8_t *dst, size_t 
     }
     if(has_ext(ex,"GL_ANGLE_pack_reverse_row_order") && !is_zero(0x93a4)) return ARMR_GFX_PACK_STATE;
     if(has_ext(ex,"GL_MESA_pack_invert") && !is_zero(0x8758)) return ARMR_GFX_PACK_STATE;
-    glReadPixels(0,0,(GLsizei)ext.width,(GLsizei)ext.height,GL_RGBA,GL_UNSIGNED_BYTE,dst);
-    return glGetError()==GL_NO_ERROR ? ARMR_GFX_OK : ARMR_GFX_GL_ERROR;
+    *alignment=(uint32_t)align;return ARMR_GFX_OK;
+}
+static int32_t layout(const armr_angle_view_v1 *v,const uint32_t rect[4],uint32_t *alignment){
+    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?layout_for(ext,rect,alignment):r;
+}
+static int32_t copy_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint8_t *dst,size_t len){
+    uint32_t align=0;int32_t r=layout_for(ext,rect,&align);if(r!=ARMR_GFX_OK)return r;
+    size_t expected=(size_t)rect[2]*rect[3]*4;
+    if(len!=expected||(!dst&&len))return ARMR_GFX_BOUND;
+    if(!len)return ARMR_GFX_OK;
+    /* Host output is tight. If guest alignment would introduce row gaps, use
+       one temporary scalar state change, then restore it even on driver errors. */
+    int override=(rect[3]>1&&(rect[2]*4ull)%align!=0);
+    if(override){glPixelStorei(GL_PACK_ALIGNMENT,1);if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_PACK_STATE;}
+    glReadPixels((GLint)rect[0],(GLint)rect[1],(GLsizei)rect[2],(GLsizei)rect[3],GL_RGBA,GL_UNSIGNED_BYTE,dst);
+    GLenum error=glGetError();
+    if(override){glPixelStorei(GL_PACK_ALIGNMENT,(GLint)align);if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_PACK_STATE;}
+    return error==GL_NO_ERROR?ARMR_GFX_OK:ARMR_GFX_GL_ERROR;
+}
+static int32_t copy(const armr_angle_view_v1 *v,const uint32_t rect[4],uint8_t *dst,size_t len){
+    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?copy_for(ext,rect,dst,len):r;
+}
+const armr_pixel_api_v1 *armr_gl_get_pixel_api_v1(void){static const armr_pixel_api_v1 api={1,sizeof(armr_pixel_api_v1),layout,copy};return &api;}
+int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *v,uint8_t *dst,size_t len){
+    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);if(r!=ARMR_GFX_OK)return r;
+    const uint32_t rect[4]={0,0,ext.width,ext.height};return copy_for(ext,rect,dst,len);
 }
 int32_t armr_angle_swap(const armr_angle_view_v1 *v) {
     int32_t r=check(v); if(r!=ARMR_GFX_OK) return r;

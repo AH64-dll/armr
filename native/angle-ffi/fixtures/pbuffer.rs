@@ -7,6 +7,8 @@ extern "C" {
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
     fn fixture_log_driver();
+    fn fixture_pack_alignment() -> i32;
+    fn fixture_pack_rows(n: i32) -> i32;
     fn fixture_unpack_bounds() -> i32;
     fn fixture_verify_raster_state() -> i32;
     fn fixture_alignment(a: i32) -> i32;
@@ -148,8 +150,18 @@ fn main() {
             );
             assert_ne!(fixture_alignment(8), 0);
             let mut untouched = [77u8; 24];
-            assert_eq!(s.read_rgba(&mut untouched), Err(GfxError::PackState));
-            assert_eq!(untouched, [77; 24]);
+            s.read_rgba(&mut untouched).unwrap();
+            assert_eq!(
+                &untouched[..],
+                [[255, 0, 0, 255].repeat(3), [0, 0, 255, 255].repeat(3)].concat()
+            );
+            assert_eq!(fixture_pack_alignment(), 8);
+            if fixture_pack_rows(5) != 0 {
+                untouched.fill(77);
+                assert_eq!(s.read_rgba(&mut untouched), Err(GfxError::PackState));
+                assert_eq!(untouched, [77; 24]);
+                assert_ne!(fixture_pack_rows(0), 0);
+            }
             assert_ne!(fixture_alignment(4), 0);
             assert_eq!(s.read_rgba(&mut [0; 23]), Err(GfxError::Bound));
             assert_ne!(fixture_temporarily_unbind(), 0);

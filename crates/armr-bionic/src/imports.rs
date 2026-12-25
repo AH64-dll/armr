@@ -2,8 +2,9 @@
 //! registered SVC/RET cells as named host calls. A direct SVC elsewhere with
 //! the same immediate is not an authorized named import.
 use crate::{ClockSource, DispatchError, Services, IMPORTS};
-use armr_memory::{AddressSpace, Fault, Permissions};
+use armr_memory::{AddressSpace, Fault, MappingKey, Permissions};
 use std::collections::BTreeMap;
+use std::sync::RwLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidBase,
@@ -11,6 +12,8 @@ pub enum Error {
     UnknownName,
     Empty,
     WrongSite,
+    AlreadyMapped,
+    Unavailable,
     Memory(Fault),
     Dispatch(DispatchError),
 }
@@ -60,6 +63,7 @@ impl ImportBuilder {
             index: self.index,
             names: self.names,
             bytes,
+            installed: RwLock::new(None),
         })
     }
 }
@@ -68,6 +72,9 @@ pub struct Imports {
     names: Vec<String>,
     index: BTreeMap<String, usize>,
     bytes: Vec<u8>,
+    // One table is one session installation, never interchangeable with another
+    // address space or a byte-identical reused allocation.
+    installed: RwLock<Option<MappingKey>>,
 }
 impl Imports {
     pub fn resolve(&self, name: &[u8]) -> Option<u64> {
@@ -75,10 +82,22 @@ impl Imports {
             .get(std::str::from_utf8(name).ok()?)
             .map(|i| self.base + 8 * (*i as u64))
     }
+    /// Install once into the authoritative session address space. A failed
+    /// map may be retried; replacing an existing receipt is not supported.
     pub fn map(&self, memory: &mut AddressSpace) -> Result<(), Error> {
+        let mut installed = self.installed.write().map_err(|_| Error::Unavailable)?;
+        if installed.is_some() {
+            return Err(Error::AlreadyMapped);
+        }
         memory
             .map(self.base, self.bytes.len(), Permissions::RX, &self.bytes)
-            .map_err(Error::Memory)
+            .map_err(Error::Memory)?;
+        // The just-created map's base and full length are valid by construction.
+        let key = memory
+            .mapping_key(self.base, self.bytes.len())
+            .map_err(Error::Memory)?;
+        *installed = Some(key);
+        Ok(())
     }
     /// Require an exact post-SVC PC and live executable cell in the mapped table.
     pub fn name(&self, imm: u32, pc_after: u64, memory: &AddressSpace) -> Result<&str, Error> {
@@ -86,7 +105,12 @@ impl Imports {
             .map_err(|_| Error::WrongSite)?;
         let name = self.names.get(i).ok_or(Error::WrongSite)?;
         let addr = self.base + 8 * i as u64;
+        let installed = self.installed.read().map_err(|_| Error::Unavailable)?;
         if pc_after != addr + 4
+            || !installed
+                .as_ref()
+                .is_some_and(|key| key.matches(memory, self.base, self.bytes.len()))
+            || memory.permissions(self.base, self.bytes.len()) != Ok(Permissions::RX)
             || memory.instruction(addr).map_err(Error::Memory)? != (0xd4000001 | (imm << 5))
             || memory.instruction(addr + 4).map_err(Error::Memory)? != 0xd65f03c0
         {

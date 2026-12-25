@@ -9,7 +9,9 @@ The bounded native shim translates OS events only. Rust owns the guest lifecycle
 
        /tmp/armr-window/cargo/release/desktop /path/to/private-stage
 
-   For a bounded smoke run, add `--timeout-seconds 30`. No `DISPLAY` or suitable native visual is a failure, not a pass.
+   For a bounded smoke run, add `--timeout-seconds 30`; close the window before then for a normal exit. Expiry is cancellation, not visual acceptance or permission to run more guest code. No `DISPLAY` or suitable native visual is a failure, not a pass.
 3. Windows (source/compile-level checks only): requires the portable staged-fixture SHA-256 reader (migration component commit `a58d293` or its integrated equivalent), not the old Linux-only staging reader. Use an x64 VS developer PowerShell, Rust MSVC target, CMake, matching trusted pinned ANGLE headers/import libraries and Dynarmic import library/DLL. Run `build-windows.ps1` with `-OutputDirectory`, `-AngleInclude`, `-EglImportLibrary`, `-GlesImportLibrary`, and `-DynarmicImportDirectory`. Launch `cargo/release/desktop.exe` within that output with the private fixture stage as its sole positional argument. Supply the matching runtime DLLs beside the program or via a trusted loader location. No installer or Windows runtime execution is claimed here.
 
 Expected **manual** check: see blue field and asymmetric yellow top-left/purple bottom-right markers; click-release changes center to orange, release again to blue. Resize, minimize/restore, focus away/return and close with title bar or Escape. Review actual colors/orientation/clicks before reporting success. Native swap count is not a visible correctness result, hardware GPU proof or game-performance measure. The separate Mesa pbuffer test is not a window acceptance test.
+
+A healthy close dispatches orderly activity events and then exactly one process-finalization call. Failure or deadline shuts down without additional guest callbacks. This uses the migration driver process-lifecycle update (`aed9da3` or its integrated equivalent).

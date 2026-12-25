@@ -117,17 +117,17 @@ fn event_loop<B: Blit>(
     let mut d = check(Driver::load(elf, entry, backend))?;
     let mut a = check(d.create(None))?;
     let q = d.queue();
-    check(d.event(&mut a, Event::Start))?;
-    check(d.event(&mut a, Event::WindowCreated(WIN)))?;
-    check(d.event(&mut a, Event::InputQueueCreated(q)))?;
     let mut mapped = false;
     let mut focused = false;
     let mut size = (W, H);
     let t = Instant::now();
     let loop_result = (|| -> GResult<()> {
+        check(d.event(&mut a, Event::Start))?;
+        check(d.event(&mut a, Event::WindowCreated(WIN)))?;
+        check(d.event(&mut a, Event::InputQueueCreated(q)))?;
         loop {
             if limit.is_some_and(|x| t.elapsed() >= x) {
-                break;
+                return Err("owned window smoke deadline reached; cancelled without executing further guest code".into());
             }
             let Some(ev) = win.poll(50)? else {
                 continue;
@@ -180,8 +180,13 @@ fn event_loop<B: Blit>(
         }
         Ok(())
     })();
-    // Always attempt polite guest shutdown before releasing native window/DC.
-    // A terminal guest fault still goes through forced shutdown and Rust Drop.
+    // Native/guest failure and the hard deadline cancel without running any
+    // further guest callbacks or process hooks. Only a healthy title-bar/Escape
+    // close may dispatch orderly teardown while the window/DC are still live.
+    if let Err(err) = loop_result {
+        d.shutdown(&mut a);
+        return Err(err);
+    }
     let close = (|| -> GResult<()> {
         if a.phase() == Phase::Resumed {
             check(d.event(&mut a, Event::Pause))?;
@@ -197,13 +202,15 @@ fn event_loop<B: Blit>(
     })();
     let swaps = d.media().swaps();
     let handled = d.handled();
-    d.shutdown(&mut a);
-    loop_result?;
-    close?;
+    if let Err(err) = close {
+        d.shutdown(&mut a);
+        return Err(err);
+    }
+    let hooks = check(d.finish_process())?;
     if swaps == 0 {
         return Err("no guest frame presented before close".into());
     }
-    println!("owned_native_window session_closed=true swaps={swaps} guest_motion_handled={handled}; visual correctness and physical GPU must be verified on this host.");
+    println!("owned_native_window session_closed=true swaps={swaps} guest_motion_handled={handled} process_finalizers={} jni_unload={}; visual correctness and physical GPU must be verified on this host.",hooks.finalizers,hooks.jni_on_unload);
     Ok(())
 }
 fn run(path: &Path, limit: Option<Duration>) -> GResult<()> {

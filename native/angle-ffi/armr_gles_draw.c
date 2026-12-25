@@ -84,6 +84,7 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 23: glActiveTexture(a[0]);break;
     case 24: glBindTexture(GL_TEXTURE_2D,a[0]);break;
     case 25: glTexParameteri(GL_TEXTURE_2D,a[1],(GLint)a[2]);break;
+    case 0x1002: glPixelStorei(GL_PACK_ALIGNMENT,(GLint)a[1]);break;
     case 26: glPixelStorei(GL_UNPACK_ALIGNMENT,(GLint)a[1]);break;
     case 27: case 28:
         if(!valid_unpack(a[2],a[3],a[4],n))return ARMR_GFX_PACK_STATE;

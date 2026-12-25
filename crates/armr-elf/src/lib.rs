@@ -52,10 +52,18 @@ pub struct Segment {
     pub file_offset: u64,
     pub flags: u32,
 }
+#[derive(Debug, Clone, Copy)]
+pub struct TlsSegment<'a> {
+    pub virtual_address: u64,
+    pub memory_size: u64,
+    pub alignment: u64,
+    pub initialized: &'a [u8],
+}
 #[derive(Debug)]
 pub struct LoadPlan<'a> {
     bytes: &'a [u8],
     segments: Vec<Segment>,
+    tls: Option<TlsSegment<'a>>,
     program_headers: &'a [u8],
     guest_base: u64,
     bias: u64,
@@ -88,6 +96,7 @@ impl<'a> LoadPlan<'a> {
         let mut largest_alignment = 1;
         let mut segments = Vec::new();
         let mut dynamic = None;
+        let mut tls = None;
         let program_headers = block(bytes, u64at(h, 32), u64::from(u16at(h, 56)) * 56)?;
         for p in program_headers.chunks_exact(56) {
             let tag = u32at(p, 0);
@@ -103,6 +112,31 @@ impl<'a> LoadPlan<'a> {
                     return Err(Error::Dynamic);
                 }
                 dynamic = Some((addr, filesz));
+            }
+            if tag == 7 {
+                if tls.is_some()
+                    || filesz > memsz
+                    || memsz == 0
+                    || memsz > 1 << 20
+                    || addr.checked_add(memsz).is_none()
+                    || !align.max(1).is_power_of_two()
+                    || align > 4096
+                    || addr % align.max(1) != 0
+                    || offset % align.max(1) != 0
+                {
+                    return Err(Error::Program);
+                }
+                let seed = block(bytes, offset, filesz)?;
+                tls = Some((
+                    TlsSegment {
+                        virtual_address: addr,
+                        memory_size: memsz,
+                        alignment: align.max(1),
+                        initialized: seed,
+                    },
+                    addr,
+                    offset,
+                ));
             }
             if tag != 1 {
                 continue;
@@ -152,6 +186,7 @@ impl<'a> LoadPlan<'a> {
         let plan = Self {
             bytes,
             segments,
+            tls: tls.as_ref().map(|t| t.0),
             program_headers,
             guest_base,
             bias,
@@ -169,7 +204,22 @@ impl<'a> LoadPlan<'a> {
             plan.region(entry, 4, EXECUTE)?;
         }
         plan.region(add(bias, dynamic.0)?, dynamic.1, READ)?;
+        if let Some((t, va, offset)) = tls {
+            // PT_TLS is a template, not an ordinary memory mapping. Its
+            // initialized bytes must originate in the corresponding PT_LOAD.
+            if !t.initialized.is_empty() {
+                let (s, d) = plan.region(add(bias, va)?, t.initialized.len() as u64, READ)?;
+                if add(d, t.initialized.len() as u64)? > s.file_size
+                    || add(s.file_offset, d)? != offset
+                {
+                    return Err(Error::Program);
+                }
+            }
+        }
         Ok(plan)
+    }
+    pub fn tls(&self) -> Option<TlsSegment<'a>> {
+        self.tls
     }
     pub fn entry(&self) -> Option<u64> {
         self.entry

@@ -120,5 +120,11 @@ fn main() {
         assert_eq!(d.allocations(), 0);
     }
     assert_eq!(d.media().swaps(), 3);
-    println!("ARMR_NATIVE_ACTIVITY_EGL PASS source=allowlisted-staged-unsigned-APK create=2 guest_input=down+up handled=2 software_Mesa_swaps=3 pixel_checks=768 restored=AQ1!:01 paused_frames=0 destroy=2 allocations=0. Offscreen software render, not installed/signer-verified, no device/visible GPU/game FPS.");
+    let hooks = d.finish_process().expect("healthy worker process exit");
+    assert_eq!(
+        (hooks.initializers, hooks.jni_on_unload, hooks.finalizers),
+        (0, false, 0)
+    );
+    assert!(d.finish_process().is_err(), "process already finished");
+    println!("ARMR_NATIVE_ACTIVITY_EGL PASS source=allowlisted-staged-unsigned-APK create=2 guest_input=down+up handled=2 software_Mesa_swaps=3 pixel_checks=768 restored=AQ1!:01 paused_frames=0 destroy=2 allocations=0 clean_process_exit=1. Offscreen software render, not installed/signer-verified, no device/visible GPU/game FPS.");
 }

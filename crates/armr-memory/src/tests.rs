@@ -319,3 +319,41 @@ fn explicitly_granted_private_file_pages_revert_without_writeback_or_exec_escala
         assert_eq!(mem.mapped_bytes(), 0);
     }
 }
+
+#[test]
+fn heap_and_stack_receipts_refuse_cross_session_aliases_and_failed_partial_maps() {
+    use crate::{heap::GuestHeap, stack::GuestStack};
+    let mut a = AddressSpace::new(32768, 8);
+    let mut b = AddressSpace::new(32768, 8);
+    let mut heap = GuestHeap::new(0x10000, 4096).unwrap();
+    let ptr = heap.malloc(&mut a, 16).unwrap();
+    b.map(ptr, 16, Permissions::RW, &[7; 16]).unwrap();
+    assert_eq!(a.allocation_id(ptr, 16), b.allocation_id(ptr, 16));
+    assert_eq!(heap.free(&mut b, ptr), Err(Fault::Unmapped));
+    assert_eq!(heap.realloc(&mut b, ptr, 16), Err(Fault::Unmapped));
+    assert_eq!(heap.malloc(&mut b, 16), Err(Fault::Unmapped));
+    let mut preserved = [0; 16];
+    b.read(ptr, &mut preserved).unwrap();
+    assert_eq!(preserved, [7; 16]);
+    heap.free(&mut a, ptr).unwrap();
+    assert_eq!(heap.pin(&mut b, 16), Err(Fault::Unmapped));
+    assert_eq!(heap.malloc(&mut a, 16), Ok(ptr));
+    let mut m = AddressSpace::new(32768, 8);
+    m.map(0x3000, 4096, Permissions::RW, &[]).unwrap();
+    let g = m.generation();
+    assert!(matches!(
+        GuestStack::map(&mut m, 0x2000, 4096),
+        Err(Fault::Overlap)
+    ));
+    assert_eq!(m.generation(), g);
+    assert_eq!(m.mapped_bytes(), 4096);
+    assert_eq!(m.check_read(0x1000, 1), Err(Fault::Unmapped));
+    m.unmap(0x3000).unwrap();
+    let s = GuestStack::map(&mut m, 0x2000, 4096).unwrap();
+    assert!(s.validate_sp(&m, s.top() - 16).is_ok());
+    assert!(s.validate_sp(&m, s.top() - 1).is_err());
+    m.unmap(s.top()).unwrap();
+    m.map(s.top(), 4096, Permissions::NONE, &[]).unwrap();
+    assert!(s.release(&mut m).is_err());
+    assert!(m.check_write(s.base(), 16).is_ok());
+}

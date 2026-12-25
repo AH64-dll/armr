@@ -60,3 +60,43 @@ existing region operations. Copy semantics follow the [JNI functions
 specification](https://docs.oracle.com/en/java/javase/21/docs/specs/jni/functions.html#releaseprimitivetypearrayelements-routines).
 No general primitive-class hierarchy, zero-copy critical sections or cross-thread
 guest VM execution is implied.
+
+The fixture catalog may now contain at most 128 combined ELF initializer and
+finalizer entries. The loader validates their source segments, runs dependency
+constructors before the root's `JNI_OnLoad`, with a single guest-owned argv and
+empty environment (no host credentials/paths). It revalidates executable origin
+on entry. `finish_process()` is an explicit normal close only when no Activity
+is alive: optional root `JNI_OnUnload` first, then validated destructors in
+reverse. It is terminal even if a callback faults. No guest destructor runs in
+Drop or after a cancelled/failed session; dropping the host process state
+reclaims outstanding host-owned resources, not by running guest cleanup.
+
+Use `build.py --process-probe --out root.so` with the same compiler arguments,
+and optionally `--process-helper-out libarmrprocess.so` for the 2-DSO variant.
+Run the fixture `--bin process-lifecycle -- root.so [libarmrprocess.so]`. The
+two-module fixture's dependency constructor allocates first, the root checks
+and advances its marker, and the validated save depends on JNI_OnLoad seeing
+the correct result. Teardown is confirmed by two allocations freed only in the
+correct cross-DSO order. A cancelled process refuses normal close and does not
+run finalizers. Based on the constructor/destructor call and ordering conventions
+in [AOSP Bionic linker](https://android.googlesource.com/platform/bionic/+/refs/heads/main/linker/linker_soinfo.cpp).
+This is not arbitrary Android startup, DEX loading, or cross-thread Java.
+
+For the tagged TLS version add `--process-tls --process-helper-out libarmrprocess.so`
+while compiling `--process-probe`. Requires the parser's bounded initial-exec TLS
+support (A2 2184981). This version targets the API 29 native ELF TLS ABI; the
+fixture's simulated NativeActivity SDK value is not proof of a full Android API level.
+The main guest thread maps the relocated ELF template after bionic's 64-byte
+prefix. Both root and helper have real `PT_TLS`, with initialized data and zero
+initialization. Constructors, JNI_OnLoad, Activity/save, JNI_OnUnload and
+destructors read/write local and imported TLS through TPIDR_EL0. Run the same
+process-lifecycle oracle with the two images. This does not implement arbitrary
+late-loaded TLS or Java worker attachment. The staged package allowlist did not
+change.
+
+`--shutdown-probe` / `--bin shutdown-lifecycle` intentionally leaves a guest
+string copy, a mutated but uncommitted array copy, and a global array reference
+alive. Both explicit normal process close and cancellation dispose of these
+host-owned leases without calling guest code to do so. Ordinary Activity
+destruction alone does not invalidate process-wide Java objects. Shutdown
+rejects all later native events and normal-close attempts.

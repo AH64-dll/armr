@@ -22,6 +22,8 @@ const TRAPS: u64 = 0x2000_0000;
 const RETURN: u64 = TRAPS + 0x1000;
 const DATA: u64 = 0x3000_0000;
 const TLS: u64 = 0x3400_0000;
+const CTOR_ARGS: u64 = 0x3600_0000;
+const MAX_PROCESS_HOOKS: usize = 128;
 const STACK: u64 = 0x4000_0000;
 const TOP: u64 = STACK + 65536;
 const HEAP: u64 = 0x5000_0000;
@@ -57,6 +59,12 @@ impl From<AbiError> for Fault {
     fn from(e: AbiError) -> Self {
         Self::Abi(e)
     }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessReceipt {
+    pub initializers: usize,
+    pub jni_on_unload: bool,
+    pub finalizers: usize,
 }
 pub trait Media {
     fn imports(&self) -> &'static [&'static str];
@@ -99,6 +107,9 @@ pub struct Driver<M: Media> {
     active: bool,
     owner: u64,
     retired_handled: u64,
+    initialized: usize,
+    finalizers: Vec<u64>,
+    on_unload: Option<u64>,
     last_fault: Option<Fault>,
 }
 impl<M: Media> Driver<M> {
@@ -145,8 +156,8 @@ impl<M: Media> Driver<M> {
             return Err(Fault::InvalidMedia);
         }
         let mut unknown = None;
-        let modules = set
-            .link(|name| {
+        let (modules, static_tls) = set
+            .link_static_tls(|name| {
                 let pos = imports.iter().position(|s| s.as_bytes() == name);
                 if pos.is_none() {
                     unknown = Some(String::from_utf8_lossy(name).into_owned())
@@ -163,10 +174,19 @@ impl<M: Media> Driver<M> {
         } = modules
             .catalog_image(export, 16 * 1024 * 1024, 256)
             .map_err(|_| Fault::MissingEntry)?;
-        // Static initialization/destruction can run arbitrary application code.
-        // Require explicit runtime support rather than silently skipping either.
-        if !initializers.is_empty() || !finalizers.is_empty() {
-            return Err(Fault::UnexpectedInitializer);
+        // Same fixed workload scope as guest entry; an ELF export is not an
+        // application sandbox. No callbacks outside these validated catalog mappings.
+        if initializers.len().saturating_add(finalizers.len()) > MAX_PROCESS_HOOKS {
+            return Err(Fault::Bounds);
+        }
+        if !initializers.is_empty() {
+            // AOSP constructors receive argc, argv, envp. The fixture owns one
+            // argument and an empty environment; never copy host env or paths.
+            let mut b = vec![0u8; 64];
+            b[..8].copy_from_slice(&(CTOR_ARGS + 32).to_le_bytes());
+            b[32..51].copy_from_slice(b"armr-owned-fixture\0");
+            m.map(CTOR_ARGS, b.len(), Permissions::R, &b)
+                .map_err(|_| Fault::Memory)?;
         }
         let mut tramp = vec![];
         for _ in &imports {
@@ -182,7 +202,10 @@ impl<M: Media> Driver<M> {
             &(0xd4000001u32 | (0x7f << 5)).to_le_bytes(),
         )
         .map_err(|_| Fault::Memory)?;
-        for (base, size) in [(DATA, 4096), (TLS, 64), (STACK, 65536)] {
+        // The bionic owner may initialize only its first 64 bytes. DT_TPREL
+        // relocations and per-module initial contents follow that prefix.
+        static_tls.map(&mut m, TLS).map_err(|_| Fault::Memory)?;
+        for (base, size) in [(DATA, 4096), (STACK, 65536)] {
             m.map(base, size, Permissions::RW, &[])
                 .map_err(|_| Fault::Memory)?;
         }
@@ -205,6 +228,14 @@ impl<M: Media> Driver<M> {
             .map_err(|_| Fault::Memory)?;
         let jni = crate::jni::Jni::install(tid, &mut m)?;
         let on_load = modules.root().metadata.export(b"JNI_OnLoad");
+        let on_unload = modules.root().metadata.export(b"JNI_OnUnload");
+        if [on_load, on_unload]
+            .into_iter()
+            .flatten()
+            .any(|pc| !code.accepts(&m, pc))
+        {
+            return Err(Fault::InvalidElf);
+        }
         let mut host = Self {
             code,
             jni,
@@ -220,8 +251,15 @@ impl<M: Media> Driver<M> {
             active: false,
             owner: 0,
             retired_handled: 0,
+            initialized: 0,
+            finalizers,
+            on_unload,
             last_fault: None,
         };
+        for pc in initializers {
+            host.checked_process_call(pc, &[1, CTOR_ARGS, CTOR_ARGS + 16])?;
+            host.initialized += 1;
+        }
         if let Some(pc) = on_load {
             let v = host
                 .call_guest(pc, &[crate::jni::VM, 0])
@@ -231,6 +269,42 @@ impl<M: Media> Driver<M> {
             }
         }
         Ok(host)
+    }
+    fn checked_process_call(&mut self, pc: u64, args: &[u64]) -> Result<u64, Fault> {
+        self.call_guest(pc, args)
+            .map_err(|e| self.last_fault.take().unwrap_or(e.into()))
+    }
+    /// Explicit normal close after the last activity is gone. A cancelled,
+    /// faulted or dropped process NEVER runs untrusted cleanup implicitly.
+    /// Already scheduled hooks are consumed once; failure terminates the
+    /// process without calling or retrying any more guest code.
+    pub fn finish_process(&mut self) -> Result<ProcessReceipt, Fault> {
+        if self.stopped {
+            return Err(Fault::Stopped);
+        }
+        if self.active {
+            return Err(Fault::Ownership);
+        }
+        let unload = self.on_unload.take();
+        let finalizers = std::mem::take(&mut self.finalizers);
+        let mut receipt = ProcessReceipt {
+            initializers: self.initialized,
+            jni_on_unload: false,
+            finalizers: 0,
+        };
+        let result = (|| {
+            if let Some(pc) = unload {
+                self.checked_process_call(pc, &[crate::jni::VM, 0])?;
+                receipt.jni_on_unload = true;
+            }
+            for pc in finalizers {
+                self.checked_process_call(pc, &[])?;
+                receipt.finalizers += 1;
+            }
+            Ok(receipt)
+        })();
+        self.stop();
+        result.and_then(|r| self.last_fault.take().map_or(Ok(r), Err))
     }
     /// Grant only explicit app-owned immutable bytes; no directory traversal or
     /// host-selected files, and no new asset grants after guest activity entry.
@@ -398,9 +472,16 @@ impl<M: Media> Driver<M> {
         }
     }
     fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
         self.stopped = true;
-        #[cfg(feature = "desktop-probe")]
-        let _ = self.jni.close_probe();
+        if let Err(e) = self.jni.shutdown(self.cpu.memory_mut()) {
+            if self.last_fault.is_none() {
+                self.last_fault = Some(e);
+            }
+        }
+
         self.services.request_stop();
         self.cpu.stop_token().request();
         self.input.shutdown();

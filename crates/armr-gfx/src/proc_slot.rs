@@ -34,6 +34,7 @@ impl ProcTable {
                 || draw::IMPORTS.contains(&key)
                 || crate::info::IMPORTS.contains(&key)
                 || crate::strings::IMPORTS.contains(&key)
+                || crate::pixels::IMPORTS.contains(&key)
                 || IMPORTS.contains(&key)
                 || (key.starts_with("egl") && guest_egl::IMPORTS.contains(&key));
             if !graphics {

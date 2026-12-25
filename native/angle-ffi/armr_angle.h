@@ -22,9 +22,17 @@ uint32_t armr_angle_abi_version(void);
 int32_t armr_angle_capture_current(armr_angle_view_v1 *view);
 int32_t armr_angle_extent(const armr_angle_view_v1 *view, armr_angle_extent_v1 *extent);
 // Copies exactly width*height*4 RGBA8 bytes, first row is the bottom row.
-// Requires default read framebuffer and neutral pixel-pack state. Call on the
+// Requires default read framebuffer and no PBO/skip/reversed-row pack state. Scalar alignment is preserved. Call on the
 // owning host's GL command boundary (after guest errors have been captured).
 int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *view, uint8_t *dst, size_t len);
+/* Tight native reads; describe returns actual guest GL_PACK_ALIGNMENT. Only
+   in-surface RGBA8/default framebuffer with neutral skip/PBO layout is admitted. */
+typedef struct armr_pixel_api_v1 {
+  uint32_t version,size;
+  int32_t (*layout)(const armr_angle_view_v1*,const uint32_t rect[4],uint32_t *alignment);
+  int32_t (*copy)(const armr_angle_view_v1*,const uint32_t rect[4],uint8_t*,size_t);
+} armr_pixel_api_v1;
+const armr_pixel_api_v1 *armr_gl_get_pixel_api_v1(void);
 int32_t armr_angle_swap(const armr_angle_view_v1 *view);
 // Host can give this table to Rust; no global symbol lookup or implicit search paths.
 typedef struct armr_angle_api_v1 {

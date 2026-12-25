@@ -655,3 +655,160 @@ fn actual_concurrent_pthread_once_preserves_stack_and_runs_initializer_exactly_o
 fn actual_failed_once_initializer_resets_control_and_allows_retry() {
     once_fixture(true)
 }
+
+fn static_tls_elf() -> Vec<u8> {
+    // Original ARM64 ET_DYN: RX text/dynamic metadata, RW seed/GOT, PT_TLS
+    // with large alignment and zero-fill. GOT receives TLS_TPREL64, not VA.
+    let mut b = vec![0u8; 0x4010];
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    p16(&mut b, 16, 3);
+    p16(&mut b, 18, 183);
+    p32(&mut b, 20, 1);
+    p64(&mut b, 24, 0x800);
+    p64(&mut b, 32, 64);
+    p16(&mut b, 52, 64);
+    p16(&mut b, 54, 56);
+    p16(&mut b, 56, 4);
+    let strtab = b"\0tls_worker\0counter\0";
+    b[0x400..0x400 + strtab.len()].copy_from_slice(strtab);
+    p32(&mut b, 0x498, 1);
+    b[0x49c] = 0x12;
+    p16(&mut b, 0x49e, 1);
+    p64(&mut b, 0x4a0, 0x800);
+    p32(&mut b, 0x4b0, 12);
+    b[0x4b4] = 0x16;
+    p16(&mut b, 0x4b6, 1);
+    p64(&mut b, 0x4b8, 0);
+    p64(&mut b, 0x4c0, 8);
+    p32(&mut b, 0x550, 1);
+    p32(&mut b, 0x554, 3);
+    p64(&mut b, 0x580, 0x4000);
+    p64(&mut b, 0x588, (2u64 << 32) | 1030);
+    let d = [
+        (5, 0x400),
+        (10, strtab.len() as u64),
+        (6, 0x480),
+        (11, 24),
+        (4, 0x550),
+        (7, 0x580),
+        (8, 24),
+        (9, 24),
+        (0, 0),
+    ];
+    for (i, (kind, flags, off, filesz, memsz, align)) in [
+        (1, 5, 0, 0x1000, 0x1000, 8),
+        (1, 6, 0x2000, 0x2010, 0x2010, 8192),
+        (2, 4, 0x200, d.len() as u64 * 16, d.len() as u64 * 16, 8),
+        (7, 4, 0x2000, 8, 8192, 4096),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 64 + i * 56;
+        p32(&mut b, at, kind);
+        p32(&mut b, at + 4, flags);
+        p64(&mut b, at + 8, off);
+        p64(&mut b, at + 16, off);
+        p64(&mut b, at + 32, filesz);
+        p64(&mut b, at + 40, memsz);
+        p64(&mut b, at + 48, align);
+    }
+    for (i, (k, v)) in d.into_iter().enumerate() {
+        p64(&mut b, 0x200 + i * 16, k);
+        p64(&mut b, 0x208 + i * 16, v);
+    }
+    p64(&mut b, 0x2000, 41);
+    // MRS x9,TPIDR_EL0; ADRP x10,GOT; LDR x10,[x10]; ADD x9,x9,x10;
+    // LDR x0,[x9]; ADD x0,x0,#1; STR x0,[x9]; RET.
+    for (i, w) in [
+        0xd53bd049, 0x9000002a, 0xf940014a, 0x8b0a0129, 0xf9400120, 0x91000400, 0xf9000120,
+        0xd65f03c0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0x800 + i * 4, w);
+    }
+    b
+}
+#[test]
+fn actual_pthread_workers_get_independent_static_elf_tls_templates() {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = static_tls_elf();
+    let catalog = BTreeMap::from([("tls.so", bytes.as_slice())]);
+    let prepared = PreparedModules::prepare("tls.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+    let (linked, tls) = prepared.link_static_tls(|n| imports.resolve(n)).unwrap();
+    assert_eq!(tls.alignment(), 4096);
+    let offset = tls.module_offset("tls.so").unwrap();
+    assert!(offset >= 4096);
+    let image = linked
+        .catalog_image(b"tls_worker", 2 * 1024 * 1024, 64)
+        .unwrap();
+    let mut m = image.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 128, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    tls.map(&mut m, TP).unwrap();
+    let s = Arc::new(Services::new(SystemClocks));
+    let tid = s.attach_serial(TP, &mut m).unwrap();
+    let machine = Machine::new(m, 3).unwrap();
+    let runtime = ThreadRuntime::new_with_tls(
+        machine.clone(),
+        s,
+        imports,
+        image.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 2,
+            max_created: 8,
+            return_gate: TERM,
+            slice_ticks: 2048,
+            max_slices: 1024,
+        },
+        tls,
+    )
+    .unwrap();
+    let call = |stub: u64, a, b, c, d| {
+        runtime
+            .dispatch(
+                tid,
+                ((stub - IMPORT) / 8 + 1) as u32,
+                stub + 4,
+                [a, b, c, d, 0, 0],
+            )
+            .unwrap()
+    };
+    let word = |at| {
+        machine
+            .inspect(|m| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            })
+            .unwrap()
+    };
+    assert_eq!(call(create, DATA, 0, image.entry, 0), Action::Return(0));
+    assert_eq!(call(create, DATA + 8, 0, image.entry, 0), Action::Return(0));
+    let a = word(DATA);
+    let b = word(DATA + 8);
+    assert_ne!(a, b);
+    assert_eq!(a % 4096, 0);
+    assert_eq!(b % 4096, 0);
+    assert_eq!(call(join, a, DATA + 16, 0, 0), Action::Return(0));
+    assert_eq!(call(join, b, DATA + 24, 0, 0), Action::Return(0));
+    assert_eq!(word(DATA + 16), 42);
+    assert_eq!(word(DATA + 24), 42);
+    assert_eq!(word(TP + offset), 41);
+    machine
+        .inspect(|m| {
+            assert!(m.read(a + offset, &mut [0; 8]).is_err());
+            assert!(m.read(b + offset, &mut [0; 8]).is_err());
+        })
+        .unwrap();
+    runtime.shutdown(Duration::from_secs(2)).unwrap();
+}

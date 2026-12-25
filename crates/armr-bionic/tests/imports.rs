@@ -28,3 +28,29 @@ fn import_cells_are_exact_rx_and_not_ambient_svc_numbers() {
         Ok(u64::from(t))
     );
 }
+
+#[test]
+fn import_installation_rejects_cross_session_and_reused_allocations() {
+    let mut b = ImportBuilder::new(0x8000).unwrap();
+    b.register("gettid").unwrap();
+    let imports = b.seal().unwrap();
+    let cell = [0x21, 0x00, 0x00, 0xd4, 0xc0, 0x03, 0x5f, 0xd6];
+    let mut other = AddressSpace::new(256, 4);
+    other.map(0x8000, 8, Permissions::RX, &cell).unwrap();
+    assert_eq!(imports.name(1, 0x8004, &other), Err(Error::WrongSite));
+    // Failure to map leaves no installation receipt.
+    assert!(matches!(imports.map(&mut other), Err(Error::Memory(_))));
+    let mut main = AddressSpace::new(256, 4);
+    imports.map(&mut main).unwrap();
+    assert_eq!(imports.name(1, 0x8004, &main), Ok("gettid"));
+    assert_eq!(imports.name(1, 0x8004, &other), Err(Error::WrongSite));
+    assert_eq!(imports.map(&mut other), Err(Error::AlreadyMapped));
+    main.protect(0x8000, Permissions::X).unwrap();
+    assert_eq!(imports.name(1, 0x8004, &main), Err(Error::WrongSite));
+    main.protect(0x8000, Permissions::RX).unwrap();
+    assert_eq!(imports.name(1, 0x8004, &main), Ok("gettid"));
+    main.unmap(0x8000).unwrap();
+    main.map(0x8000, 8, Permissions::RX, &cell).unwrap();
+    assert_eq!(imports.name(1, 0x8004, &main), Err(Error::WrongSite));
+    assert_eq!(imports.map(&mut main), Err(Error::AlreadyMapped));
+}
