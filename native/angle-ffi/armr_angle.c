@@ -65,6 +65,17 @@ static int32_t layout_for(uint32_t expected,armr_angle_extent_v1 ext,const uint3
                     ? 0x8caa /* READ_FRAMEBUFFER_BINDING */ : GL_FRAMEBUFFER_BINDING;
     GLint active=0;glGetIntegerv(binding,&active);
     if(glGetError()!=GL_NO_ERROR||(GLuint)active!=expected)return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+    if(binding!=GL_FRAMEBUFFER_BINDING){
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING,&active);
+        if(glGetError()!=GL_NO_ERROR||(GLuint)active!=expected)return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+    }
+    /* A multisample default pbuffer is real, but this readback ABI cannot
+       verify a portable color resolve. The tested Mesa driver rejects direct
+       reads and returns black from a nominally successful blit. Do not
+       silently downgrade the requested EGLConfig or present false pixels. */
+    GLint samples=0; glGetIntegerv(GL_SAMPLE_BUFFERS,&samples);
+    if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_GL_ERROR;
+    if(samples>0)return ARMR_GFX_MULTISAMPLE_READBACK;
     GLint align=0; glGetIntegerv(GL_PACK_ALIGNMENT,&align);
     if(glGetError()!=GL_NO_ERROR || !(align==1||align==2||align==4||align==8))
         return ARMR_GFX_PACK_STATE;
@@ -91,9 +102,9 @@ static int32_t copy_for(uint32_t fbo,armr_angle_extent_v1 ext,const uint32_t rec
     int override=(rect[3]>1&&(rect[2]*4ull)%align!=0);
     if(override){glPixelStorei(GL_PACK_ALIGNMENT,1);if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_PACK_STATE;}
     glReadPixels((GLint)rect[0],(GLint)rect[1],(GLsizei)rect[2],(GLsizei)rect[3],GL_RGBA,GL_UNSIGNED_BYTE,dst);
-    GLenum error=glGetError();
+    int32_t result=glGetError()==GL_NO_ERROR?ARMR_GFX_OK:ARMR_GFX_GL_ERROR;
     if(override){glPixelStorei(GL_PACK_ALIGNMENT,(GLint)align);if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_PACK_STATE;}
-    return error==GL_NO_ERROR?ARMR_GFX_OK:ARMR_GFX_GL_ERROR;
+    return result;
 }
 static int32_t copy(const armr_angle_view_v1 *v,const uint32_t rect[4],uint8_t *dst,size_t len){
     armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?copy_for(0,ext,rect,dst,len):r;

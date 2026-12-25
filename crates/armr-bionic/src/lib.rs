@@ -5,6 +5,7 @@ mod alloc;
 mod assets;
 pub mod atexit;
 mod calendar;
+mod directories;
 mod environment;
 pub mod fd;
 pub mod futex;
@@ -145,6 +146,16 @@ pub enum DispatchError {
     HeapFault(armr_memory::Fault),
 }
 pub const IMPORTS: &[&str] = &[
+    "mkdir",
+    "unlink",
+    "rmdir",
+    "remove",
+    "rename",
+    "opendir",
+    "readdir",
+    "readdir64",
+    "closedir",
+    "rewinddir",
     "sigemptyset",
     "sigfillset",
     "sigaddset",
@@ -352,6 +363,8 @@ pub struct Services<C> {
     mappings: Mutex<Option<armr_memory::pages::AnonymousMappings>>,
     calendar: Mutex<calendar::Results>,
     snapshot_gate: Mutex<()>,
+    directory_gate: Mutex<()>,
+    directories: Mutex<directories::Directories>,
     random: Mutex<random::Random>,
     pub grants: Mutex<grants::Grants>,
     pub threads: Mutex<Threads>,
@@ -373,6 +386,8 @@ impl<C: ClockSource> Services<C> {
             mappings: Mutex::default(),
             calendar: Mutex::default(),
             snapshot_gate: Mutex::default(),
+            directory_gate: Mutex::default(),
+            directories: Mutex::default(),
             random: Mutex::default(),
             grants: Mutex::default(),
             threads: Mutex::default(),
@@ -516,6 +531,9 @@ impl<C: ClockSource> Services<C> {
                 _ => (0, Some(Errno::NOENT)),
             };
             return Ok(Return { x0, set_errno });
+        }
+        if directories::NAMES.contains(&name) {
+            return Err(DispatchError::HeapUnavailable);
         }
         if calendar::NAMES.contains(&name) {
             // Calendar calls with returned static memory and native time-zone
@@ -669,6 +687,25 @@ impl<C: ClockSource> Services<C> {
                     mem.check_write(a[1], 128)?;
                     let bytes = grants.stat(&path)?;
                     mem.write(a[1], &bytes)?;
+                    Ok(0)
+                }
+                "mkdir" | "unlink" | "rmdir" | "remove" | "rename" => {
+                    use armr_platform::contained::Remove;
+                    let path = grants::guest_name(mem, a[0])?;
+                    let second = if name == "rename" {
+                        Some(grants::guest_name(mem, a[1])?)
+                    } else {
+                        None
+                    };
+                    let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+                    match name {
+                        "mkdir" => grants.mkdir(&path, a[1] as u32)?,
+                        "unlink" => grants.remove(&path, Remove::File)?,
+                        "rmdir" => grants.remove(&path, Remove::Directory)?,
+                        "remove" => grants.remove(&path, Remove::Either)?,
+                        "rename" => grants.rename(&path, second.as_ref().ok_or(Errno::INVAL)?)?,
+                        _ => unreachable!(),
+                    }
                     Ok(0)
                 }
                 "getcwd" => {

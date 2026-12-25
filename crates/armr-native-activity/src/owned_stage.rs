@@ -33,7 +33,7 @@ fn plain_meta(p: &Path) -> io::Result<fs::Metadata> {
     }
     Ok(meta)
 }
-fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     if !plain_meta(path)?.is_file() {
         return Err(bad("not a regular stage file"));
     }
@@ -61,9 +61,18 @@ pub fn read(root: &Path, variant: Variant) -> io::Result<(Vec<u8>, String)> {
     read_elf(root, hash, Layout::Single)
 }
 
+/// Exact manifest/ELF from the packaged original worker fixture. Unused
+/// assets are not consumed or authenticated by this worker diagnosis.
+#[cfg(feature = "worker-jni")]
+pub(crate) fn read_worker(root: &Path) -> io::Result<Vec<u8>> {
+    read_elf(root, super::owned_worker_activity::PIN, Layout::Worker).map(|(b, _)| b)
+}
+
 #[derive(Clone, Copy)]
 enum Layout {
     Single,
+    #[cfg(feature = "worker-jni")]
+    Worker,
     Graph,
 }
 fn read_elf(root: &Path, hash: &str, layout: Layout) -> io::Result<(Vec<u8>, String)> {
@@ -74,6 +83,8 @@ fn read_elf(root: &Path, hash: &str, layout: Layout) -> io::Result<(Vec<u8>, Str
     }
     let receipt = read_file(&root.join("COMPLETE"), 512)?;
     let files = match layout {
+        #[cfg(feature = "worker-jni")]
+        Layout::Worker => 4,
         Layout::Single => 4,
         Layout::Graph => 5,
     };
@@ -83,7 +94,7 @@ fn read_elf(root: &Path, hash: &str, layout: Layout) -> io::Result<(Vec<u8>, Str
     let payload = root.join("payload");
     dir(&payload)?;
     let manifest = read_file(&payload.join("AndroidManifest.xml"), 1024 * 1024)?;
-    if matches!(layout, Layout::Graph)
+    if !matches!(layout, Layout::Single)
         && ![
             "bc2a3450e54d1e9fd2567c5b8d5bf616ccf6d023d021d2f31a2f4f1964b2e74d",
             "9e3a5496a3cbec110d693a8722864893ae37f362c3aa77482c659bc7f71a35d4",
@@ -202,18 +213,23 @@ pub(crate) fn read_graph(path: &Path) -> io::Result<GraphFixture> {
     })
 }
 
-/// Identify only the four currently admitted private stage canaries without
+/// Identify only the currently admitted private stage canaries without
 /// executing a single guest instruction. All admission checks are repeated
 /// independently by a subsequent explicit launch. No arbitrary discovery or
 /// generic eligibility is inferred from the classification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OwnedStageKind {
+    WorkerActivity,
     Cpu,
     Egl,
     Assets,
     Graph,
 }
 pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
+    #[cfg(feature = "worker-jni")]
+    if read_worker(root).is_ok() {
+        return Ok(OwnedStageKind::WorkerActivity);
+    }
     if read(root, Variant::Cpu).is_ok() {
         return Ok(OwnedStageKind::Cpu);
     }

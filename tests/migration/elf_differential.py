@@ -23,13 +23,19 @@ def check(condition, message):
 def build_probe(tmp,sha,driver):
     sources=tmp/"sources"
     sources.mkdir()
-    # Limit the snapshot strictly to the pinned production crate; no generated or dirty local files.
-    data=subprocess.check_output(["git","archive",sha,"crates/armr-elf"],cwd=ROOT)
+    # Limit the snapshot strictly to the pinned production crates; even
+    # disabled optional path dependencies are resolved by Cargo. The earliest
+    # ELF-only source checkpoint did not have armr-memory yet.
+    paths=["crates/armr-elf"]
+    if subprocess.run(["git","cat-file","-e",f"{sha}:crates/armr-memory/Cargo.toml"],
+                      cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+        paths.append("crates/armr-memory")
+    data=subprocess.check_output(["git","archive",sha,*paths],cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(data)) as ar:
         for member in ar:
             if member.isdir():
                 continue
-            if not member.isfile() or not member.name.startswith("crates/armr-elf/") or ".." in Path(member.name).parts:
+            if not member.isfile() or not any(member.name.startswith(p+"/") for p in paths) or ".." in Path(member.name).parts:
                 raise ValueError("unexpected crate archive entry")
             dst=sources/member.name
             dst.parent.mkdir(parents=True,exist_ok=True)

@@ -6,7 +6,12 @@ use crate::{
 use armr_platform::{metadata, Stamp};
 use std::fs::File;
 pub(crate) fn bytes(file: &File, access: Access) -> Result<[u8; 128], Errno> {
-    let m = metadata::regular(file).map_err(map_io)?;
+    encode(metadata::regular(file).map_err(map_io)?, access, false)
+}
+pub(crate) fn directory_bytes(file: &File, access: Access) -> Result<[u8; 128], Errno> {
+    encode(metadata::directory(file).map_err(map_io)?, access, true)
+}
+fn encode(m: metadata::RegularFile, access: Access, directory: bool) -> Result<[u8; 128], Errno> {
     let mut b = [0; 128];
     fn put(b: &mut [u8], at: usize, v: u64) {
         b[at..at + 8].copy_from_slice(&v.to_le_bytes());
@@ -17,13 +22,13 @@ pub(crate) fn bytes(file: &File, access: Access) -> Result<[u8; 128], Errno> {
     }
     put(&mut b, 0, m.device);
     put(&mut b, 8, m.inode);
-    let mode = 0o100000u32
-        | (m.permission_bits
-            & match access {
-                Access::Read => 0o444,
-                Access::Write => 0o222,
-                Access::ReadWrite => 0o666,
-            });
+    let rights = match access {
+        Access::Read => 0o444,
+        Access::Write => 0o222,
+        Access::ReadWrite => 0o666,
+    };
+    let mode = (if directory { 0o040000u32 } else { 0o100000u32 })
+        | (m.permission_bits & (rights | if directory { 0o111 } else { 0 }));
     let links = u32::try_from(m.links).map_err(|_| Errno::OVERFLOW)?;
     b[16..20].copy_from_slice(&mode.to_le_bytes());
     b[20..24].copy_from_slice(&links.to_le_bytes());

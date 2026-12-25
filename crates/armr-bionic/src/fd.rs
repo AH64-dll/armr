@@ -31,11 +31,16 @@ pub(crate) fn map_io(e: io::Error) -> Errno {
             33 => return Errno::AGAIN,
             6 => return Errno::BADF,
             8 | 14 => return Errno(12),
+            17 => return Errno(18), // ERROR_NOT_SAME_DEVICE -> EXDEV
             19 => return Errno(30),
             39 | 112 => return Errno(28),
             50 => return Errno::NOTSUP,
             80 | 183 => return Errno(17),
             87 => return Errno::INVAL,
+            145 => return Errno(39), // Directory not empty
+            206 => return Errno(36), // Name too long
+            267 => return Errno(20), // Not a directory
+            534 => return Errno::OVERFLOW,
             995 => return Errno::INTR,
             _ => {}
         }
@@ -45,6 +50,7 @@ pub(crate) fn map_io(e: io::Error) -> Errno {
         io::ErrorKind::InvalidInput => Errno::INVAL,
         io::ErrorKind::NotFound => Errno::NOENT,
         io::ErrorKind::NotADirectory => Errno(20),
+        io::ErrorKind::IsADirectory => Errno(21),
         io::ErrorKind::Interrupted => Errno::INTR,
         io::ErrorKind::WouldBlock => Errno::AGAIN,
         io::ErrorKind::Unsupported => Errno::NOTSUP,

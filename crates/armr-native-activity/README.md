@@ -219,3 +219,44 @@ exception/string subset is backed, not all serial JNI operations. Optional
 attach arguments permit supported versions and null name/group only. Daemon
 attach, Java thread naming/groups, arbitrary Java frames, desktop JNI on
 worker threads and arbitrary app execution remain unverified/unsupported.
+
+### C10: the same NativeActivity and JavaVM on a real guest worker
+
+The opt-in `SharedActivity` headless backend runs the main native callbacks
+and the guest-created pthread(s) on one JIT machine, sharing the same bionic
+heap, VM, static TLS layout and admitted executable mapping receipts. The
+Activity's borrowed global Java object remains alive until every worker has
+retired. Implicit local frames wrap the primary's callbacks. Normal close
+runs JNI_OnUnload only after Activity destruction and worker completion.
+Destruction with a live worker is refused; cancellation interrupts and joins
+workers before releasing Activity and VM roots, without executing any new
+guest cleanup callbacks. Failed worker drain prevents that release.
+
+Build the original AArch64 `worker_activity.c` with the common pinned header
+and toolchain and `activity-abi/build.py --worker-activity`, then run:
+
+    cargo run --release --manifest-path crates/armr-android/fixtures/activity-abi/Cargo.toml --features worker-jni --bin shared-activity -- /path/to/verified/guest.so
+
+Reference source SHA-256 `3508e922651452d0e4f05f3f78d3d22ff886ca6fa1ee5e2f9dfdc8a044854ec4`;
+ELF `3bcdecce151885ac1b4295a0062fc7d1cc439233c7f9baa9b4a74010dff4c851`.
+The guest checks its VM and per-thread environment, class of the borrowed
+Activity across threads, join result, and prior destruction inside OnUnload.
+The app returns owned malloc bytes `WA:1`, restores them in a fresh process
+and returns `WA:2`. A third run cancels while the worker is still attached:
+destroy is refused, no guest teardown runs and the VM records one implicit
+detach and zero surviving references/owners. This is not the serial media
+or dynamic-loader path: no rendering, input, NDK/ART/Java framework or
+arbitrary APK claim. Shared mode currently rejects ELF init/fini and resolves
+only its explicitly listed imports in the fixed startup graph. The guest
+uses a small JNI subset; host Java is not required. MSVC checks do not
+establish native Windows JIT or device behavior.
+
+For a packaged diagnostic, the same fixture runner accepts `--stage DIR`.
+Use the QA first-party unsigned package generator with this exact ELF and
+stage the result using `armr stage-apk --authorized-local-apk`. The new
+library entry points `owned_worker_activity::{run_original,run_staged}`
+return measured counts and both guest save byte arrays, not a game verdict.
+`activity-abi/verify_staged_assets.py --worker --runner BIN --owned-stage DIR`
+checks the genuine stage plus pre-entry refusals. The exact first-party
+worker ELF and manifest, complete receipt and source-owned local hierarchy
+are required; unused assets and APK signatures are not authenticated here.

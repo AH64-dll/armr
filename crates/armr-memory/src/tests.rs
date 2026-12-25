@@ -357,3 +357,86 @@ fn heap_and_stack_receipts_refuse_cross_session_aliases_and_failed_partial_maps(
     assert!(s.release(&mut m).is_err());
     assert!(m.check_write(s.base(), 16).is_ok());
 }
+
+#[test]
+fn host_take_guest_bytes_is_exact_owned_and_failure_preserves_allocation() {
+    use crate::heap::GuestHeap;
+    let mut m = AddressSpace::new(4096, 16);
+    let mut h = GuestHeap::new(0x8000, 4096).unwrap();
+    let p = h.malloc(&mut m, 8).unwrap();
+    m.write(p, b"saved!").unwrap();
+    let q = h.pin(&mut m, 8).unwrap();
+    let mut other = AddressSpace::new(4096, 16);
+    other.map(p, 16, Permissions::RW, &[3; 16]).unwrap();
+    assert_eq!(h.take_bytes(&mut other, p, 6), Err(Fault::Unmapped));
+    assert_eq!(h.take_bytes(&mut m, p + 1, 4), Err(Fault::Unmapped));
+    assert_eq!(h.take_bytes(&mut m, 0, 0), Err(Fault::Invalid));
+    assert_eq!(h.take_bytes(&mut m, q, 4), Err(Fault::Denied));
+    assert_eq!(h.take_bytes(&mut m, p, 17), Err(Fault::Limit));
+    assert_eq!(h.block_count(), 2);
+    m.protect(p, Permissions::W).unwrap();
+    assert_eq!(h.take_bytes(&mut m, p, 6), Err(Fault::Denied));
+    assert_eq!(h.block_count(), 2);
+    m.protect(p, Permissions::RW).unwrap();
+    assert_eq!(h.take_bytes(&mut m, p, 6).unwrap(), b"saved!");
+    assert_eq!(m.check_read(p, 1), Err(Fault::Unmapped));
+    assert_eq!(h.block_count(), 1);
+    let reused = h.malloc(&mut m, 8).unwrap();
+    assert_eq!(reused, p);
+    assert_eq!(h.take_bytes(&mut m, reused, 0).unwrap(), Vec::<u8>::new());
+    assert_eq!(h.block_count(), 1);
+}
+
+#[test]
+fn joined_segment_parts_share_span_not_permissions_or_identity() {
+    use crate::batch::JoinedPart;
+    let mut m = AddressSpace::new(128, 8);
+    let parts = [
+        JoinedPart {
+            base: 0x1000,
+            len: 16,
+            permissions: Permissions::RW,
+            seed: &[1; 16],
+        },
+        JoinedPart {
+            base: 0x1010,
+            len: 16,
+            permissions: Permissions::R,
+            seed: &[2; 16],
+        },
+    ];
+    let receipt = m.map_joined(&parts).unwrap();
+    assert_eq!(receipt.len(), 2);
+    let mut bytes = [0; 4];
+    m.read(0x100e, &mut bytes).unwrap();
+    assert_eq!(bytes, [1, 1, 2, 2]);
+    assert_eq!(m.write(0x100e, &[9; 4]), Err(Fault::Denied));
+    m.read(0x100e, &mut bytes).unwrap();
+    assert_eq!(bytes, [1, 1, 2, 2]);
+    assert!(m.mapping_key(0x100e, 4).is_err());
+    assert_ne!(m.allocation_id(0x1000, 16), m.allocation_id(0x1010, 16));
+    m.map(0x1020, 16, Permissions::R, &[3; 16]).unwrap();
+    assert_eq!(m.check_read(0x101f, 2), Err(Fault::Unmapped));
+    let generation = m.generation();
+    assert!(matches!(m.map_joined(&parts), Err(Fault::Overlap)));
+    assert_eq!(m.generation(), generation);
+    let gap = [
+        JoinedPart {
+            base: 0x1100,
+            len: 8,
+            permissions: Permissions::R,
+            seed: &[],
+        },
+        JoinedPart {
+            base: 0x1109,
+            len: 8,
+            permissions: Permissions::R,
+            seed: &[],
+        },
+    ];
+    assert!(matches!(m.map_joined(&gap), Err(Fault::Invalid)));
+    assert_eq!(m.generation(), generation);
+    m.remove_batch(&receipt).unwrap();
+    assert_eq!(m.mapped_bytes(), 16);
+    assert_eq!(m.read(0x1000, &mut bytes), Err(Fault::Unmapped));
+}

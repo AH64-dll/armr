@@ -7,7 +7,7 @@ use armr_jni::{
     dispatch::{call, WriteGuest},
     invocation::{Invocation, JVM_TRAP},
     table::{GuestTable, SLOT_COUNT, TRAP},
-    vm::{Env, ThreadKey, Vm, JNI_VERSION, THROWABLE_CLASSES},
+    vm::{Env, Ref, RefKind, ThreadKey, Vm, JNI_VERSION, THROWABLE_CLASSES},
 };
 use armr_memory::{batch::Batch, AddressSpace, MappingKey, Permissions};
 use std::{collections::BTreeMap, sync::Mutex};
@@ -51,6 +51,7 @@ pub struct Observed {
 struct Inner {
     vm: Vm,
     closed: bool,
+    activity: Option<(u32, Ref)>,
     owners: BTreeMap<u32, Owner>,
     serial: usize,
     obs: Observed,
@@ -105,6 +106,7 @@ impl WorkerVm {
             s: Mutex::new(Inner {
                 vm,
                 closed: false,
+                activity: None,
                 owners: BTreeMap::new(),
                 serial: 0,
                 obs: Observed::default(),
@@ -238,7 +240,7 @@ impl WorkerVm {
     fn release(&self, tid: u32, tp: u64, m: &Machine, root: bool) -> Result<(), HookError> {
         let mut s = self.s.lock().map_err(|_| HookError::State)?;
         let o = s.owners.get(&tid).ok_or(HookError::State)?;
-        if o.root != root || o.tp != tp || (root && s.owners.len() != 1) {
+        if o.root != root || o.tp != tp || (root && (s.owners.len() != 1 || s.activity.is_some())) {
             return Err(HookError::State);
         }
         let had = m
@@ -260,6 +262,76 @@ impl WorkerVm {
     }
     pub fn retire_primary(&self, tid: u32, tp: u64, m: &Machine) -> Result<(), HookError> {
         self.release(tid, tp, m, true)
+    }
+    /// The ANativeActivity receives a VM-owned borrowed global. The guest may
+    /// make its own refs but cannot delete this one out from under the owner.
+    pub fn activity(&self, tid: u32) -> Result<(u64, u64), HookError> {
+        let mut s = self.s.lock().map_err(|_| HookError::State)?;
+        let o = s
+            .owners
+            .get(&tid)
+            .filter(|o| o.root)
+            .ok_or(HookError::State)?;
+        let b = o.bind.as_ref().ok_or(HookError::State)?;
+        let e = b.e;
+        let addr = b.addr;
+        if s.activity.is_some() {
+            return Err(HookError::State);
+        }
+        let t = ThreadKey(u64::from(tid));
+        let local =
+            s.vm.create_instance(t, e, "android/app/NativeActivity")
+                .map_err(|_| HookError::State)?;
+        let global = s.vm.new_global(t, e, local);
+        s.vm.delete(t, e, local, RefKind::Local)
+            .map_err(|_| HookError::State)?;
+        let global = global.map_err(|_| HookError::State)?;
+        s.activity = Some((tid, global));
+        Ok((addr, global.raw()))
+    }
+    /// No guest CPU may still be using the Activity. Refuse while any worker
+    /// owns an admission, even if it currently has no JavaVM attachment.
+    pub fn retire_activity(&self, tid: u32) -> Result<(), HookError> {
+        let mut s = self.s.lock().map_err(|_| HookError::State)?;
+        let (owner, r) = s.activity.ok_or(HookError::State)?;
+        if owner != tid || s.owners.len() != 1 {
+            return Err(HookError::State);
+        }
+        let e = s
+            .owners
+            .get(&tid)
+            .filter(|o| o.root)
+            .and_then(|o| o.bind.as_ref())
+            .ok_or(HookError::State)?
+            .e;
+        s.vm.delete(ThreadKey(u64::from(tid)), e, r, RefKind::Global)
+            .map_err(|_| HookError::State)?;
+        s.activity = None;
+        Ok(())
+    }
+    pub fn primary_frame(&self, tid: u32, open: bool) -> Result<(), HookError> {
+        let mut s = self.s.lock().map_err(|_| HookError::State)?;
+        let e = s
+            .owners
+            .get(&tid)
+            .filter(|o| o.root)
+            .and_then(|o| o.bind.as_ref())
+            .ok_or(HookError::State)?
+            .e;
+        let t = ThreadKey(u64::from(tid));
+        if open {
+            s.vm.begin_native(t, e).map_err(|_| HookError::State)
+        } else {
+            s.vm.end_native(t, e).map_err(|_| HookError::State)?;
+            if s.vm
+                .exception(t, e)
+                .map_err(|_| HookError::State)?
+                .is_some()
+            {
+                return Err(HookError::InvalidCall);
+            }
+            Ok(())
+        }
     }
     /// After every worker and primary are retired, release this VM's own
     /// immutable mappings and globals. Return forgotten global-ref count
@@ -359,6 +431,9 @@ impl WorkerVm {
                 .table
                 .resume_slot(TRAP, r.pc, r.x[0], t, b.e)
                 .map_err(|_| HookError::InvalidCall)?;
+            if slot == 22 && s.activity.is_some_and(|(_, a)| a.raw() == r.x[1]) {
+                return Err(HookError::InvalidCall);
+            }
             if slot == 219 {
                 let p = r.x[1];
                 if p == 0 || p % 8 != 0 {

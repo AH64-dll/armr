@@ -10,7 +10,7 @@ extern "C" {
 enum armr_angle_status {
     ARMR_GFX_OK=0, ARMR_GFX_BAD_ARGUMENT=1, ARMR_GFX_NOT_CURRENT=2,
     ARMR_GFX_EGL_ERROR=3, ARMR_GFX_GL_ERROR=4, ARMR_GFX_PACK_STATE=5,
-    ARMR_GFX_BOUND=6, ARMR_GFX_NOT_FRAMEBUFFER_ZERO=7, ARMR_GFX_INCOMPLETE_FBO=8
+    ARMR_GFX_BOUND=6, ARMR_GFX_NOT_FRAMEBUFFER_ZERO=7, ARMR_GFX_INCOMPLETE_FBO=8, ARMR_GFX_MULTISAMPLE_READBACK=9
 };
 // Host-only borrowed identifiers; never transmit these to a guest. Only use on
 // the thread with this exact current EGL context and draw/read surface pair.

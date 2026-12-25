@@ -1,6 +1,6 @@
 //! Atomically publish a freshly linked sibling image without duplicating its
 //! backing storage, or remove only those exact allocations during rollback.
-use super::{AddressSpace, Fault};
+use super::{AddressSpace, Fault, Permissions};
 #[derive(Debug)]
 pub struct Batch {
     regions: Vec<(u64, usize, u64)>,
@@ -14,12 +14,48 @@ impl Batch {
         self.regions.is_empty()
     }
 }
+/// Trusted mapper's contiguous portions of one guest allocation. They may
+/// have different final page protections but no foreign neighboring memory
+/// joins them. This is used before publishing an ELF load segment.
+pub struct JoinedPart<'a> {
+    pub base: u64,
+    pub len: usize,
+    pub permissions: Permissions,
+    pub seed: &'a [u8],
+}
 impl AddressSpace {
     pub fn remaining_bytes(&self) -> usize {
         self.limit - self.mapped
     }
     pub fn remaining_regions(&self) -> usize {
         self.max_regions - self.regions.len()
+    }
+    /// Map a contiguous set as one logical read/write extent with distinct
+    /// per-part permission checks and allocation identities. No partial map
+    /// survives malformed input, overlap, or a budget error.
+    pub fn map_joined(&mut self, parts: &[JoinedPart<'_>]) -> Result<Batch, Fault> {
+        if parts.is_empty() || parts.len() > 128 || parts.len() > self.remaining_regions() {
+            return Err(Fault::Limit);
+        }
+        let mut total = 0usize;
+        let mut next = parts[0].base;
+        for p in parts {
+            if p.base != next || p.len == 0 || p.seed.len() > p.len {
+                return Err(Fault::Invalid);
+            }
+            next = next.checked_add(p.len as u64).ok_or(Fault::Overflow)?;
+            total = total.checked_add(p.len).ok_or(Fault::Overflow)?;
+        }
+        if total > self.remaining_bytes() {
+            return Err(Fault::Limit);
+        }
+        let mut incoming = AddressSpace::new(total, parts.len());
+        let join = std::sync::Arc::new(());
+        for p in parts {
+            incoming.map(p.base, p.len, p.permissions, p.seed)?;
+            incoming.regions.get_mut(&p.base).expect("new mapping").join = Some(join.clone());
+        }
+        self.install_batch(incoming)
     }
     pub fn install_batch(&mut self, incoming: AddressSpace) -> Result<Batch, Fault> {
         if incoming.mapped > self.remaining_bytes()

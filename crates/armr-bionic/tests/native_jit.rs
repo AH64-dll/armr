@@ -23,6 +23,24 @@ fn put64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 fn fixture() -> Vec<u8> {
+    // x19=GOT, x20=output, x21=owned FD, x22=return PC, provided as
+    // fixture callee-saved registers. Each ldr x10,[x19,#slot]; blr x10 invokes
+    // one relocated dynamic import and returns via the trampoline RET.
+    let code = [
+        0xf940026a, 0xd63f0140, 0xf9000280, // gettid; str x0,[x20]
+        0xd2800020, 0x91002281, 0xf940066a, 0xd63f0140,
+        0xf9000e80, // clock_gettime(CLOCK_MONOTONIC,x20+8); rc at +24
+        0xaa1503e0, 0x91008281, 0xd2800082, 0xf9400a6a, 0xd63f0140,
+        0xf9001680, // read(fd,x20+32,4), rc at +40
+        0x92800000, 0x91008281, 0xd2800022, 0xf9400a6a, 0xd63f0140,
+        0xf9001a80, // read(-1,...,1), rc at +48
+        0xf9400e6a, 0xd63f0140, 0xb9400001,
+        0xb9003a81, // __errno(); ldr w1,[x0]; str w1,[x20,#56]
+        0xd61f02c0, // br x22 (terminal)
+    ];
+    fixture_with(&NAMES, &code)
+}
+fn fixture_with(names: &[&str], code: &[u32]) -> Vec<u8> {
     let mut b = vec![0u8; 0x1200];
     b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
     put16(&mut b, 16, 3);
@@ -35,7 +53,7 @@ fn fixture() -> Vec<u8> {
     put16(&mut b, 56, 3);
     // Symbols are unresolved imports. GOT slots at 0x1000..0x101f.
     let mut strings = vec![0];
-    for (i, name) in NAMES.iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         let s = 0x480 + 24 * (i + 1);
         put32(&mut b, s, strings.len() as u32);
         b[s + 4] = 0x12;
@@ -46,7 +64,7 @@ fn fixture() -> Vec<u8> {
     }
     b[0x400..0x400 + strings.len()].copy_from_slice(&strings);
     put32(&mut b, 0x550, 1);
-    put32(&mut b, 0x554, (NAMES.len() + 1) as u32);
+    put32(&mut b, 0x554, (names.len() + 1) as u32);
     let dyns = [
         (5, 0x400),
         (10, strings.len() as u64),
@@ -54,7 +72,7 @@ fn fixture() -> Vec<u8> {
         (11, 24),
         (4, 0x550),
         (23, 0x580),
-        (2, (NAMES.len() * 24) as u64),
+        (2, (names.len() * 24) as u64),
         (20, 7),
         (0, 0),
     ];
@@ -79,22 +97,7 @@ fn fixture() -> Vec<u8> {
         put64(&mut b, 0x200 + 16 * i, k);
         put64(&mut b, 0x208 + 16 * i, v);
     }
-    // x19=GOT, x20=output, x21=owned FD, x22=return PC, provided as
-    // fixture callee-saved registers. Each ldr x10,[x19,#slot]; blr x10 invokes
-    // one relocated dynamic import and returns via the trampoline RET.
-    let code = [
-        0xf940026a, 0xd63f0140, 0xf9000280, // gettid; str x0,[x20]
-        0xd2800020, 0x91002281, 0xf940066a, 0xd63f0140,
-        0xf9000e80, // clock_gettime(CLOCK_MONOTONIC,x20+8); rc at +24
-        0xaa1503e0, 0x91008281, 0xd2800082, 0xf9400a6a, 0xd63f0140,
-        0xf9001680, // read(fd,x20+32,4), rc at +40
-        0x92800000, 0x91008281, 0xd2800022, 0xf9400a6a, 0xd63f0140,
-        0xf9001a80, // read(-1,...,1), rc at +48
-        0xf9400e6a, 0xd63f0140, 0xb9400001,
-        0xb9003a81, // __errno(); ldr w1,[x0]; str w1,[x20,#56]
-        0xd61f02c0, // br x22 (terminal)
-    ];
-    for (i, w) in code.into_iter().enumerate() {
+    for (i, &w) in code.iter().enumerate() {
         put32(&mut b, 0x800 + i * 4, w);
     }
     b
@@ -185,4 +188,115 @@ fn real_elf_calls_clock_tls_and_owned_fd_then_returns() {
     assert_eq!(word(&cpu, DATA + 40), 4);
     assert_eq!(word(&cpu, DATA + 48), u64::MAX);
     assert_eq!(word(&cpu, DATA + 56) & 0xffff_ffff, 9);
+}
+
+#[test]
+fn native_elf_calls_real_mkdir_opendir_readdir_and_closedir() {
+    use armr_memory::heap::GuestHeap;
+    struct ScratchDir(std::path::PathBuf);
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root =
+        ScratchDir(std::env::temp_dir().join(format!("armr-native-dir-{}", std::process::id())));
+    fs::create_dir(&root.0).unwrap();
+    let mut opt = OpenOptions::new();
+    opt.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opt.custom_flags(0x02000000 | 0x00200000);
+    }
+    let dir = opt.open(&root.0).unwrap();
+    let names = ["mkdir", "opendir", "readdir", "closedir"];
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    for name in names {
+        builder.register(name).unwrap();
+    }
+    let imports = builder.seal().unwrap();
+    let code = [
+        // mkdir(x20+128,0755), opendir(x20+160)
+        0x91020280, 0xd2803da1, 0xf940026a, 0xd63f0140, 0xf9000280, 0x91028280, 0xf940066a,
+        0xd63f0140, 0xaa0003f7, 0xf9000680,
+        // Consume two dot entries, then read actual created directory entry.
+        0xaa1703e0, 0xf9400a6a, 0xd63f0140, 0xaa1703e0, 0xf9400a6a, 0xd63f0140, 0xaa1703e0,
+        0xf9400a6a, 0xd63f0140, 0xf9000a80,
+        // Native guest reads dirent64 reclen/kind/name bytes before close.
+        0xb9401001, 0xb9001a81, 0xb9401401, 0xb9001e81,
+        // EOF, close, return terminal.
+        0xaa1703e0, 0xf9400a6a, 0xd63f0140, 0xf9001280, 0xaa1703e0, 0xf9400e6a, 0xd63f0140,
+        0xf9001680, 0xd61f02c0,
+    ];
+    let elf = fixture_with(&names, &code);
+    let plan = LoadPlan::parse(&elf, ELF_BASE).unwrap();
+    let relocated = plan
+        .dynamic()
+        .unwrap()
+        .relocate(|symbol| imports.resolve(symbol))
+        .unwrap();
+    let mut mem = relocated.address_space(1024 * 1024, 32).unwrap();
+    imports.map(&mut mem).unwrap();
+    mem.map(STACK, 65536, Permissions::RW, &[]).unwrap();
+    mem.map(THREAD, 64, Permissions::RW, &[]).unwrap();
+    mem.map(STOP, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    mem.write(DATA + 128, b"/data/cache\0").unwrap();
+    mem.write(DATA + 160, b"/data\0").unwrap();
+    let s = Services::new(SystemClocks);
+    s.grants.lock().unwrap().mount(b"/data", dir, true).unwrap();
+    s.install_heap(GuestHeap::new(0x5000_0000, 8192).unwrap())
+        .unwrap();
+    let tid = s.attach_serial(THREAD, &mut mem).unwrap();
+    let mut cpu = OwnedCpu::new(mem).unwrap();
+    let mut r = Registers::default();
+    r.pc = plan.entry().unwrap();
+    r.x[19] = ELF_BASE + 0x1000;
+    r.x[20] = DATA;
+    r.x[22] = STOP;
+    r.sp = STACK + 65536;
+    r.thread_pointer = THREAD;
+    let mut count = 0;
+    let mut done = false;
+    for _ in 0..16 {
+        match cpu.run(&mut r, 4096).unwrap().exit {
+            Exit::Svc(0) => {
+                assert_eq!(r.pc, STOP + 4);
+                done = true;
+                break;
+            }
+            Exit::Svc(imm) => {
+                r.x[0] = imports
+                    .dispatch(
+                        imm,
+                        r.pc,
+                        r.x[..6].try_into().unwrap(),
+                        tid,
+                        &s,
+                        cpu.memory_mut(),
+                    )
+                    .unwrap();
+                count += 1;
+            }
+            other => panic!("unexpected native exit {other:?}"),
+        }
+    }
+    assert!(done);
+    assert_eq!(count, 7);
+    assert!(root.0.join("cache").is_dir());
+    assert_eq!(word(&cpu, DATA), 0);
+    assert_ne!(word(&cpu, DATA + 8), 0);
+    assert_ne!(word(&cpu, DATA + 16), 0);
+    let mut dirent = [0; 8];
+    cpu.memory().read(DATA + 24, &mut dirent).unwrap();
+    assert_eq!(u16::from_le_bytes(dirent[..2].try_into().unwrap()), 280);
+    assert_eq!(dirent[2], 4);
+    assert_eq!(&dirent[3..8], b"cache");
+    assert_eq!(word(&cpu, DATA + 32), 0);
+    assert_eq!(word(&cpu, DATA + 40), 0);
+    assert!(cpu
+        .memory()
+        .read(word(&cpu, DATA + 16), &mut [0; 1])
+        .is_err());
 }

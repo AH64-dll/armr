@@ -465,6 +465,8 @@ fn catalog_callback_gate_accepts_real_dependency_but_not_other_executable_region
     assert_eq!(image.entry, root);
     assert_eq!(image.initializers, [dep, root]);
     assert!(image.code.accepts(&image.memory, dep));
+    let cloned = image.code.clone();
+    assert!(cloned.accepts(&image.memory, dep));
     assert!(!image.code.accepts(&image.memory, dep + 1));
     image.memory.map(0x2000, 16, Permissions::RX, &[]).unwrap();
     assert!(!image.code.accepts(&image.memory, 0x2000));
@@ -476,6 +478,8 @@ fn catalog_callback_gate_accepts_real_dependency_but_not_other_executable_region
         .map(dep - 0x800, 4096, Permissions::RX, &[])
         .unwrap();
     assert!(!image.code.accepts(&image.memory, dep));
+    assert!(!cloned.accepts(&image.memory, dep));
+    assert!(!cloned.accepts(&fake, dep));
 }
 
 #[cfg(feature = "mapped-memory")]
@@ -1103,4 +1107,81 @@ fn host_version_capability_set_cannot_mutate_after_startup_relocation() {
         Handles::new_bound(r, changed, 0xf0000, 8, 4096),
         Err(DlError::Stale)
     ));
+}
+
+fn relro_fixture() -> Vec<u8> {
+    let mut b = linker_fixture();
+    put16(&mut b, 56, 4);
+    put64(&mut b, 64 + 56 + 40, 0x3000);
+    let at = 64 + 3 * 56;
+    put32(&mut b, at, 0x6474e552);
+    put32(&mut b, at + 4, READ);
+    put64(&mut b, at + 8, 0x1000);
+    put64(&mut b, at + 16, 0x1000);
+    put64(&mut b, at + 32, 0x100);
+    put64(&mut b, at + 40, 0x1000);
+    put64(&mut b, at + 48, 1);
+    b
+}
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn relocates_then_seals_relro_without_losing_adjacent_mutable_pages() {
+    use armr_memory::Fault;
+    let b = relro_fixture();
+    let p = LoadPlan::parse(&b, 0x10000).unwrap();
+    assert_eq!(p.relro_pages(), &[(0x11000, 0x12000)]);
+    let img = p
+        .dynamic()
+        .unwrap()
+        .relocate(|name| (name == b"service").then_some(0xbeef00))
+        .unwrap();
+    let mut mem = img.address_space(0x8000, 16).unwrap();
+    let mut raw = [0; 8];
+    mem.read(0x11030, &mut raw).unwrap();
+    assert_eq!(u64::from_le_bytes(raw), 0xbeef00);
+    assert_eq!(mem.write(0x11030, &[0; 8]), Err(Fault::Denied));
+    mem.write(0x12000, &[4, 5]).unwrap();
+    let mut across = [9; 4];
+    mem.read(0x11ffe, &mut across).unwrap();
+    assert_eq!(across, [0, 0, 4, 5]);
+    assert_eq!(mem.write(0x11ffe, &[8; 4]), Err(Fault::Denied));
+    mem.read(0x11ffe, &mut across).unwrap();
+    assert_eq!(across, [0, 0, 4, 5]);
+    // With a too-small region limit, splitting cannot publish a partial image.
+    assert!(matches!(img.address_space(0x8000, 2), Err(Fault::Limit)));
+}
+
+#[test]
+fn malformed_relro_and_unsafe_dynamic_declarations_refused() {
+    let b = relro_fixture();
+    let at = 64 + 3 * 56;
+    for (offset, v) in [
+        (at + 16, 0x800),
+        (at + 16, 0x4300),
+        (at + 40, 0),
+        (at + 32, 0x1001),
+        (at + 8, 0x1008),
+    ] {
+        let mut trial = b.clone();
+        put64(&mut trial, offset, v);
+        assert!(
+            LoadPlan::parse(&trial, 0x10000).is_err(),
+            "{offset:#x} {v:#x}"
+        );
+    }
+    let mut stack = b.clone();
+    put32(&mut stack, at, 0x6474e551);
+    put32(&mut stack, at + 4, READ | WRITE | EXECUTE);
+    assert!(matches!(
+        LoadPlan::parse(&stack, 0x10000),
+        Err(Error::Unsupported(0x6474e551))
+    ));
+    for (tag, val) in [(22, 0), (30, 4), (32, 0x1000), (33, 8)] {
+        let mut trial = b.clone();
+        put64(&mut trial, 0x250, tag);
+        put64(&mut trial, 0x258, val);
+        let p = LoadPlan::parse(&trial, 0x10000).unwrap();
+        assert!(p.dynamic().is_err(), "{tag} {val}");
+    }
 }

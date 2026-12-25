@@ -41,3 +41,10 @@ device/Google/entitlement success is not a substitute for real services.
 Native Android/Windows behavior, arbitrary app sandboxing and game acceptance
 need independent evidence before closing A4/A6. None of these counts imply
 Google Play Services, certification or Windows execution.
+
+C10 composes this worker VM subset with actual headless NativeActivity start,
+resume, save and destroy callbacks in one owned AArch64 process. Class checks
+cross an actual guest pthread; cancellation drains it before the Activity
+reference is released. It adds no blanket JNI slot, ART, graphics or generic
+Android application parity; see the shared-activity fixture for the exact
+scope and the automatically checked normal/stop controls.

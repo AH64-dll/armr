@@ -15,6 +15,17 @@ pub struct QueryApi {
     pub attribute: unsafe extern "C" fn(usize, usize, i32, *mut i32) -> i32,
     pub surface: unsafe extern "C" fn(usize, usize, i32, *mut i32) -> i32,
 }
+#[repr(C)]
+pub struct ControlApi {
+    pub version: u32,
+    pub size: u32,
+    pub configs: unsafe extern "C" fn(usize, u32, u32, *mut usize, u32, *mut u32) -> i32,
+    pub context: unsafe extern "C" fn(usize, usize, i32, *mut i32) -> i32,
+    pub swap_interval: unsafe extern "C" fn(usize, i32) -> i32,
+    pub wait: unsafe extern "C" fn(u32, i32) -> i32,
+    pub release_thread: unsafe extern "C" fn() -> i32,
+    pub vendor: unsafe extern "C" fn(usize, *mut u8, usize, *mut u32) -> i32,
+}
 #[derive(Clone, Copy, Debug)]
 pub enum Output {
     Int(u64, i32),
@@ -72,6 +83,14 @@ pub const IMPORTS: &[&str] = &[
     "eglDestroySurface",
     "eglTerminate",
     "eglGetError",
+    "eglGetConfigs",
+    "eglCreatePbufferSurface",
+    "eglQueryContext",
+    "eglSwapInterval",
+    "eglReleaseThread",
+    "eglWaitClient",
+    "eglWaitGL",
+    "eglWaitNative",
     "ANativeWindow_setBuffersGeometry",
     "ANativeWindow_getFormat",
     "ANativeWindow_getWidth",
@@ -92,10 +111,14 @@ pub struct GuestEgl<'a> {
     target: Target,
     win: u64,
     d: u64,
-    cfg: u64,
+    configs: Vec<(u64, usize)>,
+    control: Option<&'a ControlApi>,
+    explicit_pbuffer: bool,
+    surface_config: u64,
+    context_config: u64,
+    egl_strings: [Option<(crate::strings::Pin, Vec<u8>)>; 4],
     s: u64,
     c: u64,
-    native_cfg: usize,
     last: u32,
     objects: Objects,
     strings: crate::strings::Cache,
@@ -140,10 +163,14 @@ impl<'a> GuestEgl<'a> {
             target,
             win: window,
             d: 0,
-            cfg: 0,
+            configs: Vec::new(),
+            control: None,
+            explicit_pbuffer: false,
+            surface_config: 0,
+            context_config: 0,
+            egl_strings: Default::default(),
             s: 0,
             c: 0,
-            native_cfg: 0,
             last: OK,
             objects: Objects::default(),
             strings: crate::strings::Cache::default(),
@@ -152,6 +179,20 @@ impl<'a> GuestEgl<'a> {
             presenter: Presenter::default(),
             last_probe: None,
         })
+    }
+    /// # Safety
+    /// Supply the optional immutable table from the same trusted native adapter,
+    /// before acquiring this session's exclusive EGL display.
+    pub unsafe fn install_control(&mut self, api: &'a ControlApi) -> Result<(), Error> {
+        if api.version != 1
+            || api.size as usize != std::mem::size_of::<ControlApi>()
+            || self.d != 0
+            || self.control.is_some()
+        {
+            return Err(Error::Setup(InitError::Abi));
+        }
+        self.control = Some(api);
+        Ok(())
     }
     fn token(&mut self) -> Result<u64, Error> {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -180,12 +221,53 @@ impl<'a> GuestEgl<'a> {
         }
         Ok(())
     }
-    fn cfg(&self, h: u64) -> Result<(), Error> {
-        if self.cfg != 0 && self.cfg == h {
-            Ok(())
-        } else {
-            Err(Error::Egl(BAD_CFG))
+    fn cfg(&self, h: u64) -> Result<usize, Error> {
+        self.configs
+            .iter()
+            .find(|(token, _)| *token == h)
+            .map(|(_, n)| *n)
+            .ok_or(Error::Egl(BAD_CFG))
+    }
+    fn load_configs(&mut self, pb: bool, visual: u32) -> Result<(), Error> {
+        if !self.configs.is_empty() {
+            return Ok(());
         }
+        let mut native = [0usize; 64];
+        let mut n = 0;
+        // SAFETY: authenticated native table, live display, bounded out storage.
+        if let Some(control) = self.control {
+            if unsafe {
+                (control.configs)(
+                    self.ses.d,
+                    u32::from(pb),
+                    visual,
+                    native.as_mut_ptr(),
+                    64,
+                    &mut n,
+                )
+            } == 0
+            {
+                return Err(Error::Egl(BAD_CFG));
+            }
+        } else {
+            native[0] = unsafe { (self.ses.api.config)(self.ses.d, u32::from(pb), visual) };
+            if native[0] == 0 {
+                return Err(Error::Egl(BAD_CFG));
+            }
+            n = 1;
+        }
+        if n == 0 || n > 64 || native[..n as usize].contains(&0) {
+            return Err(Error::Setup(InitError::Abi));
+        }
+        let mut result = Vec::new();
+        for &c in &native[..n as usize] {
+            if result.iter().any(|(_, v)| *v == c) {
+                return Err(Error::Setup(InitError::Abi));
+            }
+            result.push((self.token()?, c));
+        }
+        self.configs = result;
+        Ok(())
     }
     fn surf(&self, h: u64) -> Result<(), Error> {
         if self.s != 0 && self.s == h {
@@ -232,7 +314,7 @@ impl<'a> GuestEgl<'a> {
             Err(Error::Memory)
         }
     }
-    fn attr(&self, key: i32) -> Result<i32, Error> {
+    fn attr(&self, native: usize, key: i32) -> Result<i32, Error> {
         // Android window HAL format, not an X11 visual ID. This adapter selects
         // normalized RGBA8 windows; the native platform visual stays private.
         if key == VISUAL {
@@ -241,14 +323,24 @@ impl<'a> GuestEgl<'a> {
         // An explicitly headless worker uses a pbuffer as the backing for
         // its guest window. Expose only the supported guest window route.
         if key == SURF_TYPE {
-            return Ok(4);
+            return Ok(
+                if matches!(self.target, Target::MesaPbuffer { .. }) && self.control.is_some() {
+                    5
+                } else {
+                    4
+                },
+            );
         }
         let mut v = 0;
         // SAFETY: only reached after initialisation/config selection; valid output slot.
-        if unsafe { (self.query.attribute)(self.ses.d, self.native_cfg, key, &mut v) } == 0 {
+        if unsafe { (self.query.attribute)(self.ses.d, native, key, &mut v) } == 0 {
             return Err(Error::Egl(BAD_ATTR));
         }
-        Ok(if key == RENDERABLE { v & 4 } else { v })
+        Ok(if matches!(key, RENDERABLE | 0x3042) {
+            v & 4
+        } else {
+            v
+        })
     }
     fn extent(&self, key: i32) -> Result<i32, Error> {
         if self.s == 0 {
@@ -341,6 +433,31 @@ impl<'a> GuestEgl<'a> {
                     Err(Error::Egl(ACCESS))
                 };
             }
+            "eglReleaseThread" | "eglWaitClient" | "eglWaitGL" | "eglWaitNative" => {
+                let control = self.control.ok_or(Error::Unsupported)?;
+                let ok = if name == "eglReleaseThread" {
+                    // SAFETY: only the dedicated owner thread can dispatch here.
+                    let ok = unsafe { (control.release_thread)() } != 0;
+                    if ok {
+                        self.ses.bound = false;
+                    }
+                    ok
+                } else {
+                    let mode = match name {
+                        "eglWaitClient" => 1,
+                        "eglWaitGL" => 2,
+                        _ => 3,
+                    };
+                    if mode == 3 && k0 as u32 != 0x305b {
+                        return Err(Error::Egl(PARAM));
+                    }
+                    if !self.ses.bound || self.ses.current().is_err() {
+                        return Err(Error::Egl(BAD_CTX));
+                    }
+                    (unsafe { (control.wait)(mode, k0 as i32) }) != 0
+                };
+                return if ok { Ok(1) } else { Err(Error::Egl(ACCESS)) };
+            }
             "ANativeWindow_lock" | "ANativeWindow_unlockAndPost" => {
                 return Ok((-38i32) as u32 as u64)
             }
@@ -353,7 +470,7 @@ impl<'a> GuestEgl<'a> {
                 }
                 // The fixed native surface is not resized on an unrelated request.
                 let unchanged = k1 == 0 && k2 == 0
-                    || self.s != 0
+                    || (self.s != 0 && !self.explicit_pbuffer)
                         && self.extent(WIDTH)? as u64 == k1
                         && self.extent(HEIGHT)? as u64 == k2;
                 return Ok(if unchanged { 0 } else { (-95i32) as u32 as u64 });
@@ -364,7 +481,7 @@ impl<'a> GuestEgl<'a> {
                 }
                 return Ok(match name {
                     "ANativeWindow_getFormat" => 1,
-                    _ if self.s == 0 => (-95i32) as u32 as u64,
+                    _ if self.s == 0 || self.explicit_pbuffer => (-95i32) as u32 as u64,
                     "ANativeWindow_getWidth" => self.extent(WIDTH)? as u64,
                     _ => self.extent(HEIGHT)? as u64,
                 });
@@ -399,75 +516,116 @@ impl<'a> GuestEgl<'a> {
                     Self::emit(io, &outs)?;
                     Ok(1)
                 }
-                "eglChooseConfig" => {
-                    let attributes = Self::attrs(io, k1)?;
-                    if k4 == 0 || (k3 as i32) < 0 {
+                "eglChooseConfig" | "eglGetConfigs" => {
+                    let choose = name == "eglChooseConfig";
+                    let (attrs, out, cap, count) = if choose {
+                        (Self::attrs(io, k1)?, k2, k3 as i32, k4)
+                    } else {
+                        (Vec::new(), k1, k2 as i32, k3)
+                    };
+                    if count == 0 || cap < 0 {
                         return Err(Error::Egl(PARAM));
                     }
-                    if self.native_cfg == 0 {
-                        self.native_cfg = (api.config)(self.ses.d, u32::from(nw == 0), visual);
-                        if self.native_cfg == 0 {
-                            return Err(Error::Egl(BAD_CFG));
-                        }
-                        self.cfg = self.token()?;
-                    }
-                    let mut matches = true;
-                    for (key, val) in attributes {
-                        if !matches!(key, 0x3021..=0x3026 | SURF_TYPE | RENDERABLE) {
+                    self.load_configs(nw == 0, visual)?;
+                    for &(key, val) in &attrs {
+                        if !matches!(
+                            key,
+                            0x3020..=0x3026 | 0x3031 | 0x3032 | SURF_TYPE | RENDERABLE | 0x3042
+                        ) || val < -1
+                        {
                             return Err(Error::Egl(BAD_ATTR));
                         }
-                        if val == -1 {
-                            continue;
-                        }
-                        if val < 0 {
-                            return Err(Error::Egl(BAD_ATTR));
-                        }
-                        let available = self.attr(key)?;
-                        matches &= if matches!(key, SURF_TYPE | RENDERABLE) {
-                            available & val == val
-                        } else {
-                            available >= val
-                        };
                     }
-                    let n = if matches && (k2 == 0 || k3 as i32 != 0) {
-                        1
+                    let mut matched = Vec::new();
+                    for &(id, native) in &self.configs {
+                        let mut accept = true;
+                        for &(key, val) in &attrs {
+                            if val == -1 {
+                                continue;
+                            }
+                            let actual = self.attr(native, key)?;
+                            accept &= if matches!(key, SURF_TYPE | RENDERABLE | 0x3042) {
+                                actual & val == val
+                            } else {
+                                actual >= val
+                            };
+                        }
+                        if accept {
+                            matched.push(id);
+                        }
+                    }
+                    let returned = if out == 0 {
+                        matched.len()
                     } else {
-                        0
+                        matched.len().min(cap as usize)
                     };
-                    let mut outs = vec![Output::Int(k4, n)];
-                    if n == 1 && k2 != 0 {
-                        outs.push(Output::Handle(k2, self.cfg));
+                    let mut writes = vec![Output::Int(count, returned as i32)];
+                    if out != 0 {
+                        for (idx, h) in matched.into_iter().take(returned).enumerate() {
+                            writes.push(Output::Handle(
+                                out.checked_add(idx as u64 * 8).ok_or(Error::Memory)?,
+                                h,
+                            ));
+                        }
                     }
-                    Self::emit(io, &outs)?;
+                    Self::emit(io, &writes)?;
                     Ok(1)
                 }
                 "eglGetConfigAttrib" => {
-                    self.cfg(k1)?;
-                    let val = self.attr(k2 as i32)?;
+                    let cfg = self.cfg(k1)?;
+                    let val = self.attr(cfg, k2 as i32)?;
                     Self::int_output(io, k3, val)?;
                     Ok(1)
                 }
-                "eglCreateWindowSurface" => {
-                    self.cfg(k1)?;
-                    if k2 != self.win {
-                        return Err(Error::Egl(BAD_WIN));
-                    }
-                    if !Self::attrs(io, k3)?.is_empty() {
-                        return Err(Error::Egl(BAD_ATTR));
+                "eglCreateWindowSurface" | "eglCreatePbufferSurface" => {
+                    let cfg = self.cfg(k1)?;
+                    let pb = name == "eglCreatePbufferSurface";
+                    let (native_window, width, height) = if pb {
+                        if nw != 0 || self.control.is_none() {
+                            return Err(Error::Egl(BAD_MATCH));
+                        }
+                        let (mut w, mut h) = (0, 0);
+                        for (key, value) in Self::attrs(io, k2)? {
+                            match key {
+                                WIDTH => w = value,
+                                HEIGHT => h = value,
+                                _ => return Err(Error::Egl(BAD_ATTR)),
+                            }
+                        }
+                        if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                            return Err(Error::Egl(PARAM));
+                        }
+                        (0, w as u32, h as u32)
+                    } else {
+                        if k2 != self.win {
+                            return Err(Error::Egl(BAD_WIN));
+                        }
+                        if !Self::attrs(io, k3)?.is_empty() {
+                            return Err(Error::Egl(BAD_ATTR));
+                        }
+                        (nw, w, h)
+                    };
+                    if self.context_config != 0 && self.context_config != k1 {
+                        return Err(Error::Egl(BAD_MATCH));
                     }
                     if self.s != 0 {
                         return Err(Error::Egl(ALLOC));
                     }
-                    self.ses.s = (api.surface)(self.ses.d, self.native_cfg, nw, w, h);
+                    self.ses.s = (api.surface)(self.ses.d, cfg, native_window, width, height);
                     if self.ses.s == 0 {
                         return Err(Error::Egl(ALLOC));
                     }
                     self.s = self.token()?;
+                    self.surface_config = k1;
+                    self.explicit_pbuffer = pb;
                     self.initialize_draw = true;
                     Ok(self.s)
                 }
                 "eglCreateContext" => {
-                    self.cfg(k1)?;
+                    let cfg = self.cfg(k1)?;
+                    if self.surface_config != 0 && self.surface_config != k1 {
+                        return Err(Error::Egl(BAD_MATCH));
+                    }
                     if k2 != 0 {
                         return Err(Error::Egl(BAD_MATCH));
                     }
@@ -477,11 +635,12 @@ impl<'a> GuestEgl<'a> {
                     if self.c != 0 {
                         return Err(Error::Egl(ALLOC));
                     }
-                    self.ses.c = (api.context)(self.ses.d, self.native_cfg);
+                    self.ses.c = (api.context)(self.ses.d, cfg);
                     if self.ses.c == 0 {
                         return Err(Error::Egl(ALLOC));
                     }
                     self.c = self.token()?;
+                    self.context_config = k1;
                     self.gl_errors = [0; 8];
                     self.initialize_draw = true;
                     Ok(self.c)
@@ -497,7 +656,8 @@ impl<'a> GuestEgl<'a> {
                     self.surf(k1)?;
                     self.surf(k2)?;
                     self.ctx(k3)?;
-                    if (api.bind)(self.ses.d, self.ses.s, self.ses.c) == 0 {
+                    if (api.bind_gles)() == 0 || (api.bind)(self.ses.d, self.ses.s, self.ses.c) == 0
+                    {
                         return Err(Error::Egl(ACCESS));
                     }
                     self.ses.bound = true;
@@ -518,12 +678,49 @@ impl<'a> GuestEgl<'a> {
                     Self::int_output(io, k3, n)?;
                     Ok(1)
                 }
+                "eglQueryContext" => {
+                    self.ctx(k1)?;
+                    let control = self.control.ok_or(Error::Unsupported)?;
+                    if !matches!(k2 as i32, 0x3028 | 0x3086 | 0x3097 | CTX_VERSION) {
+                        return Err(Error::Egl(BAD_ATTR));
+                    }
+                    let mut val = 0;
+                    if (control.context)(self.ses.d, self.ses.c, k2 as i32, &mut val) == 0 {
+                        return Err(Error::Egl(BAD_ATTR));
+                    }
+                    if k2 as i32 == CTX_VERSION {
+                        val = 2;
+                    }
+                    Self::int_output(io, k3, val)?;
+                    Ok(1)
+                }
+                "eglSwapInterval" => {
+                    if !self.ses.bound {
+                        return Err(Error::Egl(BAD_CTX));
+                    }
+                    let cfg = self.cfg(self.surface_config)?;
+                    let val = k1 as i32;
+                    if val < self.attr(cfg, 0x303b)? || val > self.attr(cfg, 0x303c)? {
+                        return Err(Error::Egl(PARAM));
+                    }
+                    let control = self.control.ok_or(Error::Unsupported)?;
+                    if (control.swap_interval)(self.ses.d, val) == 0 {
+                        return Err(Error::Egl(ACCESS));
+                    }
+                    Ok(1)
+                }
                 "eglSwapBuffers" => {
                     self.surf(k1)?;
                     if !self.ses.bound {
                         return Err(Error::Egl(BAD_CTX));
                     }
                     let mut view = self.ses.current().map_err(Error::Backend)?;
+                    if self.explicit_pbuffer {
+                        // Guest-created offscreen pbuffer must not count as a
+                        // presented window frame or write into a visible sink.
+                        crate::Surface::swap(&mut view).map_err(Error::Backend)?;
+                        return Ok(1);
+                    }
                     let (bound, _, _) = self.objects.target();
                     if bound != 0 {
                         crate::gles::switch_framebuffer(self.gl, &view, bound, 0)
@@ -534,7 +731,13 @@ impl<'a> GuestEgl<'a> {
                         crate::gles::switch_framebuffer(self.gl, &view, 0, bound)
                             .map_err(Error::Backend)?;
                     }
-                    self.last_probe = presented.map_err(Error::Backend)?;
+                    self.last_probe = presented.map_err(|e| {
+                        if e == GfxError::MultisampleReadback {
+                            Error::Egl(BAD_MATCH)
+                        } else {
+                            Error::Backend(e)
+                        }
+                    })?;
                     Ok(1)
                 }
                 "eglDestroyContext" => {
@@ -547,6 +750,7 @@ impl<'a> GuestEgl<'a> {
                     }
                     self.ses.c = 0;
                     self.c = 0;
+                    self.context_config = 0;
                     self.objects = Objects::default();
                     Ok(1)
                 }
@@ -560,6 +764,8 @@ impl<'a> GuestEgl<'a> {
                     }
                     self.ses.s = 0;
                     self.s = 0;
+                    self.surface_config = 0;
+                    self.explicit_pbuffer = false;
                     Ok(1)
                 }
                 "eglTerminate" => {
@@ -571,8 +777,10 @@ impl<'a> GuestEgl<'a> {
                     self.c = 0;
                     self.objects = Objects::default();
                     self.s = 0;
-                    self.cfg = 0;
-                    self.native_cfg = 0;
+                    self.configs.clear();
+                    self.surface_config = 0;
+                    self.context_config = 0;
+                    self.explicit_pbuffer = false;
                     self.gl_errors = [0; 8];
                     self.last_probe = None;
                     self.initialize_draw = false;
@@ -719,6 +927,60 @@ impl<'a> GuestEgl<'a> {
         let s = self.ses.current().map_err(Error::Backend)?;
         let result = crate::pixels::read(api, &s, x, self.objects.target(), io);
         self.finish_graphics(result)
+    }
+    pub fn get_egl_string(
+        &mut self,
+        d: u64,
+        key: u32,
+        io: &mut impl crate::strings::StringIo,
+    ) -> Result<u64, Error> {
+        if let Err(Error::Egl(code)) = self.display(d, true) {
+            self.last = code;
+            return Ok(0);
+        }
+        let slot = match key {
+            0x3053 => 0,
+            0x3054 => 1,
+            0x3055 => 2,
+            0x308d => 3,
+            _ => {
+                self.last = PARAM;
+                return Ok(0);
+            }
+        };
+        if let Some((pin, bytes)) = &self.egl_strings[slot] {
+            return if io.unchanged(*pin, bytes) {
+                Ok(pin.address)
+            } else {
+                Err(Error::Memory)
+            };
+        }
+        let bytes = match slot {
+            0 => {
+                let api = self.control.ok_or(Error::Unsupported)?;
+                let mut buf = [0u8; 1024];
+                let mut n = 0;
+                // SAFETY: authenticated control table, live owned display and bounded native output.
+                if unsafe { (api.vendor)(self.ses.d, buf.as_mut_ptr(), buf.len(), &mut n) } == 0 {
+                    self.last = PARAM;
+                    return Ok(0);
+                }
+                let n = n as usize;
+                if n < 2 || n > buf.len() || buf[n - 1] != 0 || buf[..n - 1].contains(&0) {
+                    return Err(Error::Setup(InitError::Abi));
+                }
+                buf[..n].to_vec()
+            }
+            1 => b"1.4 ARMR (scoped)\0".to_vec(),
+            2 => vec![0],
+            _ => b"OpenGL_ES\0".to_vec(),
+        };
+        let pin = io.insert(slot + 5, &bytes).ok_or(Error::Memory)?;
+        if pin.address == 0 || !io.unchanged(pin, &bytes) {
+            return Err(Error::Memory);
+        }
+        self.egl_strings[slot] = Some((pin, bytes));
+        Ok(pin.address)
     }
     pub fn dispatch_gl(&mut self, name: &str, x: [u64; 4], v: [u64; 4]) -> Result<u32, Error> {
         let surface = self.ses.current().map_err(Error::Backend)?;

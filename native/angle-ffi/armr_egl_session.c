@@ -7,6 +7,7 @@
 #endif
 #include <GLES2/gl2.h>
 #include <stdlib.h>
+#include <string.h>
 static int32_t idle(void) { return eglGetCurrentContext()==EGL_NO_CONTEXT; }
 static uintptr_t display(uint32_t kind, uintptr_t native_display) {
     PFNEGLGETPLATFORMDISPLAYEXTPROC get=(PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
@@ -92,4 +93,49 @@ static int32_t surface_query(uintptr_t d,uintptr_t s,int32_t key,int32_t *value)
 const armr_egl_query_api_v1 *armr_egl_get_query_api_v1(void){
     static const armr_egl_query_api_v1 api={1,sizeof(armr_egl_query_api_v1),config_attr,surface_query};
     return &api;
+}
+static int32_t enumerate(uintptr_t d,uint32_t pb,uint32_t visual,uintptr_t *out,uint32_t cap,uint32_t *written){
+    if(!d||!out||!written||!cap||cap>64)return 0;
+    EGLDisplay ed=(EGLDisplay)d;
+    const EGLint a[]={EGL_SURFACE_TYPE,pb?EGL_PBUFFER_BIT:EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,
+        EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,24,EGL_STENCIL_SIZE,8,EGL_NONE};
+    EGLint n=0;*written=0;
+    if(!eglChooseConfig(ed,a,NULL,0,&n)||n<=0||n>4096)return 0;
+    EGLConfig *all=(EGLConfig*)calloc((size_t)n,sizeof(*all));if(!all)return 0;
+    EGLint actual=0;int32_t ok=0;
+    if(eglChooseConfig(ed,a,all,n,&actual)&&actual>0&&actual<=n){
+        ok=1;
+        for(EGLint i=0;i<actual&&*written<cap;i++){
+            EGLint id=0,red=0,green=0,blue=0,alpha=0;
+            if(!eglGetConfigAttrib(ed,all[i],EGL_RED_SIZE,&red)||!eglGetConfigAttrib(ed,all[i],EGL_GREEN_SIZE,&green)||
+               !eglGetConfigAttrib(ed,all[i],EGL_BLUE_SIZE,&blue)||!eglGetConfigAttrib(ed,all[i],EGL_ALPHA_SIZE,&alpha)){ok=0;break;}
+            // The private presentation ABI promises normalized RGBA8.
+            if(red!=8||green!=8||blue!=8||alpha!=8)continue;
+            if(!visual||(eglGetConfigAttrib(ed,all[i],EGL_NATIVE_VISUAL_ID,&id)&&(uint32_t)id==visual))out[(*written)++]=(uintptr_t)all[i];
+        }
+        ok=ok&&*written!=0;
+    }
+    free(all);return ok;
+}
+static int32_t ctx_query(uintptr_t d,uintptr_t c,int32_t k,int32_t *out){
+    EGLint v=0;if(!out||!eglQueryContext((EGLDisplay)d,(EGLContext)c,k,&v))return 0;
+    *out=(int32_t)v;return 1;
+}
+static int32_t interval(uintptr_t d,int32_t val){return eglSwapInterval((EGLDisplay)d,(EGLint)val)==EGL_TRUE;}
+static int32_t wait_cmd(uint32_t mode,int32_t engine){
+    if(mode==1)return eglWaitClient()==EGL_TRUE;
+    if(mode==2)return eglWaitGL()==EGL_TRUE;
+    if(mode==3&&engine==EGL_CORE_NATIVE_ENGINE)return eglWaitNative(engine)==EGL_TRUE;
+    return 0;
+}
+static int32_t release_thread(void){return eglReleaseThread()==EGL_TRUE;}
+static int32_t vendor(uintptr_t d,uint8_t *out,size_t cap,uint32_t *written){
+    if(!out||!written||!cap||cap>1024)return 0;
+    const char *name=eglQueryString((EGLDisplay)d,EGL_VENDOR);if(!name)return 0;
+    size_t n=0;while(n<cap&&name[n])n++;if(!n||n==cap)return 0;
+    memcpy(out,name,n+1);*written=(uint32_t)(n+1);return 1;
+}
+const armr_egl_control_api_v1 *armr_egl_get_control_api_v1(void){
+    static const armr_egl_control_api_v1 api={1,sizeof(armr_egl_control_api_v1),enumerate,ctx_query,interval,wait_cmd,release_thread,vendor};return &api;
 }

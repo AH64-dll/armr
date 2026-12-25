@@ -1,6 +1,7 @@
 """Exercise the actual CLI stage classifier. No launch/guest invocation.
 
-The four inputs are cooperative private stages generated from the original
+The four required inputs and optional fifth shared-worker input are cooperative
+private stages generated from the original
 owned fixtures. Mutations, link controls and extra-file probes use fresh copies.
 Classification does not authenticate unrelated payloads, signer, or arbitrary
 APK eligibility. This script does not execute any guest file.
@@ -22,10 +23,12 @@ EXPECTED = {
     "egl": "exact_elf_manifest_selection",
     "assets": "exact_elf_two_assets_manifest_selection",
     "graph": "exact_two_elf_two_assets_manifest",
+    "worker_activity": "exact_elf_manifest_unused_assets_unverified",
 }
 LAUNCH = {
     "cpu": "run-owned-activity", "egl": "optional_desktop_or_offscreen",
     "assets": "run-owned-assets", "graph": "run-owned-graph",
+    "worker_activity": "run-owned-worker-activity",
 }
 
 
@@ -98,7 +101,7 @@ def run(exe, stages):
                     tamper(p/file)
                     attempt(p)
             else:
-                # CPU/EGL routes check selection and exact ELF; they do NOT
+                # Other routes check selection and exact ELF; they do NOT
                 # consume these unrelated assets. Verify scope, not all files.
                 p = copy(kind, "unrelated-asset")
                 tamper(p/MARKER)
@@ -121,6 +124,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe", type=Path, required=True)
     for kind in EXPECTED:
-        p.add_argument(f"--{kind}", type=Path, required=True)
+        p.add_argument(f"--{kind.replace('_','-')}", type=Path, required=kind!="worker_activity")
     a = p.parse_args()
-    run(a.exe.resolve(strict=True), {k: getattr(a, k).resolve(strict=True) for k in EXPECTED})
+    run(a.exe.resolve(strict=True), {k: getattr(a, k).resolve(strict=True)
+                                    for k in EXPECTED if getattr(a,k) is not None})

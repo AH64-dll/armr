@@ -4,7 +4,7 @@ use armr_cpu::owned::Registers;
 use armr_gfx::draw::{DrawApi, ObjectIo, IMPORTS as DRAW};
 use armr_gfx::gles::{ScalarApi, IMPORTS as GL};
 use armr_gfx::guest_egl::{
-    DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
+    ControlApi, DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
 };
 use armr_gfx::info::{InfoApi, IMPORTS as INFO};
 use armr_gfx::pixels::{PixelApi, IMPORTS as PIXELS};
@@ -19,6 +19,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_egl_get_control_api_v1() -> *const ControlApi;
     fn armr_gl_get_pixel_api_v2() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
@@ -93,7 +94,15 @@ impl<B: Blit> NativeGles<B> {
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             draw: unsafe { armr_gl_get_draw_api_v1().as_ref() }
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
-            guest: unsafe { GuestEgl::new(s, a, q, g, target, window)? },
+            guest: unsafe {
+                let mut guest = GuestEgl::new(s, a, q, g, target, window)?;
+                guest.install_control(
+                    armr_egl_get_control_api_v1()
+                        .as_ref()
+                        .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
+                )?;
+                guest
+            },
             path,
             sink,
             procs: ProcTable::default(),
@@ -136,6 +145,11 @@ impl<B: Blit> Media for NativeGles<B> {
                     .read_pixels(self.pixels, r.x[..7].try_into().unwrap(), &mut Io(mem))
             }
             .map_err(|_| Fault::Service("private GLES readback or guest destination"))?;
+        } else if name == "eglQueryString" {
+            r.x[0] = self
+                .guest
+                .get_egl_string(r.x[0], r.x[1] as u32, &mut Io(mem))
+                .map_err(|_| Fault::Service("EGL scoped identity"))?;
         } else if STRINGS.contains(&name) {
             // SAFETY: linked native info table and private worker context.
             r.x[0] = unsafe {

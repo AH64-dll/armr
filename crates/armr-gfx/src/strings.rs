@@ -6,7 +6,7 @@ use crate::{
     info::{self, InfoApi},
     CurrentSurface, GfxError,
 };
-pub const IMPORTS: &[&str] = &["glGetString"];
+pub const IMPORTS: &[&str] = &["glGetString", "eglQueryString"];
 #[derive(Clone, Copy)]
 pub struct Pin {
     pub address: u64,

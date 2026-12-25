@@ -46,6 +46,9 @@ pub(crate) fn read(
     if described == Err(GfxError::FramebufferIncomplete) {
         return Err(DrawError::Guest(0x0506));
     }
+    if described == Err(GfxError::MultisampleReadback) {
+        return Err(DrawError::Guest(crate::draw::OP));
+    }
     described.map_err(DrawError::Backend)?;
     if !matches!(align, 1 | 2 | 4 | 8) {
         return Err(DrawError::Backend(GfxError::Abi));

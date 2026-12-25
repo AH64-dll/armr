@@ -200,6 +200,32 @@ impl GuestHeap {
         }
         Ok(dst)
     }
+    /// Host-only transfer from one live, exact, guest-owned malloc block.
+    /// Snapshot first and remove the allocation only after the complete checked
+    /// read succeeds. No wrong-space, interior, pinned or excessive-size read.
+    pub fn take_bytes(
+        &mut self,
+        m: &mut AddressSpace,
+        addr: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Fault> {
+        if addr == 0 {
+            return Err(Fault::Invalid);
+        }
+        let b = self.active(m, addr, false)?;
+        if len > b.bytes {
+            return Err(Fault::Limit);
+        }
+        m.check_read(addr, len)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| Fault::Exhausted)?;
+        bytes.resize(len, 0);
+        if len != 0 {
+            m.read(addr, &mut bytes)?;
+        }
+        self.free(m, addr)?;
+        Ok(bytes)
+    }
     pub fn block_count(&self) -> usize {
         self.blocks.len()
     }

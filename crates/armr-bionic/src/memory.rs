@@ -106,6 +106,25 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         *h = Some(heap);
         Ok(())
     }
+    /// Trusted host lifecycle boundary only (e.g. NativeActivity saved-state
+    /// handoff). Caller first enforces its application-specific byte limit and
+    /// holds a short exclusive authoritative map view while taking the exact
+    /// live, nonpinned guest malloc allocation. Never a host pointer; failed
+    /// validation/read returns no bytes and does not release the allocation.
+    pub fn take_guest_allocation(
+        &self,
+        addr: u64,
+        len: usize,
+        map: &mut AddressSpace,
+    ) -> Result<Vec<u8>, crate::DispatchError> {
+        self.heap
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+            .as_mut()
+            .ok_or(crate::DispatchError::HeapUnavailable)?
+            .take_bytes(map, addr, len)
+            .map_err(crate::DispatchError::HeapFault)
+    }
     fn allocate(
         &self,
         name: &str,
@@ -181,6 +200,53 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
                 .as_ref()
                 .map(|s| s.bytes.as_deref().map_err(|e| *e)),
         ))
+    }
+    /// Entire host directory enumeration is staged outside the guest map
+    /// broker. Only one bounded snapshot in flight per session; no open host
+    /// directory stream or host pointer retained in guest DIR state.
+    fn prepare_directory(
+        &self,
+        path: Result<Vec<u8>, Errno>,
+    ) -> Result<crate::directories::Snapshot<'_>, crate::DispatchError> {
+        if self
+            .heap
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+            .is_none()
+        {
+            return Err(crate::DispatchError::HeapUnavailable);
+        }
+        let reservation = self
+            .directory_gate
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+        let entries = path.and_then(|path| {
+            self.directories
+                .lock()
+                .map_err(|_| Errno::IO)?
+                .available()?;
+            self.grants.lock().map_err(|_| Errno::IO)?.entries(&path)
+        });
+        Ok(crate::directories::Snapshot {
+            entries,
+            _reservation: reservation,
+        })
+    }
+    fn directory_import(
+        &self,
+        name: &str,
+        a: [u64; 6],
+        map: &mut AddressSpace,
+        prepared: Option<crate::directories::Snapshot<'_>>,
+    ) -> Result<crate::Return, crate::DispatchError> {
+        let mut heap = self
+            .heap
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+        self.directories
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+            .call(name, a, prepared, map, heap.as_mut())
     }
     /// Optional profile seeding by explicit guest name/value; never host environment.
     pub fn seed_environment(
@@ -265,6 +331,13 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             self.asset_import(name, a, map)?
         } else if crate::environment::NAMES.contains(&name) {
             self.environment_import(name, a, map)?
+        } else if crate::directories::NAMES.contains(&name) {
+            let prepared = if name == "opendir" {
+                Some(self.prepare_directory(crate::grants::guest_name(map, a[0]))?)
+            } else {
+                None
+            };
+            self.directory_import(name, a, map, prepared)?
         } else if crate::signals::NAMES.contains(&name) {
             let mut threads = self
                 .threads
@@ -399,6 +472,23 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             map.with_write(|m| {
                 validate_thread(m, storage, &allocation)?;
                 self.environment_import(name, a, m)
+            })
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)??
+        } else if crate::directories::NAMES.contains(&name) {
+            let prepared = if name == "opendir" {
+                let path = map
+                    .with_read(|m| {
+                        validate_thread(m, storage, &allocation)?;
+                        Ok(crate::grants::guest_name(m, a[0]))
+                    })
+                    .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
+                Some(self.prepare_directory(path)?)
+            } else {
+                None
+            };
+            map.with_write(|m| {
+                validate_thread(m, storage, &allocation)?;
+                self.directory_import(name, a, m, prepared)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::calendar::NAMES.contains(&name) {

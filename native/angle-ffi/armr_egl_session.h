@@ -31,6 +31,18 @@ typedef struct armr_egl_query_api_v1 {
     int32_t (*surface)(uintptr_t d,uintptr_t surface,int32_t key,int32_t *value);
 } armr_egl_query_api_v1;
 const armr_egl_query_api_v1 *armr_egl_get_query_api_v1(void);
+/* A separately versioned optional control routes only private session handles.
+   Enumerated configs are native and never guest pointers. */
+typedef struct armr_egl_control_api_v1 {
+    uint32_t abi_version,struct_size;
+    int32_t (*configs)(uintptr_t d,uint32_t pbuffer,uint32_t visual,uintptr_t *out,uint32_t cap,uint32_t *count);
+    int32_t (*context)(uintptr_t d,uintptr_t ctx,int32_t key,int32_t *value);
+    int32_t (*swap_interval)(uintptr_t d,int32_t interval);
+    int32_t (*wait)(uint32_t mode,int32_t engine);
+    int32_t (*release_thread)(void);
+    int32_t (*vendor)(uintptr_t d,uint8_t *out,size_t cap,uint32_t *count);
+} armr_egl_control_api_v1;
+const armr_egl_control_api_v1 *armr_egl_get_control_api_v1(void);
 #ifdef __cplusplus
 }
 #endif

@@ -64,6 +64,7 @@ pub struct LoadPlan<'a> {
     bytes: &'a [u8],
     segments: Vec<Segment>,
     tls: Option<TlsSegment<'a>>,
+    relro: Vec<(u64, u64)>,
     program_headers: &'a [u8],
     guest_base: u64,
     bias: u64,
@@ -97,6 +98,7 @@ impl<'a> LoadPlan<'a> {
         let mut segments = Vec::new();
         let mut dynamic = None;
         let mut tls = None;
+        let mut relro = Vec::new();
         let program_headers = block(bytes, u64at(h, 32), u64::from(u16at(h, 56)) * 56)?;
         for p in program_headers.chunks_exact(56) {
             let tag = u32at(p, 0);
@@ -137,6 +139,18 @@ impl<'a> LoadPlan<'a> {
                     addr,
                     offset,
                 ));
+            }
+            if tag == 0x6474e551 && u32at(p, 4) & EXECUTE != 0 {
+                return Err(Error::Unsupported(tag));
+            }
+            if tag == 0x6474e552 {
+                if filesz > memsz || relro.len() >= 32 {
+                    return Err(Error::Program);
+                }
+                if memsz != 0 {
+                    block(bytes, offset, filesz)?;
+                    relro.push((addr, memsz, offset, filesz));
+                }
             }
             if tag != 1 {
                 continue;
@@ -183,9 +197,10 @@ impl<'a> LoadPlan<'a> {
             s.guest_start = add(bias, s.virtual_address)?;
         }
         let dynamic = dynamic.ok_or(Error::Dynamic)?;
-        let plan = Self {
+        let mut plan = Self {
             bytes,
             segments,
+            relro: Vec::new(),
             tls: tls.as_ref().map(|t| t.0),
             program_headers,
             guest_base,
@@ -216,7 +231,75 @@ impl<'a> LoadPlan<'a> {
                 }
             }
         }
+        for (addr, len, file_at, file_len) in relro {
+            if bias & 4095 != 0 {
+                return Err(Error::Alignment);
+            }
+            let start = add(bias, addr)?;
+            let end = add(start, len)?;
+            let file_end = add(start, file_len)?;
+            let mut cursor = start;
+            // A RELRO extent can be backed by contiguous LOAD segments. Every
+            // byte must have a readable, non-executable origin, and actual
+            // initialized bytes must refer to the same original file bytes.
+            for segment in &plan.segments {
+                let segment_end = add(segment.guest_start, segment.memory_size)?;
+                if segment_end <= cursor {
+                    continue;
+                }
+                if segment.guest_start > cursor
+                    || segment.flags & READ == 0
+                    || segment.flags & EXECUTE != 0
+                {
+                    return Err(Error::Program);
+                }
+                let next = segment_end.min(end);
+                if cursor < file_end {
+                    let off = cursor - segment.guest_start;
+                    let n = next.min(file_end) - cursor;
+                    if add(off, n)? > segment.file_size
+                        || add(segment.file_offset, off)? != add(file_at, cursor - start)?
+                    {
+                        return Err(Error::Program);
+                    }
+                }
+                cursor = next;
+                if cursor == end {
+                    break;
+                }
+            }
+            if cursor != end {
+                return Err(Error::Program);
+            }
+            // Android's normal 4KiB guest page semantics protect every page
+            // touched by GNU_RELRO, after applying all relocations.
+            let page_start = start & !4095;
+            let page_end = add(add(start, len)?, 4095)? & !4095;
+            if plan.segments.iter().any(|s| {
+                s.flags & EXECUTE != 0
+                    && s.guest_start < page_end
+                    && page_start < s.guest_start + s.memory_size
+            }) {
+                return Err(Error::Permission);
+            }
+            plan.relro.push((page_start, page_end));
+        }
+        plan.relro.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in plan.relro.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        plan.relro = merged;
         Ok(plan)
+    }
+    pub fn relro_pages(&self) -> &[(u64, u64)] {
+        &self.relro
     }
     pub fn tls(&self) -> Option<TlsSegment<'a>> {
         self.tls

@@ -27,6 +27,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("Owned staged asset canary: armr run-owned-assets --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged two-module canary: armr run-owned-graph --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "worker-activity-fixture")]
+            println!("Owned staged worker Activity: armr run-owned-worker-activity --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "supervised-worker-activity")]
+            println!("Supervised worker Activity: armr launch-owned-worker-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "supervised-activity")]
             println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned assets: armr launch-owned-assets --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned graph: armr launch-owned-graph --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "native-fixture")]
@@ -49,6 +53,20 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             use armr_native_activity::owned_stage::{classify, OwnedStageKind};
             let kind = classify(path(2)?)?;
             let (kind, checked, launch) = match kind {
+                OwnedStageKind::WorkerActivity => {
+                    if !cfg!(feature = "worker-activity-fixture") {
+                        return Err(ArmrError::new(
+                            ErrorKind::Unsupported,
+                            "enable worker-activity-fixture for this exact canary",
+                        ));
+                    }
+                    (
+                        "worker_activity",
+                        "exact_elf_manifest_unused_assets_unverified",
+                        "run-owned-worker-activity",
+                    )
+                }
+
                 OwnedStageKind::Cpu => {
                     ("cpu", "exact_elf_manifest_selection", "run-owned-activity")
                 }
@@ -88,15 +106,27 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned graph: {e}")))?;
             println!("ARMR_OWNED_STAGED_GRAPH PASS libraries={} assets={} asset_bytes={} saved={:02x?} constructors={} jni_on_unload={} finalizers={} cancellation_verified={} signature=unverified general_apk=unsupported", receipt.libraries, receipt.files_read_by_guest, receipt.asset_bytes, receipt.saved, receipt.normal_exit.initializers, receipt.normal_exit.jni_on_unload, receipt.normal_exit.finalizers, receipt.cancellation_verified);
         }
+        #[cfg(feature = "worker-activity-fixture")]
+        (Some("run-owned-worker-activity"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt = armr_native_activity::owned_worker_activity::run_staged(path(2)?)
+                .map_err(|e| {
+                    ArmrError::new(ErrorKind::Protocol, format!("owned worker activity: {e}"))
+                })?;
+            println!("ARMR_OWNED_STAGED_WORKER_ACTIVITY PASS {receipt:?} signer=unverified general_apk=unsupported");
+        }
         #[cfg(feature = "supervised-activity")]
         (
             Some(
                 subcommand @ ("launch-owned-activity"
                 | "launch-owned-assets"
-                | "launch-owned-graph"),
+                | "launch-owned-graph"
+                | "launch-owned-worker-activity"),
             ),
             3 | 4,
-        ) if args[1] == "--trusted-owned-fixture" => {
+        ) if args[1] == "--trusted-owned-fixture"
+            && (subcommand != "launch-owned-worker-activity"
+                || cfg!(feature = "supervised-worker-activity")) =>
+        {
             use armr_launcher::{Limits, Reason, Stop, Worker};
             use std::{process::Command, time::Duration};
             let timeout = if let Some(value) = args.get(3) {
@@ -116,6 +146,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     match subcommand {
                         "launch-owned-assets" => "run-owned-assets",
                         "launch-owned-graph" => "run-owned-graph",
+                        "launch-owned-worker-activity" => "run-owned-worker-activity",
                         _ => "run-owned-activity",
                     },
                     "--trusted-owned-fixture",
@@ -142,6 +173,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             let kind = match subcommand {
                 "launch-owned-assets" => "ASSETS",
                 "launch-owned-graph" => "GRAPH",
+                "launch-owned-worker-activity" => "WORKER_ACTIVITY",
                 _ => "ACTIVITY",
             };
             println!(

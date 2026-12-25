@@ -33,6 +33,8 @@ Windows native linking/runtime, visible window and physical GPU/audio are indepe
 
 The optional `run-owned-graph --trusted-owned-fixture <stage>` and `launch-owned-graph` require the exact source-owned five-entry package from the documented fixture recipe. They verify both admitted ELF digests, exact manifest/receipt and two assets, and exercise the true dependency TLS/constructors/JNI lifecycle, normal and canceled teardown. No general APK execution or APK signer proof is implied.
 
+The optional stage classifier `classify-owned-stage --trusted-private-stage <stage>` checks only the existing exact fixture recipes without running any guest. For the shared Activity-worker canary, build the root CLI with `supervised-worker-activity,import-apk` (includes worker-activity-fixture). The exact source-owned worker stage is then classified as `worker_activity`; `run-owned-worker-activity --trusted-owned-fixture <stage>` or the fixed supervisor `launch-owned-worker-activity` checks the pinned ELF, exact manifest and receipt before actual native lifecycle execution. It verifies genuine worker JNI attachment, normal/implicit detach, save/restore and canceled cleanup; unused assets are not read. Follow the original source recipe in [activity ABI fixtures](../../crates/armr-android/fixtures/activity-abi/README.md). Do not change allowlists for other payloads.
+
 ## Optional offline local test bundle (Linux x86-64)
 
 If you have already built the pinned trusted native translator and original CPU fixture using the instructions above, you can make a separate new local canary folder without changing an installation:

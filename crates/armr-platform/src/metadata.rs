@@ -15,10 +15,10 @@ pub struct RegularFile {
     pub changed: Stamp,
 }
 #[cfg(target_os = "linux")]
-pub fn regular(file: &File) -> io::Result<RegularFile> {
+fn metadata(file: &File, directory: bool) -> io::Result<RegularFile> {
     use std::os::linux::fs::MetadataExt;
     let m = file.metadata()?;
-    if !m.is_file() {
+    if if directory { !m.is_dir() } else { !m.is_file() } {
         return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(RegularFile {
@@ -35,7 +35,7 @@ pub fn regular(file: &File) -> io::Result<RegularFile> {
     })
 }
 #[cfg(windows)]
-pub fn regular(file: &File) -> io::Result<RegularFile> {
+fn metadata(file: &File, directory: bool) -> io::Result<RegularFile> {
     use std::{ffi::c_void, os::windows::io::AsRawHandle};
     #[repr(C)]
     #[derive(Default)]
@@ -77,7 +77,7 @@ pub fn regular(file: &File) -> io::Result<RegularFile> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut m) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    if m.attributes & (0x10 | 0x400) != 0 {
+    if m.attributes & 0x400 != 0 || (m.attributes & 0x10 != 0) != directory {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let size = u64::from(m.size_lo) | (u64::from(m.size_hi) << 32);
@@ -85,7 +85,8 @@ pub fn regular(file: &File) -> io::Result<RegularFile> {
         device: u64::from(m.serial),
         inode: u64::from(m.inode_lo) | (u64::from(m.inode_hi) << 32),
         links: u64::from(m.links),
-        permission_bits: if m.attributes & 1 != 0 { 0o444 } else { 0o666 },
+        permission_bits: (if m.attributes & 1 != 0 { 0o444 } else { 0o666 })
+            | if directory { 0o111 } else { 0 },
         size,
         block_size: 4096,
         blocks: size.div_ceil(512),
@@ -95,6 +96,14 @@ pub fn regular(file: &File) -> io::Result<RegularFile> {
     })
 }
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn regular(_: &File) -> io::Result<RegularFile> {
+fn metadata(_: &File, _: bool) -> io::Result<RegularFile> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+pub fn regular(file: &File) -> io::Result<RegularFile> {
+    metadata(file, false)
+}
+/// Actual directory handle metadata; regular-file admission remains strict.
+pub fn directory(file: &File) -> io::Result<RegularFile> {
+    metadata(file, true)
 }

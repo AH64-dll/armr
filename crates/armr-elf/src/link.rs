@@ -62,7 +62,7 @@ impl<'a> Dynamic<'a> {
             }
             // Only retain tags used by this loader. Unknown OS and toolchain
             // metadata are not interpreted as a supported ABI extension.
-            if matches!(t,2|4..=13|17..=20|23|25..=28|35..=37|0x6ffffef5|0x6fffe000|0x6fffe001|0x6fffe003|0x6000000f..=0x60000012|0x6ffffff0|0x6ffffffc..=0x6fffffff)
+            if matches!(t,2|4..=13|17..=20|22|23|25..=28|30|32|33|35..=37|0x6ffffef5|0x6fffe000|0x6fffe001|0x6fffe003|0x6000000f..=0x60000012|0x6ffffff0|0x6ffffffc..=0x6fffffff)
                 && tags.insert(t, v).is_some()
             {
                 return Err(Error::Dynamic);
@@ -78,6 +78,14 @@ impl<'a> Dynamic<'a> {
             if get(k) != 0 {
                 return Err(Error::Unsupported(k as u32));
             }
+        }
+        // No writable code or executable guest stack. Declared text-relocation
+        // and executable pre-init contracts outside the DSOs must not be hidden.
+        if tags.contains_key(&22) || get(30) & 4 != 0 {
+            return Err(Error::Unsupported(22));
+        }
+        if get(32) != 0 || get(33) != 0 {
+            return Err(Error::Unsupported(32));
         }
         let count = if get(4) != 0 {
             let h = plan.metadata(get(4), 8)?;
@@ -561,20 +569,66 @@ impl LinkedImage<'_> {
         &self,
         mem: &mut armr_memory::AddressSpace,
     ) -> std::result::Result<(), armr_memory::Fault> {
-        use armr_memory::{Fault, Permissions};
+        use armr_memory::{batch::JoinedPart, Fault, Permissions};
+        let mut seal = Vec::new();
         for s in self.plan.segments() {
             let perm = Permissions::from_elf(s.flags & 7).ok_or(Fault::Invalid)?;
-            let seed =
-                block(self.plan.bytes, s.file_offset, s.file_size).map_err(|_| Fault::Invalid)?;
-            mem.map(
-                s.guest_start,
-                usize::try_from(s.memory_size).map_err(|_| Fault::Overflow)?,
-                perm,
-                seed,
-            )?;
+            let start = s.guest_start;
+            let end = start + s.memory_size;
+            let mut cuts = vec![start, end];
+            if s.flags & WRITE != 0 {
+                for &(a, b) in self.plan.relro_pages() {
+                    if a < end && start < b {
+                        cuts.push(a.max(start));
+                        cuts.push(b.min(end));
+                    }
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            let mut parts = Vec::new();
+            for pair in cuts.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                let delta = a - start;
+                let len = b - a;
+                let file_len = len.min(s.file_size.saturating_sub(delta));
+                let seed = if file_len == 0 {
+                    &[][..]
+                } else {
+                    block(self.plan.bytes, s.file_offset + delta, file_len)
+                        .map_err(|_| Fault::Invalid)?
+                };
+                if s.flags & WRITE != 0
+                    && self
+                        .plan
+                        .relro_pages()
+                        .iter()
+                        .any(|&(x, y)| x <= a && b <= y)
+                {
+                    seal.push((
+                        a,
+                        Permissions::from_elf(s.flags & 7 & !WRITE).ok_or(Fault::Invalid)?,
+                    ));
+                }
+                parts.push(JoinedPart {
+                    base: a,
+                    len: usize::try_from(len).map_err(|_| Fault::Overflow)?,
+                    permissions: perm,
+                    seed,
+                });
+            }
+            if let [part] = parts.as_slice() {
+                mem.map(part.base, part.len, part.permissions, part.seed)?;
+            } else {
+                mem.map_joined(&parts)?;
+            }
         }
         for (addr, value) in &self.patches {
             mem.write(*addr, value)?;
+        }
+        for (base, permissions) in seal {
+            mem.protect(base, permissions)?;
         }
         Ok(())
     }

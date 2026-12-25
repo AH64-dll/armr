@@ -3,11 +3,15 @@
 //! admitted dependency. A mapped import trampoline is not a guest callback.
 use super::{ModuleSet, EXECUTE, WRITE};
 use armr_memory::{AddressSpace, Fault, MappingKey, Permissions};
+#[derive(Clone)]
 struct Executable {
     start: u64,
     end: u64,
     mapping: MappingKey,
 }
+/// Immutable code provenance. Cloning preserves the original allocation keys
+/// and address-space owner; it does not bless a new or remapped image.
+#[derive(Clone)]
 pub struct CodeMap(Vec<Executable>);
 impl CodeMap {
     pub(super) fn from_ranges(

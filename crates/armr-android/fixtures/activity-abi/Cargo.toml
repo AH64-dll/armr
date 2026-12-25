@@ -32,3 +32,8 @@ required-features=["desktop-probe"]
 name="worker-jni"
 path="src/bin/worker-jni.rs"
 required-features=["worker-jni"]
+
+[[bin]]
+name="shared-activity"
+path="src/bin/shared-activity.rs"
+required-features=["worker-jni"]

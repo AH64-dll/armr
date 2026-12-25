@@ -27,3 +27,9 @@ pub mod owned_namespace;
 
 #[cfg(feature = "worker-jni")]
 pub mod workers;
+
+#[cfg(feature = "worker-jni")]
+pub mod shared_activity;
+
+#[cfg(feature = "worker-jni")]
+pub mod owned_worker_activity;

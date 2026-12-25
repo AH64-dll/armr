@@ -285,3 +285,33 @@ original reflect.c guest observes real active declarations, two shader IDs,
 truncated/zero-capacity names, matrix and individual array-element values,
 with canaries and invalid-location controls. The same program renders 512
 exact Mesa pixels. Repeated reflection cost is not a benchmark claim.
+
+### EGL config/control routes and a real MSAA blocker
+
+The optional, independently versioned EGL control table enumerates up to 64
+actual native configs satisfying RGBA8 and the private
+platform visual/window requirements. The guest receives opaque config
+tokens, selects through real dimensions/sample/depth/stencil attributes, and
+can enumerate them without receiving native pointers. Only one live
+unshared ES2 context plus its compatible surface are admitted per driver.
+A guest-created pbuffer is restricted to the explicitly headless host
+target; its native swap does not increment visible-window frame metrics.
+QueryContext, scoped vendor/version/client/extension strings, actual wait
+and swap-interval calls, and ReleaseThread/unbind/rebind use the same private
+owner.
+
+The AArch64 eglcontrol.c fixture obtains a real **4×** config, verifies exact
+agreement between EGL and GL sample counts, context/strings and release/rebind
+state. However the pinned Mesa 25.0.7 surfaceless software driver returns
+GL_INVALID_OPERATION for direct default MSAA readback. A separate direct
+native diagnostic obtained a nominally successful framebuffer blit but
+incorrect black rather than the synthetic red, even after a real EGL swap.
+That resolve is **not shipped**. The readback ABI now explicitly rejects
+multisample buffer reads instead of sending black pixels or silently replacing
+the configuration. The guest observes GL_INVALID_OPERATION or EGL_BAD_MATCH;
+no presented frame is counted. The fixture then *separately and explicitly*
+requests a zero-sample config and verifies 512 exact pixels, plus an actual
+3×2 headless pbuffer read/swap not counted as a window. This is not MSAA
+pixel acceptance on Mesa or a physical Windows/ANGLE/Linux test. Shared
+contexts, multiple concurrent surfaces, arbitrary Vulkan, ES3 contexts and
+physical display are still not established.

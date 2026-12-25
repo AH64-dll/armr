@@ -1,9 +1,9 @@
-// Shared by both the optional activity and standalone fixture. All five slots
+// Shared by both the optional activity and standalone fixture. All nine slots
 // are outside the driver's ELF, JNI, stack, input, heap, and save regions.
 // map() refuses overlaps instead of displacing live guest data.
 impl armr_gfx::strings::StringIo for Io<'_> {
     fn insert(&mut self, slot: usize, bytes: &[u8]) -> Option<armr_gfx::strings::Pin> {
-        if slot >= 5 || bytes.is_empty() || bytes.len() > 1024 {
+        if slot >= 9 || bytes.is_empty() || bytes.len() > 1024 {
             return None;
         }
         let address = 0x3980_0000 + (slot * 0x1000) as u64;

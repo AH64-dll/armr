@@ -55,3 +55,36 @@ fn actual_guest_heap_imports_preserve_data_and_errno_contract() {
     assert_eq!(run("realloc", [q, 0, 0, 0, 0, 0], &mut m), Ok(0));
     assert!(m.read(q, &mut [0; 1]).is_err());
 }
+
+#[test]
+fn host_take_uses_same_actual_guest_malloc_allocation_and_releases_only_exact_base() {
+    use armr_bionic::DispatchError;
+    use armr_memory::Fault;
+    let s = Services::new(SystemClocks);
+    let mut m = AddressSpace::new(65536, 32);
+    m.map(0x1000, 64, Permissions::RW, &[]).unwrap();
+    s.install_heap(GuestHeap::new(0x8000, 4096).unwrap())
+        .unwrap();
+    let t = s.attach_serial(0x1000, &mut m).unwrap();
+    let addr = s
+        .invoke_serial(t, "malloc", [64, 0, 0, 0, 0, 0], &mut m)
+        .unwrap();
+    m.write(addr, b"saved-state").unwrap();
+    assert!(matches!(
+        s.take_guest_allocation(addr + 1, 4, &mut m),
+        Err(DispatchError::HeapFault(_))
+    ));
+    assert!(matches!(
+        s.take_guest_allocation(addr, 65, &mut m),
+        Err(DispatchError::HeapFault(_))
+    ));
+    assert_eq!(
+        s.take_guest_allocation(addr, 11, &mut m),
+        Ok(b"saved-state".to_vec())
+    );
+    assert_eq!(m.read(addr, &mut [0; 1]), Err(Fault::Unmapped));
+    assert!(matches!(
+        s.take_guest_allocation(addr, 1, &mut m),
+        Err(DispatchError::HeapFault(_))
+    ));
+}

@@ -2,7 +2,7 @@ mod elf_jit;
 use armr_gfx::draw::{DrawApi, ObjectIo, IMPORTS as DRAW};
 use armr_gfx::gles::{ScalarApi, IMPORTS as GL};
 use armr_gfx::guest_egl::{
-    DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
+    ControlApi, DrawRegisters, Error, GuestEgl, GuestIo, Output, QueryApi, IMPORTS as EGL,
 };
 use armr_gfx::info::{InfoApi, IMPORTS as INFO};
 use armr_gfx::pixels::{PixelApi, IMPORTS as PIXELS};
@@ -16,6 +16,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
+    fn armr_egl_get_control_api_v1() -> *const ControlApi;
     fn armr_gl_get_pixel_api_v2() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
@@ -125,6 +126,7 @@ fn main() {
         )
     }
     .unwrap();
+    unsafe { guest.install_control(&*armr_egl_get_control_api_v1()) }.unwrap();
     let pixels = unsafe { armr_gl_get_pixel_api_v2().as_ref() }.unwrap();
     let info = unsafe { armr_gl_get_info_api_v1().as_ref() }.unwrap();
     let draw = unsafe { armr_gl_get_draw_api_v1().as_ref() }.unwrap();
@@ -132,6 +134,7 @@ fn main() {
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
+    let eglcontrol = std::env::args().nth(2).as_deref() == Some("eglcontrol");
     let reflect = std::env::args().nth(2).as_deref() == Some("reflect");
     let state = std::env::args().nth(2).as_deref() == Some("state");
     let mips = std::env::args().nth(2).as_deref() == Some("mips");
@@ -147,6 +150,15 @@ fn main() {
                 unsafe { guest.read_pixels(pixels, r.x[..7].try_into().unwrap(), &mut Io(mem)) }
                     .unwrap();
                 return 0;
+            }
+            if name == "eglQueryString" {
+                let p = guest
+                    .get_egl_string(r.x[0], r.x[1] as u32, &mut Io(mem))
+                    .unwrap();
+                if p != 0 {
+                    assert!(mem.check_write(p, 1).is_err());
+                }
+                return p;
             }
             if STRINGS.contains(&name) {
                 let p = unsafe { guest.get_string(info, r.x[0] as u32, &mut Io(mem)) }.unwrap();
@@ -240,14 +252,14 @@ fn main() {
         });
         if token == win {
             assert_eq!(ok, 1);
-            assert_eq!(surface_ids.len(), 1);
+            assert_eq!(surface_ids.len(), if eglcontrol { 2 } else { 1 });
             assert_ne!(old, surface_ids[0]);
             old = surface_ids[0];
             assert_eq!(
                 guest.successful_swaps(),
                 before + if fbo || mips { 2 } else { 1 }
             );
-            if reflect || state {
+            if eglcontrol || reflect || state {
                 let color = if phase == 0 {
                     [0, 0, 255, 255]
                 } else {
@@ -371,6 +383,10 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if eglcontrol {
+        println!("PASS: AArch64 real EGL config enumeration and 4x native count, explicit MSAA readback/swap refusal without downgrade, scoped strings/waits, release/rebind, explicit 3x2 pbuffer and separately selected 0-sample 512 exact window-backbuffer Mesa pixels. Not MSAA pixel parity.");
+        return;
+    }
     if reflect {
         println!("PASS: real AArch64 shader reflection, virtual attached IDs, exact matrix/array-element/vector/int uniform queries and canaries; 512 rendered Mesa pixels.");
         return;

@@ -27,6 +27,7 @@ pub enum GfxError {
     Bound,
     Framebuffer,
     FramebufferIncomplete,
+    MultisampleReadback,
     Abi,
     Allocation,
     Blit,
@@ -45,6 +46,7 @@ fn status(n: i32) -> Result<(), GfxError> {
         6 => GfxError::Bound,
         7 => GfxError::Framebuffer,
         8 => GfxError::FramebufferIncomplete,
+        9 => GfxError::MultisampleReadback,
         v => GfxError::Unknown(v),
     })
 }
