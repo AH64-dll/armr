@@ -455,6 +455,12 @@ private:
     std::uint8_t* memory_ = nullptr;
     std::size_t capacity_ = 0;
     std::vector<std::uint8_t> committed_pages_;
+#ifndef _WIN32
+    // What the OS has committed (readable) per host page, for the lock-free
+    // ReadPhys path that Windows answers with VirtualQuery. Differs from
+    // committed_pages_ in direct-table mode, which keeps pages committed.
+    std::unique_ptr<std::atomic<std::uint8_t>[]> os_committed_pages_;
+#endif
     std::map<std::size_t, ProtectionRange> protections_;
     // Page-granular set of guest offsets carrying PROT_EXEC. Kept apart from
     // protections_ because exec-ness gates JIT fetch, not host R/W access.

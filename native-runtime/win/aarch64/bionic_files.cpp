@@ -1,8 +1,22 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 #include <winternl.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <filesystem>
+#endif
 
 #include "bionic_files.h"
 
@@ -87,6 +101,9 @@ constexpr std::uint64_t kStatVfsReadOnly = 1;
 constexpr std::uint64_t kNtfsSuperMagic = 0x5346544e;
 constexpr std::uint64_t kMsdosSuperMagic = 0x4d44;
 constexpr std::uint64_t kExfatSuperMagic = 0x2011bab0;
+// Largest single host read or write (the Win32 DWORD limit). Kept on every
+// host so a guest transfer splits the same way everywhere.
+constexpr std::uint64_t kMaxHostTransfer = 0xffffffffULL;
 
 void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
@@ -96,9 +113,7 @@ void SetError(std::string* error, std::string message) {
 // stderr lines, which are otherwise hot writes during asset variant probing.
 bool FileTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_FILE_TRACE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_FILE_TRACE");
     }();
     return enabled;
 }
@@ -108,13 +123,12 @@ bool FileTraceEnabled() {
 // CPU-topology enumeration actually reaches the pseudo filesystem.
 bool PseudoFsTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_TRACE_PSEUDOFS", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_TRACE_PSEUDOFS");
     }();
     return enabled;
 }
 
+#ifdef _WIN32
 std::optional<std::wstring> FullPath(const std::wstring& path) {
     const DWORD required = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
     if (required == 0) return std::nullopt;
@@ -267,9 +281,13 @@ void FileTimeToUnix(const FILETIME& input, std::int64_t* seconds,
     *seconds = static_cast<std::int64_t>(unix_ticks / 10000000ULL);
     *nanoseconds = (unix_ticks % 10000000ULL) * 100ULL;
 }
+#else
+#include "bionic_files_posix_helpers.inc"
+#endif
 
 }  // namespace
 
+#ifdef _WIN32
 BionicFileSystem::FileRecord::~FileRecord() {
     if (!borrowed && handle != nullptr && handle != INVALID_HANDLE_VALUE)
         CloseHandle(static_cast<HANDLE>(handle));
@@ -362,6 +380,7 @@ BionicFileSystem::BionicFileSystem(
     install_standard(2, STD_ERROR_HANDLE, false, true);
     if (next_descriptor_ < 3) next_descriptor_ = 3;
 }
+#endif  // _WIN32: the POSIX record and constructor are in bionic_files_posix.inc
 
 BionicFileSystem::~BionicFileSystem() {
     {
@@ -416,7 +435,7 @@ void BionicFileSystem::TraceFdOp(const char* operation, int descriptor,
     const std::shared_ptr<FileRecord> file = Find(descriptor);
     std::fprintf(stderr, "ISOMR_FDOP op=%s fd=%d tid=%lu path=%s %s -> %lld\n",
                  operation != nullptr ? operation : "?", descriptor,
-                 static_cast<unsigned long>(GetCurrentThreadId()),
+                 static_cast<unsigned long>(host::CurrentThreadId()),
                  (file && !file->trace_path.empty()) ? file->trace_path.c_str()
                                                      : "?",
                  detail.c_str(), static_cast<long long>(result));
@@ -521,6 +540,7 @@ bool BionicFileSystem::ResolvePath(std::uint64_t address,
             SetErrno(kAccessDenied);
             return false;
         }
+#ifdef _WIN32
         const int required = MultiByteToWideChar(
             CP_UTF8, MB_ERR_INVALID_CHARS, component.data(),
             static_cast<int>(component.size()), nullptr, 0);
@@ -538,13 +558,21 @@ bool BionicFileSystem::ResolvePath(std::uint64_t address,
             SetErrno(kInvalid);
             return false;
         }
+#else
+        if (!IsValidUtf8(component)) {
+            SetErrno(kInvalid);
+            return false;
+        }
+        if (!converted.empty()) converted.push_back(host::kPathSeparatorW);
+        converted += host::PathFromUtf8(std::string(component));
+#endif
         if (end == std::string::npos) break;
         start = end + 1;
     }
     const bool resolved_mount_root = converted.empty();
     *host_path = resolved_mount_root
                      ? mount->host_root
-                     : mount->host_root + L"\\" + converted;
+                     : mount->host_root + host::kPathSeparatorW + converted;
     *final_root = mount->final_root;
     if (writable != nullptr) *writable = mount->writable;
     if (mount_root != nullptr) *mount_root = resolved_mount_root;
@@ -553,8 +581,12 @@ bool BionicFileSystem::ResolvePath(std::uint64_t address,
 
 bool BionicFileSystem::ValidateOpenedPath(
     void* handle, const std::wstring& final_root) {
+#ifdef _WIN32
     const std::optional<std::wstring> final =
         FinalPath(static_cast<HANDLE>(handle));
+#else
+    const std::optional<std::wstring> final = FinalPath(handle);
+#endif
     if (!final || !HasPathPrefix(*final, final_root)) {
         SetErrno(kAccessDenied);
         return false;
@@ -572,9 +604,9 @@ std::optional<std::string> BionicFileSystem::VirtualFileContent(
         // ISOMR_CPU_COUNT overrides the reported processor count so the
         // guest's threading model can be A/B tested (a single processor may
         // steer Unity toward synchronous rendering).
-        wchar_t flag[16] = {};
-        if (GetEnvironmentVariableW(L"ISOMR_CPU_COUNT", flag, 16) > 0) {
-            const unsigned parsed = static_cast<unsigned>(_wtoi64(flag));
+        if (host::EnvSet("ISOMR_CPU_COUNT")) {
+            const unsigned parsed =
+                static_cast<unsigned>(host::EnvInt("ISOMR_CPU_COUNT", 0));
             if (parsed != 0) return parsed;
         }
         const unsigned reported = std::thread::hardware_concurrency();
@@ -787,6 +819,7 @@ int BionicFileSystem::Open(std::uint64_t path_address, std::uint64_t flags,
         SetErrno(kAccessDenied);
         return -1;
     }
+#ifdef _WIN32
     const DWORD desired_access =
         FILE_READ_ATTRIBUTES | (readable ? GENERIC_READ : 0) |
         (writable ? GENERIC_WRITE : 0);
@@ -878,6 +911,18 @@ int BionicFileSystem::Open(std::uint64_t path_address, std::uint64_t flags,
             return -1;
         }
     }
+#else
+    int open_error = 0;
+    void* const handle = OpenHostFile(
+        host_path, final_root, readable, writable, create,
+        (flags & kOpenExclusive) != 0, truncate, no_follow, &open_error);
+    if (handle == nullptr) {
+        if (open_error == kNoEntry && !create)
+            LogFileMiss("open", guest_path, host_path);
+        SetErrno(open_error);
+        return -1;
+    }
+#endif
     std::shared_ptr<FileRecord> file = std::make_shared<FileRecord>();
     file->handle = handle;
     file->readable = readable;
@@ -894,7 +939,7 @@ int BionicFileSystem::Open(std::uint64_t path_address, std::uint64_t flags,
     const int fd = InsertFile(std::move(file));
     if (FileTraceEnabled()) {
         std::fprintf(stderr, "ISOMR_FDOP op=open fd=%d tid=%lu path=%s\n", fd,
-                     static_cast<unsigned long>(GetCurrentThreadId()),
+                     static_cast<unsigned long>(host::CurrentThreadId()),
                      guest_path.c_str());
     }
     return fd;
@@ -968,7 +1013,22 @@ bool BionicFileSystem::ReleaseLocksForProcessExit(
         const std::lock_guard lock(file->mutex);
         if (file->locks.empty()) continue;
         if (cleanup != nullptr) ++cleanup->records;
+#ifndef _WIN32
+        // Open-file-description locks belong to this record alone, so one
+        // whole-file unlock releases every range it holds.
+        struct flock whole{};
+        whole.l_type = F_UNLCK;
+        whole.l_whence = SEEK_SET;
+        if (fcntl(FdOf(file->handle), F_OFD_SETLK, &whole) != 0) {
+            SetError(error, "process-exit file lock release failed: errno=" +
+                                std::to_string(errno));
+            return false;
+        }
+        if (cleanup != nullptr) cleanup->locks += file->locks.size();
+        file->locks.clear();
+#endif
         while (!file->locks.empty()) {
+#ifdef _WIN32
             const FileRecord::LockRecord& record = file->locks.back();
             OVERLAPPED overlapped{};
             overlapped.Offset = static_cast<DWORD>(record.start);
@@ -982,6 +1042,7 @@ bool BionicFileSystem::ReleaseLocksForProcessExit(
                              std::to_string(GetLastError()));
                 return false;
             }
+#endif
             file->locks.pop_back();
             if (cleanup != nullptr) ++cleanup->locks;
         }
@@ -1082,12 +1143,19 @@ std::int64_t BionicFileSystem::ReadLocked(
     if (size == 0) return 0;
     std::vector<std::uint8_t> buffer(size);
     if (file->kind == FileRecord::Kind::SystemRandom) {
+#ifdef _WIN32
         if (BCryptGenRandom(nullptr, buffer.data(),
                             static_cast<ULONG>(buffer.size()),
                             BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
             SetErrno(kIo);
             return -1;
         }
+#else
+        if (!host::RandomBytes(buffer.data(), buffer.size())) {
+            SetErrno(kIo);
+            return -1;
+        }
+#endif
         if (!address_space_->Write(output_address, buffer.data(),
                                    buffer.size())) {
             SetErrno(kBadAddress);
@@ -1111,14 +1179,24 @@ std::int64_t BionicFileSystem::ReadLocked(
         file->read_position += moved;
         return static_cast<std::int64_t>(moved);
     }
+#ifdef _WIN32
     DWORD read = 0;
     if (!ReadFile(static_cast<HANDLE>(file->handle), buffer.data(),
                   static_cast<DWORD>(buffer.size()), &read, nullptr)) {
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+#else
+    std::size_t read = 0;
+    if (const int read_error =
+            ReadHost(file->handle, buffer.data(), buffer.size(), &read);
+        read_error != 0) {
+        SetErrno(read_error);
+        return -1;
+    }
+#endif
     if (file->content_trace) {
-        for (DWORD i = 0; i < read; ++i) {
+        for (std::size_t i = 0; i < read; ++i) {
             file->served_hash =
                 (file->served_hash ^ buffer[i]) * 1099511628211ULL;
         }
@@ -1173,6 +1251,7 @@ std::int64_t BionicFileSystem::WriteLocked(
                          preview.c_str());
         }
     }
+#ifdef _WIN32
     if (file->append) {
         LARGE_INTEGER zero{};
         if (!SetFilePointerEx(static_cast<HANDLE>(file->handle), zero, nullptr,
@@ -1193,17 +1272,35 @@ std::int64_t BionicFileSystem::WriteLocked(
         SetErrno(WindowsErrorToErrno(last_error));
         return -1;
     }
+#else
+    if (file->append && lseek(FdOf(file->handle), 0, SEEK_END) < 0) {
+        const int seek_error = errno;
+        SetError(failure_stage,
+                 "append-seek-errno-" + std::to_string(seek_error));
+        SetErrno(seek_error);
+        return -1;
+    }
+    std::size_t written = 0;
+    if (const int write_error =
+            WriteHost(file->handle, buffer.data(), buffer.size(), &written);
+        write_error != 0) {
+        SetError(failure_stage,
+                 "write-errno-" + std::to_string(write_error));
+        SetErrno(write_error);
+        return -1;
+    }
+#endif
     return static_cast<std::int64_t>(written);
 }
 
 std::int64_t BionicFileSystem::Read(int descriptor,
                                     std::uint64_t output_address,
                                     std::uint64_t size) {
-    if (size > maximum_transfer_ || size > MAXDWORD) {
+    if (size > maximum_transfer_ || size > kMaxHostTransfer) {
         // Large guest reads (PvZ1 streams the 30 MB main.rsb entry in one
         // read) are satisfied by chunking so the per-call Win32 transfer
         // stays bounded instead of failing the whole read.
-        if (size > MAXDWORD) {
+        if (size > kMaxHostTransfer) {
             SetErrno(kInvalid);
             return -1;
         }
@@ -1270,7 +1367,7 @@ std::int64_t BionicFileSystem::Pread64(int descriptor,
 std::int64_t BionicFileSystem::Pread64(
     const FileReference& reference, std::uint64_t output_address,
     std::uint64_t size, std::int64_t offset) {
-    if (offset < 0 || size > maximum_transfer_ || size > MAXDWORD) {
+    if (offset < 0 || size > maximum_transfer_ || size > kMaxHostTransfer) {
         SetErrno(kInvalid);
         return -1;
     }
@@ -1299,6 +1396,7 @@ std::int64_t BionicFileSystem::Pread64(
         }
         return static_cast<std::int64_t>(moved);
     }
+#ifdef _WIN32
     LARGE_INTEGER original{};
     LARGE_INTEGER zero{};
     if (!SetFilePointerEx(static_cast<HANDLE>(file->handle), zero, &original,
@@ -1321,6 +1419,22 @@ std::int64_t BionicFileSystem::Pread64(
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+#else
+    // Same shape as Windows: save the offset, read through ReadLocked (which
+    // keeps the content trace), put the offset back.
+    const int fd = FdOf(file->handle);
+    const off_t original = lseek(fd, 0, SEEK_CUR);
+    if (original < 0 || lseek(fd, offset, SEEK_SET) < 0) {
+        SetErrno(errno);
+        return -1;
+    }
+    const std::int64_t result =
+        ReadLocked(file, output_address, static_cast<std::size_t>(size));
+    if (lseek(fd, original, SEEK_SET) < 0 && result >= 0) {
+        SetErrno(errno);
+        return -1;
+    }
+#endif
     if (file->obb_diagnostic && file->obb_read_logged < 64) {
         ++file->obb_read_logged;
         std::fprintf(stderr,
@@ -1335,7 +1449,7 @@ std::int64_t BionicFileSystem::Pread64(
 std::int64_t BionicFileSystem::Write(int descriptor,
                                      std::uint64_t input_address,
                                      std::uint64_t size) {
-    if (size > maximum_transfer_ || size > MAXDWORD) {
+    if (size > maximum_transfer_ || size > kMaxHostTransfer) {
         SetErrno(kInvalid);
         return -1;
     }
@@ -1365,7 +1479,7 @@ std::int64_t BionicFileSystem::Pwrite64(
     const FileReference& reference, std::uint64_t input_address,
     std::uint64_t size, std::int64_t offset, std::string* failure_stage) {
     if (failure_stage != nullptr) failure_stage->clear();
-    if (offset < 0 || size > maximum_transfer_ || size > MAXDWORD) {
+    if (offset < 0 || size > maximum_transfer_ || size > kMaxHostTransfer) {
         SetError(failure_stage, "invalid-range");
         SetErrno(kInvalid);
         return -1;
@@ -1382,6 +1496,7 @@ std::int64_t BionicFileSystem::Pwrite64(
         SetErrno(kAccessDenied);
         return -1;
     }
+#ifdef _WIN32
     LARGE_INTEGER original{};
     LARGE_INTEGER zero{};
     if (!SetFilePointerEx(static_cast<HANDLE>(file->handle), zero, &original,
@@ -1417,6 +1532,36 @@ std::int64_t BionicFileSystem::Pwrite64(
         SetErrno(WindowsErrorToErrno(last_error));
         return -1;
     }
+#else
+    const int fd = FdOf(file->handle);
+    const off_t original = lseek(fd, 0, SEEK_CUR);
+    if (original < 0) {
+        const int seek_error = errno;
+        SetError(failure_stage,
+                 "query-position-errno-" + std::to_string(seek_error));
+        SetErrno(seek_error);
+        return -1;
+    }
+    if (lseek(fd, offset, SEEK_SET) < 0) {
+        const int seek_error = errno;
+        SetError(failure_stage, "seek-errno-" + std::to_string(seek_error));
+        SetErrno(seek_error);
+        return -1;
+    }
+    const bool append = file->append;
+    file->append = false;
+    const std::int64_t result =
+        WriteLocked(file, input_address, static_cast<std::size_t>(size),
+                    failure_stage);
+    file->append = append;
+    if (lseek(fd, original, SEEK_SET) < 0 && result >= 0) {
+        const int seek_error = errno;
+        SetError(failure_stage,
+                 "restore-position-errno-" + std::to_string(seek_error));
+        SetErrno(seek_error);
+        return -1;
+    }
+#endif
     return result;
 }
 
@@ -1435,6 +1580,13 @@ int BionicFileSystem::Truncate(int descriptor, std::int64_t size) {
         SetErrno(kAccessDenied);
         return -1;
     }
+#ifndef _WIN32
+    if (ftruncate(FdOf(file->handle), size) != 0) {
+        SetErrno(errno);
+        return -1;
+    }
+    return 0;
+#else
     LARGE_INTEGER original{};
     LARGE_INTEGER zero{};
     if (!SetFilePointerEx(static_cast<HANDLE>(file->handle), zero, &original,
@@ -1458,6 +1610,7 @@ int BionicFileSystem::Truncate(int descriptor, std::int64_t size) {
         return -1;
     }
     return 0;
+#endif
 }
 
 int BionicFileSystem::Sync(int descriptor) {
@@ -1472,10 +1625,17 @@ int BionicFileSystem::Sync(int descriptor) {
         SetErrno(kInvalid);
         return -1;
     }
+#ifdef _WIN32
     if (!FlushFileBuffers(static_cast<HANDLE>(file->handle))) {
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+#else
+    if (fsync(FdOf(file->handle)) != 0) {
+        SetErrno(errno);
+        return -1;
+    }
+#endif
     return 0;
 }
 
@@ -1509,6 +1669,7 @@ std::int64_t BionicFileSystem::Lseek64(int descriptor, std::int64_t offset,
         file->read_position = static_cast<std::size_t>(target);
         return target;
     }
+#ifdef _WIN32
     LARGE_INTEGER distance{};
     distance.QuadPart = offset;
     LARGE_INTEGER position{};
@@ -1520,14 +1681,26 @@ std::int64_t BionicFileSystem::Lseek64(int descriptor, std::int64_t offset,
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+    const std::int64_t new_position = position.QuadPart;
+#else
+    const off_t moved = lseek(FdOf(file->handle), offset,
+                              origin == 0   ? SEEK_SET
+                              : origin == 1 ? SEEK_CUR
+                                            : SEEK_END);
+    if (moved < 0) {
+        SetErrno(errno);
+        return -1;
+    }
+    const std::int64_t new_position = moved;
+#endif
     if (file->obb_diagnostic && file->obb_read_logged < 64) {
         ++file->obb_read_logged;
         std::fprintf(stderr,
                      "ISOMR_OBB_READ lseek fd=%d offset=%lld origin=%d result=%lld\n",
                      descriptor, static_cast<long long>(offset), origin,
-                     static_cast<long long>(position.QuadPart));
+                     static_cast<long long>(new_position));
     }
-    return position.QuadPart;
+    return new_position;
 }
 
 int BionicFileSystem::FileControl(int descriptor, int command,
@@ -1568,6 +1741,7 @@ int BionicFileSystem::FileControl(int descriptor, int command,
         SetErrno(kBadDescriptor);
         return -1;
     }
+#ifdef _WIN32
     HANDLE handle = static_cast<HANDLE>(file->handle);
     LARGE_INTEGER base{};
     if (flock.origin == 1) {
@@ -1582,6 +1756,41 @@ int BionicFileSystem::FileControl(int descriptor, int command,
             return -1;
         }
     }
+#else
+    const int handle = FdOf(file->handle);
+    struct {
+        std::int64_t QuadPart = 0;
+    } base;
+    if (flock.origin == 1) {
+        const off_t position = lseek(handle, 0, SEEK_CUR);
+        if (position < 0) {
+            SetErrno(errno);
+            return -1;
+        }
+        base.QuadPart = position;
+    } else if (flock.origin == 2) {
+        struct stat information{};
+        if (fstat(handle, &information) != 0) {
+            SetErrno(errno);
+            return -1;
+        }
+        base.QuadPart = information.st_size;
+    }
+    // Open-file-description locks follow POSIX range rules per open file,
+    // like the per-handle Win32 locks below; a whole-file request keeps
+    // l_len 0 so it also covers bytes written later.
+    const auto host_lock = [&](short type, std::uint64_t range_start,
+                               std::uint64_t range_length) {
+        struct flock request{};
+        request.l_type = type;
+        request.l_whence = SEEK_SET;
+        request.l_start = static_cast<off_t>(range_start);
+        request.l_len = flock.length == 0
+                            ? 0
+                            : static_cast<off_t>(range_length);
+        return request;
+    };
+#endif
     if ((flock.start > 0 &&
          base.QuadPart > std::numeric_limits<std::int64_t>::max() -
                              flock.start) ||
@@ -1622,6 +1831,32 @@ int BionicFileSystem::FileControl(int descriptor, int command,
     const std::uint64_t unsigned_start = static_cast<std::uint64_t>(start);
     const std::uint64_t range_start = unsigned_start;
     const std::uint64_t range_end = range_start + length;
+#ifndef _WIN32
+    if (command == kFileGetLock) {
+        struct flock query = host_lock(
+            flock.type == kWriteLock ? F_WRLCK : F_RDLCK, range_start, length);
+        if (fcntl(handle, F_OFD_GETLK, &query) != 0) {
+            SetErrno(errno);
+            return -1;
+        }
+        if (query.l_type == F_UNLCK) {
+            flock.type = kUnlock;
+            flock.process_id = 0;
+        } else {
+            flock.type = query.l_type == F_WRLCK ? kWriteLock : kReadLock;
+            flock.origin = 0;
+            flock.start = query.l_start;
+            flock.length = query.l_len;
+            // OFD locks report no owner (-1), the same as Windows here.
+            flock.process_id = -1;
+        }
+        if (!address_space_->Write(argument_address, &flock, sizeof(flock))) {
+            SetErrno(kBadAddress);
+            return -1;
+        }
+        return 0;
+    }
+#else
     if (command == kFileGetLock) {
         OVERLAPPED overlapped{};
         overlapped.Offset = static_cast<DWORD>(range_start);
@@ -1656,6 +1891,7 @@ int BionicFileSystem::FileControl(int descriptor, int command,
         }
         return 0;
     }
+#endif
     std::vector<FileRecord::LockRecord> desired_locks;
     try {
         desired_locks.reserve(file->locks.size() + 2);
@@ -1722,6 +1958,22 @@ int BionicFileSystem::FileControl(int descriptor, int command,
     if (same_locks(file->locks, desired_locks)) {
         return 0;
     }
+#ifndef _WIN32
+    // One fcntl applies the whole change atomically; desired_locks keeps
+    // the bookkeeping the process-exit release relies on.
+    struct flock request = host_lock(
+        flock.type == kUnlock    ? F_UNLCK
+        : flock.type == kWriteLock ? F_WRLCK
+                                   : F_RDLCK,
+        range_start, length);
+    if (fcntl(handle, F_OFD_SETLK, &request) != 0) {
+        const int lock_error = errno;
+        SetErrno(lock_error == EACCES ? kTryAgain : lock_error);
+        return -1;
+    }
+    file->locks = std::move(desired_locks);
+    return 0;
+#else
     const auto unlock_record = [handle](
                                    const FileRecord::LockRecord& record) {
         OVERLAPPED overlapped{};
@@ -1767,8 +2019,10 @@ int BionicFileSystem::FileControl(int descriptor, int command,
     }
     file->locks = std::move(desired_locks);
     return 0;
+#endif
 }
 
+#ifdef _WIN32
 int BionicFileSystem::Access(std::uint64_t path_address, int mode) {
     if ((mode & ~4) != 0) {
         SetErrno(kAccessDenied);
@@ -1843,6 +2097,8 @@ bool BionicFileSystem::ReadStat(void* handle, BionicStat64* output) {
     return true;
 }
 
+#endif  // _WIN32: Access and ReadStat for POSIX are in bionic_files_posix.inc
+
 int BionicFileSystem::WriteStat(void* handle,
                                 std::uint64_t output_address) {
     BionicStat64 value{};
@@ -1881,6 +2137,7 @@ int BionicFileSystem::WriteVirtualTextStat(
     return WriteStatValue(value, output_address);
 }
 
+#ifdef _WIN32
 int BionicFileSystem::Stat(std::uint64_t path_address,
                            std::uint64_t output_address) {
     std::string guest_path;
@@ -1950,6 +2207,8 @@ int BionicFileSystem::Lstat(std::uint64_t path_address,
     return result;
 }
 
+#endif  // _WIN32: Stat and Lstat for POSIX are in bionic_files_posix.inc
+
 int BionicFileSystem::Fstat(int descriptor,
                             std::uint64_t output_address) {
     const std::shared_ptr<FileRecord> file = Find(descriptor);
@@ -1965,6 +2224,7 @@ int BionicFileSystem::Fstat(int descriptor,
     return WriteStat(file->handle, output_address);
 }
 
+#ifdef _WIN32
 bool BionicFileSystem::QueryVolumeSpace(const std::wstring& opened_final_path,
                                         bool mount_writable,
                                         VolumeSpace* output) {
@@ -2029,6 +2289,8 @@ bool BionicFileSystem::QueryVolumeSpace(const std::wstring& opened_final_path,
     return true;
 }
 
+#endif  // _WIN32: QueryVolumeSpace for POSIX is in bionic_files_posix.inc
+
 int BionicFileSystem::StatFileSystem(std::uint64_t path_address,
                                      std::uint64_t output_address) {
     if (!ValidateOutput(output_address, sizeof(BionicStatFs64))) return -1;
@@ -2038,6 +2300,7 @@ int BionicFileSystem::StatFileSystem(std::uint64_t path_address,
     if (!ResolvePath(path_address, &host_path, &final_root,
                      &mount_writable))
         return -1;
+#ifdef _WIN32
     HANDLE handle = CreateFileW(
         host_path.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -2058,6 +2321,26 @@ int BionicFileSystem::StatFileSystem(std::uint64_t path_address,
         return -1;
     }
     CloseHandle(handle);
+#else
+    int open_error = 0;
+    void* const handle = OpenPathHandle(host_path, false, &open_error);
+    if (handle == nullptr) {
+        SetErrno(open_error);
+        return -1;
+    }
+    const std::optional<std::wstring> opened_path = FinalPath(handle);
+    if (!opened_path || !HasPathPrefix(*opened_path, final_root)) {
+        SetErrno(kAccessDenied);
+        CloseHostHandle(handle);
+        return -1;
+    }
+    VolumeSpace space{};
+    if (!QueryVolumeSpace(*opened_path, mount_writable, &space)) {
+        CloseHostHandle(handle);
+        return -1;
+    }
+    CloseHostHandle(handle);
+#endif
 
     BionicStatFs64 value{};
     value.file_system_type = space.file_system_type;
@@ -2085,6 +2368,7 @@ int BionicFileSystem::StatVfs(std::uint64_t path_address,
     if (!ResolvePath(path_address, &host_path, &final_root,
                      &mount_writable))
         return -1;
+#ifdef _WIN32
     HANDLE handle = CreateFileW(
         host_path.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -2105,6 +2389,26 @@ int BionicFileSystem::StatVfs(std::uint64_t path_address,
         return -1;
     }
     CloseHandle(handle);
+#else
+    int open_error = 0;
+    void* const handle = OpenPathHandle(host_path, false, &open_error);
+    if (handle == nullptr) {
+        SetErrno(open_error);
+        return -1;
+    }
+    const std::optional<std::wstring> opened_path = FinalPath(handle);
+    if (!opened_path || !HasPathPrefix(*opened_path, final_root)) {
+        SetErrno(kAccessDenied);
+        CloseHostHandle(handle);
+        return -1;
+    }
+    VolumeSpace space{};
+    if (!QueryVolumeSpace(*opened_path, mount_writable, &space)) {
+        CloseHostHandle(handle);
+        return -1;
+    }
+    CloseHostHandle(handle);
+#endif
 
     BionicStatVfs value{};
     value.block_size = space.block_size;
@@ -2161,6 +2465,7 @@ int BionicFileSystem::FstatVfs(int descriptor,
     return 0;
 }
 
+#ifdef _WIN32
 int BionicFileSystem::MakeDirectory(std::uint64_t path_address,
                                     std::uint64_t mode) {
     if ((mode & ~0777ULL) != 0) {
@@ -2288,6 +2593,8 @@ int BionicFileSystem::Fchmod(int descriptor, std::uint64_t mode) {
     return 0;
 }
 
+#endif  // _WIN32: MakeDirectory, Chmod and Fchmod for POSIX are in bionic_files_posix.inc
+
 int BionicFileSystem::Fchmodat(int dir_fd, std::uint64_t path_address,
                                std::uint64_t mode, std::uint64_t) {
     // AT_FDCWD (-100) and absolute paths both resolve through ResolvePath; a
@@ -2297,6 +2604,7 @@ int BionicFileSystem::Fchmodat(int dir_fd, std::uint64_t path_address,
     return Chmod(path_address, mode);
 }
 
+#ifdef _WIN32
 namespace {
 constexpr std::int64_t kUtimeNow = 0x3fffffff;
 constexpr std::int64_t kUtimeOmit = 0x3ffffffe;
@@ -2416,11 +2724,14 @@ int BionicFileSystem::Utimensat(int dir_fd, std::uint64_t path_address,
     return 0;
 }
 
+#endif  // _WIN32: Futimens and Utimensat for POSIX are in bionic_files_posix.inc
+
 int BionicFileSystem::Deny(int error) {
     SetErrno(error);
     return -1;
 }
 
+#ifdef _WIN32
 int BionicFileSystem::Pipe(std::uint64_t output_address) {
     if (heap_ == nullptr) {
         SetErrno(kBadAddress);
@@ -2467,6 +2778,8 @@ int BionicFileSystem::Pipe(std::uint64_t output_address) {
     return 0;
 }
 
+#endif  // _WIN32: Pipe for POSIX is in bionic_files_posix.inc
+
 int BionicFileSystem::Remove(std::uint64_t path_address) {
     return RemovePath(path_address, true);
 }
@@ -2512,11 +2825,19 @@ int BionicFileSystem::Rename(std::uint64_t old_address,
         SetErrno(kReadOnlyFileSystem);
         return -1;
     }
+#ifdef _WIN32
     if (!MoveFileExW(old_host.c_str(), new_host.c_str(),
                      MOVEFILE_REPLACE_EXISTING)) {
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+#else
+    if (rename(host::PathToUtf8(old_host).c_str(),
+               host::PathToUtf8(new_host).c_str()) != 0) {
+        SetErrno(errno);
+        return -1;
+    }
+#endif
     return 0;
 }
 
@@ -2552,13 +2873,22 @@ int BionicFileSystem::Link(std::uint64_t old_address,
         SetErrno(kReadOnlyFileSystem);
         return -1;
     }
+#ifdef _WIN32
     if (!CreateHardLinkW(new_host.c_str(), old_host.c_str(), nullptr)) {
         SetErrno(WindowsErrorToErrno(GetLastError()));
         return -1;
     }
+#else
+    if (link(host::PathToUtf8(old_host).c_str(),
+             host::PathToUtf8(new_host).c_str()) != 0) {
+        SetErrno(errno);
+        return -1;
+    }
+#endif
     return 0;
 }
 
+#ifdef _WIN32
 int BionicFileSystem::Symlink(std::uint64_t target_address,
                               std::uint64_t link_address) {
     if (heap_ == nullptr) {
@@ -2752,6 +3082,8 @@ std::uint64_t BionicFileSystem::OpenDirectory(
     return directory->handle_address;
 }
 
+#endif  // _WIN32: Symlink and OpenDirectory for POSIX are in bionic_files_posix.inc
+
 std::uint64_t BionicFileSystem::ReadDirectory(std::uint64_t directory) {
     std::shared_ptr<DirectoryRecord> record;
     {
@@ -2802,6 +3134,7 @@ int BionicFileSystem::CloseDirectory(std::uint64_t directory) {
     return 0;
 }
 
+#ifdef _WIN32
 int BionicFileSystem::RemovePath(std::uint64_t path_address,
                                 bool allow_directory) {
     std::string remove_guest;
@@ -2858,6 +3191,8 @@ int BionicFileSystem::RemovePath(std::uint64_t path_address,
     CloseHandle(target);
     return 0;
 }
+
+#endif  // _WIN32: RemovePath for POSIX is in bionic_files_posix.inc
 
 std::uint64_t BionicFileSystem::GetCurrentDirectory(
     std::uint64_t output_address, std::uint64_t size) {
@@ -2979,6 +3314,10 @@ std::size_t BionicFileSystem::open_directory_count() const {
     const std::lock_guard lock(directories_mutex_);
     return directories_.size();
 }
+
+#ifndef _WIN32
+#include "bionic_files_posix.inc"
+#endif
 
 bool RegisterBionicFileImports(Aarch64ImportRegistry* imports,
                                BionicFileSystem* files,

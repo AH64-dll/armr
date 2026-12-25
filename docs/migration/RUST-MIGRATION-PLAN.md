@@ -154,6 +154,13 @@ subsystem per pull request; no Win32 stubs on Linux.
 Acceptance: the zero-payload smoke tests pass on Linux CI; on the owner's
 Linux PC, PvZ reaches its menu with sound and input.
 
+Progress: P1, P2, the core of P3, P4, a standalone P5 window and the P6
+game host and scripts are done in the second pull request (branch
+`linux-runtime-port`); five host tests pass on Linux. What remains is the
+owner's PvZ run on Linux and the fixes it shows, the Unity render-thread
+present, the game-window shell and the Candy host. Status and test list are kept in
+[LINUX-PORT.md](LINUX-PORT.md).
+
 ### M3. Speed (M, measured first)
 
 Order by expected gain, each step measured with the same scene before and

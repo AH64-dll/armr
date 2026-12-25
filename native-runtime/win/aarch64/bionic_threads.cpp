@@ -9,7 +9,10 @@
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -42,6 +45,7 @@ void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
 }
 
+#ifdef _WIN32
 bool IsExecutableProtection(DWORD protection) {
     const DWORD base = protection & 0xffU;
     return base == PAGE_EXECUTE || base == PAGE_EXECUTE_READ ||
@@ -92,6 +96,14 @@ BionicThreads::WorkerHostResidency SampleWorkerHostResidency(
     return BionicThreads::WorkerHostResidency::kSampleFailed;
 #endif
 }
+#else
+// Host instruction-pointer sampling of another thread is a Windows-only
+// diagnostic for now.
+BionicThreads::WorkerHostResidency SampleWorkerHostResidency(
+    host::ThreadCpuClock, std::uint64_t) {
+    return BionicThreads::WorkerHostResidency::kUnavailable;
+}
+#endif
 
 }  // namespace
 
@@ -103,8 +115,12 @@ struct BionicThreads::ThreadRecord {
         : handle(guest_handle), ordinal(worker_ordinal),
           start_group(worker_start_group) {}
     ~ThreadRecord() {
+#ifdef _WIN32
         if (cpu_thread_handle != nullptr)
             (void)CloseHandle(cpu_thread_handle);
+#else
+        host::CloseThreadCpuClock(cpu_thread_handle);
+#endif
     }
 
     std::uint64_t handle = 0;
@@ -114,10 +130,18 @@ struct BionicThreads::ThreadRecord {
     std::uint64_t argument = 0;
     std::uint64_t result = 0;
     std::uint64_t host_thread_hash = 0;
+#ifdef _WIN32
     DWORD host_thread_id = 0;
+#else
+    std::uint64_t host_thread_id = 0;
+#endif
     std::string error;
     std::thread worker;
+#ifdef _WIN32
     HANDLE cpu_thread_handle = nullptr;
+#else
+    host::ThreadCpuClock cpu_thread_handle;
+#endif
     std::uint64_t execution_slice_ticks = 0;
     std::shared_ptr<WorkerExecutionTelemetry> execution_telemetry;
     std::shared_ptr<std::atomic<bool>> process_exit_cancellation_requested =
@@ -413,9 +437,7 @@ bool BionicThreads::AttrSetSchedParam(std::uint64_t attributes_address,
 // once-init executes under emulation.
 static bool OnceTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_TRACE_ONCE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_TRACE_ONCE");
     }();
     return enabled;
 }
@@ -1078,20 +1100,24 @@ void BionicThreads::WorkerMain(
         const std::lock_guard lock(record->mutex);
         record->host_thread_hash = static_cast<std::uint64_t>(
             std::hash<std::thread::id>{}(std::this_thread::get_id()));
-        record->host_thread_id = GetCurrentThreadId();
+        record->host_thread_id = static_cast<decltype(record->host_thread_id)>(
+            host::CurrentThreadId());
     }
     const bool capture_host_handle =
         shared->worker_cpu_sampling_enabled.load(std::memory_order_acquire) ||
         [] {
-            wchar_t flag[4] = {};
-            return GetEnvironmentVariableW(L"ISOMR_THREAD_SAMPLE", flag, 4) > 0 &&
-                   flag[0] != L'0';
+            return host::EnvFlag("ISOMR_THREAD_SAMPLE");
         }();
     if (capture_host_handle) {
+#ifdef _WIN32
         HANDLE cpu_thread_handle = nullptr;
         (void)DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
                               GetCurrentProcess(), &cpu_thread_handle, 0,
                               FALSE, DUPLICATE_SAME_ACCESS);
+#else
+        const host::ThreadCpuClock cpu_thread_handle =
+            host::OpenCurrentThreadCpuClock();
+#endif
         const std::lock_guard lock(record->mutex);
         record->cpu_thread_handle = cpu_thread_handle;
     }
@@ -1809,6 +1835,15 @@ bool BionicThreads::TakeWorkerCpuSnapshot(
             sample.lifecycle = record->completed
                                    ? WorkerLifecycleState::kCompleted
                                    : WorkerLifecycleState::kActive;
+#ifndef _WIN32
+            std::uint64_t kernel_100ns = 0;
+            std::uint64_t user_100ns = 0;
+            if (host::ReadThreadCpuTime100ns(record->cpu_thread_handle,
+                                             &kernel_100ns, &user_100ns)) {
+                sample.cpu_available = true;
+                sample.cpu_100ns = kernel_100ns + user_100ns;
+            }
+#else
             FILETIME creation{};
             FILETIME exit{};
             FILETIME kernel{};
@@ -1830,6 +1865,7 @@ bool BionicThreads::TakeWorkerCpuSnapshot(
                         ? (std::numeric_limits<std::uint64_t>::max)()
                         : kernel_units.QuadPart + user_units.QuadPart;
             }
+#endif
         }
         result.records.push_back(sample);
     }
@@ -1907,8 +1943,8 @@ bool BionicThreads::TakeWorkerExecutionSnapshot(
         output.start_group = record->start_group;
         output.phase = internal.phase;
         output.sample_sequence = internal.sample_sequence;
-        HANDLE host_thread_handle = nullptr;
-        DWORD host_thread_id = 0;
+        decltype(record->cpu_thread_handle) host_thread_handle{};
+        decltype(record->host_thread_id) host_thread_id = 0;
         bool completed = false;
         {
             const std::lock_guard lock(record->mutex);

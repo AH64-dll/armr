@@ -1,11 +1,20 @@
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#ifdef _WIN32
 #include <EGL/eglext_angle.h>
+#endif
 #include <GLES2/gl2.h>
+#ifndef APIENTRY
+// windows.h defines APIENTRY; elsewhere the Khronos header's GL_APIENTRY is
+// the same calling convention.
+#define APIENTRY GL_APIENTRY
+#endif
 // GL_EXT_read_format_bgra; the GLES2 headers may not declare it but ANGLE's
 // D3D11 backend stores the backbuffer natively as BGRA so this is the
 // zero-conversion readback format for the GDI present path.
@@ -212,8 +221,15 @@ void APIENTRY glTexBuffer(GLenum target, GLenum internalformat,
 
 #include "guest_address_space.h"
 #include "guest_heap.h"
+#include "host_platform.h"
 #include "import_registry.h"
+#ifdef _WIN32
 #include "ui/game_window_messages.h"
+#else
+#include "host_window.h"
+
+#include <SDL2/SDL.h>
+#endif
 
 #include <chrono>
 #include <set>
@@ -249,21 +265,38 @@ struct NativeWindowState {
     // Optional host-shell HWND to notify on first lit frame and on close so
     // the shell can advance its session-state model. No synchronous coupling:
     // the surface only posts; the shell never calls back into the runtime.
+#ifdef _WIN32
     HWND host_notify = nullptr;
+#else
+    // The hosted game-window shell is Windows-only for now.
+    void* host_notify = nullptr;
+#endif
 };
 
 namespace {
 
+// Thread id compared against owner_thread_id_ (GetCurrentThreadId on
+// Windows, the kernel thread id on Linux).
+unsigned long OwnerThreadId() {
+#ifdef _WIN32
+    return GetCurrentThreadId();
+#else
+    return static_cast<unsigned long>(host::CurrentThreadId());
+#endif
+}
+
+#ifdef _WIN32
 constexpr wchar_t kWindowClassName[] = L"ArmrNativeGlesWindow";
 // Fixed-size render-target host used in hosted (ARMR game window) mode. It is
 // never shown: the guest renders into its EGL surface, and Present read-backs
 // + GDI-blits the frame onto the aspect-fit display child. Keeping it off the
 // visible tree keeps the guest logical size fixed while the host scales.
 constexpr wchar_t kSurfaceClassName[] = L"ArmrNativeGlesSurface";
-constexpr int kInitialSurfaceWidth = 1280;
-constexpr int kInitialSurfaceHeight = 720;
 constexpr DWORD kWindowStyle =
     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+#endif
+constexpr int kInitialSurfaceWidth = 1280;
+constexpr int kInitialSurfaceHeight = 720;
 constexpr std::size_t kMaximumPointerEvents = 256;
 
 std::uint64_t SteadyClockNanos() {
@@ -320,6 +353,7 @@ bool AppendKeyEvent(NativeWindowState* state, NativeKeyAction action,
     return true;
 }
 
+#ifdef _WIN32
 bool AppendMessagePointerEvent(HWND window, NativeWindowState* state,
                                NativePointerAction action, LPARAM lparam) {
     RECT client{};
@@ -504,11 +538,13 @@ LRESULT CALLBACK NativeGlesWindowProcedure(HWND window, UINT message,
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }
+#endif  // _WIN32
 
 void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
 }
 
+#ifdef _WIN32
 // Minimal host for the fixed-size EGL render target. It carries no input or
 // state — every message defers to DefWindowProc. The window is created
 // hidden/off-screen; only its ANGLE surface matters.
@@ -559,6 +595,7 @@ bool EnsureWindowClass(std::string* error) {
     }
     return true;
 }
+#endif  // _WIN32
 
 void ClearGlErrors() {
     while (glGetError() != GL_NO_ERROR) {
@@ -573,6 +610,7 @@ bool CheckGlCall(const char* name, std::string* error) {
     return false;
 }
 
+#ifdef _WIN32
 bool WriteFrameBmp(const wchar_t* path, const char* capture_source,
                    const std::vector<std::uint8_t>& rgba, std::size_t width,
                    std::size_t height, std::string* error) {
@@ -786,6 +824,9 @@ std::size_t RequestedPresentCaptureEvery() {
     }();
     return every;
 }
+#else
+#include "native_gles_posix_helpers.inc"
+#endif  // _WIN32
 
 float FloatArgument(const Aarch64ImportRegistry::Registers& registers,
                     std::size_t index) {
@@ -845,7 +886,7 @@ NativeGles::~NativeGles() {
         rendering_context_ != EGL_NO_CONTEXT;
     if (owns_host_objects &&
         (owner_thread_id_ == 0 ||
-         owner_thread_id_ != GetCurrentThreadId())) {
+         owner_thread_id_ != OwnerThreadId())) {
         // A live HWND may still dispatch through GWLP_USERDATA. Leaking the
         // state and host handles is the only safe destructor fallback because
         // destruction cannot report or recover from a foreign owner thread.
@@ -889,6 +930,7 @@ NativeGles::~NativeGles() {
             address = 0;
         }
     }
+#ifdef _WIN32
     if (!DestroyHostObjects(&ignored) && window_ != nullptr &&
         window_state_ != nullptr && IsWindow(window_) &&
         reinterpret_cast<NativeWindowState*>(
@@ -896,8 +938,12 @@ NativeGles::~NativeGles() {
             window_state_.get()) {
         (void)window_state_.release();
     }
+#else
+    (void)DestroyHostObjects(&ignored);
+#endif
 }
 
+#ifdef _WIN32
 bool NativeGles::Initialize(std::string* error) {
     if (initialized_ || shutdown_) {
         SetError(error, shutdown_ ? "native GLES is already shut down"
@@ -934,7 +980,7 @@ bool NativeGles::Initialize(std::string* error) {
         return false;
     }
     window_state_ = std::make_unique<NativeWindowState>();
-    owner_thread_id_ = GetCurrentThreadId();
+    owner_thread_id_ = OwnerThreadId();
     if (hosted_) {
         // The display child is the input + GDI present target, aspect-fit by
         // the host shell. The guest still sees the fixed logical size.
@@ -1133,6 +1179,7 @@ bool NativeGles::Initialize(std::string* error) {
     initialized_ = true;
     return true;
 }
+#endif  // _WIN32: the POSIX Initialize is in native_gles_posix.inc
 
 bool NativeGles::RegisterImports(Aarch64ImportRegistry* registry,
                                  std::string* error) {
@@ -3346,10 +3393,26 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                     }
                     host_data = payload.data();
                 }
+#ifdef _WIN32
                 glBufferStorageEXT(target,
                                    static_cast<GLsizeiptr>(size), host_data,
                                    flags);
                 const GLenum storage_error = glGetError();
+#else
+                // System drivers expose EXT entry points only through
+                // eglGetProcAddress; without one, take the fallback below.
+                using BufferStorageFunction = void(GL_APIENTRY*)(
+                    GLenum, GLsizeiptr, const void*, GLbitfield);
+                static const auto buffer_storage =
+                    reinterpret_cast<BufferStorageFunction>(
+                        eglGetProcAddress("glBufferStorageEXT"));
+                GLenum storage_error = 0x0500 /*GL_INVALID_ENUM*/;
+                if (buffer_storage != nullptr) {
+                    buffer_storage(target, static_cast<GLsizeiptr>(size),
+                                   host_data, flags);
+                    storage_error = glGetError();
+                }
+#endif
                 if (storage_error == GL_NO_ERROR) return true;
                 // EXT_buffer_storage unsupported on this backend: fall back
                 // to mutable glBufferData with an equivalent usage.
@@ -6108,7 +6171,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                                  "blend=%d blendfn=[%x %x %x %x] "
                                  "clear=[%.2f %.2f %.2f %.2f]\n",
                                  draw_call_count_,
-                                 GetCurrentThreadId(), owner_thread_id_,
+                                 OwnerThreadId(), owner_thread_id_,
                                  mode, count,
                                  bound_framebuffer_, viewport[0], viewport[1],
                                  viewport[2], viewport[3], scissor_box[0],
@@ -7277,7 +7340,7 @@ bool NativeGles::RegisterGuestSurfaceImports(Aarch64ImportRegistry* registry,
                 const std::uint64_t draw_raw = (*registers)[1];
                 const std::uint64_t read_raw = (*registers)[2];
                 const std::uint64_t context_raw = (*registers)[3];
-                const std::uint32_t tid = GetCurrentThreadId();
+                const std::uint32_t tid = OwnerThreadId();
                 if (!initialized_ || shutdown_ ||
                     display_ == EGL_NO_DISPLAY) {
                     (*registers)[0] = EGL_FALSE;
@@ -7455,7 +7518,7 @@ bool NativeGles::RegisterGuestSurfaceImports(Aarch64ImportRegistry* registry,
                 (void)dispatch_error;
                 (void)eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE,
                                      EGL_NO_CONTEXT);
-                const std::uint32_t tid = GetCurrentThreadId();
+                const std::uint32_t tid = OwnerThreadId();
                 std::scoped_lock lock(guest_egl_mutex_);
                 const auto ctx = guest_render_contexts_.find(tid);
                 if (ctx != guest_render_contexts_.end() &&
@@ -7828,7 +7891,11 @@ bool NativeGles::RegisterGuestSurfaceImports(Aarch64ImportRegistry* registry,
                         (timeout_ms < 0 || timeout_ms > 4)
                             ? 4
                             : static_cast<std::uint32_t>(timeout_ms);
+#ifdef _WIN32
                     Sleep(wait_ms);
+#else
+                    host::SleepMilliseconds(wait_ms);
+#endif
                 }
                 (*registers)[0] = static_cast<std::uint64_t>(
                     static_cast<std::uint32_t>(-3));  // ALOOPER_POLL_TIMEOUT
@@ -7846,7 +7913,7 @@ bool NativeGles::MakeCurrent(std::string* error) {
         SetError(error, "native GLES context is unavailable");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error, "native GLES context belongs to a different thread");
         return false;
     }
@@ -7872,7 +7939,7 @@ bool NativeGles::ClearCurrent(std::string* error) {
         SetError(error, "native GLES context is unavailable");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId() || !is_current()) {
+    if (owner_thread_id_ != OwnerThreadId() || !is_current()) {
         SetError(error, "native GLES context is not current on its owner thread");
         return false;
     }
@@ -7884,12 +7951,13 @@ bool NativeGles::ClearCurrent(std::string* error) {
     return true;
 }
 
+#ifdef _WIN32
 bool NativeGles::Show(std::string* error) {
     if (!initialized_ || shutdown_ || window_ == nullptr) {
         SetError(error, "native GLES window is unavailable");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error, "native GLES window belongs to a different thread");
         return false;
     }
@@ -7912,7 +7980,7 @@ bool NativeGles::RequestClose(std::string* error) {
         SetError(error, "native GLES close request state is invalid");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error,
                  "native GLES close request requires its owner thread");
         return false;
@@ -7937,7 +8005,7 @@ bool NativeGles::PumpOwnerMessages(std::string* error) {
         SetError(error, "native GLES owner message pump state is invalid");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error,
                  "native GLES owner message pump requires its owner thread");
         return false;
@@ -7970,6 +8038,8 @@ bool NativeGles::PumpOwnerMessages(std::string* error) {
     }
     return true;
 }
+#endif  // _WIN32: POSIX Show, RequestClose, window_close_requested and
+        // PumpOwnerMessages are in native_gles_posix.inc
 
 bool NativeGles::PumpEvents(
     bool* close_requested,
@@ -7981,7 +8051,7 @@ bool NativeGles::PumpEvents(
         SetError(error, "native GLES event pump arguments are invalid");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error, "native GLES event pump requires its owner thread");
         return false;
     }
@@ -8001,7 +8071,7 @@ bool NativeGles::AcknowledgePointerEvent(
                  "native GLES pointer acknowledgement state is invalid");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error,
                  "native GLES pointer acknowledgement requires its owner "
                  "thread");
@@ -8035,7 +8105,7 @@ bool NativeGles::DrainKeyEvents(std::vector<NativeKeyEvent>* key_events,
         SetError(error, "native GLES key drain state is invalid");
         return false;
     }
-    if (owner_thread_id_ != GetCurrentThreadId()) {
+    if (owner_thread_id_ != OwnerThreadId()) {
         SetError(error,
                  "native GLES key drain requires its owner thread");
         return false;
@@ -8129,6 +8199,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
         // its WS_CLIPSIBLINGS clip is a stale snapshot that predates those
         // siblings; re-acquire the DC each present so the clip excludes the
         // currently-visible floating chrome and the blit cannot overpaint it.
+#ifdef _WIN32
         HDC blit_dc =
             hosted_
                 ? GetDCEx(window_, nullptr, DCX_CLIPSIBLINGS)
@@ -8139,6 +8210,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                                static_cast<std::int32_t>(height));
             if (hosted_) ReleaseDC(window_, blit_dc);
         }
+#endif
     }
     {
         // Measure what the GDI fallback costs per frame so a speed change can
@@ -8224,12 +8296,14 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
             // Tell the host shell the first genuine frame is up so it can
             // drop the startup panel and show "Running". Post-only, no
             // synchronous coupling.
+#ifdef _WIN32
             if (hosted_ && lit_present_count_ == 1 &&
                 window_state_ != nullptr &&
                 window_state_->host_notify != nullptr) {
                 PostMessageW(window_state_->host_notify, kArmrMsgFirstFrame,
                              0, 0);
             }
+#endif
         }
     }
     last_present_draw_count_ = draw_call_count_;
@@ -8248,7 +8322,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
 bool NativeGles::is_current() const {
     if (!initialized_ || shutdown_ || eglGetCurrentDisplay() != display_)
         return false;
-    const std::uint32_t tid = GetCurrentThreadId();
+    const std::uint32_t tid = OwnerThreadId();
     const EGLContext context = eglGetCurrentContext();
     const EGLSurface draw = eglGetCurrentSurface(EGL_DRAW);
     const EGLSurface read = eglGetCurrentSurface(EGL_READ);
@@ -8268,10 +8342,12 @@ bool NativeGles::is_current() const {
            surface_it->second == draw;
 }
 
+#ifdef _WIN32
 bool NativeGles::window_visible() const {
     return initialized_ && !shutdown_ && window_ != nullptr &&
            IsWindowVisible(window_) != FALSE;
 }
+#endif
 
 bool NativeGles::GetString(std::uint32_t name, std::uint64_t* result,
                            std::string* error) {
@@ -12003,7 +12079,7 @@ bool NativeGles::Shutdown(std::string* error) {
         return false;
     }
     if (owner_thread_id_ != 0 &&
-        owner_thread_id_ != GetCurrentThreadId()) {
+        owner_thread_id_ != OwnerThreadId()) {
         SetError(error, "native GLES shutdown requires its owner thread");
         return false;
     }
@@ -12066,6 +12142,7 @@ bool NativeGles::Shutdown(std::string* error) {
     return true;
 }
 
+#ifdef _WIN32
 bool NativeGles::DestroyHostObjects(std::string* error) {
     const bool owns_host_objects =
         window_state_ != nullptr || window_ != nullptr ||
@@ -12074,7 +12151,7 @@ bool NativeGles::DestroyHostObjects(std::string* error) {
         rendering_context_ != EGL_NO_CONTEXT;
     if (owns_host_objects &&
         (owner_thread_id_ == 0 ||
-         owner_thread_id_ != GetCurrentThreadId())) {
+         owner_thread_id_ != OwnerThreadId())) {
         SetError(error,
                  "native GLES host teardown requires its owner thread");
         return false;
@@ -12169,5 +12246,8 @@ bool NativeGles::DestroyHostObjects(std::string* error) {
     owner_thread_id_ = 0;
     return true;
 }
+#else
+#include "native_gles_posix.inc"
+#endif
 
 }  // namespace isomr

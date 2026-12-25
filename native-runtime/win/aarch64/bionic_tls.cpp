@@ -1,7 +1,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "host_platform.h"
 
 #include "bionic_tls.h"
 
@@ -36,9 +36,7 @@ BionicTls::BionicTls(BionicThreadState* threads,
           maximum_keys,
           static_cast<std::size_t>(
               std::numeric_limits<std::uint32_t>::max()))) {
-    wchar_t flag[8] = {};
-    tls_trace_ = GetEnvironmentVariableW(L"ISOMR_TLS_TRACE", flag, 8) > 0 &&
-                 flag[0] != L'0';
+    tls_trace_ = host::EnvFlag("ISOMR_TLS_TRACE");
     keys_.reserve(maximum_keys_);
 }
 

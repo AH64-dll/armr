@@ -6,8 +6,12 @@
 #include "bionic_runtime.h"
 #include "guest_heap.h"
 #include "guest_address_space.h"
+#include "host_platform.h"
 #include "import_registry.h"
 #include "native_gles.h"
+#ifndef _WIN32
+#include <SDL2/SDL.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +28,34 @@ int Fail(const char* stage, const std::string& error = {}) {
                  error.c_str());
     return 1;
 }
+
+// Capture output goes nowhere; the test only needs the write to succeed.
+#ifdef _WIN32
+constexpr const char* kNullDevice = "NUL";
+#else
+constexpr const char* kNullDevice = "/dev/null";
+
+// Linux counterpart of PostMessageW(WM_LBUTTON*/WM_MOUSEMOVE): queue the
+// event SDL would deliver for the game window.
+bool PushMouse(SDL_Window* window, Uint32 type, int x, int y) {
+    SDL_Event event{};
+    event.type = type;
+    if (type == SDL_MOUSEMOTION) {
+        event.motion.windowID = SDL_GetWindowID(window);
+        event.motion.state = SDL_BUTTON_LMASK;
+        event.motion.x = x;
+        event.motion.y = y;
+    } else {
+        event.button.windowID = SDL_GetWindowID(window);
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.state =
+            type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+        event.button.x = x;
+        event.button.y = y;
+    }
+    return SDL_PushEvent(&event) == 1;
+}
+#endif
 
 }  // namespace
 
@@ -49,9 +81,17 @@ int main() {
     isomr::Aarch64ImportRegistry imports(0x6a0000000000ULL, 512);
     isomr::NativeGles gles(&heap, &memory);
     std::string error;
+#ifdef _WIN32
+    const bool software_allowed = false;
+#else
+    // CI machines and virtual X servers have only Mesa's software renderer.
+    const bool software_allowed =
+        isomr::host::EnvFlag("ISOMR_ALLOW_SOFTWARE_GLES");
+#endif
     if (!gles.Initialize(&error) ||
         !gles.RegisterImports(&imports, &error) || !imports.Seal(&error) ||
-        !gles.initialized() || !gles.hardware_accelerated() ||
+        !gles.initialized() ||
+        (!gles.hardware_accelerated() && !software_allowed) ||
         !gles.is_current() || gles.window_visible() ||
         !imports.Resolve("glGetString") ||
         !imports.Resolve("glGetIntegerv") ||
@@ -1332,13 +1372,13 @@ int main() {
     if (glGetError() != GL_NO_ERROR || drawn_pixel[0] == 0 ||
         drawn_pixel[1] == 0 || drawn_pixel[2] == 0)
         return Fail("draw-elements-driver-state");
-    if (!SetEnvironmentVariableW(L"ISOMR_DRAW_CAPTURE_BMP", L"NUL"))
+    if (!isomr::host::SetEnv("ISOMR_DRAW_CAPTURE_BMP", kNullDevice))
         return Fail("draw-elements-capture-request");
     error.clear();
     const bool draw_capture_ok =
         imports.Dispatch("glDrawElements", &draw_registers, &error);
     const bool draw_capture_unset =
-        SetEnvironmentVariableW(L"ISOMR_DRAW_CAPTURE_BMP", nullptr) != FALSE;
+        isomr::host::SetEnv("ISOMR_DRAW_CAPTURE_BMP", nullptr);
     if (!draw_capture_ok || !draw_capture_unset ||
         gles.draw_call_count() != 2 || gles.draw_readback_count() != 1 ||
         gles.lit_pixel_observed() ||
@@ -2358,6 +2398,7 @@ int main() {
     if (glGetError() != GL_NO_ERROR || !gles.Show(&error) ||
         !gles.window_visible())
         return Fail("show", error);
+#ifdef _WIN32
     HWND pointer_window = FindWindowW(L"ArmrNativeGlesWindow", L"ARMR");
     DWORD pointer_process = 0;
     if (pointer_window == nullptr ||
@@ -2488,6 +2529,89 @@ int main() {
         !gles.initialized() || !gles.is_current())
         return Fail("shutdown-foreign-owner-preserved",
                     foreign_shutdown_error);
+#else
+    auto* const pointer_window =
+        reinterpret_cast<SDL_Window*>(gles.window_handle());
+    if (pointer_window == nullptr) return Fail("pointer-window");
+    // Drain the window's own start-up events so only the test's input is
+    // in the queue.
+    if (!gles.PumpOwnerMessages(&error) ||
+        !gles.PumpEvents(&close_requested, &pointer_events, &error))
+        return Fail("pointer-startup-drain", error);
+    for (const isomr::NativePointerEvent& event : pointer_events)
+        (void)gles.AcknowledgePointerEvent(event, &error);
+    if (!PushMouse(pointer_window, SDL_MOUSEBUTTONDOWN, 10, 20) ||
+        !PushMouse(pointer_window, SDL_MOUSEMOTION, 30, 40) ||
+        !PushMouse(pointer_window, SDL_MOUSEMOTION, 50, 60) ||
+        !PushMouse(pointer_window, SDL_MOUSEBUTTONUP, 70, 80) ||
+        !gles.PumpOwnerMessages(&error))
+        return Fail("pointer-inter-slice-dispatch", error);
+    if (!gles.PumpEvents(&close_requested, &pointer_events, &error) ||
+        close_requested || pointer_events.size() != 3 ||
+        gles.pending_pointer_event_count() != 3 ||
+        pointer_events[0].action != isomr::NativePointerAction::kDown ||
+        pointer_events[0].x != 10 || pointer_events[0].y != 20 ||
+        pointer_events[1].action != isomr::NativePointerAction::kMove ||
+        pointer_events[1].x != 50 || pointer_events[1].y != 60 ||
+        pointer_events[2].action != isomr::NativePointerAction::kUp ||
+        pointer_events[2].x != 70 || pointer_events[2].y != 80 ||
+        pointer_events[0].client_width != 1280 ||
+        pointer_events[0].client_height != 720 ||
+        pointer_events[0].enqueued_ns == 0 ||
+        pointer_events[1].enqueued_ns < pointer_events[0].enqueued_ns ||
+        pointer_events[2].enqueued_ns < pointer_events[1].enqueued_ns)
+        return Fail("pointer-down-move-up", error);
+    for (const isomr::NativePointerEvent& event : pointer_events) {
+        if (!gles.AcknowledgePointerEvent(event, &error))
+            return Fail("pointer-acknowledge", error);
+    }
+    if (gles.pending_pointer_event_count() != 0)
+        return Fail("pointer-acknowledge-count", error);
+    // SDL_QUIT plays the part of WM_QUIT: close, and cancel the open press.
+    SDL_Event quit{};
+    quit.type = SDL_QUIT;
+    if (!PushMouse(pointer_window, SDL_MOUSEBUTTONDOWN, 85, 95) ||
+        SDL_PushEvent(&quit) != 1 || !gles.PumpOwnerMessages(&error))
+        return Fail("pointer-quit-dispatch", error);
+    if (!gles.PumpEvents(&close_requested, &pointer_events, &error) ||
+        !close_requested || pointer_events.size() != 2 ||
+        gles.pending_pointer_event_count() != 2 ||
+        pointer_events[0].action != isomr::NativePointerAction::kDown ||
+        pointer_events[0].x != 85 || pointer_events[0].y != 95 ||
+        pointer_events[1].action != isomr::NativePointerAction::kCancel ||
+        pointer_events[1].x != 85 || pointer_events[1].y != 95)
+        return Fail("pointer-quit-close-cancel", error);
+    for (const isomr::NativePointerEvent& event : pointer_events) {
+        if (!gles.AcknowledgePointerEvent(event, &error))
+            return Fail("pointer-quit-acknowledge", error);
+    }
+    bool foreign_pump_result = true;
+    std::string foreign_pump_error;
+    std::thread foreign_pump([&] {
+        bool foreign_close_requested = false;
+        std::vector<isomr::NativePointerEvent> foreign_pointer_events;
+        foreign_pump_result = gles.PumpEvents(
+            &foreign_close_requested, &foreign_pointer_events,
+            &foreign_pump_error);
+    });
+    foreign_pump.join();
+    if (foreign_pump_result ||
+        foreign_pump_error.find("owner thread") == std::string::npos)
+        return Fail("pointer-owner-thread", foreign_pump_error);
+    bool foreign_shutdown_result = true;
+    std::string foreign_shutdown_error;
+    std::thread foreign_shutdown([&] {
+        foreign_shutdown_result = gles.Shutdown(&foreign_shutdown_error);
+    });
+    foreign_shutdown.join();
+    if (foreign_shutdown_result ||
+        foreign_shutdown_error.find("owner thread") == std::string::npos ||
+        gles.window_handle() !=
+            reinterpret_cast<HWND__*>(pointer_window) ||
+        !gles.initialized() || !gles.is_current())
+        return Fail("shutdown-foreign-owner-preserved",
+                    foreign_shutdown_error);
+#endif
     if (!gles.Present("zero-payload-smoke", &error) ||
         gles.present_count() != 1 || gles.lit_present_count() != 1 ||
         gles.present_readback_count() != 1 ||
@@ -2504,18 +2628,16 @@ int main() {
         gles.present_count() != 2 || gles.lit_present_count() != 2 ||
         gles.present_readback_count() != 2)
         return Fail("second-present", error);
-    if (!SetEnvironmentVariableW(L"ISOMR_PRESENT_CAPTURE_INDEX", L"3") ||
-        !SetEnvironmentVariableW(L"ISOMR_PRESENT_CAPTURE_BMP", L"NUL"))
+    if (!isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_INDEX", "3") ||
+        !isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_BMP", kNullDevice))
         return Fail("present-capture-request");
     error.clear();
     const bool present_capture_ok =
         gles.Present("zero-payload-smoke", &error);
     const bool present_index_unset =
-        SetEnvironmentVariableW(L"ISOMR_PRESENT_CAPTURE_INDEX", nullptr) !=
-        FALSE;
+        isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_INDEX", nullptr);
     const bool present_path_unset =
-        SetEnvironmentVariableW(L"ISOMR_PRESENT_CAPTURE_BMP", nullptr) !=
-        FALSE;
+        isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_BMP", nullptr);
     if (!present_capture_ok || !present_index_unset ||
         !present_path_unset || gles.present_count() != 3 ||
         gles.lit_present_count() != 3 ||
@@ -2531,8 +2653,14 @@ int main() {
     if (foreign_close_result ||
         foreign_close_error.find("owner thread") == std::string::npos)
         return Fail("close-request-foreign", foreign_close_error);
+#ifdef _WIN32
     (void)SendMessageW(pointer_window, WM_LBUTTONDOWN, MK_LBUTTON,
                        MAKELPARAM(90, 100));
+#else
+    if (!PushMouse(pointer_window, SDL_MOUSEBUTTONDOWN, 90, 100) ||
+        !gles.PumpOwnerMessages(&error))
+        return Fail("close-request-press", error);
+#endif
     if (!gles.RequestClose(&error))
         return Fail("close-request-owner", error);
     if (!gles.PumpEvents(&close_requested, &pointer_events, &error) ||
@@ -2540,7 +2668,10 @@ int main() {
         pointer_events[0].action != isomr::NativePointerAction::kDown ||
         pointer_events[1].action != isomr::NativePointerAction::kCancel ||
         pointer_events[1].x != 90 || pointer_events[1].y != 100 ||
-        GetCapture() != nullptr || gles.window_visible())
+#ifdef _WIN32
+        GetCapture() != nullptr ||
+#endif
+        gles.window_visible())
         return Fail("pointer-close-cancel", error);
 
     if (!gles.ClearCurrent(&error) || gles.is_current())
@@ -2560,7 +2691,10 @@ int main() {
     if (!gles.MakeCurrent(&error) || !gles.is_current() ||
         !gles.Shutdown(&error) || heap.allocation_count() != 0 ||
         eglGetCurrentContext() != EGL_NO_CONTEXT ||
-        gles.window_handle() != nullptr || IsWindow(pointer_window))
+#ifdef _WIN32
+        IsWindow(pointer_window) ||
+#endif
+        gles.window_handle() != nullptr)
         return Fail("shutdown", error);
     error.clear();
     if (gles.RequestClose(&error) ||
@@ -2612,8 +2746,13 @@ int main() {
     std::puts("ISOMR_NATIVE_GLES resources=textures generation=driver active-unit=checked binding=texture2d-owned-per-unit parameters=integer-driver-state upload=image-subimage-alpha-rgb-rgba8-guest-copy-stack9-checked-null-allocation-zero-width-height-no-guest-read delete=zero-unknown-duplicate-owned-bound-all-units renderbuffers=generation-bind-depth16-stencil8-depth24-stencil8-storage-delete-unknown-noop-owned-bound-unbind framebuffers=generation-owned-bind-texture-renderbuffer-status-delete-unknown-noop-owned-bound-unbind viewport=driver-state depth-range=clamped-driver-state clear=color-depth-stencil-fp-abi-mask-checked-driver-state capabilities=enable-disable-driver-state write-masks=color-depth-stencil-driver-state blend=func-separate-equation-separate-driver-state raster=depth-func,cull-face,front-face,scissor-driver-state vertex-attrib-arrays=enable-disable-driver-state vertex-pointers=guest-metadata-checked draw-elements=active-program-attributes-only-inactive-stale-skip-zero-count-no-read-client-indices-attributes-bounded-host-staging-black-baseline-no-normal-readback-explicit-capture-census vertex-constant=2fv,3fv,4fv-guest-copy-driver-state shaders=create-source-compile-status-log-delete-pending-attached-usable-release-on-program-delete programs=create-attach-bind-attrib-link-status-log-reflect-uniform-attrib-locations-use-delete uniforms=1i,1f,1fv,2fv,4f,4fv,matrix4fv-checked-driver-state driver-owned driver-state=verified guest-write=checked rollback=pass ownership=guest-shutdown");
     std::puts("ISOMR_NATIVE_GLES pixel-store=pack-unpack-alignment-1,2,4,8 state=driver unsupported=fail-closed");
     std::puts("ISOMR_NATIVE_GLES proc-address=known-guest-cell unknown=null guest-name=checked");
+#ifdef _WIN32
     std::puts("ISOMR_NATIVE_GLES input=win32-left-pointer ordered=down-move-up move=coalesced inter-slice=dispatch-only-queued-until-call-complete capture=press-release cancel=wm-close-wm-quit close=instance-owned owner-thread=checked request=owner-pass-foreign-postshutdown-reject teardown=foreign-refused-owner-destroyed");
     std::puts("ISOMR_NATIVE_GLES context=angle-d3d11-hardware-es2 window=hidden-by-default-explicit-show fixed-client=1280x720 pump=nonblocking present=first-lit-sampled-second-after-lit-no-readback-explicit-capture-readback-zero-payload-smoke absence=fail-closed cleanup=pass");
+#else
+    std::puts("ISOMR_NATIVE_GLES input=sdl2-left-pointer ordered=down-move-up move=coalesced inter-slice=dispatch-only-queued-until-call-complete cancel=window-close-sdl-quit close=instance-owned owner-thread=checked request=owner-pass-foreign-postshutdown-reject teardown=foreign-refused-owner-destroyed");
+    std::puts("ISOMR_NATIVE_GLES context=system-egl-es2 window=sdl2-hidden-by-default-explicit-show fixed-client=1280x720 pump=nonblocking present=first-lit-sampled-second-after-lit-no-readback-explicit-capture-readback-zero-payload-smoke absence=fail-closed cleanup=pass");
+#endif
     std::puts("ISOMR_NATIVE_GLES runtime-shutdown=late-owner-refusal-retry-pass repeat=reject cleanup=pass");
     std::puts("ISOMR_NATIVE_GLES=pass");
     return 0;

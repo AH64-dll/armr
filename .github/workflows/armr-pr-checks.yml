@@ -47,6 +47,25 @@ jobs:
             crates/armr-audio-host/include/armr_audio_host.h
           if-no-files-found: warn
 
+  native-linux:
+    name: Linux runtime core build and host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the runtime core, run the host tests
+        run: xtask/linux_core.sh --provision
+      - name: Upload the Linux runtime build
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-linux-runtime
+          path: |
+            native-runtime/linux/build/Armr*
+            native-runtime/linux/build/libArmrRuntimeCore.a
+          if-no-files-found: warn
   native-windows:
     name: Full Windows runtime build and core test gate
     runs-on: windows-2022
@@ -56,6 +75,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Use the runner's own JDK for the desktop JNI checks
+        shell: pwsh
+        run: |
+          $jdk = @($env:JAVA_HOME_21_X64, $env:JAVA_HOME_17_X64) |
+            Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\server\jvm.dll')) } |
+            Select-Object -First 1
+          if (-not $jdk) { throw 'No JDK 17 or 21 with bin\server\jvm.dll on this runner' }
+          "JAVA_HOME=$jdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision

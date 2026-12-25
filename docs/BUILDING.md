@@ -1,7 +1,8 @@
 # Building ARMR
 
-ARMR builds natively on Windows with MSVC. There is no WSL, MinGW, or Linux
-step anywhere in the build.
+ARMR builds natively on Windows with MSVC. There is no WSL or MinGW step
+anywhere in the Windows build. The Linux build of the runtime core is
+separate and described at the end of this page.
 
 ## Requirements
 
@@ -98,3 +99,43 @@ Rebuild without `-CoreOnly` afterwards to get the game host back.
   pinned revision; the build applies the ARMR patch itself.
 - **Candy probe "provenance is not current"**: the Candy host refuses to run
   a binary built from different sources. Rebuild.
+
+## Linux: runtime core and host tests
+
+The Linux port is in progress (see
+[migration/LINUX-PORT.md](migration/LINUX-PORT.md)). Today Linux builds the
+runtime core, the game host `ArmrCtrEntryProbe` and the sound library, with
+graphics through the system EGL/OpenGL ES driver in an SDL2 window, and runs
+the host tests. No game has been run on Linux yet; the steps below are how
+to try one.
+
+On Debian or Ubuntu (x86-64):
+
+```bash
+xtask/linux_core.sh --provision
+```
+
+`--provision` installs the packages with `apt` (`build-essential cmake
+ninja-build pkg-config git libluajit-5.1-dev libvorbis-dev rapidjson-dev
+libboost-dev default-jdk-headless libsdl2-dev libegl-dev libgles-dev`, plus
+Mesa and `xvfb` so the graphics test also runs without a desktop); leave it
+out once they are installed.
+The script fetches Dynarmic at the pinned revision into `.armr-work/`,
+applies the runtime's Dynarmic patch, builds into
+`native-runtime/linux/build/` and runs the five host tests with `ctest`. It
+needs no game files. The graphics test opens a hidden window on your
+desktop, or on a virtual X server when there is no desktop.
+
+For the sound library on Linux, `cargo build --release -p armr-audio-host`
+also needs `libasound2-dev`.
+
+To try a game on Linux after the build (PvZ is the profile-driven game; the
+Candy Crush host is not on Linux yet):
+
+```bash
+linux/import-game.py --game pvz1 --package ~/Downloads/<your pvz file>.xapk
+linux/start-game.sh pvz1 --foreground
+```
+
+The game window uses X11 (XWayland on Wayland desktops). Set
+`SDL_VIDEODRIVER=wayland` to try native Wayland.

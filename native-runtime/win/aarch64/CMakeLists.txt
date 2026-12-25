@@ -9,6 +9,13 @@ set(ISOMR_WEBP103_LIBRARY "" CACHE FILEPATH
 set(ISOMR_RAPIDJSON110_INCLUDE_DIR "" CACHE PATH
     "Exact RapidJSON 1.1.0 source include directory")
 
+# Linux builds the portable runtime core and its host tests; everything below
+# is the Windows build (ANGLE, Win32 window, the game probes).
+if(NOT WIN32)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/linux.cmake")
+    return()
+endif()
+
 if((ISOMR_WEBP103_INCLUDE_DIR AND NOT ISOMR_WEBP103_LIBRARY) OR
    (ISOMR_WEBP103_LIBRARY AND NOT ISOMR_WEBP103_INCLUDE_DIR))
     message(FATAL_ERROR
@@ -170,13 +177,11 @@ add_library(ArmrElf64Loader STATIC
     guest_heap.cpp
     guest_jni.cpp
     host_audio.cpp
+    host_platform.cpp
     worker_execution_telemetry.h
     import_registry.cpp)
 # host_audio.cpp loads the Rust audio library (crates/armr-audio-host) at run
-# time; nothing links against it. dlopen needs libdl outside Windows.
-if(NOT WIN32)
-    target_link_libraries(ArmrElf64Loader PUBLIC ${CMAKE_DL_LIBS})
-endif()
+# time; nothing links against it.
 target_sources(ArmrElf64Loader PRIVATE native_gles.cpp native_opensles.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../ui/game_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../ui/chat_head_overlay.cpp")
@@ -257,6 +262,14 @@ add_executable(ArmrBionicWaitableTimerSmoke bionic_waitable_timer_smoke.cpp)
 target_compile_features(ArmrBionicWaitableTimerSmoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrBionicWaitableTimerSmoke PRIVATE ArmrElf64Loader)
 
+# Host tests shared with the Linux build (linux.cmake).
+add_executable(ArmrBionicFilesSmoke bionic_files_smoke.cpp)
+target_compile_features(ArmrBionicFilesSmoke PRIVATE cxx_std_20)
+target_link_libraries(ArmrBionicFilesSmoke PRIVATE ArmrElf64Loader)
+add_executable(ArmrHostPlatformSmoke host_platform_smoke.cpp)
+target_compile_features(ArmrHostPlatformSmoke PRIVATE cxx_std_20)
+target_link_libraries(ArmrHostPlatformSmoke PRIVATE ArmrElf64Loader)
+
 if(ISOMR_BUILD_EXPERIMENTAL_CTR)
     target_sources(ArmrElf64Loader PRIVATE ctr_entry_bridge.cpp)
     add_executable(ArmrCtrEntryProbe ctr_entry_probe.cpp)
@@ -305,7 +318,7 @@ foreach(isomr_angle_target
 endforeach()
 
 if(MSVC)
-    foreach(isomr_target ArmrAarch64Smoke ArmrElf64Loader ArmrNativeGlesSmoke ArmrElf64Smoke ArmrElf64Probe ArmrBionicJumpsSmoke ArmrProfileProbe ArmrCandyEntrySmoke ArmrCandyEntryProbe ArmrBionicWaitableTimerSmoke ${ISOMR_EXPERIMENTAL_CTR_TARGETS} ArmrThreadSmoke ArmrGuestJniDesktopSmoke)
+    foreach(isomr_target ArmrAarch64Smoke ArmrElf64Loader ArmrNativeGlesSmoke ArmrElf64Smoke ArmrElf64Probe ArmrBionicJumpsSmoke ArmrProfileProbe ArmrCandyEntrySmoke ArmrCandyEntryProbe ArmrBionicWaitableTimerSmoke ArmrBionicFilesSmoke ArmrHostPlatformSmoke ${ISOMR_EXPERIMENTAL_CTR_TARGETS} ArmrThreadSmoke ArmrGuestJniDesktopSmoke)
         target_compile_options(${isomr_target} PRIVATE /W4 /WX)
     endforeach()
     if(TARGET ArmrWebP103)

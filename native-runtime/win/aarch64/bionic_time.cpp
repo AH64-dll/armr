@@ -3,7 +3,14 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <new>
+#include <time.h>
+#endif
 
 #include "bionic_time.h"
 
@@ -53,6 +60,77 @@ constexpr std::int32_t kErrnoFault = 14;
 constexpr std::int32_t kErrnoInvalid = 22;
 constexpr std::int32_t kErrnoOverflow = 75;
 
+#ifndef _WIN32
+// Linux has no waitable-timer object; a heap deadline plus an absolute
+// clock_nanosleep gives the same one-shot high-resolution sleep.
+constexpr std::uint32_t ERROR_SUCCESS = 0;
+constexpr std::uint32_t ERROR_INVALID_FUNCTION = 1;
+constexpr std::uint32_t ERROR_UNHANDLED_EXCEPTION = 574;
+
+struct SYSTEMTIME {
+    std::uint16_t wYear = 0;
+    std::uint16_t wMonth = 0;
+    std::uint16_t wDayOfWeek = 0;
+    std::uint16_t wDay = 0;
+    std::uint16_t wHour = 0;
+    std::uint16_t wMinute = 0;
+    std::uint16_t wSecond = 0;
+    std::uint16_t wMilliseconds = 0;
+};
+
+void FromTm(const std::tm& value, SYSTEMTIME* out) {
+    out->wYear = static_cast<std::uint16_t>(value.tm_year + 1900);
+    out->wMonth = static_cast<std::uint16_t>(value.tm_mon + 1);
+    out->wDayOfWeek = static_cast<std::uint16_t>(value.tm_wday);
+    out->wDay = static_cast<std::uint16_t>(value.tm_mday);
+    out->wHour = static_cast<std::uint16_t>(value.tm_hour);
+    out->wMinute = static_cast<std::uint16_t>(value.tm_min);
+    out->wSecond = static_cast<std::uint16_t>(value.tm_sec);
+    out->wMilliseconds = 0;
+}
+
+BionicWaitableTimerApi NativeWaitableTimerApi() {
+    BionicWaitableTimerApi api;
+    api.create_high_resolution = []() {
+        auto* deadline = new (std::nothrow) timespec{};
+        return BionicWaitableTimerCreateResult{
+            deadline, deadline == nullptr ? std::uint32_t{ENOMEM}
+                                          : ERROR_SUCCESS};
+    };
+    api.set_relative_100ns = [](void* handle, std::int64_t due_time) {
+        // Windows convention: negative due time is relative, in 100 ns.
+        if (handle == nullptr || due_time > 0)
+            return BionicWaitableTimerResult{false, EINVAL};
+        timespec now{};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        const std::uint64_t relative_ns =
+            static_cast<std::uint64_t>(-due_time) * 100ULL;
+        std::uint64_t ns = static_cast<std::uint64_t>(now.tv_nsec) +
+                           relative_ns % 1000000000ULL;
+        auto* deadline = static_cast<timespec*>(handle);
+        deadline->tv_sec = now.tv_sec +
+                           static_cast<time_t>(relative_ns / 1000000000ULL) +
+                           static_cast<time_t>(ns / 1000000000ULL);
+        deadline->tv_nsec = static_cast<long>(ns % 1000000000ULL);
+        return BionicWaitableTimerResult{true, ERROR_SUCCESS};
+    };
+    api.wait = [](void* handle) {
+        if (handle == nullptr) return BionicWaitableTimerResult{false, EINVAL};
+        const auto* deadline = static_cast<const timespec*>(handle);
+        int rc = 0;
+        while ((rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, deadline,
+                                     nullptr)) == EINTR) {
+        }
+        return BionicWaitableTimerResult{rc == 0,
+                                         static_cast<std::uint32_t>(rc)};
+    };
+    api.close = [](void* handle) {
+        delete static_cast<timespec*>(handle);
+        return BionicWaitableTimerResult{true, ERROR_SUCCESS};
+    };
+    return api;
+}
+#else
 BionicWaitableTimerApi NativeWaitableTimerApi() {
     BionicWaitableTimerApi api;
     api.create_high_resolution = []() {
@@ -86,6 +164,7 @@ BionicWaitableTimerApi NativeWaitableTimerApi() {
     };
     return api;
 }
+#endif
 
 class LocalWaitableTimer final {
 public:
@@ -189,12 +268,14 @@ bool HighResolutionNanosleep(const BionicWaitableTimerApi& api,
     return true;
 }
 
+#ifdef _WIN32
 std::uint64_t FileTimeValue(const FILETIME& value) {
     ULARGE_INTEGER converted{};
     converted.LowPart = value.dwLowDateTime;
     converted.HighPart = value.dwHighDateTime;
     return converted.QuadPart;
 }
+#endif
 
 BionicTimespec TicksToTimespec(std::uint64_t ticks) {
     return {
@@ -205,27 +286,19 @@ BionicTimespec TicksToTimespec(std::uint64_t ticks) {
 }
 
 bool Realtime(BionicTimespec* result) {
-    FILETIME value{};
-    GetSystemTimePreciseAsFileTime(&value);
-    const std::uint64_t ticks = FileTimeValue(value);
+    const std::uint64_t ticks = host::SystemTime100nsSince1601();
     if (ticks < kWindowsToUnixEpochTicks) return false;
     *result = TicksToTimespec(ticks - kWindowsToUnixEpochTicks);
     return true;
 }
 
 bool CpuTime(bool thread, BionicTimespec* result) {
-    FILETIME creation{};
-    FILETIME exit{};
-    FILETIME kernel{};
-    FILETIME user{};
-    const BOOL ok = thread
-                        ? GetThreadTimes(GetCurrentThread(), &creation, &exit,
-                                         &kernel, &user)
-                        : GetProcessTimes(GetCurrentProcess(), &creation, &exit,
-                                          &kernel, &user);
-    if (ok == FALSE) return false;
-    const std::uint64_t kernel_ticks = FileTimeValue(kernel);
-    const std::uint64_t user_ticks = FileTimeValue(user);
+    std::uint64_t kernel_ticks = 0;
+    std::uint64_t user_ticks = 0;
+    const bool ok =
+        thread ? host::CurrentThreadCpuTime100ns(&kernel_ticks, &user_ticks)
+               : host::ProcessCpuTime100ns(&kernel_ticks, &user_ticks);
+    if (!ok) return false;
     if (kernel_ticks > UINT64_MAX - user_ticks) return false;
     *result = TicksToTimespec(kernel_ticks + user_ticks);
     return true;
@@ -241,9 +314,7 @@ bool ClockTime(std::uint64_t clock_id, BionicTimespec* result) {
     case 1:  // CLOCK_MONOTONIC
     case 4:  // CLOCK_MONOTONIC_RAW
     case 6: {  // CLOCK_MONOTONIC_COARSE
-        ULONGLONG ticks = 0;
-        QueryUnbiasedInterruptTimePrecise(&ticks);
-        *result = TicksToTimespec(ticks);
+        *result = TicksToTimespec(host::MonotonicTime100ns(false));
         return true;
     }
     case 2:  // CLOCK_PROCESS_CPUTIME_ID
@@ -252,9 +323,7 @@ bool ClockTime(std::uint64_t clock_id, BionicTimespec* result) {
         return CpuTime(true, result);
     case 7:  // CLOCK_BOOTTIME
     case 9: {  // CLOCK_BOOTTIME_ALARM
-        ULONGLONG ticks = 0;
-        QueryInterruptTimePrecise(&ticks);
-        *result = TicksToTimespec(ticks);
+        *result = TicksToTimespec(host::MonotonicTime100ns(true));
         return true;
     }
     default:
@@ -287,6 +356,7 @@ bool ReturnTimeError(BionicThreadState* threads, std::int32_t guest_errno,
     return true;
 }
 
+#ifdef _WIN32
 bool UnixTimeToFileTime(std::int64_t seconds, FILETIME* result) {
     if (result == nullptr) return false;
     std::uint64_t ticks = 0;
@@ -311,6 +381,7 @@ bool UnixTimeToFileTime(std::int64_t seconds, FILETIME* result) {
     result->dwHighDateTime = converted.HighPart;
     return true;
 }
+#endif
 
 bool IsLeapYear(std::uint16_t year) {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -322,6 +393,34 @@ std::int32_t YearDay(const SYSTEMTIME& value) {
     std::int32_t result = starts[value.wMonth - 1] + value.wDay - 1;
     if (value.wMonth > 2 && IsLeapYear(value.wYear)) ++result;
     return result;
+}
+
+#ifndef _WIN32
+bool LocalSystemTime(std::int64_t seconds, SYSTEMTIME* local,
+                     std::int64_t* utc_offset, std::int32_t* daylight) {
+    if (local == nullptr || utc_offset == nullptr || daylight == nullptr)
+        return false;
+    const time_t value = static_cast<time_t>(seconds);
+    std::tm broken{};
+    if (localtime_r(&value, &broken) == nullptr) return false;
+    FromTm(broken, local);
+    *utc_offset = static_cast<std::int64_t>(broken.tm_gmtoff);
+    *daylight = broken.tm_isdst > 0 ? 1 : (broken.tm_isdst == 0 ? 0 : -1);
+    return true;
+}
+
+bool UtcSystemTime(std::int64_t seconds, SYSTEMTIME* utc) {
+    const time_t value = static_cast<time_t>(seconds);
+    std::tm broken{};
+    if (utc == nullptr || gmtime_r(&value, &broken) == nullptr) return false;
+    FromTm(broken, utc);
+    return true;
+}
+#else
+bool UtcSystemTime(std::int64_t seconds, SYSTEMTIME* utc) {
+    FILETIME utc_file{};
+    return utc != nullptr && UnixTimeToFileTime(seconds, &utc_file) &&
+           FileTimeToSystemTime(&utc_file, utc) != FALSE;
 }
 
 bool LocalSystemTime(std::int64_t seconds, SYSTEMTIME* local,
@@ -364,6 +463,7 @@ bool LocalSystemTime(std::int64_t seconds, SYSTEMTIME* local,
     }
     return true;
 }
+#endif
 
 bool LocalTimeToUnix(BionicTm* value, std::int64_t* seconds) {
     if (value == nullptr || seconds == nullptr) return false;
@@ -377,8 +477,13 @@ bool LocalTimeToUnix(BionicTm* value, std::int64_t* seconds) {
     host.tm_wday = value->week_day;
     host.tm_yday = value->year_day;
     host.tm_isdst = value->daylight_saving;
+#ifdef _WIN32
     const __time64_t converted = _mktime64(&host);
     if (converted == static_cast<__time64_t>(-1)) return false;
+#else
+    const time_t converted = mktime(&host);
+    if (converted == static_cast<time_t>(-1)) return false;
+#endif
 
     SYSTEMTIME local{};
     std::int64_t utc_offset = 0;
@@ -566,11 +671,10 @@ bool BionicTime::SleepForNanoseconds(std::uint64_t nanoseconds,
     // legal — so clamping turns idle pacing into fast retries without
     // changing correctness. 0/unset leaves sleeps untouched.
     static const std::uint64_t cap_ns = [] {
-        wchar_t flag[24] = {};
-        if (GetEnvironmentVariableW(L"ARMR_NANOSLEEP_CAP_NS", flag, 24) == 0) {
+        if (!host::EnvSet("ARMR_NANOSLEEP_CAP_NS")) {
             return std::uint64_t{0};
         }
-        const long long v = _wtoi64(flag);
+        const long long v = host::EnvInt("ARMR_NANOSLEEP_CAP_NS", 0);
         return v > 0 ? static_cast<std::uint64_t>(v) : std::uint64_t{0};
     }();
     if (cap_ns != 0 && nanoseconds > cap_ns) {
@@ -651,17 +755,13 @@ bool BionicTime::RegisterImports(Aarch64ImportRegistry* imports,
                 // clock() reports process CPU time in CLOCKS_PER_SEC units;
                 // bionic's CLOCKS_PER_SEC is 1e6, so return kernel+user
                 // 100ns ticks converted to microseconds.
-                FILETIME created{}, exited{}, kernel{}, user{};
-                if (!GetProcessTimes(GetCurrentProcess(), &created, &exited,
-                                     &kernel, &user)) {
+                std::uint64_t kernel = 0;
+                std::uint64_t user = 0;
+                if (!host::ProcessCpuTime100ns(&kernel, &user)) {
                     (*registers)[0] = kFailure;
                     return true;
                 }
-                const std::uint64_t ticks =
-                    ((static_cast<std::uint64_t>(kernel.dwHighDateTime) << 32) |
-                     kernel.dwLowDateTime) +
-                    ((static_cast<std::uint64_t>(user.dwHighDateTime) << 32) |
-                     user.dwLowDateTime);
+                const std::uint64_t ticks = kernel + user;
                 (*registers)[0] = ticks / 10;
                 return true;
             },
@@ -937,10 +1037,7 @@ bool BionicTime::RegisterImports(Aarch64ImportRegistry* imports,
             // holds; yielding the host thread lets a waiter reacquire the
             // instant the holder frees it. Opt-in via ARMR_CTR_YIELD_BACKOFF.
             static const bool yield_boehm_backoff = [] {
-                wchar_t buf[8] = {};
-                return GetEnvironmentVariableW(L"ARMR_CTR_YIELD_BACKOFF",
-                                               buf, 8) > 0 &&
-                       buf[0] != L'0';
+                return host::EnvFlag("ARMR_CTR_YIELD_BACKOFF");
             }();
             if (yield_boehm_backoff &&
                 registers->callee_saved_general.back() == 0x420269b6c4ULL) {
@@ -1553,10 +1650,8 @@ bool BionicTime::Gmtime(std::uint64_t input, std::uint64_t* result,
     if (input == 0 || !memory_->Read(input, &seconds, sizeof(seconds))) {
         return threads_->SetCurrentErrno(kErrnoFault, error);
     }
-    FILETIME utc_file{};
     SYSTEMTIME utc{};
-    if (!UnixTimeToFileTime(seconds, &utc_file) ||
-        FileTimeToSystemTime(&utc_file, &utc) == FALSE)
+    if (!UtcSystemTime(seconds, &utc))
         return threads_->SetCurrentErrno(kErrnoOverflow, error);
 
     const std::optional<std::uint32_t> id =

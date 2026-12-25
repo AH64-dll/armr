@@ -7,7 +7,10 @@
 #include <sstream>
 #include <vector>
 
-#include <Windows.h>
+#include "host_platform.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 extern "C" {
 #include "lua.h"
@@ -894,10 +897,7 @@ int LuaExecBreakpoint(lua_State* L) {
         return luaL_error(L, "exec_bp spec must be a function or table");
     }
     if (diag) {
-        wchar_t flag[8] = {};
-        const DWORD length =
-            GetEnvironmentVariableW(L"ISOMR_PVZ_DIAG", flag, 8);
-        if (!(length > 0 && flag[0] != L'0')) {
+        if (!host::EnvFlag("ISOMR_PVZ_DIAG")) {
             lua_pushboolean(L, 0);
             return 1;
         }
@@ -1135,12 +1135,7 @@ int LuaNowMs(lua_State* L) {
 
 int LuaEnvFlag(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
-    wchar_t wide[64] = {};
-    for (int i = 0; name[i] != '\0' && i < 63; ++i)
-        wide[i] = static_cast<wchar_t>(name[i]);
-    wchar_t flag[16] = {};
-    const DWORD length = GetEnvironmentVariableW(wide, flag, 16);
-    lua_pushboolean(L, length > 0 && flag[0] != L'0');
+    lua_pushboolean(L, host::EnvFlag(name));
     return 1;
 }
 
@@ -1148,12 +1143,7 @@ int LuaEnvFlag(lua_State* L) {
 int LuaEnvInt(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
     const int fallback = static_cast<int>(luaL_optinteger(L, 2, 0));
-    wchar_t wide[64] = {};
-    for (int i = 0; name[i] != '\0' && i < 63; ++i)
-        wide[i] = static_cast<wchar_t>(name[i]);
-    wchar_t flag[32] = {};
-    const DWORD length = GetEnvironmentVariableW(wide, flag, 32);
-    lua_pushinteger(L, length > 0 ? _wtoi64(flag) : fallback);
+    lua_pushinteger(L, static_cast<lua_Integer>(host::EnvInt(name, fallback)));
     return 1;
 }
 
@@ -1174,10 +1164,7 @@ int LuaGuestSetenv(lua_State* L) {
 }
 
 int LuaDiag(lua_State* L) {
-    wchar_t flag[8] = {};
-    const DWORD length =
-        GetEnvironmentVariableW(L"ISOMR_PVZ_DIAG", flag, 8);
-    lua_pushboolean(L, length > 0 && flag[0] != L'0');
+    lua_pushboolean(L, host::EnvFlag("ISOMR_PVZ_DIAG"));
     return 1;
 }
 
@@ -1901,7 +1888,7 @@ int LuaStopRequested(lua_State* L) {
 int LuaExit(lua_State* L) {
     const int code = static_cast<int>(luaL_checkinteger(L, 1));
     std::fflush(nullptr);
-    ExitProcess(static_cast<UINT>(code));
+    host::ExitProcessNow(code);
 }
 
 // ---- scripted JNI overrides ----------------------------------------------

@@ -4,6 +4,34 @@
 **Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## M2 first step: Linux runtime core builds and its host tests pass (2026-12-25 UTC)
+
+**Status: in a second pull request, stacked on the M0 one; not merged.**
+Branch `linux-runtime-port` from `rust-plan-v2-sound-linux`.
+
+- **Host layer** `host_platform.h/.cpp` with Windows and POSIX sides; 27
+  runtime files moved onto it with their Windows code unchanged behind
+  `_WIN32`. Fixed an operator-precedence bug in the `clock_gettime` handler.
+- **File system** `bionic_files.cpp` gains a POSIX side
+  (`bionic_files_posix*.inc`) with the same containment checks and guest
+  errors.
+- **Build** `linux.cmake` and `xtask/linux_core.sh`; CI job `native-linux`.
+- **Tests on Linux:** `ArmrAarch64Smoke`, `ArmrBionicFilesSmoke` (new, 37
+  checks), `ArmrBionicWaitableTimerSmoke`, `ArmrHostPlatformSmoke` (new) all
+  pass; the two new ones are clean under ASan and UBSan. Both new tests are
+  also built and run by the Windows gate.
+- **Graphics:** `native_gles.cpp` runs on the system EGL/GLES in an SDL2
+  window (`native_gles_posix*.inc`, `host_window_sdl.cpp`);
+  `ArmrNativeGlesSmoke` passes on Linux with Mesa under Xvfb.
+- **Game host and scripts:** `ArmrCtrEntryProbe` builds on Linux;
+  `linux/import-game.py` and `linux/start-game.sh`; the sound library is
+  built next to the host. No game run on Linux yet (needs the owner's files).
+- **Compile coverage:** 52 of the 65 original translation units compile on
+  Linux (22 before). Remaining: the game-window shell, the Candy host, debug
+  tools and the smokes that need Win32.
+- **Owner to verify on Linux:** `xtask/linux_core.sh --provision` ends with
+  `100% tests passed`; then import and start PvZ with the `linux/` scripts.
+
 ## Plan revision 2.0 and M0: real sound, frame pacing, Play services answers (2026-12-25 UTC)
 
 **Status: in a pull request for the owner's review; not merged.** Branch

@@ -6,7 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <Windows.h>
+#include "host_platform.h"
 
 #include <algorithm>
 #include <charconv>
@@ -379,13 +379,8 @@ bool Aarch64ImportRegistry::Dispatch(std::uint32_t immediate,
         // uncapped stderr tracing slows the render loop by an order of
         // magnitude, so it is off unless requested.
         static const bool gltrace_enabled = [] {
-            wchar_t text[8]{};
-            SetLastError(ERROR_SUCCESS);
-            const DWORD length = GetEnvironmentVariableW(
-                L"ISOMR_GLTRACE", text,
-                static_cast<DWORD>(std::size(text)));
-            return length > 0 && length < std::size(text) &&
-                   text[0] != L'0';
+            const std::string text = host::Env("ISOMR_GLTRACE");
+            return !text.empty() && text.size() < 8 && text[0] != '0';
         }();
         const bool gl_name =
             gltrace_enabled &&
@@ -411,13 +406,8 @@ bool Aarch64ImportRegistry::Dispatch(std::uint32_t immediate,
         // Opt-in via ISOMR_JNI_TRACE=1 so a protected loader's boot sequence
         // (FindClass/GetMethodID/RegisterNatives/...) is visible.
         static const bool jnitrace_enabled = [] {
-            wchar_t text[8]{};
-            SetLastError(ERROR_SUCCESS);
-            const DWORD length = GetEnvironmentVariableW(
-                L"ISOMR_JNI_TRACE", text,
-                static_cast<DWORD>(std::size(text)));
-            return length > 0 && length < std::size(text) &&
-                   text[0] != L'0';
+            const std::string text = host::Env("ISOMR_JNI_TRACE");
+            return !text.empty() && text.size() < 8 && text[0] != '0';
         }();
         if (jnitrace_enabled &&
             (import_name.rfind("__isomr_jni_", 0) == 0 ||
@@ -496,9 +486,7 @@ bool Aarch64ImportRegistry::Dispatch(std::uint32_t immediate,
     // that drive them. Counters live in a heap array indexed by import
     // ordinal; the periodic dump sorts a snapshot copy.
     static const bool import_census_enabled = [] {
-        wchar_t flag[4] = {};
-        return GetEnvironmentVariableW(L"ISOMR_IMPORT_CENSUS", flag, 4) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_IMPORT_CENSUS");
     }();
     if (import_census_enabled) {
         static std::vector<std::atomic<std::uint64_t>> census_counts(
