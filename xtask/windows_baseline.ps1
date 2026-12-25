@@ -24,7 +24,7 @@ if ($Provision) {
     & (Join-Path $vp 'bootstrap-vcpkg.bat') -disableMetrics
     $exe = Join-Path $vp 'vcpkg.exe'
     $env:VCPKG_DISABLE_METRICS = '1'
-    & $exe install --classic --vcpkg-root $vp --triplet x64-windows angle luajit libvorbis boost-headers 'imgui[dx11-binding,win32-binding]'
+    & $exe install --classic --vcpkg-root $vp --triplet x64-windows angle luajit libvorbis boost-headers boost-icl boost-variant 'imgui[dx11-binding,win32-binding]'
     & $exe list --vcpkg-root $vp
     $AngleRoot = Join-Path $vp 'installed/x64-windows'
     $setup.DynarmicSource = Join-Path $work 'dynarmic'
@@ -38,6 +38,11 @@ if ($Provision) {
 if ([string]::IsNullOrWhiteSpace($AngleRoot)) { throw 'Specify -AngleRoot or choose -Provision.' }
 $setup.AngleRoot = $AngleRoot
 $setup.BoostInclude = Join-Path $AngleRoot 'include'
+foreach ($header in @('boost/icl/interval_map.hpp','boost/icl/interval_set.hpp','boost/variant.hpp','imgui_impl_dx11.h','imgui_impl_win32.h')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $setup.BoostInclude $header) -PathType Leaf)) {
+        throw "Full-branch Windows dependencies incomplete: missing $header"
+    }
+}
 if ($env:JAVA_HOME) { $setup.JavaHome = $env:JAVA_HOME }
 # The upstream gate intentionally exercises subprocesses expected to exit non-zero.
 # Set this only for that scope; the gate checks its own EXPECTED exit codes and throws on mismatch.

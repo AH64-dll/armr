@@ -3,6 +3,7 @@
 //! the UI thread does not sleep and guest code is not called during a mutation.
 #![forbid(unsafe_code)]
 use std::collections::VecDeque;
+pub mod worker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioError {

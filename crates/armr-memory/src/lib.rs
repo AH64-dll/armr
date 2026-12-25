@@ -33,6 +33,7 @@ pub enum Fault {
     Invalid,
 }
 struct Region {
+    allocation_id: u64,
     bytes: Vec<u8>,
     perm: Permissions,
 }
@@ -53,6 +54,13 @@ impl AddressSpace {
             generation: 0,
             max_regions,
         }
+    }
+    /// The initial single-core JIT supports immutable executable mappings only.
+    /// Refuse simultaneous write+execute until explicit code invalidation exists.
+    pub fn has_writable_code(&self) -> bool {
+        self.regions
+            .values()
+            .any(|r| r.perm.contains(Permissions::W) && r.perm.contains(Permissions::X))
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -89,7 +97,14 @@ impl AddressSpace {
         bytes.try_reserve_exact(len).map_err(|_| Fault::Exhausted)?;
         bytes.extend_from_slice(seed);
         bytes.resize(len, 0);
-        self.regions.insert(base, Region { bytes, perm });
+        self.regions.insert(
+            base,
+            Region {
+                bytes,
+                perm,
+                allocation_id: g,
+            },
+        );
         self.mapped = total;
         self.generation = g;
         Ok(())
@@ -125,6 +140,15 @@ impl AddressSpace {
             return Err(Fault::Denied);
         }
         Ok((base, start))
+    }
+    /// Per-mapping identity, unique and non-wrapping within this address space.
+    /// A same-address remap always has a fresh ID; check permissions independently.
+    pub fn allocation_id(&self, addr: u64, len: usize) -> Result<u64, Fault> {
+        if len == 0 {
+            return Err(Fault::Invalid);
+        }
+        let (base, _) = self.locate(addr, len, Permissions::NONE)?;
+        Ok(self.regions[&base].allocation_id)
     }
     /// Preflight an entire guest read without touching the output. Zero-length
     /// host I/O has no guest dereference, including for a null buffer.
@@ -188,3 +212,53 @@ impl AddressSpace {
 }
 #[cfg(test)]
 mod tests;
+
+pub mod heap;
+
+impl AddressSpace {
+    // Whole-region realloc changes the allocation identity, even at the same address.
+    fn resize_rw(&mut self, addr: u64, len: usize) -> Result<u64, Fault> {
+        if len == 0 {
+            return Err(Fault::Invalid);
+        }
+        let old = self.regions.get(&addr).ok_or(Fault::Unmapped)?;
+        if old.perm != Permissions::RW {
+            return Err(Fault::Denied);
+        }
+        let old_len = old.bytes.len();
+        let end = addr.checked_add(len as u64).ok_or(Fault::Overflow)?;
+        let total = (self.mapped - old_len)
+            .checked_add(len)
+            .ok_or(Fault::Overflow)?;
+        if total > self.limit {
+            return Err(Fault::Limit);
+        }
+        use std::ops::Bound::{Excluded, Unbounded};
+        if let Some((&after, _)) = self.regions.range((Excluded(addr), Unbounded)).next() {
+            if after < end {
+                return Err(Fault::Overlap);
+            }
+        }
+        let g = self.generation.checked_add(1).ok_or(Fault::Overflow)?;
+        let r = self.regions.get_mut(&addr).unwrap();
+        if len > old_len {
+            r.bytes
+                .try_reserve_exact(len - old_len)
+                .map_err(|_| Fault::Exhausted)?;
+        }
+        r.bytes.resize(len, 0);
+        r.allocation_id = g;
+        self.generation = g;
+        self.mapped = total;
+        Ok(g)
+    }
+}
+
+pub mod stack;
+impl AddressSpace {
+    /// Whole range must belong to one mapping. Does not grant memory access.
+    pub fn permissions(&self, addr: u64, len: usize) -> Result<Permissions, Fault> {
+        let (base, _) = self.locate(addr, len, Permissions::NONE)?;
+        Ok(self.regions[&base].perm)
+    }
+}

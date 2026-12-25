@@ -3,6 +3,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use std::{marker::PhantomData, rc::Rc};
 
+pub mod gles;
+pub mod pacing;
+pub mod session;
+
 pub const MAX_READBACK: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GfxError {

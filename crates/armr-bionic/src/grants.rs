@@ -34,6 +34,25 @@ impl Grants {
             .insert(guest_name.to_vec(), Grant { file, access });
         Ok(())
     }
+    pub(crate) fn stat(&self, name: &[u8]) -> Result<[u8; 128], Errno> {
+        validate(name)?;
+        let grant = self.by_name.get(name).ok_or(Errno::NOENT)?;
+        crate::stat::bytes(&grant.file, grant.access)
+    }
+    pub(crate) fn access(&self, name: &[u8], mode: u32) -> Result<(), Errno> {
+        validate(name)?;
+        if mode & !7 != 0 {
+            return Err(Errno::INVAL);
+        }
+        let grant = self.by_name.get(name).ok_or(Errno::NOENT)?;
+        if mode & 1 != 0
+            || (mode & 2 != 0 && grant.access == Access::Read)
+            || (mode & 4 != 0 && grant.access == Access::Write)
+        {
+            return Err(Errno::ACCES);
+        }
+        Ok(())
+    }
     pub(crate) fn open(&self, name: &[u8], flags: u32, fds: &mut Fds) -> Result<i32, Errno> {
         validate(name)?;
         // Allow Android O_LARGEFILE, O_NOFOLLOW (no links in this namespace),

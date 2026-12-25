@@ -1,11 +1,15 @@
 //! Actual C-to-Rust ABI round trip with driver-produced pixels. Synthetic fixture.
+use armr_gfx::gles::{DispatchError, ScalarApi, ScalarGles};
+use armr_gfx::session::{InitError, Session, SessionApi, Target};
 use armr_gfx::{AngleApi, Blit, CurrentSurface, Extent, GfxError, PresentPath, Presenter, Surface};
 extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
-    fn fixture_open() -> i32;
+    fn armr_egl_get_session_api_v1() -> *const SessionApi;
+    fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
+    fn fixture_log_driver();
     fn fixture_alignment(a: i32) -> i32;
-    fn fixture_unbind();
-    fn fixture_close();
+    fn fixture_temporarily_unbind() -> i32;
+    fn fixture_rebind() -> i32;
 }
 struct MemoryTarget(Vec<u8>);
 impl Blit for MemoryTarget {
@@ -16,16 +20,78 @@ impl Blit for MemoryTarget {
 }
 fn main() {
     // SAFETY: statically linked test adapter never unloads; the fixture owns and
-    // binds the native EGL context on this thread until fixture_close.
+    // binds the native EGL context on this thread until session.close().
     unsafe {
         let a = &*armr_angle_get_api_v1();
         assert!(matches!(
             CurrentSurface::capture(a),
             Err(GfxError::NotCurrent)
         ));
-        assert_ne!(fixture_open(), 0, "actual EGL pbuffer unavailable");
+        let api = &*armr_egl_get_session_api_v1();
+        let target = Target::MesaPbuffer {
+            width: 3,
+            height: 2,
+        };
+        assert!(matches!(
+            Session::open(
+                api,
+                a,
+                Target::MesaPbuffer {
+                    width: 0,
+                    height: 2
+                }
+            ),
+            Err(InitError::InvalidDimensions)
+        ));
+        unsafe extern "C" fn fail_setup(_: usize, _: usize, _: u32) -> i32 {
+            0
+        }
+        let failing = SessionApi {
+            configure_draw: fail_setup,
+            ..*api
+        };
+        assert!(matches!(
+            Session::open(&failing, a, target),
+            Err(InitError::Configure)
+        ));
+        // A failed setup after context binding must still free/unbind correctly.
+        assert!(matches!(
+            CurrentSurface::capture(a),
+            Err(GfxError::NotCurrent)
+        ));
+        let mut session = Session::open(api, a, target).expect("actual EGL pbuffer unavailable");
+        assert!(matches!(
+            Session::open(api, a, target),
+            Err(InitError::ThreadBusy)
+        ));
+        fixture_log_driver();
         {
-            let mut s = CurrentSurface::capture(a).unwrap();
+            let mut s =
+                ScalarGles::new(&*armr_gl_get_scalar_api_v1(), session.current().unwrap()).unwrap();
+            for (name, x, v) in [
+                ("glViewport", [0, 0, 3, 2], [0u64; 4]),
+                ("glEnable", [0x0c11, 0, 0, 0], [0; 4]),
+                ("glScissor", [0, 0, 3, 1], [0; 4]),
+                ("glClearColor", [0; 4], [0x3f800000, 0, 0, 0x3f800000]),
+                ("glClear", [0x4000, 0, 0, 0], [0; 4]),
+                ("glScissor", [0, 1, 3, 1], [0; 4]),
+                ("glClearColor", [0; 4], [0, 0, 0x3f800000, 0x3f800000]),
+                ("glClear", [0x4000, 0, 0, 0], [0; 4]),
+                ("glDisable", [0x0c11, 0, 0, 0], [0; 4]),
+            ] {
+                assert_eq!(s.dispatch(name, x, v), Ok(0));
+            }
+            assert_eq!(s.dispatch("glGetError", [0; 4], [0; 4]), Ok(0));
+            // Driver must actually reject invalid GLES enumerant, and its error must
+            // survive the host bridge, be returned once and not poison readback.
+            s.dispatch("glEnable", [u32::MAX as u64, 0, 0, 0], [0; 4])
+                .unwrap();
+            assert_eq!(s.dispatch("glGetError", [0; 4], [0; 4]), Ok(0x0500));
+            assert_eq!(s.dispatch("glGetError", [0; 4], [0; 4]), Ok(0));
+            assert_eq!(
+                s.dispatch("glDrawArrays", [0; 4], [0; 4]),
+                Err(DispatchError::Unsupported)
+            );
             assert_eq!(
                 s.extent().unwrap(),
                 Extent {
@@ -53,10 +119,25 @@ fn main() {
             assert_eq!(untouched, [77; 24]);
             assert_ne!(fixture_alignment(4), 0);
             assert_eq!(s.read_rgba(&mut [0; 23]), Err(GfxError::Bound));
-            fixture_unbind();
+            assert_ne!(fixture_temporarily_unbind(), 0);
             assert_eq!(s.swap(), Err(GfxError::NotCurrent));
+            assert_eq!(
+                s.dispatch("glGetError", [0; 4], [0; 4]),
+                Err(DispatchError::Backend(GfxError::NotCurrent))
+            );
+            assert_ne!(fixture_rebind(), 0);
         }
-        fixture_close();
+        session.close().unwrap();
+        assert!(matches!(
+            CurrentSurface::capture(a),
+            Err(GfxError::NotCurrent)
+        ));
+        // Cold reopen and RAII close (no explicit close).
+        drop(Session::open(api, a, target).unwrap());
+        assert!(matches!(
+            CurrentSurface::capture(a),
+            Err(GfxError::NotCurrent)
+        ));
     }
-    println!("PASS: real pbuffer RGBA->BGRA rows, probe, swap, bounds, pack-state and stale-context rejection (no physical display).");
+    println!("PASS: real pbuffer RGBA->BGRA rows, probe, swap, bounds, pack-state, stale-context rejection, owned session rollback/close/reopen (no physical display).");
 }

@@ -380,3 +380,47 @@ impl LinkedImage<'_> {
         Ok(())
     }
 }
+
+#[cfg(feature = "mapped-memory")]
+impl LinkedImage<'_> {
+    pub(crate) fn map_into(
+        &self,
+        mem: &mut armr_memory::AddressSpace,
+    ) -> std::result::Result<(), armr_memory::Fault> {
+        use armr_memory::{Fault, Permissions};
+        for s in self.plan.segments() {
+            let perm = Permissions::from_elf(s.flags & 7).ok_or(Fault::Invalid)?;
+            let seed =
+                block(self.plan.bytes, s.file_offset, s.file_size).map_err(|_| Fault::Invalid)?;
+            mem.map(
+                s.guest_start,
+                usize::try_from(s.memory_size).map_err(|_| Fault::Overflow)?,
+                perm,
+                seed,
+            )?;
+        }
+        for (addr, value) in &self.patches {
+            mem.write(*addr, value)?;
+        }
+        Ok(())
+    }
+    /// Construct a fresh map; any failure drops it without publishing a partial image.
+    pub fn address_space(
+        &self,
+        byte_limit: usize,
+        region_limit: usize,
+    ) -> std::result::Result<armr_memory::AddressSpace, armr_memory::Fault> {
+        let mut mem = armr_memory::AddressSpace::new(byte_limit, region_limit);
+        self.map_into(&mut mem)?;
+        Ok(mem)
+    }
+}
+
+impl Dynamic<'_> {
+    pub fn segments(&self) -> &[Segment] {
+        self.plan.segments()
+    }
+    pub fn entry(&self) -> Option<u64> {
+        self.plan.entry()
+    }
+}

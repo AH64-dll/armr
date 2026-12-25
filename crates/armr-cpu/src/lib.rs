@@ -183,3 +183,7 @@ pub fn marshal(args: &[Arg], stack_limit: usize) -> Result<CallFrame, Error> {
 }
 #[cfg(test)]
 mod tests;
+
+/// Requires an explicitly built and linked armr_dynarmic_owned native library.
+#[cfg(feature = "native-jit")]
+pub mod owned;

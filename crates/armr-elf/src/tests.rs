@@ -222,3 +222,41 @@ fn weak_import_and_relocation_failure_are_not_successes() {
         );
     }
 }
+
+#[test]
+fn dependency_order_root_shadowing_and_transactional_failures() {
+    use super::modules::{ModuleError, PreparedModules};
+    use std::collections::{BTreeMap, BTreeSet};
+    let root = linker_fixture();
+    let mut provider = linker_fixture();
+    // No dependency in provider; define "service" in the provider text.
+    put64(&mut provider, 0x250, 21);
+    put16(&mut provider, 0x476, 1);
+    put64(&mut provider, 0x478, 0x840);
+    let catalog = BTreeMap::from([("root.so", root.as_slice()), ("owned", provider.as_slice())]);
+    let set = PreparedModules::prepare("root.so", &catalog, 0x10000, &BTreeSet::new()).unwrap();
+    let linked = set.link(|_| None).unwrap();
+    assert_eq!(linked.modules().len(), 2);
+    assert_eq!(linked.root().name, "root.so");
+    let mut v = [0; 8];
+    linked.root().image.read(0x11030, &mut v, READ).unwrap();
+    assert_eq!(u64::from_le_bytes(v), 0x1_0001_0840);
+    assert_eq!(linked.root().metadata.export(b"f"), Some(0x10800));
+    assert_eq!(
+        linked.initializers().collect::<Vec<_>>(),
+        [0x1_0001_0800, 0x10800]
+    );
+    let t =
+        PreparedModules::prepare("root.so", &catalog, 0x10000, &BTreeSet::from(["owned"])).unwrap();
+    assert_eq!(t.host_dependencies().len(), 1);
+    assert!(t.link(|_| None).is_err());
+    let cyclic = BTreeMap::from([("owned", root.as_slice())]);
+    assert!(matches!(
+        PreparedModules::prepare("owned", &cyclic, 0x10000, &BTreeSet::new()),
+        Err(ModuleError::Cycle(_))
+    ));
+    assert!(matches!(
+        PreparedModules::prepare("../owned", &cyclic, 0x10000, &BTreeSet::new()),
+        Err(ModuleError::BadName)
+    ));
+}

@@ -1,0 +1,15 @@
+# Explicit native fixture only. Requires the pinned real Dynarmic wrapper.
+[workspace]
+
+[package]
+name = "armr-fixture-jni-table"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+armr-jni = { path = "../.." }
+armr-cpu = { path = "../../../armr-cpu", features = ["native-jit"] }
+armr-memory = { path = "../../../armr-memory" }
+armr-elf = { path = "../../../armr-elf", features = ["mapped-memory"] }

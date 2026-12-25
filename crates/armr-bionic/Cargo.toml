@@ -8,3 +8,12 @@ publish = false
 [dependencies]
 armr-platform = { path = "../armr-platform" }
 armr-memory = { path = "../armr-memory" }
+armr-cpu = { path = "../armr-cpu", optional = true }
+armr-elf = { path = "../armr-elf", features = ["mapped-memory"], optional = true }
+
+[features]
+native-jit-fixture = ["dep:armr-cpu", "dep:armr-elf", "armr-cpu/native-jit"]
+
+[[test]]
+name = "native_jit"
+required-features = ["native-jit-fixture"]

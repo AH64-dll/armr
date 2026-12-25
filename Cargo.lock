@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "armr-android"
+version = "0.1.0"
+
+[[package]]
 name = "armr-audio"
 version = "0.1.0"
 
@@ -10,6 +14,8 @@ version = "0.1.0"
 name = "armr-bionic"
 version = "0.1.0"
 dependencies = [
+ "armr-cpu",
+ "armr-elf",
  "armr-memory",
  "armr-platform",
 ]
@@ -18,17 +24,26 @@ dependencies = [
 name = "armr-cli"
 version = "0.1.0"
 dependencies = [
+ "armr-cpu",
  "armr-package",
+ "armr-session",
  "armr-types",
 ]
 
 [[package]]
 name = "armr-cpu"
 version = "0.1.0"
+dependencies = [
+ "armr-elf",
+ "armr-memory",
+]
 
 [[package]]
 name = "armr-elf"
 version = "0.1.0"
+dependencies = [
+ "armr-memory",
+]
 
 [[package]]
 name = "armr-gfx"
@@ -61,6 +76,9 @@ version = "0.1.0"
 name = "armr-session"
 version = "0.1.0"
 dependencies = [
+ "armr-cpu",
+ "armr-elf",
+ "armr-memory",
  "armr-types",
 ]
 

@@ -382,3 +382,288 @@ fn actual_guest_map_blocks_clock_writes_to_read_only_or_unmapped_regions() {
         Ok(err(Errno::FAULT))
     );
 }
+#[test]
+fn real_guest_thread_blocks_keep_errno_separate_and_guard_session_scoped() {
+    use armr_memory::{AddressSpace, Permissions};
+    use std::sync::Mutex;
+    let s = Services::new(Fixed);
+    let mut space = AddressSpace::new(128, 1);
+    space.map(BASE, 128, Permissions::RW, &[0xbb; 128]).unwrap();
+    let m = Mutex::new(space);
+    let a = s.attach_thread_at(BASE, &m).unwrap();
+    assert_eq!(s.attach_thread_at(BASE + 8, &m), Err(Errno::BUSY));
+    let b = s.attach_thread_at(BASE + 64, &m).unwrap();
+    assert_eq!(s.invoke(a, "__errno", args(0, 0, 0, 0), &m), Ok(BASE));
+    assert_eq!(
+        s.invoke(b, "pthread_self", args(0, 0, 0, 0), &m),
+        Ok(BASE + 64)
+    );
+    assert_eq!(s.invoke(a, "close", args(99, 0, 0, 0), &m), Ok(u64::MAX));
+    assert_eq!(
+        s.invoke(a, "pthread_key_delete", args(99, 0, 0, 0), &m),
+        Ok(22)
+    );
+    let mut bytes = [0; 128];
+    m.lock().unwrap().read(BASE, &mut bytes).unwrap();
+    assert_eq!(&bytes[..4], &9i32.to_le_bytes());
+    assert_eq!(&bytes[64..68], &[0; 4]);
+    assert_eq!(&bytes[40..48], &bytes[104..112]);
+    assert_ne!(&bytes[40..48], &[0; 8]);
+    assert_eq!(bytes[40], 0);
+    assert_eq!(bytes[39], 0xbb);
+    assert_eq!(bytes[48], 0xbb);
+}
+#[test]
+fn errno_slot_identity_survives_unrelated_maps_but_not_reuse() {
+    use armr_memory::{AddressSpace, Permissions};
+    use std::sync::Mutex;
+    let s = Services::new(Fixed);
+    let m = Mutex::new(AddressSpace::new(128, 2));
+    m.lock()
+        .unwrap()
+        .map(BASE, 64, Permissions::RW, &[])
+        .unwrap();
+    let tid = s.attach_thread_at(BASE, &m).unwrap();
+    m.lock()
+        .unwrap()
+        .map(BASE + 128, 64, Permissions::RW, &[])
+        .unwrap();
+    assert_eq!(s.invoke(tid, "close", args(100, 0, 0, 0), &m), Ok(u64::MAX));
+    {
+        let mut m = m.lock().unwrap();
+        m.unmap(BASE).unwrap();
+        m.map(BASE, 64, Permissions::RW, &[0xaa; 64]).unwrap();
+    }
+    assert_eq!(
+        s.invoke(tid, "close", args(100, 0, 0, 0), &m),
+        Err(DispatchError::InvalidThreadStorage)
+    );
+    let mut preserved = [0; 4];
+    m.lock().unwrap().read(BASE, &mut preserved).unwrap();
+    assert_eq!(preserved, [0xaa; 4]);
+}
+#[test]
+fn active_guest_call_blocks_detach_and_revalidates_before_return() {
+    use armr_memory::{AddressSpace, Permissions};
+    use std::{
+        sync::{Arc, Barrier, Mutex},
+        thread,
+    };
+    struct Paused {
+        started: Arc<Barrier>,
+        resume: Arc<Barrier>,
+    }
+    impl ClockSource for Paused {
+        fn now(&self, _: Clock) -> io::Result<Stamp> {
+            self.started.wait();
+            self.resume.wait();
+            Stamp::new(1, 1)
+        }
+        fn resolution(&self, k: Clock) -> io::Result<Stamp> {
+            self.now(k)
+        }
+    }
+    let started = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let s = Arc::new(Services::new(Paused {
+        started: started.clone(),
+        resume: resume.clone(),
+    }));
+    let m = Arc::new(Mutex::new(AddressSpace::new(128, 2)));
+    m.lock()
+        .unwrap()
+        .map(BASE, 64, Permissions::RW, &[])
+        .unwrap();
+    let tid = s.attach_thread_at(BASE, &m).unwrap();
+    let worker = {
+        let s = s.clone();
+        let m = m.clone();
+        thread::spawn(move || s.invoke(tid, "time", args(0, 0, 0, 0), &m))
+    };
+    started.wait();
+    assert_eq!(
+        s.threads.lock().unwrap().detach(tid, true),
+        Err(Errno::BUSY)
+    );
+    assert_eq!(
+        s.invoke(tid, "gettid", args(0, 0, 0, 0), &m),
+        Err(DispatchError::ThreadBusy)
+    );
+    {
+        let mut m = m.lock().unwrap();
+        m.unmap(BASE).unwrap();
+        m.map(BASE, 64, Permissions::RW, &[0xdd; 64]).unwrap();
+    }
+    resume.wait();
+    assert_eq!(
+        worker.join().unwrap(),
+        Err(DispatchError::InvalidThreadStorage)
+    );
+    assert!(s.threads.lock().unwrap().detach(tid, true).is_ok());
+}
+#[test]
+fn memory_imports_use_guest_pointers_and_copy_overlap_without_partial_preflight() {
+    let s = Services::new(Fixed);
+    let tid = s.threads.lock().unwrap().attach().unwrap();
+    let mut data = (0..12000).map(|n| (n % 251) as u8).collect::<Vec<_>>();
+    let mut expected = data.clone();
+    let mut m = GuestSlice {
+        base: BASE,
+        data: &mut data,
+        writable: true,
+    };
+    expected.copy_within(0..9000, 7);
+    assert_eq!(
+        s.call(tid, "memmove", args(BASE + 7, BASE, 9000, 0), &mut m),
+        Ok(ok(BASE + 7))
+    );
+    assert_eq!(&*m.data, &expected);
+    expected.copy_within(8..9008, 1);
+    assert_eq!(
+        s.call(tid, "memmove", args(BASE + 1, BASE + 8, 9000, 0), &mut m),
+        Ok(ok(BASE + 1))
+    );
+    assert_eq!(&*m.data, &expected);
+    assert_eq!(
+        s.call(
+            tid,
+            "__memcpy_chk",
+            args(BASE, BASE + 4, 6000, 5999),
+            &mut m
+        ),
+        Err(DispatchError::Fortify)
+    );
+    assert_eq!(
+        s.call(
+            tid,
+            "memcpy",
+            args(BASE + 2000, BASE + 7000, 6000, 0),
+            &mut m
+        ),
+        Err(DispatchError::GuestMemory(Errno::FAULT))
+    );
+    assert_eq!(&*m.data, &expected);
+    assert_eq!(
+        s.call(tid, "memset", args(BASE + 8000, 0xff, 409, 0), &mut m),
+        Ok(ok(BASE + 8000))
+    );
+    assert_eq!(
+        s.call(tid, "memchr", args(BASE + 7998, 0xff, 10, 0), &mut m),
+        Ok(ok(BASE + 8000))
+    );
+    assert_eq!(
+        s.call(
+            tid,
+            "memcmp",
+            args(BASE + 8000, BASE + 8001, 408, 0),
+            &mut m
+        ),
+        Ok(ok(0))
+    );
+    assert_eq!(s.call(tid, "memcmp", args(0, 0, 0, 0), &mut m), Ok(ok(0)));
+}
+
+#[test]
+fn byte_string_imports_match_terminators_unsigned_compare_and_truncation() {
+    let s = Services::new(Fixed);
+    let tid = s.threads.lock().unwrap().attach().unwrap();
+    let mut buf = [0; 32];
+    buf[16..24].copy_from_slice(b"xYxZ\xff!!\0");
+    let mut m = GuestSlice {
+        base: BASE,
+        data: &mut buf,
+        writable: true,
+    };
+    let p = BASE + 16;
+    let call = |name, a, m: &mut GuestSlice| s.call(tid, name, a, m);
+    assert_eq!(call("strlen", args(p, 0, 0, 0), &mut m), Ok(ok(7)));
+    assert_eq!(call("strnlen", args(0, 0, 0, 0), &mut m), Ok(ok(0)));
+    assert_eq!(
+        call("__strlen_chk", args(p, 7, 0, 0), &mut m),
+        Err(DispatchError::Fortify)
+    );
+    assert_eq!(
+        call("strchr", args(p, b'x' as u64, 0, 0), &mut m),
+        Ok(ok(p))
+    );
+    assert_eq!(
+        call("strrchr", args(p, b'x' as u64, 0, 0), &mut m),
+        Ok(ok(p + 2))
+    );
+    assert_eq!(call("strrchr", args(p, 0, 0, 0), &mut m), Ok(ok(p + 7)));
+    assert_eq!(call("strlcpy", args(BASE, p, 4, 0), &mut m), Ok(ok(7)));
+    assert_eq!(&m.data[..4], b"xYx\0");
+    assert_eq!(call("strncmp", args(BASE, p, 3, 0), &mut m), Ok(ok(0)));
+    assert!((call("strcmp", args(p + 4, p + 5, 0, 0), &mut m).unwrap().x0 as i64) > 0);
+    m.write(BASE, b"XyXz\xff!!\0").unwrap();
+    assert_eq!(call("strcasecmp", args(BASE, p, 0, 0), &mut m), Ok(ok(0)));
+    assert_eq!(
+        call("__strcpy_chk", args(BASE, p, 7, 0), &mut m),
+        Err(DispatchError::Fortify)
+    );
+    assert_eq!(
+        call("__strcpy_chk", args(BASE, p, 8, 0), &mut m),
+        Ok(ok(BASE))
+    );
+    assert_eq!(&m.data[..8], &m.data[16..24]);
+    m.data[31] = b'x';
+    assert_eq!(
+        call("strlen", args(BASE + 31, 0, 0, 0), &mut m),
+        Err(DispatchError::GuestMemory(Errno::FAULT))
+    );
+    m.data[31] = 0;
+    assert_eq!(call("strlen", args(BASE + 31, 0, 0, 0), &mut m), Ok(ok(0)));
+}
+#[test]
+fn stat_wire_and_truncate_observe_actual_regular_file() {
+    let (_tmp, mut file) = Scratch::new();
+    use std::io::Write;
+    file.write_all(b"abcde").unwrap();
+    let s = Services::new(Fixed);
+    s.grants
+        .lock()
+        .unwrap()
+        .bind(b"/data/file", file, Access::ReadWrite)
+        .unwrap();
+    let t = s.threads.lock().unwrap().attach().unwrap();
+    let mut m = GuestSlice {
+        base: BASE,
+        data: &mut [0x99; 256],
+        writable: true,
+    };
+    m.write(BASE, b"/data/file\0").unwrap();
+    let call = |n, a, m: &mut GuestSlice| s.call(t, n, a, m).unwrap();
+    let out = BASE + 32;
+    assert_eq!(call("stat", args(BASE, out, 0, 0), &mut m), ok(0));
+    assert_eq!(num(&m, out + 48), 5);
+    assert_eq!(
+        u32::from_le_bytes(m.data[48..52].try_into().unwrap()),
+        0o100666
+    );
+    assert_eq!(&m.data[56..64], &[0; 8]);
+    assert_eq!(&m.data[152..160], &[0; 8]);
+    assert_eq!(m.data[160], 0x99);
+    assert!(num(&m, out + 80) >= 0 && num(&m, out + 80) < 1_000_000_000);
+    assert_eq!(call("__open_2", args(BASE, 2, 0, 0), &mut m), ok(3));
+    assert_eq!(call("lseek", args(3, 2, 0, 0), &mut m), ok(2));
+    assert_eq!(call("ftruncate64", args(3, 3, 0, 0), &mut m), ok(0));
+    assert_eq!(call("fstat64", args(3, out, 0, 0), &mut m), ok(0));
+    assert_eq!(num(&m, out + 48), 3);
+    assert_eq!(call("lseek", args(3, 0, 1, 0), &mut m), ok(2));
+    assert_eq!(
+        call("ftruncate", args(3, u64::MAX, 0, 0), &mut m),
+        err(Errno::INVAL)
+    );
+    assert_eq!(
+        call("fstat", args(3, BASE + 200, 0, 0), &mut m),
+        err(Errno::FAULT)
+    );
+    assert_eq!(
+        call("access", args(BASE, 7, 0, 0), &mut m),
+        err(Errno::ACCES)
+    );
+    assert_eq!(call("access", args(BASE, 6, 0, 0), &mut m), ok(0));
+    assert_eq!(call("getcwd", args(out, 1, 0, 0), &mut m), err(Errno(34)));
+    assert_eq!(call("getcwd", args(out, 2, 0, 0), &mut m), ok(out));
+    assert_eq!(&m.data[32..34], b"/\0");
+}

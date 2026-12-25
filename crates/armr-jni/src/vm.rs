@@ -1,9 +1,10 @@
 //! Session-local JNI object model. The runtime must identify an attached
 //! guest thread with a stable token and provide it for every dispatch. A
 //! guest cannot choose another thread's token. Handles are never pointers.
+use crate::array::{Array, Element};
 use crate::text::{JavaString, TextError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub const JNI_VERSION: u32 = 0x10006;
@@ -58,15 +59,17 @@ impl From<TextError> for Error {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-fn fresh() -> Result<u64, Error> {
+pub(crate) fn fresh() -> Result<u64, Error> {
     NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_add(1))
         .map_err(|_| Error::Capacity)
 }
 #[derive(Debug)]
 enum Object {
     Class(String),
+    Instance(String),
     Text(JavaString),
     Throwable(String),
+    Array(Array),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,9 +82,19 @@ struct Entry {
     owner: Option<ThreadKey>,
     depth: usize,
 }
+#[derive(Default)]
+struct Frame {
+    guarantee: usize,
+    live: usize,
+}
+impl Frame {
+    fn reserved(&self) -> usize {
+        self.guarantee.saturating_sub(self.live)
+    }
+}
 struct ThreadState {
     env: Env,
-    depth: usize,
+    frames: Vec<Frame>,
     pending: Option<Arc<Object>>,
 }
 #[derive(Default)]
@@ -89,6 +102,8 @@ pub struct Vm {
     threads: HashMap<ThreadKey, ThreadState>,
     refs: HashMap<Ref, Entry>,
     classes: HashMap<String, Arc<Object>>,
+    reserved: usize,
+    array_bytes: Arc<AtomicUsize>,
 }
 
 impl Vm {
@@ -99,15 +114,19 @@ impl Vm {
         if let Some(s) = self.threads.get(&thread) {
             return Ok(s.env);
         }
-        if self.threads.len() >= MAX_THREADS {
+        if self.threads.len() >= MAX_THREADS || self.available() < 16 {
             return Err(Error::Capacity);
         }
         let env = Env(fresh()?);
+        self.reserved += 16;
         self.threads.insert(
             thread,
             ThreadState {
                 env,
-                depth: 0,
+                frames: vec![Frame {
+                    guarantee: 16,
+                    live: 0,
+                }],
                 pending: None,
             },
         );
@@ -137,7 +156,8 @@ impl Vm {
     pub fn detach(&mut self, t: ThreadKey, e: Env) -> Result<(), Error> {
         self.state(t, e)?;
         self.refs.retain(|_, r| r.owner != Some(t));
-        self.threads.remove(&t);
+        let old = self.threads.remove(&t).expect("checked");
+        self.reserved -= old.frames.iter().map(Frame::reserved).sum::<usize>();
         Ok(())
     }
     fn resolve(&self, t: ThreadKey, r: Ref) -> Result<Option<&Entry>, Error> {
@@ -153,16 +173,37 @@ impl Vm {
     fn object(&self, t: ThreadKey, r: Ref) -> Result<Arc<Object>, Error> {
         Ok(self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.clone())
     }
+    fn available(&self) -> usize {
+        MAX_REFS - self.refs.len() - self.reserved
+    }
     fn store(
         &mut self,
         value: Arc<Object>,
         owner: Option<ThreadKey>,
         depth: usize,
     ) -> Result<Ref, Error> {
-        if self.refs.len() >= MAX_REFS {
+        let promised = owner.is_some_and(|t| self.threads[&t].frames[depth].reserved() > 0);
+        if !promised && self.available() == 0 {
             return Err(Error::Capacity);
         }
         let token = Ref(fresh()?);
+        self.insert_ref(token, value, owner, depth);
+        Ok(token)
+    }
+    fn insert_ref(
+        &mut self,
+        token: Ref,
+        value: Arc<Object>,
+        owner: Option<ThreadKey>,
+        depth: usize,
+    ) {
+        if let Some(t) = owner {
+            let frame = &mut self.threads.get_mut(&t).expect("checked").frames[depth];
+            if frame.reserved() > 0 {
+                self.reserved -= 1;
+            }
+            frame.live += 1;
+        }
         self.refs.insert(
             token,
             Entry {
@@ -171,10 +212,9 @@ impl Vm {
                 depth,
             },
         );
-        Ok(token)
     }
     fn local(&mut self, t: ThreadKey, e: Env, obj: Arc<Object>) -> Result<Ref, Error> {
-        let depth = self.state(t, e)?.depth;
+        let depth = self.state(t, e)?.frames.len() - 1;
         self.store(obj, Some(t), depth)
     }
     pub fn new_local(&mut self, t: ThreadKey, e: Env, source: Ref) -> Result<Ref, Error> {
@@ -204,6 +244,14 @@ impl Vm {
         if let Some(entry) = self.resolve(t, reference)? {
             if (kind == RefKind::Local) != entry.owner.is_some() {
                 return Err(Error::WrongKind);
+            }
+            if let Some(owner) = entry.owner {
+                let depth = entry.depth;
+                let frame = &mut self.threads.get_mut(&owner).expect("checked").frames[depth];
+                if frame.live <= frame.guarantee {
+                    self.reserved += 1;
+                }
+                frame.live -= 1;
             }
             self.refs.remove(&reference);
         }
@@ -253,6 +301,49 @@ impl Vm {
             _ => Err(Error::WrongKind),
         }
     }
+    /// Host-side factory for a class it has actually registered/implemented.
+    /// No guest JNI operation automatically fabricates a service instance.
+    pub fn create_instance(&mut self, t: ThreadKey, e: Env, name: &str) -> Result<Ref, Error> {
+        self.ready(t, e)?;
+        if !self.classes.contains_key(name) {
+            return Err(Error::InvalidClass);
+        }
+        self.local(t, e, Arc::new(Object::Instance(name.to_owned())))
+    }
+    pub fn object_type(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&str, Error> {
+        self.ready(t, e)?;
+        Ok(
+            match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
+                Object::Class(_) => "java/lang/Class",
+                Object::Instance(n) | Object::Throwable(n) => n,
+                Object::Text(_) => "java/lang/String",
+                Object::Array(a) => a.descriptor(),
+            },
+        )
+    }
+    /// Only exact reference type and universal Object are implemented.
+    /// No app-defined class hierarchy, interface or array covariance yet.
+    pub fn assignable(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        r: Ref,
+        descriptor: &str,
+    ) -> Result<bool, Error> {
+        self.ready(t, e)?;
+        if crate::abi::field_kind(descriptor) != Ok(crate::abi::Kind::Object) {
+            return Err(Error::WrongKind);
+        }
+        if r == Ref::NULL {
+            return Ok(true);
+        }
+        let actual = self.object_type(t, e, r)?;
+        let want = descriptor
+            .strip_prefix('L')
+            .and_then(|x| x.strip_suffix(';'))
+            .unwrap_or(descriptor);
+        Ok(actual == want || want == "java/lang/Object")
+    }
     pub fn new_string(&mut self, t: ThreadKey, e: Env, value: JavaString) -> Result<Ref, Error> {
         self.ready(t, e)?;
         self.local(t, e, Arc::new(Object::Text(value)))
@@ -267,26 +358,31 @@ impl Vm {
     pub fn push_frame(&mut self, t: ThreadKey, e: Env, capacity: i32) -> Result<(), Error> {
         let s = self.state(t, e)?;
         let cap = usize::try_from(capacity).map_err(|_| Error::Capacity)?;
-        if s.depth >= MAX_FRAMES || cap > MAX_REFS - self.refs.len() {
+        if s.frames.len() >= MAX_FRAMES || cap > self.available() {
             return Err(Error::Capacity);
         }
-        self.threads.get_mut(&t).expect("checked").depth += 1;
+        self.threads
+            .get_mut(&t)
+            .expect("checked")
+            .frames
+            .push(Frame {
+                guarantee: cap,
+                live: 0,
+            });
+        self.reserved += cap;
         Ok(())
     }
     pub fn pop_frame(&mut self, t: ThreadKey, e: Env, keep: Ref) -> Result<Ref, Error> {
-        let depth = self.state(t, e)?.depth;
+        let frames = &self.state(t, e)?.frames;
+        let depth = frames.len() - 1;
         if depth == 0 {
             return Err(Error::NoFrame);
         }
-        // Resolve before modifying anything. The survivor is a *new* local.
-        let obj = self.resolve(t, keep)?.map(|r| r.value.clone());
-        let survivor = if obj.is_some() {
-            if self.refs.len() >= MAX_REFS
-                && !self
-                    .refs
-                    .values()
-                    .any(|r| r.owner == Some(t) && r.depth == depth)
-            {
+        let frame = &frames[depth];
+        let releasing = frame.reserved();
+        let object = self.resolve(t, keep)?.map(|entry| entry.value.clone());
+        let survivor = if object.is_some() {
+            if self.available() + frame.live + releasing + frames[depth - 1].reserved() == 0 {
                 return Err(Error::Capacity);
             }
             Ref(fresh()?)
@@ -295,16 +391,10 @@ impl Vm {
         };
         self.refs
             .retain(|_, r| !(r.owner == Some(t) && r.depth == depth));
-        self.threads.get_mut(&t).expect("checked").depth -= 1;
-        if let Some(value) = obj {
-            self.refs.insert(
-                survivor,
-                Entry {
-                    value,
-                    owner: Some(t),
-                    depth: depth - 1,
-                },
-            );
+        self.reserved -= releasing;
+        self.threads.get_mut(&t).expect("checked").frames.pop();
+        if let Some(value) = object {
+            self.insert_ref(survivor, value, Some(t), depth - 1);
         }
         Ok(survivor)
     }
@@ -333,6 +423,27 @@ impl Vm {
         self.state(t, e)?;
         self.threads.get_mut(&t).expect("checked").pending = None;
         Ok(())
+    }
+    pub fn new_array(
+        &mut self,
+        t: ThreadKey,
+        e: Env,
+        element: Element,
+        length: i32,
+    ) -> Result<Ref, Error> {
+        self.ready(t, e)?;
+        let array = Array::new(element, length, self.array_bytes.clone())?;
+        self.local(t, e, Arc::new(Object::Array(array)))
+    }
+    pub(crate) fn array(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&Array, Error> {
+        self.ready(t, e)?;
+        match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
+            Object::Array(a) => Ok(a),
+            _ => Err(Error::WrongKind),
+        }
+    }
+    pub fn live_array_bytes(&self) -> usize {
+        self.array_bytes.load(Ordering::Relaxed)
     }
     pub fn reference_count(&self) -> usize {
         self.refs.len()

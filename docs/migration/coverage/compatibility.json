@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "scope": "Verification classification for the A0/A1 foundation; not a release or current device compatibility claim.",
+  "cpp_reference": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
+  "results_are_not_inherited_after_change": true,
+  "stage_b_promotion": "blocked_until_A6",
+  "tiers": [
+    {
+      "tier": "T0",
+      "title": "Package inspection",
+      "status": "partial",
+      "scope": "Windows and Linux",
+      "acceptance_gap": "Read central metadata, identify ABI hints and candidates; must parse binary manifest/resource/split dependencies before advertising installable apps."
+    },
+    {
+      "tier": "T1",
+      "title": "Native ARM64",
+      "status": "partial",
+      "scope": "Linux only for new code evidence",
+      "acceptance_gap": "Original synthetic loader/linker fixtures compared with C++; no full JNI/bionic/Dynarmic task parity."
+    },
+    {
+      "tier": "T2",
+      "title": "First meaningful frame",
+      "status": "unverified",
+      "scope": "both",
+      "acceptance_gap": "Requires real normal launch route and readable frame from owned app; host-painted pbuffer is not guest rendering."
+    },
+    {
+      "tier": "T3",
+      "title": "Interactive lifecycle",
+      "status": "unverified",
+      "scope": "both",
+      "acceptance_gap": "Requires 30 minutes of input, focus/pause/resume, save/reopen and clean Stop; no component test substitutes."
+    },
+    {
+      "tier": "T4",
+      "title": "Playable with audible sound",
+      "status": "unverified",
+      "scope": "both",
+      "acceptance_gap": "Requires audible device capture and actual non-generated frame timing on declared hardware and app version."
+    },
+    {
+      "tier": "T5",
+      "title": "Broader Android applications",
+      "status": "unverified",
+      "scope": "both",
+      "acceptance_gap": "Requires representative legally obtained corpus and explicit service outcomes; no universal compatibility conclusion."
+    }
+  ],
+  "hardware_required": [
+    "native Windows x64 MSVC clean full build, D3D11 presentation and device audio",
+    "native Linux x64, Wayland/X11 display and audio",
+    "comparable Victus measurements are separate, unperformed"
+  ],
+  "performance_protocol": {
+    "predeclare": [
+      "exact SHA and dependency pins",
+      "owned scenario/version hash, frontend/backend",
+      "OS, CPU/GPU/driver, display mode and resolution, refresh, power policy",
+      "cold vs warm, real guest frames vs synthesized frames"
+    ],
+    "measure": [
+      "start to first meaningful visible frame",
+      "time to interactive and input-to-visible delay",
+      "median/p95/p99 frame time; stalls over 50ms and 100ms",
+      "CPU/GPU waits, peak resident memory, JIT memory"
+    ],
+    "groups": "At least 5 independent runs per defined comparison or document why not; show raw times and spread.",
+    "budget": "Stage A named synthetic median may not regress by >10% unless cause and approval recorded; 30/60 fps are targets, not measurements."
+  },
+  "baseline_titles": [
+    {
+      "app": "Plants vs. Zombies FREE",
+      "version": "3.18.0"
+    },
+    {
+      "app": "Candy Crush Saga",
+      "version": "1.333.2.1"
+    },
+    {
+      "app": "Cut the Rope",
+      "version": "4.0.2"
+    }
+  ],
+  "baseline_title_scope": "Maintainer-reported on historical C++ only; not rerun and not port evidence. No commercial assets or services used.",
+  "services": "Requires opt-in documented public API/provider with approved account consent; unavailable, denied/cancelled and unsupported outcomes must stay distinct. No genuine service/account/attestation or Play sign-in claimed."
+}

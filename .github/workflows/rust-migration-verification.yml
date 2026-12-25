@@ -31,6 +31,13 @@ jobs:
           cargo +1.85.1 fmt --all -- --check
           cargo +1.85.1 clippy --locked --workspace --all-targets -- -D warnings
           cargo +1.85.1 test --locked --workspace --all-targets
+      - name: Exercise packaged CLI entry point (inspection only)
+        shell: bash
+        run: |
+          cargo +1.85.1 build --locked --release --bin armr
+          exe=target/release/armr
+          if [ -f "$exe.exe" ]; then exe="$exe.exe"; fi
+          python tests/migration/cli_contract.py --exe "$exe"
       - name: Check pinned baseline inventory
         run: python xtask/baseline_inventory.py --check
       - name: Compare original fixture bytes to exact Rust pre-relocation reads (Linux)

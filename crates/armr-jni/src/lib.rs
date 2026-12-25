@@ -5,3 +5,15 @@ pub mod abi;
 pub mod text;
 
 pub mod vm;
+
+pub mod dispatch;
+
+pub mod array;
+
+pub mod native;
+
+pub mod methods;
+
+pub mod table;
+
+pub mod invocation;

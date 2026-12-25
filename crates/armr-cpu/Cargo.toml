@@ -4,3 +4,17 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
+
+[features]
+default = []
+native-jit = ["dep:armr-memory"]
+
+[dependencies]
+armr-memory = { path = "../armr-memory", optional = true }
+
+[dev-dependencies]
+armr-elf = { path = "../armr-elf", features = ["mapped-memory"] }
+
+[[example]]
+name = "fixture_call"
+required-features = ["native-jit"]

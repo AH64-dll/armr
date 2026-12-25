@@ -1,0 +1,14 @@
+[package]
+name = "armr-guest-gles-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[workspace]
+[[bin]]
+name = "armr-guest-gles-check"
+path = "main.rs"
+[dependencies]
+armr-cpu = { path = "../../../../crates/armr-cpu", features=["native-jit"] }
+armr-memory = { path = "../../../../crates/armr-memory" }
+armr-elf = { path = "../../../../crates/armr-elf", features=["mapped-memory"] }
+armr-gfx = { path = "../../../../crates/armr-gfx" }

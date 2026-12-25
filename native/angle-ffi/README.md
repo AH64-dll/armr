@@ -1,7 +1,9 @@
 # A5 native presentation seam
 
-This C library adapts a **borrowed, already-current** GLES/EGL context to
-`armr-gfx`. The runtime retains ownership of the EGL display, context and surface.
+This C library exposes the native GLES/EGL calls to `armr-gfx`. Rust can borrow
+an already-current context or acquire and tear down an owned `Session` in an
+exclusive per-app worker. The host keeps ownership of its display connection and
+window; Rust orders EGL creation, partial-failure rollback and cleanup.
 On Windows this seam is intended to link to the same pinned ANGLE libraries used
 by the reference runtime, not a downloaded replacement driver. No search path or
 automatic library install is added. On Linux use the host's EGL/GLES development
@@ -12,6 +14,14 @@ libraries. Never expose the view or a native window handle to a guest.
   to `armr_gfx::CurrentSurface::capture` on the owner thread. Keep the context
   and loaded API alive for this borrow. A changed context or non-matching
   read/draw surface explicitly fails; no implicit context switch.
+- For owned sessions, pass both linked API tables and an explicit target to
+  `armr_gfx::session::Session::open`. Linux accepts a surfaceless Mesa test
+  pbuffer, or an existing X11 (Display, window, visual ID) or Wayland
+  (wl_display, wl_egl_window) pair. Windows requires an existing HWND and
+  its device context and explicitly requests ANGLE D3D11 hardware. Never use a
+  display shared with another EGL owner. `current()` borrows for presentation;
+  `close()` reports teardown errors. Only the Linux surfaceless route has been
+  executed in this checkpoint; the host window/event-loop wiring remains open.
 - On Windows, when the shell already has a live visible display child, pass a
   `WindowBlit` for that HWND and `default_windows_path()`. The Rust fallback uses
   the actual guest framebuffer, reacquires a clipped GDI DC per blit, fits the
@@ -20,6 +30,16 @@ libraries. Never expose the view or a native window handle to a guest.
 - `Presenter` reuses one bounded scratch buffer for both the sampled color
   metrics and RGB→BGR conversion. A swap, a nonzero probe, and a visibly
   interactive guest are three different claims.
+- `armr_gl_get_scalar_api_v1()` with `ScalarGles` executes the first 11 named
+  GLES imports (viewport, scissor, enables, clear/masks and sticky error reads)
+  against the current context. Integers use low W0–W3, floats use low bits of
+  V0–V3. Unimplemented imports return Unsupported, not success. The pbuffer
+  fixture drives the actual two-color draw through this import adapter using
+  synthetic register values; it is **not** an AArch64 or NativeActivity run.
+- The baseline native `ANativeWindow_lock` and `unlockAndPost` return zero
+  without providing writable pixels or posting a frame. Do not claim this
+  CPU-buffer route is working. Keep it explicitly unsupported in Rust until
+  it has a real implementation and acceptance test.
 - The C adapter refuses noncanonical GL pack state rather than mutating a guest
   context or trusting unsafe row/offset parameters. Read at a safe host GL
   command boundary, after guest errors have been captured; `glGetError`
@@ -47,5 +67,25 @@ pixels cross the C/Rust ABI. The fixture checks color, scanline orientation,
 probing, swap, unsafe pack state, size mismatch and unbound context rejection.
 No video, game, host screenshots, or user data are supplied. Hardware/headless
 backend limitations must be reported. This fixture does not prove visible EGL
-presentation, D3D11, a playable app, or sound. Runtime integration, surface
-creation and full guest GLES dispatch are **not complete** in this checkpoint.
+presentation, D3D11, a playable app, or sound. The fixture also checks cold restart, orderly close and an injected failure
+after make-current, with recovery. Runtime wiring, window creation/input pumping
+and full guest GLES dispatch are **not complete** in this checkpoint.
+
+## Reproduce guest-driven drawing (Linux with the pinned Dynarmic build)
+
+In addition to the EGL/GLES development files, provide GNU AArch64 assembler
+and linker (`AARCH64_AS`, `AARCH64_LD` can name them) and the shared library
+from the pinned, checked-in Dynarmic adapter build instructions:
+
+    ARMR_JIT_LIB=/absolute/path/to/owned-jit-build native/angle-ffi/fixtures/run-guest-linux.sh
+
+This independently assembles our original `scene.S` into an ARM64 shared ELF.
+ARMR's Rust loader resolves its GLES/swap PLT imports to read/execute-only
+trampolines. Dynarmic executes the actual guest code, including the conditional
+branch, FP register arguments and return path. Two calls to the *same* loaded
+guest with different phase arguments must change the bottom row (red vs green)
+and leave the top row blue. The test verifies every captured pixel, actual
+swaps and rejection of a bad guest surface token, which must not count as a
+successful frame. The test creates only a genuine Mesa offscreen surface with
+a pre-bound host context; it does not establish an Android lifecycle, APK
+loader, visible window, hardware acceleration or game performance.

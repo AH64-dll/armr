@@ -88,3 +88,22 @@ fn cross_vm_handles_and_stale_refs_fail() {
         Err(Error::InvalidRef)
     );
 }
+
+#[test]
+fn another_thread_cannot_consume_reserved_frame_capacity() {
+    let mut vm = Vm::new();
+    let t = ThreadKey(1);
+    let u = ThreadKey(2);
+    let e = vm.attach(t).unwrap();
+    let f = vm.attach(u).unwrap();
+    let src = vm.new_string(t, e, JavaString::default()).unwrap();
+    let global = vm.new_global(t, e, src).unwrap();
+    vm.push_frame(t, e, 65536 - 33).unwrap(); // two root frame guarantees and one global already accounted.
+    assert_eq!(vm.new_global(u, f, global), Err(Error::Capacity));
+    let alias = vm.new_local(t, e, src).unwrap();
+    vm.delete(t, e, alias, RefKind::Local).unwrap();
+    assert_eq!(vm.new_global(u, f, global), Err(Error::Capacity));
+    assert!(vm.new_local(t, e, src).is_ok());
+    vm.pop_frame(t, e, Ref::NULL).unwrap();
+    assert!(vm.new_global(u, f, global).is_ok());
+}

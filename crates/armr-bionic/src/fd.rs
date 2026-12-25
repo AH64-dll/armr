@@ -66,6 +66,18 @@ impl OpenFile {
             pos: 0,
         })
     }
+    pub(crate) fn stat(&self) -> Result<[u8; 128], Errno> {
+        crate::stat::bytes(&self.file, self.access)
+    }
+    pub(crate) fn truncate(&self, len: i64) -> Result<(), Errno> {
+        if len < 0 {
+            return Err(Errno::INVAL);
+        }
+        if self.access == Access::Read {
+            return Err(Errno::BADF);
+        }
+        self.file.set_len(len as u64).map_err(map_io)
+    }
     pub(crate) fn cursor(&self) -> u64 {
         self.pos
     }

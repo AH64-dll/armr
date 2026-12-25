@@ -6,3 +6,10 @@ rust-version = "1.85"
 license = "MIT"
 [dependencies]
 armr-types = { path = "../armr-types" }
+armr-cpu = { path = "../armr-cpu", optional = true, features = ["native-jit"] }
+armr-elf = { path = "../armr-elf", optional = true, features = ["mapped-memory"] }
+armr-memory = { path = "../armr-memory", optional = true }
+
+[features]
+default = []
+native-fixture = ["dep:armr-cpu", "dep:armr-memory", "dep:armr-elf"]

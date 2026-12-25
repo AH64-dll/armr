@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(armr_angle_ffi C)
-add_library(armr_angle_ffi STATIC armr_angle.c)
+add_library(armr_angle_ffi STATIC armr_angle.c armr_egl_session.c armr_gles_scalar.c)
 target_compile_features(armr_angle_ffi PRIVATE c_std_11)
 find_path(EGL_INCLUDE_DIR EGL/egl.h REQUIRED)
 find_path(GLES_INCLUDE_DIR GLES2/gl2.h REQUIRED)

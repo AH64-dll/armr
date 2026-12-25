@@ -216,5 +216,6 @@ impl<'a> LoadPlan<'a> {
 mod link;
 mod packed;
 pub use link::{Dynamic, LinkedImage};
+pub mod modules;
 #[cfg(test)]
 mod tests;

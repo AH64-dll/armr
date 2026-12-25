@@ -10,3 +10,9 @@ path = "src/main.rs"
 [dependencies]
 armr-package = { path = "../armr-package" }
 armr-types = { path = "../armr-types" }
+armr-session = { path = "../armr-session", optional = true, features = ["native-fixture"] }
+armr-cpu = { path = "../armr-cpu", optional = true, features = ["native-jit"] }
+
+[features]
+default = []
+native-fixture = ["dep:armr-session", "dep:armr-cpu"]

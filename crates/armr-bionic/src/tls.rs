@@ -11,11 +11,14 @@ pub struct Destructor {
 struct Thread {
     values: BTreeMap<u32, u64>,
     pending: VecDeque<Destructor>,
+    storage: Option<(u64, u64)>,
+    in_call: bool,
 }
 pub struct Threads {
     keys: Vec<Option<u64>>,
     threads: BTreeMap<u32, Thread>,
     next: Option<u32>,
+    stack_guard: Option<u64>,
 }
 impl Threads {
     /// Bound both guest keys and concurrent threads; resist allocation driven by a guest.
@@ -24,6 +27,7 @@ impl Threads {
             keys: vec![None; max_keys.min(1024)],
             threads: BTreeMap::new(),
             next: Some(1),
+            stack_guard: None,
         }
     }
     pub fn attach(&mut self) -> Result<u32, Errno> {
@@ -35,6 +39,80 @@ impl Threads {
         self.threads.insert(id, Thread::default());
         Ok(id)
     }
+    /// Attach a caller-owned, pinned 64-byte guest allocation. Session must keep
+    /// this range mapped RW and prohibit rebinding until thread detach.
+    pub(crate) fn attach_at(
+        &mut self,
+        addr: u64,
+        allocation: u64,
+        mem: &mut impl crate::GuestMemory,
+    ) -> Result<u32, Errno> {
+        if addr == 0 || addr % 8 != 0 {
+            return Err(Errno::INVAL);
+        }
+        let end = addr.checked_add(64).ok_or(Errno::FAULT)?;
+        if self
+            .threads
+            .values()
+            .filter_map(|t| t.storage)
+            .any(|(s, _)| s < end && addr < s + 64)
+        {
+            return Err(Errno::BUSY);
+        }
+        let mut block = [0; 64];
+        mem.read(addr, &mut block)?;
+        mem.check_write(addr, 64)?;
+        let guard = match self.stack_guard {
+            Some(v) => v,
+            None => {
+                let mut v = 0;
+                for _ in 0..4 {
+                    let mut bits = [0; 8];
+                    armr_platform::entropy::fill(&mut bits).map_err(crate::fd::map_io)?;
+                    v = u64::from_le_bytes(bits) & !0xff;
+                    if v != 0 {
+                        break;
+                    }
+                }
+                if v == 0 {
+                    return Err(Errno::IO);
+                }
+                self.stack_guard = Some(v);
+                v
+            }
+        };
+        let id = self.attach()?;
+        block[..4].fill(0);
+        block[40..48].copy_from_slice(&guard.to_le_bytes());
+        if let Err(e) = mem.write(addr, &block) {
+            self.threads.remove(&id);
+            return Err(e);
+        }
+        self.threads.get_mut(&id).unwrap().storage = Some((addr, allocation));
+        Ok(id)
+    }
+    pub fn storage(&self, id: u32) -> Option<u64> {
+        self.threads.get(&id).and_then(|t| t.storage.map(|s| s.0))
+    }
+    pub(crate) fn begin_call(&mut self, id: u32) -> Result<(u64, u64), crate::DispatchError> {
+        let t = self
+            .threads
+            .get_mut(&id)
+            .ok_or(crate::DispatchError::UnattachedThread)?;
+        if t.in_call {
+            return Err(crate::DispatchError::ThreadBusy);
+        }
+        let s = t
+            .storage
+            .ok_or(crate::DispatchError::InvalidThreadStorage)?;
+        t.in_call = true;
+        Ok(s)
+    }
+    pub(crate) fn end_call(&mut self, id: u32) {
+        if let Some(t) = self.threads.get_mut(&id) {
+            t.in_call = false;
+        }
+    }
     pub fn attached(&self, id: u32) -> bool {
         self.threads.contains_key(&id)
     }
@@ -42,6 +120,9 @@ impl Threads {
     /// the guest CPU, or set process_exit=true for the _exit bypass.
     pub fn detach(&mut self, id: u32, process_exit: bool) -> Result<(), Errno> {
         let t = self.threads.get(&id).ok_or(Errno::INVAL)?;
+        if t.in_call {
+            return Err(Errno::BUSY);
+        }
         if !process_exit
             && (!t.pending.is_empty()
                 || t.values

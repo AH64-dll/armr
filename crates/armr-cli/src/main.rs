@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[cfg(feature = "native-fixture")]
+mod native_fixture;
 use armr_package::{inspect, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
@@ -11,13 +13,21 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             .ok_or_else(|| ArmrError::new(ErrorKind::InvalidInput, "missing path"))
     };
     match (args.first().and_then(|x| x.to_str()), args.len()) {
-        (None, 0) | (Some("--help" | "help" | "-h"), 1) => println!("{HELP}"),
+        (None, 0) | (Some("--help" | "help" | "-h"), 1) => {
+            println!("{HELP}");
+            #[cfg(feature = "native-fixture")]
+            println!("Optional trusted fixture: armr fixture-run --trusted-owned-fixture <local-elf> <entry-export> <decimal-u64> [decimal-u64...]");
+        }
+        #[cfg(feature = "native-fixture")]
+        (Some("fixture-run"), _) => return native_fixture::run(args),
         (Some("doctor"), 1) => {
             println!(
                 "host.os={} host.arch={} stage=inspection_only",
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
+            #[cfg(feature = "native-fixture")]
+            println!("trusted_synthetic_elf_execution=available");
             println!("guest_execution=unavailable\nrendering=unverified\naudio=unavailable\ngoogle_services=unsupported");
         }
         (Some("inspect"), 2) => {

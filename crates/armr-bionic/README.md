@@ -62,3 +62,67 @@ Individual checked copies briefly acquire the map lock and compare the
 mapping generation; blocking host I/O and sleeps do not hold that lock.
 An unmap/remap during a pending read cannot redirect its writeback or advance
 its guest FD cursor for the discarded bytes.
+
+`Services::attach_thread_at` initializes a caller-owned pinned 64-byte thread
+allocation (guest errno at offset 0, per-session OS-random stack guard at
+offset 40, low byte zero). Preserve the allocation until detach. Use
+`Services::invoke` for the integrated guest entry: it publishes errno on
+ordinary libc failure, leaves it alone on pthread errors and resolves
+`__errno`, `pthread_self` and `pthread_equal` with guest-side identity.
+Use the structured-return `call_shared` for harnesses that manage errno themselves.
+
+Bounded-scratch byte imports (`memcpy`, `__memcpy_chk`, `memmove`,
+`memset`, `memcmp` and `memchr`) preserve Android pointers and unsigned
+byte ordering. Invalid reads/writes and a failed fortified bound are
+dispatcher faults, not fabricated success. A remap during a multi-chunk
+operation may leave already-completed earlier chunks visible, just as
+interrupted machine stores can. Full string/multibyte APIs are not ported.
+
+The `__cxa_atexit` process finalizer queue mirrors the existing zero-payload
+fixture (reverse registration order, retryable suffix and `_exit` discard).
+Only the session owner may execute a pending finalizer with the guest CPU,
+then acknowledge completion. `__cxa_thread_atexit_impl` remains unsupported
+rather than silently treating a thread destructor as a process destructor.
+
+The matching sequential original/Rust finalizer trace can be reproduced on Linux with
+`python3 crates/armr-bionic/tests/reference/compare_atexit.py` (Git baseline,
+C++20 compiler and Cargo). The native registry transport is a test adapter;
+the C++ finalizer code and its registered callback are unchanged.
+
+Byte-string length, bounded/fortified length, comparison, ASCII C-locale
+case-insensitive comparison, forward/reverse byte search and three copy
+forms operate on guest byte strings. UTF-8 decoding is not assumed. A
+64-MiB walk budget returns an explicit dispatcher fault, never a truncated
+length passed off as complete. Android wide strings and locale-dependent
+case folding remain unverified.
+
+The immutable callable import table emits Android AArch64 SVC+RET cells,
+resolves registered names for relocation, maps the table RX and checks the
+actual post-SVC PC and both executable words before dispatch. Ordinary
+arbitrary SVC immediates do not become named host services. A paused
+single-owner CPU can attach and invoke with its unique map using
+`Services::attach_serial` / `invoke_serial`; no process-wide map lock.
+
+With the pinned native Dynarmic bridge built (see `native/dynarmic-ffi`),
+run the opt-in Linux check:
+
+    RUSTFLAGS="-L native=/path/to/bridge/lib" LD_LIBRARY_PATH=/path/to/bridge/lib cargo test -p armr-bionic --features native-jit-fixture
+
+The test builds original ELF bytes with four named dynamic imports,
+relocates the GOT to actual RX import cells, executes AArch64 instructions
+through real native Dynarmic and verifies the guest's own stored results:
+thread ID, normalized monotonic time and success result, 4 real bytes read
+from an owned regular temporary file, failed invalid FD, EBADF in guest TLS,
+and return through the fixture gate. No app images or protected data.
+This verifies one real integrated native path, not multi-CPU Android apps
+or native Windows. Native bridge dependencies are feature-gated.
+
+For regular, explicitly granted files, fstat/stat/lstat and their 64-bit
+aliases serialize the 128-byte Android stat layout using actual native
+metadata; access reports only granted permissions. ftruncate preserves
+the open-description cursor; getcwd reports the fixed virtual root.
+Linux returns real POSIX blocks and ctime; Windows uses the previous
+Win32 4K-block/512-byte-count/creation-time mapping. Guest mode reflects
+grant rights, not host ACLs or the predecessor's always-read-only stat
+bits. No general mkdir, link, directory walk, or host lock emulation is
+claimed by these functions.

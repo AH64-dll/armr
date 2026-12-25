@@ -1,5 +1,7 @@
 //! Portable session-state contract. Guest backend integration is a later parity gate.
 #![forbid(unsafe_code)]
+#[cfg(feature = "native-fixture")]
+pub mod native_fixture;
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::sync::{
     atomic::{AtomicBool, Ordering},

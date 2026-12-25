@@ -1,10 +1,15 @@
 //! Stage A3 host-call services (not a guest CPU). All guest address access is
 //! routed through checked memory; no C layout, pointer or errno is borrowed from the host.
 #![forbid(unsafe_code)]
+pub mod atexit;
 pub mod fd;
 pub mod futex;
 pub mod grants;
+pub mod imports;
+mod memops;
 mod memory;
+mod stat;
+mod strings;
 pub mod tls;
 use armr_platform::{Clock, ClockSource, StopGate, Wait};
 use fd::Fds;
@@ -113,8 +118,31 @@ impl Return {
 pub enum DispatchError {
     UnknownImport,
     UnattachedThread,
+    InvalidThreadStorage,
+    ThreadBusy,
+    GuestMemory(Errno),
+    Fortify,
+    StringScanLimit,
 }
 pub const IMPORTS: &[&str] = &[
+    "strlen",
+    "__strlen_chk",
+    "strnlen",
+    "strcmp",
+    "strncmp",
+    "strcasecmp",
+    "strchr",
+    "strrchr",
+    "strcpy",
+    "__strcpy_chk",
+    "strlcpy",
+    "__cxa_atexit",
+    "memcpy",
+    "__memcpy_chk",
+    "memmove",
+    "memset",
+    "memcmp",
+    "memchr",
     "clock_gettime",
     "clock_getres",
     "clock",
@@ -126,8 +154,22 @@ pub const IMPORTS: &[&str] = &[
     "pthread_getspecific",
     "pthread_setspecific",
     "gettid",
+    "__errno",
+    "pthread_self",
+    "pthread_equal",
     "open",
     "open64",
+    "__open_2",
+    "fstat",
+    "fstat64",
+    "stat",
+    "stat64",
+    "lstat",
+    "lstat64",
+    "ftruncate",
+    "ftruncate64",
+    "access",
+    "getcwd",
     "read",
     "write",
     "pread64",
@@ -149,6 +191,7 @@ pub struct Services<C> {
     pub stop: StopGate,
     pub futexes: futex::Futexes,
     pub fds: Mutex<Fds>,
+    pub finalizers: Mutex<atexit::Finalizers>,
     pub grants: Mutex<grants::Grants>,
     pub threads: Mutex<Threads>,
 }
@@ -159,6 +202,7 @@ impl<C: ClockSource> Services<C> {
             stop: StopGate::default(),
             futexes: Default::default(),
             fds: Mutex::default(),
+            finalizers: Mutex::default(),
             grants: Mutex::default(),
             threads: Mutex::default(),
         }
@@ -220,12 +264,43 @@ impl<C: ClockSource> Services<C> {
             "pthread_setspecific" => Some(ts.set(tid, a[0] as u32, a[1]).map(|()| 0)),
             "pthread_getspecific" => Some(Ok(ts.get(tid, a[0] as u32))),
             "gettid" => Some(Ok(u64::from(tid))),
+            "__errno" | "pthread_self" => Some(Ok(ts
+                .storage(tid)
+                .ok_or(DispatchError::InvalidThreadStorage)?)),
+            "pthread_equal" => Some(Ok(u64::from(a[0] == a[1]))),
             _ => None,
         };
         if let Some(result) = tls {
             return Ok(Return::from_pthread(result));
         }
         drop(ts);
+        if name == "__cxa_atexit" {
+            let registered = self
+                .finalizers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .register(atexit::Finalizer {
+                    function: a[0],
+                    argument: a[1],
+                    dso: a[2],
+                });
+            return Ok(Return {
+                x0: if registered { 0 } else { u64::MAX },
+                set_errno: None,
+            });
+        }
+        if strings::NAMES.contains(&name) {
+            return Ok(Return {
+                x0: strings::run(name, a, mem)?,
+                set_errno: None,
+            });
+        }
+        if memops::NAMES.contains(&name) {
+            return Ok(Return {
+                x0: memops::run(name, a, mem)?,
+                set_errno: None,
+            });
+        }
         if !IMPORTS.contains(&name) {
             return Err(DispatchError::UnknownImport);
         }
@@ -308,7 +383,30 @@ impl<C: ClockSource> Services<C> {
                         Ok(0)
                     }
                 }
-                "open" | "open64" => {
+                "stat" | "stat64" | "lstat" | "lstat64" | "access" => {
+                    let path = grants::guest_name(mem, a[0])?;
+                    let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+                    if name == "access" {
+                        grants.access(&path, a[1] as u32)?;
+                        return Ok(0);
+                    }
+                    mem.check_write(a[1], 128)?;
+                    let bytes = grants.stat(&path)?;
+                    mem.write(a[1], &bytes)?;
+                    Ok(0)
+                }
+                "getcwd" => {
+                    // Fixed virtual root; never expose the host working directory.
+                    if a[0] == 0 {
+                        return Err(Errno::INVAL);
+                    }
+                    if a[1] < 2 {
+                        return Err(Errno(34));
+                    }
+                    mem.write(a[0], b"/\0")?;
+                    Ok(a[0])
+                }
+                "open" | "open64" | "__open_2" => {
                     let path = grants::guest_name(mem, a[0])?;
                     let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
                     let mut fds = self.fds.lock().unwrap_or_else(|p| p.into_inner());
@@ -326,13 +424,23 @@ impl<C: ClockSource> Services<C> {
                         _ => fd.close(n).map(|()| 0),
                     }
                 }
-                "lseek" | "lseek64" | "fsync" | "read" | "pread64" | "write" | "pwrite64" => {
+                "lseek" | "lseek64" | "fsync" | "read" | "pread64" | "write" | "pwrite64"
+                | "fstat" | "fstat64" | "ftruncate" | "ftruncate64" => {
                     let fd = self
                         .fds
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .get(a[0] as i32)?;
                     let mut file = fd.lock().unwrap_or_else(|p| p.into_inner());
+                    if matches!(name, "fstat" | "fstat64") {
+                        mem.check_write(a[1], 128)?;
+                        let bytes = file.stat()?;
+                        mem.write(a[1], &bytes)?;
+                        return Ok(0);
+                    }
+                    if matches!(name, "ftruncate" | "ftruncate64") {
+                        return file.truncate(a[1] as i64).map(|()| 0);
+                    }
                     if name == "fsync" {
                         return file.sync().map(|()| 0);
                     }

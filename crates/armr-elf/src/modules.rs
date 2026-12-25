@@ -1,0 +1,158 @@
+//! In-memory, exact-name module catalog. It has no filesystem API: importers
+//! supply already-authorized bytes; a DT_NEEDED string cannot select a host path.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_MODULES: usize = 64;
+const STRIDE: u64 = 1 << 32;
+#[derive(Debug)]
+pub enum ModuleError {
+    BadName,
+    Missing(String),
+    Cycle(String),
+    Limit,
+    Elf(Error),
+}
+impl From<Error> for ModuleError {
+    fn from(e: Error) -> Self {
+        Self::Elf(e)
+    }
+}
+fn filename(name: &[u8]) -> std::result::Result<&str, ModuleError> {
+    let s = std::str::from_utf8(name).map_err(|_| ModuleError::BadName)?;
+    if s.is_empty()
+        || s.len() > 255
+        || s == "."
+        || s == ".."
+        || s.bytes().any(|b| matches!(b, 0 | b'/' | b'\\' | b':'))
+    {
+        return Err(ModuleError::BadName);
+    }
+    Ok(s)
+}
+/// Root gets first_base. Dependencies get successive 4GiB slots on discovery;
+/// initialization and symbol lookup are dependency-first, as on baseline.
+pub struct PreparedModules<'a> {
+    order: Vec<(&'a str, LoadPlan<'a>)>,
+    host_dependencies: BTreeSet<String>,
+}
+impl<'a> PreparedModules<'a> {
+    pub fn prepare(
+        root: &str,
+        catalog: &BTreeMap<&'a str, &'a [u8]>,
+        first_base: u64,
+        host_deps: &BTreeSet<&str>,
+    ) -> std::result::Result<Self, ModuleError> {
+        let mut this = Self {
+            order: Vec::new(),
+            host_dependencies: BTreeSet::new(),
+        };
+        let mut visiting = BTreeSet::new();
+        let mut next = first_base;
+        this.visit(root, catalog, host_deps, &mut visiting, &mut next)?;
+        Ok(this)
+    }
+    fn visit(
+        &mut self,
+        name: &str,
+        catalog: &BTreeMap<&'a str, &'a [u8]>,
+        host_deps: &BTreeSet<&str>,
+        visiting: &mut BTreeSet<&'a str>,
+        next: &mut u64,
+    ) -> std::result::Result<(), ModuleError> {
+        filename(name.as_bytes())?;
+        let (&key, &bytes) = catalog
+            .get_key_value(name)
+            .ok_or_else(|| ModuleError::Missing(name.to_string()))?;
+        if self.order.iter().any(|(s, _)| *s == key) {
+            return Ok(());
+        }
+        if !visiting.insert(key) {
+            return Err(ModuleError::Cycle(name.to_string()));
+        }
+        if visiting.len() + self.order.len() > MAX_MODULES {
+            return Err(ModuleError::Limit);
+        }
+        let base = *next;
+        *next = add(base, STRIDE)?;
+        let plan = LoadPlan::parse(bytes, base)?;
+        for &raw in plan.dynamic()?.needed() {
+            let needed = filename(raw)?;
+            if host_deps.contains(needed) {
+                self.host_dependencies.insert(needed.to_string());
+                continue;
+            }
+            self.visit(needed, catalog, host_deps, visiting, next)?;
+        }
+        visiting.remove(key);
+        self.order.push((key, plan));
+        Ok(())
+    }
+    pub fn host_dependencies(&self) -> &BTreeSet<String> {
+        &self.host_dependencies
+    }
+    pub fn link(
+        &self,
+        mut host: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
+        let mut ready: Vec<LoadedModule<'_>> = Vec::new();
+        for (name, p) in &self.order {
+            let metadata = p.dynamic()?;
+            let image = metadata.relocate(|sym| {
+                ready
+                    .iter()
+                    .find_map(|m| m.metadata.export(sym))
+                    .or_else(|| host(sym))
+            })?;
+            ready.push(LoadedModule {
+                name,
+                metadata,
+                image,
+            });
+        }
+        Ok(ModuleSet { ready })
+    }
+}
+pub struct LoadedModule<'a> {
+    pub name: &'a str,
+    pub metadata: Dynamic<'a>,
+    pub image: LinkedImage<'a>,
+}
+pub struct ModuleSet<'a> {
+    ready: Vec<LoadedModule<'a>>,
+}
+impl<'a> ModuleSet<'a> {
+    pub fn modules(&self) -> &[LoadedModule<'a>] {
+        &self.ready
+    }
+    pub fn root(&self) -> &LoadedModule<'a> {
+        self.ready.last().expect("construction requires a root")
+    }
+    pub fn initializers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ready
+            .iter()
+            .flat_map(|m| m.image.initializers().iter().copied())
+    }
+    pub fn finalizers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ready
+            .iter()
+            .rev()
+            .flat_map(|m| m.image.finalizers().iter().copied())
+    }
+}
+
+#[cfg(feature = "mapped-memory")]
+impl ModuleSet<'_> {
+    /// A single bounded map for the root and all admitted dependencies.
+    pub fn address_space(
+        &self,
+        byte_limit: usize,
+        region_limit: usize,
+    ) -> std::result::Result<armr_memory::AddressSpace, armr_memory::Fault> {
+        let mut mem = armr_memory::AddressSpace::new(byte_limit, region_limit);
+        for m in &self.ready {
+            m.image.map_into(&mut mem)?;
+        }
+        Ok(mem)
+    }
+}
