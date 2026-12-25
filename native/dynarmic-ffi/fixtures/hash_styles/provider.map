@@ -1,0 +1,2 @@
+ARMR_1 { global: transform; };
+ARMR_2 { global: transform; dep_values; local: *; } ARMR_1;

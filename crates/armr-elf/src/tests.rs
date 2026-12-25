@@ -470,6 +470,14 @@ fn catalog_callback_gate_accepts_real_dependency_but_not_other_executable_region
     assert!(!image.code.accepts(&image.memory, dep + 1));
     image.memory.map(0x2000, 16, Permissions::RX, &[]).unwrap();
     assert!(!image.code.accepts(&image.memory, 0x2000));
+    assert!(image.code.accepts(&image.memory, dep));
+    image.memory.protect(root - 0x800, Permissions::RW).unwrap();
+    image.memory.write(root, &[0; 4]).unwrap();
+    image.memory.protect(root - 0x800, Permissions::RX).unwrap();
+    assert!(!image.code.accepts(&image.memory, root));
+    assert!(!cloned.accepts(&image.memory, root));
+    assert!(image.code.accepts(&image.memory, dep));
+
     let fake = AddressSpace::new(65536, 16);
     assert!(!image.code.accepts(&fake, dep));
     image.memory.unmap(dep - 0x800).unwrap();
@@ -1184,4 +1192,184 @@ fn malformed_relro_and_unsafe_dynamic_declarations_refused() {
         let p = LoadPlan::parse(&trial, 0x10000).unwrap();
         assert!(p.dynamic().is_err(), "{tag} {val}");
     }
+}
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn loader_callback_refresh_cannot_reauthorize_modified_executable_region() {
+    use armr_memory::{AddressSpace, Permissions};
+    use modules::{
+        handles::{DlError, Handles},
+        runtime::{Open, OpenError, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = linker_fixture();
+    let cat = BTreeMap::from([("root", b.as_slice())]);
+    let host = BTreeMap::from([(
+        "owned".into(),
+        BTreeMap::from([(b"service".to_vec(), 0xc800)]),
+    )]);
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut reg = Registry::new(0x10000).unwrap();
+    let Open::Staged(t) = reg
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut mem,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let pc = reg.next_initializer(t).unwrap().unwrap();
+    reg.initializer_returned(t, pc).unwrap();
+    reg.commit(t, &mem).unwrap();
+    let mut loader = Handles::new(reg, host, 0xee000, 16, 4096).unwrap();
+    loader.attach_thread(1).unwrap();
+    let before = loader.code_map(1, &mem).unwrap();
+    assert!(before.accepts(&mem, pc));
+    assert!(loader.callback_allowed(1, &mem, pc).unwrap());
+    mem.map(0xe000, 16, Permissions::RW, &[]).unwrap();
+    mem.write(0xe000, b"unrelated").unwrap();
+    assert!(before.accepts(&mem, pc));
+    assert!(loader.code_map(1, &mem).unwrap().accepts(&mem, pc));
+    mem.protect(pc - 0x800, Permissions::RW).unwrap();
+    mem.write(pc, &0xd503201fu32.to_le_bytes()).unwrap();
+    mem.protect(pc - 0x800, Permissions::RX).unwrap();
+    assert!(!before.accepts(&mem, pc));
+    assert!(matches!(loader.code_map(1, &mem), Err(DlError::Storage)));
+    assert!(matches!(
+        loader.callback_allowed(1, &mem, pc),
+        Err(DlError::Storage)
+    ));
+    assert!(matches!(
+        loader.registry().validate(&mem),
+        Err(OpenError::Stale)
+    ));
+    let mut mem = AddressSpace::new(1 << 20, 64);
+    let mut reg = Registry::new(0x10000).unwrap();
+    let Open::Staged(t) = reg
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut mem,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let pc = reg.next_initializer(t).unwrap().unwrap();
+    mem.protect(pc - 0x800, Permissions::RW).unwrap();
+    mem.protect(pc - 0x800, Permissions::RX).unwrap();
+    reg.initializer_returned(t, pc).unwrap();
+    assert!(matches!(reg.commit(t, &mem), Err(OpenError::Stale)));
+    reg.rollback(t, &mut mem).unwrap();
+    assert_eq!(mem.mapped_bytes(), 0);
+}
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn writable_executable_elf_never_publishes() {
+    let mut b = linker_fixture();
+    put32(&mut b, 64 + 4, READ | WRITE | EXECUTE);
+    let plan = LoadPlan::parse(&b, 0x10000).unwrap();
+    let img = plan.dynamic().unwrap().relocate(|_| Some(0xc800)).unwrap();
+    assert!(matches!(
+        img.address_space(1 << 20, 64),
+        Err(armr_memory::Fault::Denied)
+    ));
+}
+
+#[test]
+fn import_probe_reports_actual_relocations_and_never_binds_missing_symbols() {
+    use crate::inspection::RelocationEncoding;
+    use modules::{host::HostBindings, probe::Disposition, PreparedModules};
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = linker_fixture();
+    let cat = BTreeMap::from([("root", b.as_slice())]);
+    let p = PreparedModules::prepare("root", &cat, 0x10000, &BTreeSet::from(["owned"])).unwrap();
+    let no = HostBindings::new(BTreeMap::new()).unwrap();
+    let r = p.inspect_bindings(&no).unwrap();
+    let module = &r.modules[0];
+    assert_eq!(
+        module.relocations.encodings.get(&RelocationEncoding::Rela),
+        Some(&2)
+    );
+    assert_eq!(
+        module
+            .relocations
+            .encodings
+            .get(&RelocationEncoding::PltRela),
+        Some(&1)
+    );
+    assert_eq!(
+        module.relocations.encodings.get(&RelocationEncoding::Relr),
+        Some(&3)
+    );
+    assert_eq!(module.relocations.imports.len(), 1);
+    assert_eq!(module.bindings[0].import.symbol, b"service");
+    assert_eq!(module.bindings[0].import.uses, 1);
+    assert_eq!(module.bindings[0].disposition, Disposition::Missing);
+    assert!(p.link_bound(&no).is_err());
+    let yes = HostBindings::new(BTreeMap::from([(
+        "owned".into(),
+        BTreeMap::from([(b"service".to_vec(), 0x8000)]),
+    )]))
+    .unwrap();
+    assert_eq!(
+        p.inspect_bindings(&yes).unwrap().modules[0].bindings[0].disposition,
+        Disposition::HostGrant
+    );
+    assert!(p.link_bound(&yes).is_ok());
+    let mut weak = b.clone();
+    weak[0x474] = 0x22;
+    let cat = BTreeMap::from([("root", weak.as_slice())]);
+    let p = PreparedModules::prepare("root", &cat, 0x10000, &BTreeSet::from(["owned"])).unwrap();
+    assert_eq!(
+        p.inspect_bindings(&no).unwrap().modules[0].bindings[0].disposition,
+        Disposition::WeakZero
+    );
+    let mut bad = b.clone();
+    put64(&mut bad, 0x508, 999);
+    let cat = BTreeMap::from([("root", bad.as_slice())]);
+    let p = PreparedModules::prepare("root", &cat, 0x10000, &BTreeSet::from(["owned"])).unwrap();
+    assert_eq!(
+        p.inspect_bindings(&yes).unwrap().modules[0]
+            .relocations
+            .unsupported
+            .get(&999),
+        Some(&1)
+    );
+    assert!(p.link_bound(&yes).is_err());
+    let mut duplicate = b.clone();
+    put64(&mut duplicate, 0x540, 0x1020);
+    let plan = LoadPlan::parse(&duplicate, 0x10000).unwrap();
+    assert!(plan.dynamic().unwrap().inspect_relocations().is_err());
+}
+#[test]
+fn probe_matches_zero_valued_guest_export_shadowing_host() {
+    use modules::{host::HostBindings, probe::Disposition, PreparedModules};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut dep = linker_fixture();
+    put16(&mut dep, 0x45e, 0xfff1);
+    put64(&mut dep, 0x460, 0);
+    let mut root = linker_fixture();
+    root[0x401..0x406].copy_from_slice(b"base1");
+    put32(&mut root, 0x470, 7);
+    let cat = BTreeMap::from([("root", root.as_slice()), ("base1", dep.as_slice())]);
+    let plans =
+        PreparedModules::prepare("root", &cat, 0x10000, &BTreeSet::from(["owned"])).unwrap();
+    let host = HostBindings::new(BTreeMap::from([(
+        "owned".into(),
+        BTreeMap::from([(b"service".to_vec(), 0x8000), (b"f".to_vec(), 0x9000)]),
+    )]))
+    .unwrap();
+    let r = plans.inspect_bindings(&host).unwrap();
+    let root = r.modules.last().unwrap();
+    assert_eq!(root.bindings[0].import.symbol, b"f");
+    assert_eq!(root.bindings[0].disposition, Disposition::Missing);
+    assert!(plans.link_bound(&host).is_err());
 }

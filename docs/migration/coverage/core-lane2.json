@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "baseline_commit": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
-  "core_source_tip": "a2f19312d8bc31e9a51934d7c4063df81f64eea8",
-  "scope": "A2 lane 2 disposition crosswalk; a status is a bounded contract, not full implementation, all-app parity, or Stage B promotion. Evidence IDs are exact historical lane commits or prefixes, and not claims of fresh tests against all source revisions. Independent integration ledger owns current combined evidence.",
+  "core_source_tip": "d612d7716886d3eeaa70c5bde8029d17fb2f2cda",
+  "scope": "A2 lane 2 disposition crosswalk; each status is a bounded contract, not full implementation, all-app parity, or Stage B promotion. Historic C11-C13 source was lost in a cloud reset and reconstructed in commits 21b6613, cd245f2, 369782a, then formatted as d612d77. Exact historic lane and independent QA commits below describe pre-reset observations only. Current portable recovery: 16 memory,25 ELF,4 default CPU tests passed; all-core strict lint and MSVC typecheck pass. Post-reset native bridge restored byte-identically (SHA256 6c88aac21a9c8d758661339c8f353789a6db3cb85d3b445b3341bc54f1949a9e); 14 native CPU tests and nine original native examples, C13 static probe and actual host service policy/81 result pass on formatted d612d77 with original fixture digests matched. Whole workspace and native Windows scope remain separate; independent aggregate ledger owns combined evidence.",
   "status_meaning": {
     "implemented-scoped": "core contract passes specific controls; known wider/runtime gaps listed",
     "partial": "actual implemented subset, incomplete baseline and wider scope",
@@ -90,7 +90,10 @@
         "exact input-catalog dependency load and transactional staging",
         "real startup and later constructor same-owner reentry; staged visibility, failed graph quarantine and handle lifetime",
         "actual guest dlopen/dlsym/dlclose/dlerror and introspection callbacks with root-first metadata",
-        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS"
+        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS",
+        "bounded owner-only nested TLS-free dependency graph: ancestor resolution, atomic outer commit, rollback and fault quarantine",
+        "actual C8 NativeActivity startup/later dlopen and JNI save/reopen; exact named host libc LIBC grants for five mapped services",
+        "historically validated executable receipt invalidation on RX→RW→RX and loader refresh; recovered 21b6613 portable test pass"
       ],
       "evidence": [
         "8062392",
@@ -99,12 +102,19 @@
         "a2058fe",
         "eba6a3e",
         "d6d2445",
-        "a2f1931"
+        "a2f1931",
+        "8b80706",
+        "68a6d82",
+        "1a9cbc3",
+        "26e7ce0",
+        "404f3af",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
-        "arbitrary nested new graph loads, full loader flags/namespaces and full ELF symbol interposition semantics",
-        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS; explicit refusal",
-        "full staged app integration and actual Windows/general third-party compatibility not yet verified"
+        "arbitrary loader flags/search scope, namespace, cyclic dependencies (legacy also rejects cycles), interposition semantics",
+        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS explicitly unsupported",
+        "general third-party app admission and native Windows end-to-end compatibility not verified"
       ]
     },
     {
@@ -121,7 +131,10 @@
         "exact input-catalog dependency load and transactional staging",
         "real startup and later constructor same-owner reentry; staged visibility, failed graph quarantine and handle lifetime",
         "actual guest dlopen/dlsym/dlclose/dlerror and introspection callbacks with root-first metadata",
-        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS"
+        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS",
+        "bounded owner-only nested TLS-free dependency graph: ancestor resolution, atomic outer commit, rollback and fault quarantine",
+        "actual C8 NativeActivity startup/later dlopen and JNI save/reopen; exact named host libc LIBC grants for five mapped services",
+        "historically validated executable receipt invalidation on RX→RW→RX and loader refresh; recovered 21b6613 portable test pass"
       ],
       "evidence": [
         "8062392",
@@ -130,12 +143,19 @@
         "a2058fe",
         "eba6a3e",
         "d6d2445",
-        "a2f1931"
+        "a2f1931",
+        "8b80706",
+        "68a6d82",
+        "1a9cbc3",
+        "26e7ce0",
+        "404f3af",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
-        "arbitrary nested new graph loads, full loader flags/namespaces and full ELF symbol interposition semantics",
-        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS; explicit refusal",
-        "full staged app integration and actual Windows/general third-party compatibility not yet verified"
+        "arbitrary loader flags/search scope, namespace, cyclic dependencies (legacy also rejects cycles), interposition semantics",
+        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS explicitly unsupported",
+        "general third-party app admission and native Windows end-to-end compatibility not verified"
       ]
     },
     {
@@ -148,15 +168,16 @@
       ],
       "verified": [
         "bounded anonymous mmap, munmap, mprotect and madvise with checked page ownership",
-        "private file snapshot model from supplied bytes; no escaped host path"
+        "private file snapshot model from supplied bytes; no escaped host path",
+        "granted FD-backed private snapshot integration verified by platform lane; no MAP_SHARED emulation claimed"
       ],
       "evidence": [
         "560059a",
-        "5abddf6"
+        "5abddf6",
+        "91026f9"
       ],
       "open": [
-        "host FD snapshot integration is platform lane and independently gated",
-        "legacy file-backed shared flush, live MAP_SHARED coherence and full VM ABI not claimed"
+        "legacy shared-file flush, live MAP_SHARED coherence and full VM ABI/native Windows open"
       ]
     },
     {
@@ -169,15 +190,16 @@
       ],
       "verified": [
         "bounded anonymous mmap, munmap, mprotect and madvise with checked page ownership",
-        "private file snapshot model from supplied bytes; no escaped host path"
+        "private file snapshot model from supplied bytes; no escaped host path",
+        "granted FD-backed private snapshot integration verified by platform lane; no MAP_SHARED emulation claimed"
       ],
       "evidence": [
         "560059a",
-        "5abddf6"
+        "5abddf6",
+        "91026f9"
       ],
       "open": [
-        "host FD snapshot integration is platform lane and independently gated",
-        "legacy file-backed shared flush, live MAP_SHARED coherence and full VM ABI not claimed"
+        "legacy shared-file flush, live MAP_SHARED coherence and full VM ABI/native Windows open"
       ]
     },
     {
@@ -190,11 +212,13 @@
       ],
       "verified": [
         "bounded first-fit malloc/alignment, zero-filled calloc, realloc, pinned blocks and free",
-        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers"
+        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers",
+        "host saved-state transfer of exact non-pinned allocation: snapshot before free, no publication on refusal"
       ],
       "evidence": [
         "ddec960",
-        "0895230"
+        "0895230",
+        "7e71bee"
       ],
       "open": [
         "exact legacy full allocator import matrix/mallinfo and diagnostic counters; allocation traces/performance optimizations deferred"
@@ -210,11 +234,13 @@
       ],
       "verified": [
         "bounded first-fit malloc/alignment, zero-filled calloc, realloc, pinned blocks and free",
-        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers"
+        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers",
+        "host saved-state transfer of exact non-pinned allocation: snapshot before free, no publication on refusal"
       ],
       "evidence": [
         "ddec960",
-        "0895230"
+        "0895230",
+        "7e71bee"
       ],
       "open": [
         "exact legacy full allocator import matrix/mallinfo and diagnostic counters; allocation traces/performance optimizations deferred"
@@ -277,7 +303,12 @@
         "checked little-endian AArch64 ET_DYN load plans and load-bias alignment",
         "actual C++ emitted fixtures matched loader accept/refuse, relocation and post-relocation bytes",
         "ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE, RELR, Android packed RELA, ctor/dtor order",
-        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph"
+        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph",
+        "4 KiB GNU_RELRO pages seal after relocation, real original compiled guest STR fault with normal mutable adjacent data before reset",
+        "genuine RELA/APS2/standard and Android RELR+APS2 actual guest returns1165 pre-reset; independent legacy differential found standard RELR C++ left five pointers unrebased",
+        "explicit W+X, declared text relocation, executable stack and unsupported preinit rejection",
+        "GNU-only/SysV-only/dual hash native result842 pre-reset; full chain/name/bloom and dual count, 3 empty-export DSOs,25 malformed refused; portable reconstructed tests pass",
+        "nonexecuting actual relocation and referenced import diagnostics backed by common validated decoder"
       ],
       "evidence": [
         "5772192",
@@ -285,11 +316,21 @@
         "97cd527",
         "7423b6d",
         "2184981",
-        "a2f1931"
+        "a2f1931",
+        "1055e45",
+        "de16d2b",
+        "4cd39bd",
+        "cdca978",
+        "00aab88",
+        "0c245ec",
+        "4512e2c",
+        "21b6613",
+        "cd245f2",
+        "369782a"
       ],
       "open": [
-        "unsupported ELF types/architectures/relocations, GNU IFUNC, non-RELA, untyped external host versions",
-        "general DTV and late TLS-bearing objects; broader ELF corpus and Windows test"
+        "unsupported ELF types/architectures, GNU IFUNC, non-RELA and broader relocations; unapproved host versions denied (five exact libc contracts observed)",
+        "general DTV/late TLS-bearing objects; broader ELF corpus and native Windows test"
       ]
     },
     {
@@ -307,7 +348,12 @@
         "checked little-endian AArch64 ET_DYN load plans and load-bias alignment",
         "actual C++ emitted fixtures matched loader accept/refuse, relocation and post-relocation bytes",
         "ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE, RELR, Android packed RELA, ctor/dtor order",
-        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph"
+        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph",
+        "4 KiB GNU_RELRO pages seal after relocation, real original compiled guest STR fault with normal mutable adjacent data before reset",
+        "genuine RELA/APS2/standard and Android RELR+APS2 actual guest returns1165 pre-reset; independent legacy differential found standard RELR C++ left five pointers unrebased",
+        "explicit W+X, declared text relocation, executable stack and unsupported preinit rejection",
+        "GNU-only/SysV-only/dual hash native result842 pre-reset; full chain/name/bloom and dual count, 3 empty-export DSOs,25 malformed refused; portable reconstructed tests pass",
+        "nonexecuting actual relocation and referenced import diagnostics backed by common validated decoder"
       ],
       "evidence": [
         "5772192",
@@ -315,11 +361,21 @@
         "97cd527",
         "7423b6d",
         "2184981",
-        "a2f1931"
+        "a2f1931",
+        "1055e45",
+        "de16d2b",
+        "4cd39bd",
+        "cdca978",
+        "00aab88",
+        "0c245ec",
+        "4512e2c",
+        "21b6613",
+        "cd245f2",
+        "369782a"
       ],
       "open": [
-        "unsupported ELF types/architectures/relocations, GNU IFUNC, non-RELA, untyped external host versions",
-        "general DTV and late TLS-bearing objects; broader ELF corpus and Windows test"
+        "unsupported ELF types/architectures, GNU IFUNC, non-RELA and broader relocations; unapproved host versions denied (five exact libc contracts observed)",
+        "general DTV/late TLS-bearing objects; broader ELF corpus and native Windows test"
       ]
     },
     {
@@ -333,17 +389,25 @@
       ],
       "verified": [
         "deterministic root/dependency admission, exact module and version names, checked relocation and mapped transaction",
-        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO"
+        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO",
+        "exact code-origin shared between activity/worker owners; revocation survives permission toggles and batch transfer",
+        "bounded owner-only nested dependency graphs incl ancestor binding, atomic rollback, actual namespace activity integration"
       ],
       "evidence": [
         "a827907",
         "7cdb0ca",
         "052ea66",
         "e68353f",
-        "a2f1931"
+        "a2f1931",
+        "8b80706",
+        "9818b69",
+        "1a9cbc3",
+        "68a6d82",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
-        "cyclic dependency loading and general dynamic namespace semantics not claimed",
+        "cyclic dependencies rejected by both legacy and Rust; general Android namespace/interposition beyond bounded graph",
         "legacy executable code substitution not enabled in migration; no game-specific behavior patching",
         "full arbitrary package launcher integration remains separate"
       ]
@@ -359,17 +423,25 @@
       ],
       "verified": [
         "deterministic root/dependency admission, exact module and version names, checked relocation and mapped transaction",
-        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO"
+        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO",
+        "exact code-origin shared between activity/worker owners; revocation survives permission toggles and batch transfer",
+        "bounded owner-only nested dependency graphs incl ancestor binding, atomic rollback, actual namespace activity integration"
       ],
       "evidence": [
         "a827907",
         "7cdb0ca",
         "052ea66",
         "e68353f",
-        "a2f1931"
+        "a2f1931",
+        "8b80706",
+        "9818b69",
+        "1a9cbc3",
+        "68a6d82",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
-        "cyclic dependency loading and general dynamic namespace semantics not claimed",
+        "cyclic dependencies rejected by both legacy and Rust; general Android namespace/interposition beyond bounded graph",
         "legacy executable code substitution not enabled in migration; no game-specific behavior patching",
         "full arbitrary package launcher integration remains separate"
       ]
@@ -382,19 +454,27 @@
         "crates/armr-cpu/examples/fixture_call.rs",
         "crates/armr-cpu/examples/fixture_modules.rs",
         "crates/armr-cpu/examples/fixture_versioned.rs",
-        "crates/armr-cpu/examples/fixture_tls_loader.rs"
+        "crates/armr-cpu/examples/fixture_tls_loader.rs",
+        "crates/armr-elf/src/inspection.rs",
+        "crates/armr-elf/src/modules/probe.rs",
+        "crates/armr-elf/examples/fixture_import_probe.rs"
       ],
       "verified": [
-        "bounded genuine native diagnostic runs on explicitly supplied self-authored original ELF controls; exact independent fixture receipts"
+        "bounded genuine native diagnostic runs on explicitly supplied self-authored original ELF controls; exact independent fixture receipts",
+        "nonexecuting actual relocation counters and exact referenced weak/version/TLS imports; dependency-first and explicit host capability classification without fake addresses",
+        "historically verified actual packed/hash/host/TLS fixtures and real mapped eight-service host policy; portable reconstruction tests passed"
       ],
       "evidence": [
         "d416c33",
         "052ea66",
         "7423b6d",
-        "a2f1931"
+        "a2f1931",
+        "4512e2c",
+        "369782a"
       ],
       "open": [
-        "legacy probe CLI flags/output/real application diagnostic parity; no generic APK execution documented by these examples"
+        "legacy Windows executable/output format and ordinary user-facing launcher integration not replicated; API and original fixture diagnostic only",
+        "missing dependency paths, late dynamic scope, arbitrary third-party application coverage, and runtime execution are separate"
       ]
     },
     {
@@ -408,7 +488,9 @@
       ],
       "verified": [
         "bounded checked sparse address maps, permissions, instruction fetch, atomic compare/exchange and mapping identity",
-        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes"
+        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes",
+        "transactional joined RELRO parts retain atomic cross-boundary preflight",
+        "per-allocation executable origin invalidates on real permission transition; ordinary mapping identity stays stable"
       ],
       "evidence": [
         "2acb5cd",
@@ -416,7 +498,10 @@
         "b10212f",
         "d83fe3e",
         "a2058fe",
-        "0895230"
+        "0895230",
+        "1055e45",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
         "exact original range/query diagnostics, every libc string scan and general shared file mappings; no fast page-table claim"
@@ -433,7 +518,9 @@
       ],
       "verified": [
         "bounded checked sparse address maps, permissions, instruction fetch, atomic compare/exchange and mapping identity",
-        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes"
+        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes",
+        "transactional joined RELRO parts retain atomic cross-boundary preflight",
+        "per-allocation executable origin invalidates on real permission transition; ordinary mapping identity stays stable"
       ],
       "evidence": [
         "2acb5cd",
@@ -441,7 +528,10 @@
         "b10212f",
         "d83fe3e",
         "a2058fe",
-        "0895230"
+        "0895230",
+        "1055e45",
+        "cdca978",
+        "21b6613"
       ],
       "open": [
         "exact original range/query diagnostics, every libc string scan and general shared file mappings; no fast page-table claim"
@@ -495,11 +585,13 @@
         "crates/armr-memory/src/heap.rs"
       ],
       "verified": [
-        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership"
+        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership",
+        "host saved-state transfer of exact non-pinned allocation: snapshot before free, no publication on refusal"
       ],
       "evidence": [
         "ddec960",
-        "0895230"
+        "0895230",
+        "7e71bee"
       ],
       "open": [
         "legacy direct page table, committed-memory fast path, detailed telemetry/dispatch sampling and real performance measurements deferred; exact full allocator behavior not claimed"
@@ -513,11 +605,13 @@
         "crates/armr-memory/src/heap.rs"
       ],
       "verified": [
-        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership"
+        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership",
+        "host saved-state transfer of exact non-pinned allocation: snapshot before free, no publication on refusal"
       ],
       "evidence": [
         "ddec960",
-        "0895230"
+        "0895230",
+        "7e71bee"
       ],
       "open": [
         "legacy direct page table, committed-memory fast path, detailed telemetry/dispatch sampling and real performance measurements deferred; exact full allocator behavior not claimed"
@@ -554,13 +648,17 @@
       ],
       "verified": [
         "explicit sealed native import slots, actual checked SVC PC/opcode, address-space mapping receipt and owner checks (lane 3)",
-        "scalar/vector marshalling and typed JNI/libdl service adapters"
+        "scalar/vector marshalling and typed JNI/libdl service adapters",
+        "exact host ABI version policy pinned; five actual base libc contracts, no guessed versions"
       ],
       "evidence": [
         "77eefee",
         "d98168a",
         "a2058fe",
-        "a2f1931"
+        "a2f1931",
+        "296d541",
+        "26e7ce0",
+        "404f3af"
       ],
       "open": [
         "full arbitrary legacy registration, data symbols/import callback journal, legacy full vector/transfer control dispatch and original tool UI; named capabilities not faked"
@@ -577,13 +675,17 @@
       ],
       "verified": [
         "explicit sealed native import slots, actual checked SVC PC/opcode, address-space mapping receipt and owner checks (lane 3)",
-        "scalar/vector marshalling and typed JNI/libdl service adapters"
+        "scalar/vector marshalling and typed JNI/libdl service adapters",
+        "exact host ABI version policy pinned; five actual base libc contracts, no guessed versions"
       ],
       "evidence": [
         "77eefee",
         "d98168a",
         "a2058fe",
-        "a2f1931"
+        "a2f1931",
+        "296d541",
+        "26e7ce0",
+        "404f3af"
       ],
       "open": [
         "full arbitrary legacy registration, data symbols/import callback journal, legacy full vector/transfer control dispatch and original tool UI; named capabilities not faked"

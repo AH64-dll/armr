@@ -50,7 +50,7 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.85.1
         run: |
           python tests/migration/elf_differential.py
-          python tests/migration/link_differential.py
+          python tests/migration/link_differential.py --strict-gnu-hash
   native-windows:
     if: inputs.full_windows
     runs-on: windows-2022

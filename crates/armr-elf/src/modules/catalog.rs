@@ -2,12 +2,12 @@
 //! graph. Unlike one fixed address window, it also accepts actual code in an
 //! admitted dependency. A mapped import trampoline is not a guest callback.
 use super::{ModuleSet, EXECUTE, WRITE};
-use armr_memory::{AddressSpace, Fault, MappingKey, Permissions};
+use armr_memory::{AddressSpace, ExecutableKey, Fault, Permissions};
 #[derive(Clone)]
 struct Executable {
     start: u64,
     end: u64,
-    mapping: MappingKey,
+    mapping: ExecutableKey,
 }
 /// Immutable code provenance. Cloning preserves the original allocation keys
 /// and address-space owner; it does not bless a new or remapped image.
@@ -33,7 +33,7 @@ impl CodeMap {
             code.push(Executable {
                 start,
                 end,
-                mapping: mem.mapping_key(start, len)?,
+                mapping: mem.executable_key(start, len)?,
             });
         }
         code.sort_unstable_by_key(|r| r.start);
@@ -108,7 +108,7 @@ impl ModuleSet<'_> {
                         .checked_add(seg.memory_size)
                         .ok_or(CatalogError::Map(Fault::Overflow))?,
                     mapping: memory
-                        .mapping_key(seg.guest_start, len)
+                        .executable_key(seg.guest_start, len)
                         .map_err(CatalogError::Map)?,
                 });
             }

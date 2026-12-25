@@ -95,10 +95,14 @@ impl Registry {
         !self.pending.is_empty()
     }
     /// Verify live committed mappings before handing out addresses. The trusted
-    /// runtime owns their contents and permissions; stale remaps are rejected.
+    /// runtime owns their contents and permissions; stale remaps and revoked
+    /// executable provenance are rejected.
     pub fn validate(&self, mem: &AddressSpace) -> Result<(), OpenError> {
         for m in &self.batches {
             mem.validate_batch(m)?;
+        }
+        for r in &self.records {
+            r.info.validate_code(mem)?;
         }
         Ok(())
     }
@@ -522,6 +526,9 @@ impl Registry {
         for p in &self.pending[..n] {
             for b in &p.batches {
                 mem.validate_batch(b)?
+            }
+            for r in &p.records {
+                r.info.validate_code(mem)?;
             }
         }
         Ok(())

@@ -77,6 +77,7 @@ impl StaticTls {
     pub fn module_offset(&self, name: &str) -> Option<u64> {
         self.offsets.get(name).map(|r| r.0)
     }
+    #[cfg(feature = "mapped-memory")]
     pub(crate) fn module_info(&self, name: &str) -> Option<(u64, u64)> {
         self.offsets.get(name).map(|&(first, _, id)| (id, first))
     }

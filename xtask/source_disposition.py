@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 COVERAGE=ROOT/"docs/migration/coverage"
 BASELINE="04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5"
-REVIEW="f1647d7513c79c85ec225cb85a7cdeae3aee8f59"
+REVIEW="557faa02b2307e4bd8f600b2e7684019bc5a7340"
 PARTIAL="partial_scoped_counterpart"
 OPEN="retained_unported_or_unverified"
 REFERENCE="reference_or_oracle"
@@ -37,7 +37,7 @@ def row(path,lane,core):
         partial={
             "bionic_assets":"checked scoped immutable asset grants",
             "bionic_atexit":"24 exact original finalizer traces and scoped teardown",
-            "bionic_files":"private FD grants/mounts/stat/lock and MAP_PRIVATE",
+            "bionic_files":"private FD grants/mounts/stat/lock, MAP_PRIVATE and actual scoped directory operations",
             "bionic_locales":"ASCII C-locale string/number subset",
             "bionic_numbers":"bounded narrow/wide integer and 2286 differential rows",
             "bionic_process":"guest env, pid, auxv/page, private futex",
@@ -49,7 +49,7 @@ def row(path,lane,core):
             "bionic_sync":"checked mutex/cond/sem/rwlock/once and native workers",
             "bionic_thread_state":"checked per-owner thread/stop/TLS mapping",
             "bionic_threads":"genuine guest pthread create/join/detach/exit and optional hooks",
-            "bionic_time":"native clocks/calendar/UTC/local and checked ABI; Windows link fix pending native retry",
+            "bionic_time":"native clocks/calendar/UTC/local and checked ABI; scoped actual Windows C9.1 clock test passed",
             "bionic_tls":"actual static IE template/thread storage and cleanup",
         }
         if name in partial:
@@ -68,7 +68,7 @@ def row(path,lane,core):
             return info(REFERENCE,"Original fixed Java Probe oracle retained, separate controlled OpenJDK fixture","Not arbitrary Android class/ART/DEX or official service coverage.")
         if name=="desktop_jvm":
             return info(PARTIAL,"Linux opt-in fixed typed out-of-process Java Probe","General hosted desktop JVM/ART/DEX; no arbitrary class execution.")
-        return info(PARTIAL,"Named JNI slot coverage in crates/armr-jni/coverage; serial and separate actual guest pthread routes","Unimplemented/partial slots, shared native Activity+workers and full Android framework/ART/DEX.")
+        return info(PARTIAL,"Named JNI slot coverage in crates/armr-jni/coverage; serial and separate actual guest pthread routes","Unimplemented/partial slots, broader shared Activity+worker/media/loader integration and full Android framework/ART/DEX.")
     if path.endswith(".patch") or "third_party" in path:
         return info(DEPENDENCY,"Retain external pinned translator/native build adapter and credits","Verify pinned dependency licensing/ABI/native target behavior; do not call the translator entirely Rust.")
     if any(s in path for s in ("_smoke","_fixture","Test-Native","Test-Candy")):

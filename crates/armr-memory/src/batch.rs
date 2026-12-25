@@ -87,7 +87,11 @@ impl AddressSpace {
         // All arithmetic, capacity and overlaps preflighted above.
         for (base, mut r) in incoming.regions {
             self.generation += 1;
+            // New publication gives fresh identity, but must not erase a
+            // permission mutation in its incoming allocation.
+            let pristine = r.protection_generation == r.allocation_id;
             r.allocation_id = self.generation;
+            r.protection_generation = if pristine { self.generation } else { 0 };
             regions.push((base, r.bytes.len(), r.allocation_id));
             self.regions.insert(base, r);
         }

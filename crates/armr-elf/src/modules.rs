@@ -181,6 +181,7 @@ impl<'a> PreparedModules<'a> {
                 .or_else(|| host(sym, None)),
         }
     }
+    #[cfg(feature = "mapped-memory")]
     pub(crate) fn link_with_prior_tls(
         &self,
         mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
@@ -288,3 +289,5 @@ pub mod libdl;
 pub mod static_tls;
 
 pub mod host;
+
+pub mod probe;

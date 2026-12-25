@@ -36,6 +36,7 @@ struct Region {
     // Only pages owned by the same mmap arena can participate in cross-region copies.
     join: Option<std::sync::Arc<()>>,
     allocation_id: u64,
+    protection_generation: u64,
     bytes: Vec<u8>,
     perm: Permissions,
 }
@@ -108,6 +109,7 @@ impl AddressSpace {
                 bytes,
                 perm,
                 allocation_id: g,
+                protection_generation: g,
             },
         );
         self.mapped = total;
@@ -120,6 +122,7 @@ impl AddressSpace {
         if region.perm != perm {
             self.generation = self.generation.checked_add(1).ok_or(Fault::Overflow)?;
             region.perm = perm;
+            region.protection_generation = self.generation;
         }
         Ok(())
     }
@@ -297,6 +300,7 @@ impl AddressSpace {
         }
         r.bytes.resize(len, 0);
         r.allocation_id = g;
+        r.protection_generation = g;
         self.generation = g;
         self.mapped = total;
         Ok(g)
@@ -341,5 +345,36 @@ impl AddressSpace {
             owner: self.identity.clone(),
             id: self.allocation_id(addr, len)?,
         })
+    }
+}
+
+/// A code-origin receipt, distinct from an ordinary allocation identity.
+/// Only a freshly published executable allocation can issue one. Any actual
+/// in-place permission transition permanently revokes that origin; toggling
+/// back to RX cannot reauthorize changed bytes. Unrelated mappings do not revoke.
+#[derive(Clone)]
+pub struct ExecutableKey(MappingKey);
+impl ExecutableKey {
+    pub fn matches(&self, mem: &AddressSpace, addr: u64, len: usize) -> bool {
+        self.0.matches(mem, addr, len) && mem.pristine_executable(addr, len).is_ok()
+    }
+}
+impl AddressSpace {
+    fn pristine_executable(&self, addr: u64, len: usize) -> Result<(), Fault> {
+        if len == 0 {
+            return Err(Fault::Invalid);
+        }
+        let (base, _) = self.locate(addr, len, Permissions::X)?;
+        let region = &self.regions[&base];
+        if !matches!(region.perm, Permissions::X | Permissions::RX)
+            || region.protection_generation != region.allocation_id
+        {
+            return Err(Fault::Denied);
+        }
+        Ok(())
+    }
+    pub fn executable_key(&self, addr: u64, len: usize) -> Result<ExecutableKey, Fault> {
+        self.pristine_executable(addr, len)?;
+        Ok(ExecutableKey(self.mapping_key(addr, len)?))
     }
 }

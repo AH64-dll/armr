@@ -13,7 +13,9 @@ use armr_elf::modules::{
     handles::Handles,
     host::{HostBindings, HostLibraries},
     libdl::{GuestLibDl, Import, Reply},
+    probe::Disposition,
     runtime::Registry,
+    PreparedModules,
 };
 use armr_memory::{heap::GuestHeap, stack::GuestStack, AddressSpace, Permissions};
 use armr_platform::SystemClocks;
@@ -212,6 +214,24 @@ fn main() -> Result<(), String> {
         let mut m = AddressSpace::new(1 << 20, 64);
         let mut r = Registry::new(BASE).map_err(err)?;
         let catalog = BTreeMap::from([("root.so", bad.as_slice())]);
+        let probe = PreparedModules::prepare("root.so", &catalog, BASE, &policy.dependencies())
+            .map_err(err)?;
+        let inspection = probe.inspect_bindings(policy).map_err(err)?;
+        let imports = &inspection.modules[0].bindings;
+        if imports
+            .iter()
+            .filter(|i| i.disposition == Disposition::Missing)
+            .count()
+            != 5
+            || imports
+                .iter()
+                .filter(|i| i.disposition == Disposition::HostGrant)
+                .count()
+                != 3
+        {
+            return Err("static missing-version probe disagrees with grant policy".into());
+        }
+
         if r.stage_static_tls_bound("root.so", &catalog, policy, &mut m)
             .is_ok()
             || m.mapped_bytes() != 0
@@ -235,6 +255,17 @@ fn main() -> Result<(), String> {
     let mut stacks = vec![];
     for i in 0..8 {
         stacks.push(GuestStack::map(&mut m, STACK + i * 65536, 32768).map_err(err)?);
+    }
+    let probe =
+        PreparedModules::prepare("root.so", &cat, BASE, &bindings.dependencies()).map_err(err)?;
+    let inspection = probe.inspect_bindings(&bindings).map_err(err)?;
+    let probe_imports = &inspection.modules[0].bindings;
+    if probe_imports.len() != 8
+        || probe_imports
+            .iter()
+            .any(|i| i.disposition != Disposition::HostGrant)
+    {
+        return Err("static probe missed an actually mapped service grant".into());
     }
     let mut registry = Registry::new(BASE).map_err(err)?;
     let (token, tls) = registry
@@ -316,6 +347,7 @@ fn main() -> Result<(), String> {
     run.services
         .detach_serial(tid, false, run.cpu.memory_mut())
         .map_err(err)?;
+    println!("ARMR_STATIC_HOST_POLICY exact_grants=8 three_negative_policies_missing=5_each actual_service_map=true synthetic=true");
     println!("ARMR_OWNED_HOST_VERSIONS value=81 exact_libc_grants=5 native_libc_calls=11 late_ctor=1 late_fini=1 no_heap_leak=true controls_refused=3 synthetic=true");
     Ok(())
 }

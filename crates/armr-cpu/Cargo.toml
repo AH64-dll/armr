@@ -51,3 +51,11 @@ required-features = ["native-jit"]
 [[example]]
 name = "fixture_relro"
 required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_packed"
+required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_hash_styles"
+required-features = ["native-jit"]

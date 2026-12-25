@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseline": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
-  "code_scope_snapshot": "f1647d7513c79c85ec225cb85a7cdeae3aee8f59",
+  "code_scope_snapshot": "557faa02b2307e4bd8f600b2e7684019bc5a7340",
   "scope": "Each original blob dispositioned by responsibility; no complete-Rust-file or compatibility percentage; all actual checkpoints independently scoped and native devices external.",
   "statuses": {
     "partial_scoped_counterpart": "Some source counterpart exists with scoped evidence; NOT equivalent full file.",
@@ -357,7 +357,7 @@
       "original_blob": "cabf10b72c2dd51a3058d79a331cbb7929417244",
       "lane": 3,
       "status": "partial_scoped_counterpart",
-      "scope": "private FD grants/mounts/stat/lock and MAP_PRIVATE",
+      "scope": "private FD grants/mounts/stat/lock, MAP_PRIVATE and actual scoped directory operations",
       "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
@@ -365,7 +365,7 @@
       "original_blob": "fa37f029f0a68c6d92342cdbbef73637ea52d127",
       "lane": 3,
       "status": "partial_scoped_counterpart",
-      "scope": "private FD grants/mounts/stat/lock and MAP_PRIVATE",
+      "scope": "private FD grants/mounts/stat/lock, MAP_PRIVATE and actual scoped directory operations",
       "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
@@ -685,7 +685,7 @@
       "original_blob": "048683269c30b1f21c6c8e0ae0f6b38efb188ed1",
       "lane": 3,
       "status": "partial_scoped_counterpart",
-      "scope": "native clocks/calendar/UTC/local and checked ABI; Windows link fix pending native retry",
+      "scope": "native clocks/calendar/UTC/local and checked ABI; scoped actual Windows C9.1 clock test passed",
       "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
@@ -693,7 +693,7 @@
       "original_blob": "f08923c5946548a5b6917ef9a539533ca4d2dfcf",
       "lane": 3,
       "status": "partial_scoped_counterpart",
-      "scope": "native clocks/calendar/UTC/local and checked ABI; Windows link fix pending native retry",
+      "scope": "native clocks/calendar/UTC/local and checked ABI; scoped actual Windows C9.1 clock test passed",
       "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
@@ -1022,7 +1022,7 @@
       "lane": 5,
       "status": "partial_scoped_counterpart",
       "scope": "Named JNI slot coverage in crates/armr-jni/coverage; serial and separate actual guest pthread routes",
-      "remaining": "Unimplemented/partial slots, shared native Activity+workers and full Android framework/ART/DEX."
+      "remaining": "Unimplemented/partial slots, broader shared Activity+worker/media/loader integration and full Android framework/ART/DEX."
     },
     {
       "original_path": "native-runtime/win/aarch64/guest_jni.h",
@@ -1030,7 +1030,7 @@
       "lane": 5,
       "status": "partial_scoped_counterpart",
       "scope": "Named JNI slot coverage in crates/armr-jni/coverage; serial and separate actual guest pthread routes",
-      "remaining": "Unimplemented/partial slots, shared native Activity+workers and full Android framework/ART/DEX."
+      "remaining": "Unimplemented/partial slots, broader shared Activity+worker/media/loader integration and full Android framework/ART/DEX."
     },
     {
       "original_path": "native-runtime/win/aarch64/guest_jni_backend.h",
@@ -1038,7 +1038,7 @@
       "lane": 5,
       "status": "partial_scoped_counterpart",
       "scope": "Named JNI slot coverage in crates/armr-jni/coverage; serial and separate actual guest pthread routes",
-      "remaining": "Unimplemented/partial slots, shared native Activity+workers and full Android framework/ART/DEX."
+      "remaining": "Unimplemented/partial slots, broader shared Activity+worker/media/loader integration and full Android framework/ART/DEX."
     },
     {
       "original_path": "native-runtime/win/aarch64/guest_jni_desktop_smoke.cpp",

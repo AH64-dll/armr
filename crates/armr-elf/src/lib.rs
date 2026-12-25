@@ -358,6 +358,7 @@ impl<'a> LoadPlan<'a> {
         Ok(())
     }
 }
+pub mod inspection;
 mod link;
 mod versions;
 pub use versions::VersionRequirement;

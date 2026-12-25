@@ -1,5 +1,6 @@
 //! Phase two: inspect ELF metadata, resolve symbols, and produce a sparse,
 //! read-only relocated view. This does not open files named by DT_NEEDED.
+use super::inspection::{RelocationEncoding, RelocationRecord};
 use super::*;
 use modules::static_tls::TlsTarget;
 use std::collections::BTreeMap;
@@ -26,6 +27,133 @@ pub struct LinkedImage<'a> {
     patches: BTreeMap<u64, [u8; 8]>,
     initializers: Vec<u64>,
     finalizers: Vec<u64>,
+}
+// GNU symbols are ordered by hash bucket after symoffset. Validate the
+// complete bounded group topology, names, bloom bits and chains even in a
+// dual-hash ELF. The AOSP linker GNU layout is documented in its own reader:
+// https://android.googlesource.com/platform/bionic/+/refs/heads/main/linker/linker.cpp
+struct GnuHash<'a> {
+    count: u64,
+    first: u64,
+    nb: u64,
+    shift: u32,
+    bloom: &'a [u8],
+    chains: &'a [u8],
+    groups: Vec<(u64, u64)>, // (first symbol index, bucket index)
+}
+impl<'a> GnuHash<'a> {
+    fn parse(p: &LoadPlan<'a>, va: u64) -> Result<Self> {
+        let h = p.metadata(va, 16)?;
+        let (nb, first, words, shift) = (
+            u64::from(u32at(h, 0)),
+            u64::from(u32at(h, 4)),
+            u64::from(u32at(h, 8)),
+            u32at(h, 12),
+        );
+        if nb == 0
+            || nb > MAX_ITEMS
+            || first == 0
+            || first > MAX_ITEMS
+            || words == 0
+            || words > MAX_ITEMS
+            || !words.is_power_of_two()
+            || shift >= 32
+        {
+            return Err(Error::Dynamic);
+        }
+        let bloom_at = add(va, 16)?;
+        let bloom = p.metadata(bloom_at, words * 8)?;
+        let bucket_at = add(bloom_at, words * 8)?;
+        let buckets = p.metadata(bucket_at, nb * 4)?;
+        let mut groups = Vec::new();
+        groups
+            .try_reserve_exact(nb as usize)
+            .map_err(|_| Error::Limit)?;
+        for (bucket, b) in buckets.chunks_exact(4).enumerate() {
+            let start = u64::from(u32at(b, 0));
+            if start == 0 {
+                continue;
+            }
+            if start < first || start >= MAX_ITEMS {
+                return Err(Error::Dynamic);
+            }
+            groups.push((start, bucket as u64));
+        }
+        groups.sort_unstable();
+        if groups.is_empty() {
+            return Ok(Self {
+                count: first,
+                first,
+                nb,
+                shift,
+                bloom,
+                chains: &[],
+                groups,
+            });
+        }
+        if groups[0].0 != first || groups.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(Error::Dynamic);
+        }
+        let chain_at = add(bucket_at, nb * 4)?;
+        let last = groups.last().expect("not empty").0;
+        let mut count = None;
+        for i in last..MAX_ITEMS {
+            if u32at(p.metadata(add(chain_at, (i - first) * 4)?, 4)?, 0) & 1 != 0 {
+                count = Some(i + 1);
+                break;
+            }
+        }
+        let count = count.ok_or(Error::Dynamic)?;
+        let chains = p.metadata(chain_at, (count - first) * 4)?;
+        // The chain's terminator must coincide with the *next* bucket's
+        // initial symbol, not merely the largest bucket's terminating entry.
+        for (g, &(start, _)) in groups.iter().enumerate() {
+            let end = groups.get(g + 1).map_or(count, |x| x.0);
+            for i in start..end {
+                let word = u32at(chains, ((i - first) * 4) as usize);
+                if (word & 1 != 0) != (i + 1 == end) {
+                    return Err(Error::Dynamic);
+                }
+            }
+        }
+        Ok(Self {
+            count,
+            first,
+            nb,
+            shift,
+            bloom,
+            chains,
+            groups,
+        })
+    }
+    fn validate_names(&self, d: &Dynamic<'_>) -> Result<()> {
+        let mut remaining = 64usize << 20; // bounded total string hashing work
+        for (g, &(start, bucket)) in self.groups.iter().enumerate() {
+            let end = self.groups.get(g + 1).map_or(self.count, |x| x.0);
+            for i in start..end {
+                let sym = &d.symbols[i as usize * 24..(i as usize + 1) * 24];
+                let name = d.name(u64::from(u32at(sym, 0)))?;
+                if name.is_empty() {
+                    return Err(Error::Dynamic);
+                }
+                remaining = remaining.checked_sub(name.len()).ok_or(Error::Limit)?;
+                let hash = name.iter().fold(5381u32, |h, &c| {
+                    h.wrapping_mul(33).wrapping_add(u32::from(c))
+                });
+                let chain = u32at(self.chains, ((i - self.first) * 4) as usize);
+                let w = ((u64::from(hash) / 64) & (self.bloom.len() as u64 / 8 - 1)) * 8;
+                let word = u64at(self.bloom, w as usize);
+                let mask = (1u64 << (hash & 63)) | (1u64 << ((hash >> self.shift) & 63));
+                if u64::from(hash) % self.nb != bucket
+                    || hash & !1 != chain & !1
+                    || word & mask != mask
+                {
+                    return Err(Error::Dynamic);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 impl<'a> LoadPlan<'a> {
     // Dynamic metadata is required to be file-backed; a guest BSS region is
@@ -87,19 +215,21 @@ impl<'a> Dynamic<'a> {
         if get(32) != 0 || get(33) != 0 {
             return Err(Error::Unsupported(32));
         }
-        let count = if get(4) != 0 {
-            let h = plan.metadata(get(4), 8)?;
-            let buckets = u64::from(u32at(h, 0));
-            let chains = u64::from(u32at(h, 4));
-            if chains == 0 || chains > MAX_ITEMS {
-                return Err(Error::Dynamic);
-            }
-            plan.metadata(get(4), (2 + buckets + chains) * 4)?;
-            chains
-        } else if get(0x6ffffef5) != 0 {
-            Self::gnu_count(plan, get(0x6ffffef5))?
+        let gnu = if get(0x6ffffef5) != 0 {
+            Some(GnuHash::parse(plan, get(0x6ffffef5))?)
         } else {
-            return Err(Error::Dynamic);
+            None
+        };
+        let sysv = if get(4) != 0 {
+            Some(Self::sysv_count(plan, get(4))?)
+        } else {
+            None
+        };
+        let count = match (sysv, gnu.as_ref().map(|g| g.count)) {
+            (Some(s), Some(g)) if s == g => s,
+            (Some(s), None) => s,
+            (None, Some(g)) => g,
+            _ => return Err(Error::Dynamic),
         };
         let strings = plan.metadata(get(5), get(10))?;
         let symbols = plan.metadata(get(6), count * 24)?;
@@ -121,6 +251,9 @@ impl<'a> Dynamic<'a> {
                 return Err(Error::Dynamic);
             }
             this.needed.push(s);
+        }
+        if let Some(gnu) = gnu {
+            gnu.validate_names(&this)?;
         }
         this.versions = Versions::parse(&this, count)?;
         for (i, s) in symbols.chunks_exact(24).enumerate() {
@@ -174,38 +307,18 @@ impl<'a> Dynamic<'a> {
         }
         Ok(this)
     }
-    fn gnu_count(p: &LoadPlan<'_>, va: u64) -> Result<u64> {
-        let h = p.metadata(va, 16)?;
-        let (nb, off, nbloom) = (
-            u64::from(u32at(h, 0)),
-            u64::from(u32at(h, 4)),
-            u64::from(u32at(h, 8)),
-        );
-        if nb == 0 || nb > MAX_ITEMS || nbloom == 0 || off == 0 || off > MAX_ITEMS {
+    fn sysv_count(p: &LoadPlan<'_>, va: u64) -> Result<u64> {
+        let h = p.metadata(va, 8)?;
+        let buckets = u64::from(u32at(h, 0));
+        let chains = u64::from(u32at(h, 4));
+        if buckets == 0 || buckets > MAX_ITEMS || chains == 0 || chains > MAX_ITEMS {
             return Err(Error::Dynamic);
         }
-        let bloom = add(va, 16)?;
-        p.metadata(bloom, nbloom * 8)?;
-        let buckets = add(bloom, nbloom * 8)?;
-        let table = p.metadata(buckets, nb * 4)?;
-        let mut highest = 0;
-        for b in table.chunks_exact(4) {
-            let v = u64::from(u32at(b, 0));
-            if v != 0 && (v < off || v >= MAX_ITEMS) {
-                return Err(Error::Dynamic);
-            }
-            highest = highest.max(v);
+        let t = p.metadata(add(va, 8)?, (buckets + chains) * 4)?;
+        if t.chunks_exact(4).any(|e| u64::from(u32at(e, 0)) >= chains) {
+            return Err(Error::Dynamic);
         }
-        if highest == 0 {
-            return Ok(off);
-        }
-        let chain = add(buckets, nb * 4)?;
-        for i in highest..MAX_ITEMS {
-            if u32at(p.metadata(add(chain, (i - off) * 4)?, 4)?, 0) & 1 != 0 {
-                return Ok(i + 1);
-            }
-        }
-        Err(Error::Dynamic)
+        Ok(chains)
     }
     pub(crate) fn tag(&self, k: u64) -> u64 {
         self.tags.get(&k).copied().unwrap_or(0)
@@ -233,9 +346,11 @@ impl<'a> Dynamic<'a> {
     pub fn versioned_export(&self, name: &[u8], version: &[u8]) -> Option<u64> {
         self.versioned_exports.get(name)?.get(version).copied()
     }
+    #[cfg(feature = "mapped-memory")]
     pub(crate) fn tls_exports(&self) -> impl Iterator<Item = (&[u8], u64)> + '_ {
         self.tls_exports.iter().map(|(&n, &v)| (n, v))
     }
+    #[cfg(feature = "mapped-memory")]
     pub(crate) fn tls_versioned_exports(&self) -> impl Iterator<Item = (&[u8], &[u8], u64)> + '_ {
         self.tls_versions
             .iter()
@@ -274,19 +389,11 @@ impl<'a> Dynamic<'a> {
             t.addr = add(t.first, self.tls_defined(s)?)?;
             return Ok(t);
         }
-        if s[4] & 15 != 6 || !matches!(s[4] >> 4, 1 | 2) || s[5] & 3 != 0 {
-            return Err(Error::Symbol);
-        }
-        let name = self.name(u64::from(u32at(s, 0)))?;
-        if name.is_empty() {
-            return Err(Error::Symbol);
-        }
-        let version = match self.versions.get(idx, false)? {
-            Version::Unversioned => None,
-            Version::Required(r) => Some(r),
-            _ => return Err(Error::Symbol),
-        };
-        resolver(name, version).ok_or_else(|| Error::Unresolved(name.to_vec()))
+        let import = self.inspect_symbol(idx, true)?.ok_or(Error::Symbol)?;
+        let version = import
+            .version
+            .map(|(library, version)| VersionRequirement { library, version });
+        resolver(import.symbol, version).ok_or_else(|| Error::Unresolved(import.symbol.to_vec()))
     }
     pub(crate) fn name(&self, offset: u64) -> Result<&'a [u8]> {
         let s = self
@@ -334,24 +441,59 @@ impl<'a> Dynamic<'a> {
         if u16at(s, 6) != 0 {
             return self.defined(s);
         }
-        if matches!(s[4] & 15, 6 | 10) || s[5] & 3 != 0 {
+        let import = self.inspect_symbol(idx, false)?.ok_or(Error::Symbol)?;
+        let req = import
+            .version
+            .map(|(library, version)| VersionRequirement { library, version });
+        match resolver(import.symbol, req).filter(|&v| v != 0) {
+            Some(v) => Ok(v),
+            None if import.weak && req.is_none() => Ok(0),
+            _ => Err(Error::Unresolved(import.symbol.to_vec())),
+        }
+    }
+    pub(super) fn inspect_symbol(
+        &self,
+        idx: u32,
+        tls: bool,
+    ) -> Result<Option<super::inspection::ImportKey<'a>>> {
+        if idx == 0 && tls {
+            if self.plan.tls.is_none() {
+                return Err(Error::Symbol);
+            }
+            return Ok(None);
+        }
+        let sym = block(self.symbols, u64::from(idx) * 24, 24)?;
+        if u16at(sym, 6) != 0 {
+            if tls {
+                self.tls_defined(sym)?;
+            } else {
+                self.defined(sym)?;
+            }
+            return Ok(None);
+        }
+        let kind = sym[4] & 15;
+        if (tls && kind != 6)
+            || (!tls && matches!(kind, 6 | 10))
+            || sym[5] & 3 != 0
+            || !matches!(sym[4] >> 4, 1 | 2)
+        {
             return Err(Error::Symbol);
         }
-        let binding = s[4] >> 4;
-        let name = self.name(u64::from(u32at(s, 0)))?;
-        if name.is_empty() || !matches!(binding, 1 | 2) {
+        let symbol = self.name(u64::from(u32at(sym, 0)))?;
+        if symbol.is_empty() {
             return Err(Error::Symbol);
         }
-        let req = match self.versions.get(idx, false)? {
-            Version::Required(r) => Some(r),
+        let version = match self.versions.get(idx, false)? {
             Version::Unversioned => None,
+            Version::Required(r) => Some((r.library, r.version)),
             _ => return Err(Error::Symbol),
         };
-        match resolver(name, req).filter(|&v| v != 0) {
-            Some(v) => Ok(v),
-            None if binding == 2 && req.is_none() => Ok(0),
-            _ => Err(Error::Unresolved(name.to_vec())),
-        }
+        Ok(Some(super::inspection::ImportKey {
+            symbol,
+            version,
+            weak: sym[4] >> 4 == 2,
+            tls,
+        }))
     }
     pub fn relocate(
         &self,
@@ -373,42 +515,23 @@ impl<'a> Dynamic<'a> {
     ) -> Result<LinkedImage<'a>> {
         self.relocate_inner(resolver, true, local, tls)
     }
-    fn relocate_inner(
+    pub(super) fn walk_relocations(
         &self,
-        mut resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
-        allow_static_tls: bool,
-        local: Option<TlsTarget>,
-        mut tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<TlsTarget>,
-    ) -> Result<LinkedImage<'a>> {
-        if self.plan.tls.is_some() && (!allow_static_tls || local.is_none()) {
-            return Err(Error::Unsupported(1030));
-        }
-        let mut out = LinkedImage {
-            plan: self.plan,
-            patches: BTreeMap::new(),
-            initializers: Vec::new(),
-            finalizers: Vec::new(),
+        mut emit: impl FnMut(RelocationRecord) -> Result<()>,
+    ) -> Result<()> {
+        let mut count = 0u64;
+        let mut visit = |encoding, va, info, addend| {
+            count = count.checked_add(1).ok_or(Error::Limit)?;
+            if count > MAX_ITEMS {
+                return Err(Error::Limit);
+            }
+            emit(RelocationRecord {
+                encoding,
+                va,
+                info,
+                addend,
+            })
         };
-        let mut apply =
-            |out: &mut LinkedImage<'a>, va: u64, info: u64, addend: i64| -> Result<()> {
-                let symbol = (info >> 32) as u32;
-                if info as u32 == 1030 && allow_static_tls {
-                    let t = self.tls_resolve(symbol, local, &mut tls)?;
-                    let value = t
-                        .addr
-                        .checked_add_signed(addend)
-                        .filter(|&a| a >= t.first && a < t.end)
-                        .ok_or(Error::Relocation)?;
-                    return out.patch(va, value);
-                }
-                let base = match info as u32 {
-                    1027 if symbol == 0 => self.plan.bias,
-                    257 | 1025 | 1026 => self.resolve(symbol, &mut resolver)?,
-                    1027 => return Err(Error::Relocation),
-                    other => return Err(Error::Unsupported(other)),
-                };
-                out.patch(va, base.checked_add_signed(addend).ok_or(Error::Overflow)?)
-            };
         for (ptr, size, plt) in [(7, 8, false), (23, 2, true)] {
             let n = self.tag(size);
             if n == 0 {
@@ -423,7 +546,16 @@ impl<'a> Dynamic<'a> {
                 return Err(Error::Relocation);
             }
             for r in self.plan.metadata(self.tag(ptr), n)?.chunks_exact(24) {
-                apply(&mut out, u64at(r, 0), u64at(r, 8), u64at(r, 16) as i64)?;
+                visit(
+                    if plt {
+                        RelocationEncoding::PltRela
+                    } else {
+                        RelocationEncoding::Rela
+                    },
+                    u64at(r, 0),
+                    u64at(r, 8),
+                    Some(u64at(r, 16) as i64),
+                )?;
             }
         }
         // DT_RELR (standard) and Android's older OS-specific encoding.
@@ -442,17 +574,22 @@ impl<'a> Dynamic<'a> {
             {
                 return Err(Error::Relocation);
             }
+            let encoding = if ptr == 36 {
+                RelocationEncoding::Relr
+            } else {
+                RelocationEncoding::AndroidRelr
+            };
             let mut next = None;
             for word in self.plan.metadata(self.tag(ptr), n)?.chunks_exact(8) {
                 let e = u64at(word, 0);
                 if e & 1 == 0 {
-                    out.implicit(e)?;
+                    visit(encoding, e, 1027, None)?;
                     next = Some(add(e, 8)?);
                 } else {
                     let start = next.ok_or(Error::Relocation)?;
                     for bit in 0..63 {
                         if (e >> (bit + 1)) & 1 != 0 {
-                            out.implicit(add(start, bit * 8)?)?;
+                            visit(encoding, add(start, bit * 8)?, 1027, None)?;
                         }
                     }
                     next = Some(add(start, 63 * 8)?);
@@ -466,9 +603,50 @@ impl<'a> Dynamic<'a> {
                 return Err(Error::Relocation);
             }
             super::packed::decode(self.plan.metadata(va, n)?, |va, info, a| {
-                apply(&mut out, va, info, a)
+                visit(RelocationEncoding::AndroidPackedRela, va, info, Some(a))
             })?;
         }
+        Ok(())
+    }
+    fn relocate_inner(
+        &self,
+        mut resolver: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        allow_static_tls: bool,
+        local: Option<TlsTarget>,
+        mut tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<TlsTarget>,
+    ) -> Result<LinkedImage<'a>> {
+        if self.plan.tls.is_some() && (!allow_static_tls || local.is_none()) {
+            return Err(Error::Unsupported(1030));
+        }
+        let mut out = LinkedImage {
+            plan: self.plan,
+            patches: BTreeMap::new(),
+            initializers: Vec::new(),
+            finalizers: Vec::new(),
+        };
+        self.walk_relocations(|r| {
+            let va = r.va;
+            let Some(addend) = r.addend else {
+                return out.implicit(va);
+            };
+            let symbol = (r.info >> 32) as u32;
+            if r.info as u32 == 1030 && allow_static_tls {
+                let t = self.tls_resolve(symbol, local, &mut tls)?;
+                let value = t
+                    .addr
+                    .checked_add_signed(addend)
+                    .filter(|&a| a >= t.first && a < t.end)
+                    .ok_or(Error::Relocation)?;
+                return out.patch(va, value);
+            }
+            let base = match r.info as u32 {
+                1027 if symbol == 0 => self.plan.bias,
+                257 | 1025 | 1026 => self.resolve(symbol, &mut resolver)?,
+                1027 => return Err(Error::Relocation),
+                other => return Err(Error::Unsupported(other)),
+            };
+            out.patch(va, base.checked_add_signed(addend).ok_or(Error::Overflow)?)
+        })?;
         // DT_INIT is before the array; DT_FINI follows the reversed fini array.
         let one = |t: u64| -> Result<Option<u64>> {
             let va = self.tag(t);
@@ -572,6 +750,9 @@ impl LinkedImage<'_> {
         use armr_memory::{batch::JoinedPart, Fault, Permissions};
         let mut seal = Vec::new();
         for s in self.plan.segments() {
+            if s.flags & (WRITE | EXECUTE) == (WRITE | EXECUTE) {
+                return Err(Fault::Denied);
+            }
             let perm = Permissions::from_elf(s.flags & 7).ok_or(Fault::Invalid)?;
             let start = s.guest_start;
             let end = start + s.memory_size;

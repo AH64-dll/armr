@@ -108,5 +108,15 @@ negative control of file/network/device permissions, worker cleanup and
 resource limits. No unsupported identity/attestation/service substitution.
 Keep arbitrary game/APK launch disabled until reviewed gates pass.
 
+For a narrow benign **native Linux** isolation candidate check, run
+`python3 xtask/linux_isolation_smoke.py` to compile only; on an authorized
+host with supported Bubblewrap isolation, explicitly choose
+`python3 xtask/linux_isolation_smoke.py --run-native-host`. Only a first-party
+static diagnostic checks an owned readonly grant, absent synthetic ambient
+sentinel, private tmp write, descriptors 3–255 and a local synthetic host
+loopback listener. It must refuse/unverify on setup failure; no weaker fallback.
+It does not certify ARMR guest isolation, all descriptors/network or resource
+and process-tree limits. This cloud has not run it (namespace setup refused).
+
 Send only the owned test result, relevant error message and exact
 checkpoint; do not send private profiles, credentials or real APK data.

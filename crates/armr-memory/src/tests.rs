@@ -440,3 +440,40 @@ fn joined_segment_parts_share_span_not_permissions_or_identity() {
     assert_eq!(m.mapped_bytes(), 16);
     assert_eq!(m.read(0x1000, &mut bytes), Err(Fault::Unmapped));
 }
+
+#[test]
+fn executable_origin_is_permanently_revoked_by_permission_changes() {
+    let mut mem = AddressSpace::new(128, 8);
+    mem.map(0x1000, 16, Permissions::RX, &[1; 16]).unwrap();
+    let key = mem.executable_key(0x1000, 16).unwrap();
+    let allocation = mem.mapping_key(0x1000, 16).unwrap();
+    mem.map(0x2000, 16, Permissions::RW, &[]).unwrap();
+    mem.write(0x2000, &[9]).unwrap();
+    mem.protect(0x1000, Permissions::RX).unwrap();
+    assert!(key.matches(&mem, 0x1000, 16));
+    mem.protect(0x1000, Permissions::RW).unwrap();
+    mem.write(0x1000, &[2]).unwrap();
+    mem.protect(0x1000, Permissions::RX).unwrap();
+    assert!(allocation.matches(&mem, 0x1000, 16));
+    assert!(!key.matches(&mem, 0x1000, 16));
+    assert!(matches!(mem.executable_key(0x1000, 16), Err(Fault::Denied)));
+    mem.unmap(0x1000).unwrap();
+    mem.map(0x1000, 16, Permissions::RX, &[3; 16]).unwrap();
+    assert!(!key.matches(&mem, 0x1000, 16));
+    assert!(mem
+        .executable_key(0x1000, 16)
+        .unwrap()
+        .matches(&mem, 0x1000, 16));
+    let mut incoming = AddressSpace::new(128, 2);
+    incoming.map(0x3000, 16, Permissions::RX, &[]).unwrap();
+    incoming.protect(0x3000, Permissions::RW).unwrap();
+    incoming.protect(0x3000, Permissions::RX).unwrap();
+    incoming.map(0x4000, 16, Permissions::RX, &[]).unwrap();
+    let batch = mem.install_batch(incoming).unwrap();
+    assert!(matches!(mem.executable_key(0x3000, 16), Err(Fault::Denied)));
+    assert!(mem
+        .executable_key(0x4000, 16)
+        .unwrap()
+        .matches(&mem, 0x4000, 16));
+    mem.remove_batch(&batch).unwrap();
+}

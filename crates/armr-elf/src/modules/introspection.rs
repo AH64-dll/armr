@@ -67,6 +67,14 @@ impl ModuleInfo {
             size,
         })
     }
+    pub(super) fn validate_code(&self, mem: &AddressSpace) -> Result<(), OpenError> {
+        for &(start, end) in &self.executable {
+            let len = usize::try_from(end - start).map_err(|_| OpenError::Limit)?;
+            mem.executable_key(start, len)
+                .map_err(|_| OpenError::Stale)?;
+        }
+        Ok(())
+    }
     fn row(&self, adds: u64, tls: Option<(u64, u64)>) -> [u8; PHDR_INFO_SIZE] {
         let mut a = [0; PHDR_INFO_SIZE];
         a[..8].copy_from_slice(&self.bias.to_le_bytes());
@@ -246,6 +254,7 @@ impl Registry {
             && self
                 .all_visible(pending)
                 .any(|r| r.info.executable.iter().any(|&(a, b)| a <= pc && end <= b))
+            && mem.executable_key(pc, 4).is_ok()
             && mem.instruction(pc).is_ok())
     }
 }
