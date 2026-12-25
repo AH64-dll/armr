@@ -56,6 +56,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Use the runner's own JDK for the desktop JNI checks
+        shell: pwsh
+        run: |
+          $jdk = @($env:JAVA_HOME_21_X64, $env:JAVA_HOME_17_X64) |
+            Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\server\jvm.dll')) } |
+            Select-Object -First 1
+          if (-not $jdk) { throw 'No JDK 17 or 21 with bin\server\jvm.dll on this runner' }
+          "JAVA_HOME=$jdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
