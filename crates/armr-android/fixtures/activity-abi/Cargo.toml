@@ -5,6 +5,7 @@ name = "armr-native-activity-abi-fixture"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "armr-native-activity-abi-fixture"
 
 [dependencies]
 armr-android = {path = "../.."}
@@ -13,3 +14,10 @@ armr-memory = {path = "../../../armr-memory"}
 armr-native-activity = {path = "../../../armr-native-activity", features=["native-jit"]}
 armr-package = {path = "../../../armr-package"}
 armr-input = {path = "../../../armr-input"}
+
+[features]
+desktop-probe=["armr-native-activity/desktop-probe"]
+[[bin]]
+name="desktop-lifecycle"
+path="src/bin/desktop-lifecycle.rs"
+required-features=["desktop-probe"]

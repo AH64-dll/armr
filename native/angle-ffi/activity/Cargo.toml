@@ -12,3 +12,11 @@ armr-cpu = {path="../../../crates/armr-cpu",features=["native-jit"]}
 armr-memory = {path="../../../crates/armr-memory"}
 armr-gfx = {path="../../../crates/armr-gfx"}
 armr-input = {path="../../../crates/armr-input"}
+
+[features]
+default = []
+desktop = []
+[[bin]]
+name = "desktop"
+path = "src/bin/desktop.rs"
+required-features = ["desktop"]

@@ -102,6 +102,7 @@ impl Frame {
 struct ThreadState {
     env: Env,
     frames: Vec<Frame>,
+    native_floor: Option<usize>,
     pending: Option<Arc<Object>>,
 }
 #[derive(Default)]
@@ -135,6 +136,7 @@ impl Vm {
                     live: 0,
                 }],
                 pending: None,
+                native_floor: None,
             },
         );
         Ok(env)
@@ -370,6 +372,33 @@ impl Vm {
         }
         Ok(Identity(object))
     }
+    /// Begin a host-to-guest native method/callback; the implicitly owned local
+    /// frame cannot be popped by PopLocalFrame. Reentrant host entry is not admitted.
+    pub fn begin_native(&mut self, t: ThreadKey, e: Env) -> Result<(), Error> {
+        self.ready(t, e)?;
+        if self.state(t, e)?.native_floor.is_some() {
+            return Err(Error::NoFrame);
+        }
+        self.push_frame(t, e, 16)?;
+        let state = self.threads.get_mut(&t).ok_or(Error::Detached)?;
+        state.native_floor = Some(state.frames.len() - 1);
+        Ok(())
+    }
+    /// Discard both implicit and explicit nested frames on native return,
+    /// keeping global references and the pending exception alive for the caller.
+    pub fn end_native(&mut self, t: ThreadKey, e: Env) -> Result<(), Error> {
+        let floor = self.state(t, e)?.native_floor.ok_or(Error::NoFrame)?;
+        let s = self.threads.get_mut(&t).ok_or(Error::Detached)?;
+        if floor == 0 || floor >= s.frames.len() {
+            return Err(Error::NoFrame);
+        }
+        self.reserved -= s.frames[floor..].iter().map(Frame::reserved).sum::<usize>();
+        s.frames.truncate(floor);
+        s.native_floor = None;
+        self.refs
+            .retain(|_, r| r.owner != Some(t) || r.depth < floor);
+        Ok(())
+    }
     pub fn push_frame(&mut self, t: ThreadKey, e: Env, capacity: i32) -> Result<(), Error> {
         let s = self.state(t, e)?;
         let cap = usize::try_from(capacity).map_err(|_| Error::Capacity)?;
@@ -390,7 +419,7 @@ impl Vm {
     pub fn pop_frame(&mut self, t: ThreadKey, e: Env, keep: Ref) -> Result<Ref, Error> {
         let frames = &self.state(t, e)?.frames;
         let depth = frames.len() - 1;
-        if depth == 0 {
+        if depth == 0 || self.state(t, e)?.native_floor == Some(depth) {
             return Err(Error::NoFrame);
         }
         let frame = &frames[depth];

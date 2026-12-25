@@ -44,6 +44,18 @@ def chunk(kind, header_tail, body):
     return pack("HHI", kind, hs, size) + header_tail + body
 
 
+def size8(n):
+    if not 0 <= n <= 0x7fff:
+        raise ValueError("UTF8 pool string length exceeds 15-bit field")
+    return bytes((n,)) if n < 0x80 else bytes((0x80 | (n >> 8),n & 0xff))
+
+
+def size16(n):
+    if not 0 <= n <= 0x7fffffff:
+        raise ValueError("UTF16 pool string length exceeds 31-bit field")
+    return pack("H",n) if n < 0x8000 else pack("HH",0x8000 | (n >> 16),n & 0xffff)
+
+
 def pool(strings, utf8):
     offsets, contents = [], bytearray()
     for s in strings:
@@ -51,18 +63,13 @@ def pool(strings, utf8):
         count = len(u) // 2
         data = s.encode()
         offsets.append(len(contents))
-        # Fixture fields are short; never silently truncate a multi-byte length.
         if utf8:
-            if count >= 128 or len(data) >= 128:
-                raise ValueError("fixture text too long for short UTF8 string")
-            contents.extend(bytes((count, len(data))) + data + b"\0")
+            contents.extend(size8(count)+size8(len(data))+data+b"\0")
         else:
-            if count >= 32768:
-                raise ValueError("fixture text too long for short UTF16 string")
-            contents.extend(pack("H", count) + u + b"\0\0")
-    contents.extend(b"\0" * (-len(contents) % 4))
-    body = b"".join(pack("I", x) for x in offsets) + contents
-    return chunk(1, pack("5I",len(strings),0,0x100 if utf8 else 0,28+4*len(strings),0),body)
+            contents.extend(size16(count)+u+b"\0\0")
+    contents.extend(b"\0" * (-len(contents)%4))
+    body=b"".join(pack("I",x) for x in offsets)+contents
+    return chunk(1,pack("5I",len(strings),0,0x100 if utf8 else 0,28+4*len(strings),0),body)
 
 
 def make_manifest(utf8=True, root=None):

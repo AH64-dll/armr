@@ -184,23 +184,34 @@ fn drive(h: &mut Driver<Window>, restored: bool, saved: Option<&[u8]>) -> Result
 /// Explicit developer-only path for a known, locally compiled first-party fixture.
 /// Not an application runner or sandbox for an arbitrary ELF.
 pub fn run_local_trusted_fixture(elf: &[u8], export: &[u8]) -> Result<Receipt, String> {
-    fn run(elf: &[u8], export: &[u8]) -> Result<Receipt, Fault> {
-        let mut h = Driver::load(elf, export, Window::default())?;
-        let saved = drive(&mut h, false, None)?;
-        let restored = drive(&mut h, true, Some(&saved))?;
-        expect(
-            restored == saved && h.media().frames.len() == 3,
-            "restored output differs",
-        )?;
-        Ok(Receipt {
-            posts: h.media().frames.len(),
-            pixels: h.media().frames.len() * WIDTH * HEIGHT,
-            handled: h.handled(),
-            saved,
-            destroyed: 2,
-        })
-    }
-    run(elf, export).map_err(|e| format!("owned CPU NativeActivity: {e:?}"))
+    let driver = Driver::load(elf, export, Window::default())
+        .map_err(|e| format!("owned CPU NativeActivity load: {e:?}"))?;
+    check_driver(driver).map_err(|e| format!("owned CPU NativeActivity: {e:?}"))
+}
+/// Two-module validation uses caller-owned bytes; never broadens the staged hash allowlist.
+pub fn run_local_trusted_catalog(
+    root: &str,
+    catalog: &std::collections::BTreeMap<&str, &[u8]>,
+    export: &[u8],
+) -> Result<Receipt, String> {
+    let driver = Driver::load_catalog(root, catalog, export, Window::default())
+        .map_err(|e| format!("owned CPU NativeActivity catalog: {e:?}"))?;
+    check_driver(driver).map_err(|e| format!("owned CPU NativeActivity: {e:?}"))
+}
+fn check_driver(mut h: Driver<Window>) -> Result<Receipt, Fault> {
+    let saved = drive(&mut h, false, None)?;
+    let restored = drive(&mut h, true, Some(&saved))?;
+    expect(
+        restored == saved && h.media().frames.len() == 3,
+        "restored output differs",
+    )?;
+    Ok(Receipt {
+        posts: h.media().frames.len(),
+        pixels: h.media().frames.len() * WIDTH * HEIGHT,
+        handled: h.handled(),
+        saved,
+        destroyed: 2,
+    })
 }
 /// Staged *synthetic* unsigned package only. Refuses unknown ELF hashes, entries,
 /// filesystem links, noncomplete receipts or non-native launch metadata before JIT.

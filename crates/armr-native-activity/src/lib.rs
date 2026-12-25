@@ -9,3 +9,9 @@ pub use driver::*;
 pub mod owned_cpu;
 #[cfg(feature = "native-jit")]
 pub mod owned_stage;
+
+#[cfg(feature = "native-jit")]
+mod jni;
+
+#[cfg(feature = "desktop-probe")]
+mod desktop;

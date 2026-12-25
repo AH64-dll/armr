@@ -3,6 +3,8 @@
 use super::{filename, ModuleError, PreparedModules, MAX_MODULES, STRIDE};
 use armr_memory::{batch::Batch, AddressSpace, Fault};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "introspection.rs"]
+pub mod inspect;
 const SYMBOLS_MAX: usize = 1 << 16;
 const NAME_BYTES_MAX: usize = 8 << 20;
 #[derive(Debug)]
@@ -34,6 +36,7 @@ struct Record {
     name: String,
     exports: BTreeMap<Vec<u8>, u64>,
     finalizers: Vec<u64>,
+    info: inspect::ModuleInfo,
 }
 struct Pending {
     token: u64,
@@ -153,6 +156,8 @@ impl Registry {
             name_bytes += m.exports.keys().map(Vec::len).sum::<usize>();
         }
         let mut records = Vec::new();
+        let mut image = set.address_space(mem.remaining_bytes(), mem.remaining_regions())?;
+        let mut retained = self.records.iter().map(|r| r.info.size).sum();
         for m in set.modules() {
             let mut exports = BTreeMap::new();
             for (name, address) in m.metadata.exports() {
@@ -165,12 +170,17 @@ impl Registry {
             }
             records.push(Record {
                 name: m.name.to_owned(),
+                info: inspect::ModuleInfo::stage(
+                    m.name,
+                    m.metadata.load_plan(),
+                    &mut image,
+                    &mut retained,
+                )?,
                 exports,
                 finalizers: m.image.finalizers().to_vec(),
             });
         }
         let init = set.initializers().collect::<Vec<_>>();
-        let image = set.address_space(mem.remaining_bytes(), mem.remaining_regions())?;
         let batch = mem.install_batch(image)?;
         self.serial = token;
         self.pending = Some(Pending {

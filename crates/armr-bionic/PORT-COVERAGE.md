@@ -44,3 +44,38 @@ provenance. Lane1 owns integration, session Stop/worker cancellation and
 route from APK assets to granted files. Full Windows MSVC target typecheck
 is not a linked Windows executable, device runtime or GUI gameplay result.
 No protected files, secrets, game traces or Stage B feature claims.
+
+Subsequent integer number slice: numbers.rs ports LP64 signed/unsigned
+strtol/strtoll/strtoul/strtoull, 32-bit-wide signed wcstol/wcstoll,
+atoi/atol/atoll and ASCII classification. Explicit C-locale byte/32-bit
+wide prefix/whitespace rules, 1 MiB scan bound, exact endptr and ERANGE
+clamping; fixture tests sign, oct/hex, missing digits and overflow. FP,
+locale variants, signed div aggregate, and full multibyte remain open.
+
+C4 thread-runtime slice: optional workers.rs now owns real pthread_create,
+pthread_join, pthread_detach and pthread_exit on the multi-worker Dynarmic
+Machine. Admits start/destructor callbacks only from the linked ELF
+CodeMap, proves actual RX import/return cells, allocates separate guarded
+guest stacks and non-reused errno/TLS blocks, attaches native CPU on its
+own OS worker, gates admission until pthread_t is written, keeps joinable
+storage until join, and runs bounded TLS destructors through real guest
+callbacks. Stop interrupts native slices and waits, drains detached
+workers and ongoing host dispatches, and checks memory ownership before
+cleanup. Seven native ARM64 guest scenarios prove create/join with actual
+return data, explicit pthread_exit, genuine TLS destructor write before
+join, detached drain, live guest-loop cancellation, rejection of RX import
+cell as a worker function and reciprocal native guest joins producing
+EDEADLK rather than deadlock. Remaining worker gaps: real JNI attach/detach
+hooks, pthread attributes/once/rwlocks, thread names, affinity/scheduling
+and complete legacy game/runtime integration. Explicit scheduler uses a
+configurable checked guest arena, not a general Java-capable APK runtime.
+
+Worker attributes follow-up: real 56-byte Android LP64 attr objects with
+allocation-identity ownership, init/destroy, detach state, requested
+bounded stack size, getstack and active-worker getattr_np. Actual native
+guest infinite-loop worker created with detached attribute and 16 KiB
+stack (under 64 KiB configured maximum), both guard pages verified,
+join rejected and shutdown releases thread memory. Explicitly reject
+foreign non-owned attr objects and caller-supplied stack addresses; root
+main getattr_np still needs registered main-stack metadata. Scheduling
+attributes are not silently treated as applied.

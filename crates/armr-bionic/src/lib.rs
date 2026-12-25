@@ -12,11 +12,14 @@ pub mod imports;
 mod mappings;
 mod memops;
 mod memory;
+mod numbers;
 mod random;
 mod stat;
 mod strings;
 mod sync;
 pub mod tls;
+#[cfg(feature = "thread-runtime")]
+pub mod workers;
 use armr_platform::{Clock, ClockSource, StopGate, Wait};
 use fd::Fds;
 use std::{sync::Mutex, time::Duration};
@@ -130,6 +133,7 @@ pub enum DispatchError {
     Fortify,
     StringScanLimit,
     HeapUnavailable,
+    SchedulerRequired,
     InvalidAsset,
     MappingsUnavailable,
     MemoryUnavailable,
@@ -174,6 +178,18 @@ pub const IMPORTS: &[&str] = &[
     "pthread_condattr_destroy",
     "pthread_condattr_setclock",
     "pthread_condattr_setpshared",
+    "strtol",
+    "strtoll",
+    "strtoul",
+    "strtoull",
+    "wcstol",
+    "wcstoll",
+    "atoi",
+    "atol",
+    "atoll",
+    "iswspace",
+    "isascii",
+    "toascii",
     "rand",
     "srand",
     "srand48",
@@ -221,6 +237,16 @@ pub const IMPORTS: &[&str] = &[
     "gettimeofday",
     "time",
     "nanosleep",
+    "pthread_attr_init",
+    "pthread_attr_destroy",
+    "pthread_attr_setdetachstate",
+    "pthread_attr_setstacksize",
+    "pthread_attr_getstack",
+    "pthread_getattr_np",
+    "pthread_create",
+    "pthread_join",
+    "pthread_detach",
+    "pthread_exit",
     "pthread_key_create",
     "pthread_key_delete",
     "pthread_getspecific",
@@ -361,6 +387,24 @@ impl<C: ClockSource> Services<C> {
             return Ok(Return::from_pthread(result));
         }
         drop(ts);
+        if matches!(
+            name,
+            "pthread_create"
+                | "pthread_join"
+                | "pthread_detach"
+                | "pthread_exit"
+                | "pthread_attr_init"
+                | "pthread_attr_destroy"
+                | "pthread_attr_setdetachstate"
+                | "pthread_attr_setstacksize"
+                | "pthread_attr_getstack"
+                | "pthread_getattr_np"
+        ) {
+            return Err(DispatchError::SchedulerRequired);
+        }
+        if numbers::NAMES.contains(&name) {
+            return numbers::run(name, a, mem);
+        }
         if random::NAMES.contains(&name) {
             return Ok(Return {
                 x0: self

@@ -1,10 +1,10 @@
 //! This Linux-only smoke test consumes a user-controlled, private freshly
 //! staged fixture. Do not call it on a directory writable by another user.
+use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 const CPU_HASH: &str = "dd513e735a8975283bc509d5552270977ca1d925ad71d1a598179908aef7dc61";
 const EGL_HASH: &str = "a000ba13a40f79c2f698df93f2d73c610beba96267d26a2b4fa126262eb578b3";
@@ -41,12 +41,6 @@ pub fn read(root: &Path, variant: Variant) -> io::Result<(Vec<u8>, String)> {
         Variant::Cpu => CPU_HASH,
         Variant::Egl => EGL_HASH,
     };
-    if !cfg!(target_os = "linux") {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "owned staged fixture harness requires Linux coreutils",
-        ));
-    }
     dir(root)?;
     match fs::symlink_metadata(root.join("INCOMPLETE")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -85,23 +79,10 @@ pub fn read(root: &Path, variant: Variant) -> io::Result<(Vec<u8>, String)> {
     }
     path.push(format!("lib{}.so", act.lib_name.as_deref().unwrap()));
     let elf = read_file(&path, 1024 * 1024)?;
-    // Hash the same bytes we pass into the loader; never check one path then
-    // reopen another. Linux test dependency: distro coreutils, not custom crypto.
-    let mut proc = Command::new("/usr/bin/sha256sum")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    proc.stdin
-        .take()
-        .ok_or_else(|| bad("hash input"))?
-        .write_all(&elf)?;
-    let out = proc.wait_with_output()?;
-    if !out.status.success()
-        || String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .next()
-            != Some(hash)
-    {
+    // Hash the same capped bytes supplied to the loader using the pinned
+    // platform-independent RustCrypto implementation; no subprocess or
+    // mutable-path reopen between the digest check and native entry.
+    if format!("{:x}", Sha256::digest(&elf)) != hash {
         return Err(bad("ELF digest differs from original built fixture"));
     }
 

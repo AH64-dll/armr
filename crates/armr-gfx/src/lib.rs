@@ -3,10 +3,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use std::{marker::PhantomData, rc::Rc};
 
+pub mod draw;
 pub mod gles;
 pub mod guest_egl;
 pub mod pacing;
 pub mod session;
+mod texture;
 
 pub const MAX_READBACK: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -43,15 +43,22 @@ def decode(data):
             for i in range(count):
                 at=start+u32(cursor+28+i*4)
                 if flags & 256:
-                    units, size=data[at:at+2]
-                    value=data[at+2:at+2+size]
-                    assert data[at+2+size]==0
+                    head = data[at];at+=1
+                    units = ((head&0x7f)<<8)|data[at] if head&0x80 else head
+                    if head&0x80:at+=1
+                    head = data[at];at+=1
+                    size = ((head&0x7f)<<8)|data[at] if head&0x80 else head
+                    if head&0x80:at+=1
+                    value=data[at:at+size]
+                    assert data[at+size]==0
                     s=value.decode("utf8")
                     assert len(s.encode("utf-16le"))//2==units
                 else:
-                    units=u16(at)
-                    value=data[at+2:at+2+2*units]
-                    assert data[at+2+2*units:at+4+2*units]==b"\x00\x00"
+                    head=u16(at);at+=2
+                    units=(((head&0x7fff)<<16)|u16(at)) if head&0x8000 else head
+                    if head&0x8000:at+=2
+                    value=data[at:at+2*units]
+                    assert data[at+2*units:at+2*units+2]==b"\x00\x00"
                     s=value.decode("utf-16le")
                 pool.append(s)
         elif kind == 0x0180:
@@ -108,6 +115,14 @@ def canonical(a):
 
 
 class PackageTest(unittest.TestCase):
+    def test_multibyte_lengths(self):
+        cases=[(True,"🌊"*70), (True,"x"*128), (False,"x"*32768),(False,"🌊"*16400)]
+        for utf8,version in cases:
+            ref=ET.parse(ROOT/"fixtures/migration/native-activity/AndroidManifest.xml").getroot()
+            ref.set("{"+ANDROID+"}versionName",version)
+            with self.subTest(utf8=utf8,bytes=len(version.encode())):
+                self.assertEqual(canonical(decode(make_manifest(utf8,ref))),canonical(ref))
+
     def test_owned_roundtrip(self):
         reference=ET.parse(ROOT/"fixtures/migration/native-activity/AndroidManifest.xml").getroot()
         elf=build_elf()

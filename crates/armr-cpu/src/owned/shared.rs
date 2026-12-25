@@ -116,6 +116,22 @@ pub struct Processor {
     seen: u64,
 }
 impl Processor {
+    /// Build a frame between slices, without exposing the processor's private JIT.
+    pub fn prepare_call(
+        &self,
+        entry: u64,
+        continuation: u64,
+        stack: &armr_memory::stack::GuestStack,
+        args: &[crate::Arg],
+        tp: u64,
+    ) -> Result<Registers, NativeError> {
+        if self.core.poisoned {
+            return Err(NativeError::Poisoned);
+        }
+        self.machine
+            .edit(|m| super::prepare_call_frame(m, entry, continuation, stack, args, tp))?
+    }
+
     pub fn run(&mut self, regs: &mut Registers, budget: u64) -> Result<Slice, NativeError> {
         let mut s = self
             .machine

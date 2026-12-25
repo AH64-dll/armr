@@ -1,7 +1,7 @@
 //! Small, real GLES scalar import group. Consumes AAPCS64 *argument register
 //! values*, not host pointers. Non-scalar imports are not silently accepted.
 use crate::{status, CurrentSurface, CurrentView, Extent, GfxError, Surface};
-pub const IMPORTS: [&str; 11] = [
+pub const IMPORTS: [&str; 32] = [
     "glViewport",
     "glEnable",
     "glDisable",
@@ -13,6 +13,27 @@ pub const IMPORTS: [&str; 11] = [
     "glColorMask",
     "glClearStencil",
     "glGetError",
+    "glDepthRangef",
+    "glStencilMask",
+    "glStencilFunc",
+    "glStencilOp",
+    "glStencilFuncSeparate",
+    "glStencilOpSeparate",
+    "glStencilMaskSeparate",
+    "glBlendColor",
+    "glBlendFunc",
+    "glBlendFuncSeparate",
+    "glBlendEquation",
+    "glBlendEquationSeparate",
+    "glDepthFunc",
+    "glCullFace",
+    "glFrontFace",
+    "glHint",
+    "glLineWidth",
+    "glPolygonOffset",
+    "glSampleCoverage",
+    "glFlush",
+    "glFinish",
 ];
 #[repr(C)]
 pub struct ScalarCall {
@@ -77,7 +98,18 @@ impl<'a> ScalarGles<'a> {
             self.errors[7] = 0;
             return Ok(r);
         }
-        let regs = if matches!(name, "glClearColor" | "glClearDepthf") {
+        let regs = if name == "glSampleCoverage" {
+            // AAPCS64 uses independent GP and FP argument banks.
+            [v_lo[0], x[0], 0, 0]
+        } else if matches!(
+            name,
+            "glClearColor"
+                | "glClearDepthf"
+                | "glDepthRangef"
+                | "glBlendColor"
+                | "glLineWidth"
+                | "glPolygonOffset"
+        ) {
             v_lo
         } else {
             x

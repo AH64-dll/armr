@@ -317,3 +317,25 @@ pub mod broker;
 pub mod batch;
 
 pub mod pages;
+
+/// Unforgeable identity of a specific guest allocation in a specific address
+/// space. Moving the map preserves identity; address reuse never does.
+#[derive(Clone)]
+pub struct MappingKey {
+    owner: std::sync::Arc<()>,
+    id: u64,
+}
+impl MappingKey {
+    pub fn matches(&self, mem: &AddressSpace, addr: u64, len: usize) -> bool {
+        std::sync::Arc::ptr_eq(&self.owner, &mem.identity)
+            && mem.allocation_id(addr, len) == Ok(self.id)
+    }
+}
+impl AddressSpace {
+    pub fn mapping_key(&self, addr: u64, len: usize) -> Result<MappingKey, Fault> {
+        Ok(MappingKey {
+            owner: self.identity.clone(),
+            id: self.allocation_id(addr, len)?,
+        })
+    }
+}

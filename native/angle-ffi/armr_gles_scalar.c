@@ -31,6 +31,27 @@ static int32_t execute(const armr_angle_view_v1 *view,const armr_gl_scalar_v1 *c
     case 8: glDepthMask((GLboolean)a[0]);break;
     case 9: glColorMask((GLboolean)a[0],(GLboolean)a[1],(GLboolean)a[2],(GLboolean)a[3]);break;
     case 10: glClearStencil(i32bits(a[0]));break;
+    case 12: glDepthRangef(f32bits(a[0]),f32bits(a[1])); break;
+    case 13: glStencilMask(a[0]); break;
+    case 14: glStencilFunc(a[0],i32bits(a[1]),a[2]); break;
+    case 15: glStencilOp(a[0],a[1],a[2]); break;
+    case 16: glStencilFuncSeparate(a[0],a[1],i32bits(a[2]),a[3]); break;
+    case 17: glStencilOpSeparate(a[0],a[1],a[2],a[3]); break;
+    case 18: glStencilMaskSeparate(a[0],a[1]); break;
+    case 19: glBlendColor(f32bits(a[0]),f32bits(a[1]),f32bits(a[2]),f32bits(a[3])); break;
+    case 20: glBlendFunc(a[0],a[1]); break;
+    case 21: glBlendFuncSeparate(a[0],a[1],a[2],a[3]); break;
+    case 22: glBlendEquation(a[0]); break;
+    case 23: glBlendEquationSeparate(a[0],a[1]); break;
+    case 24: glDepthFunc(a[0]); break;
+    case 25: glCullFace(a[0]); break;
+    case 26: glFrontFace(a[0]); break;
+    case 27: glHint(a[0],a[1]); break;
+    case 28: glLineWidth(f32bits(a[0])); break;
+    case 29: glPolygonOffset(f32bits(a[0]),f32bits(a[1])); break;
+    case 30: glSampleCoverage(f32bits(a[0]),(GLboolean)a[1]); break;
+    case 31: glFlush(); break;
+    case 32: glFinish(); break;
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

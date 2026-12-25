@@ -27,3 +27,7 @@ required-features = ["native-jit"]
 [[example]]
 name = "fixture_dlopen"
 required-features = ["native-jit"]
+
+[[example]]
+name = "fixture_phdr"
+required-features = ["native-jit"]

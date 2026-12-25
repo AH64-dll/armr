@@ -91,6 +91,10 @@ pub fn call(
         }
         24 => u64::from(vm.same(thread, env, r, Ref::from_raw(args[1]))?),
         25 => vm.new_local(thread, env, r)?.raw(),
+        31 => {
+            let name = vm.object_type(thread, env, r)?.to_owned();
+            vm.find_class(thread, env, &name)?.raw()
+        }
         163 => {
             let count =
                 usize::try_from(args[1] as i32).map_err(|_| DispatchError::InvalidLength)?;

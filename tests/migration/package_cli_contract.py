@@ -95,6 +95,11 @@ def run(exe,elf,adversarial_namespace=False):
             xml.set("{"+URI+"}versionName","إصدار 🌊")
             p=package(f"unicode-{utf8}",make_manifest(utf8,xml))
             assert 'version_name=Some("إصدار 🌊")' in cli("manifest-apk",p)
+        for i,(utf8,version) in enumerate([(True,"🌊"*70),(True,"x"*128),(False,"x"*32768),(False,"🌊"*16400)]):
+            xml=ET.parse(MANIFEST).getroot()
+            xml.set("{"+URI+"}versionName",version)
+            p=package(f"multibyte-length-{i}",make_manifest(utf8,xml),8)
+            assert 'version_name=Some("'+version+'")' in cli("manifest-apk",p)
         manifest=make_manifest(True)
         p=package("foreign",manifest,8,[("lib/x86_64/libunselected.so",b"OWNED inert foreign bytes")])
         assert_stage(p,root/"foreign-out",{"AndroidManifest.xml":manifest,LIBRARY:elf,**ASSETS},1)

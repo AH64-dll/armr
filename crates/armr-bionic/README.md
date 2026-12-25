@@ -256,3 +256,42 @@ seek/read/length, failed read preserving position, two independent opens,
 read-only buffer and invalidation on close, and traversal rejection.
 AAssetManager_fromJava needs the actual JNI reference provenance adapter;
 directory enumeration and streaming huge assets remain open.
+
+Optional thread-runtime integration now exposes workers::ThreadRuntime.
+The loader supplies its shared native Machine, actual CodeMap from the
+authorized linked ELF catalog, service table, a dedicated non-overlapping
+worker VA arena, and exact terminal SVC gate. Include only admitted pthread
+lifecycle imports; dispatch through ThreadRuntime::dispatch, handling
+Action::Return(x0) or Action::Exit(value) explicitly. Actual guest
+pthread_create starts a bounded, thread-owned native processor; thread
+storage and guarded stack survive until join (or detached completion).
+Host-created worker attachments never execute before the caller's checked
+pthread_t write. Guest TLS destructors are real guest calls, at most four
+passes, with recursive pthread_exit during a destructor reported as an
+explicit unsupported control-flow error. Key deletion does not cancel an
+already staged destructor suffix (the predecessor's ordered-pass
+contract). Join graph detects cycles; session owner must call shutdown
+and drain workers and ongoing dispatches before releasing the shared map.
+Stop/timeout is not a successful cleanup. Shutdown must be driven by a
+separate session owner outside the guest dispatch, not the worker itself.
+Guest pthread attributes beyond a null default are unsupported; this
+scheduler does not claim verified JNI-worker attachment.
+
+Reproduce the seven real native guest lifecycle scenarios against the
+multi-CPU native bridge:
+
+    RUSTFLAGS="-L native=/path/to/bridge/lib" LD_LIBRARY_PATH=/path/to/bridge/lib cargo test -p armr-bionic --features thread-runtime --test native_workers
+
+The broader multi-cpu-fixture feature includes the worker runtime. These
+native Linux results are not Windows linking/runtime evidence.
+
+The worker runtime also accepts owned Android 56-byte pthread attribute
+objects via its init/destroy, setdetachstate, setstacksize, getstack and
+getattr_np APIs. Requested stack size is checked, rounded only to page
+geometry and bounded by the session maximum; detached-at-create is real.
+Actual getter output reflects the live worker's stack allocation.
+A separate native Linux worker fixture proved a detached 16 KiB stack
+with inaccessible guards and checked shutdown. Foreign or stale attrs,
+explicit user-supplied stack addresses, unsupported scheduling and
+unregistered main-thread stack queries fail explicitly. This supersedes
+the first scheduler checkpoint's null-default-only restriction.

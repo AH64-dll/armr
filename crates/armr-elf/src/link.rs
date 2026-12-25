@@ -169,6 +169,9 @@ impl<'a> Dynamic<'a> {
     fn tag(&self, k: u64) -> u64 {
         self.tags.get(&k).copied().unwrap_or(0)
     }
+    pub fn load_plan(&self) -> &LoadPlan<'a> {
+        self.plan
+    }
     pub fn needed(&self) -> &[&'a [u8]] {
         &self.needed
     }

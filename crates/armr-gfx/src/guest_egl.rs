@@ -3,6 +3,7 @@
 //! presentation and destruction are backed by actual EGL calls on the worker.
 //! No shared contexts, CPU surface locks, alternate configs or unsupported APIs
 //! are silently treated as working. A pbuffer target is explicitly offscreen.
+use crate::draw::{DrawApi, DrawError, ObjectIo, Objects};
 use crate::gles::{DispatchError as GlDispatch, ScalarApi, ScalarGles};
 use crate::session::{InitError, Session, SessionApi, Target};
 use crate::{AngleApi, Blit, GfxError, PresentPath, Presenter, Probe};
@@ -90,6 +91,7 @@ pub struct GuestEgl<'a> {
     c: u64,
     native_cfg: usize,
     last: u32,
+    objects: Objects,
     gl_errors: [u32; 8],
     initialize_draw: bool,
     presenter: Presenter,
@@ -136,6 +138,7 @@ impl<'a> GuestEgl<'a> {
             c: 0,
             native_cfg: 0,
             last: OK,
+            objects: Objects::default(),
             gl_errors: [0; 8],
             initialize_draw: false,
             presenter: Presenter::default(),
@@ -529,6 +532,7 @@ impl<'a> GuestEgl<'a> {
                     }
                     self.ses.c = 0;
                     self.c = 0;
+                    self.objects = Objects::default();
                     Ok(1)
                 }
                 "eglDestroySurface" => {
@@ -550,6 +554,7 @@ impl<'a> GuestEgl<'a> {
                     // from the previous generation must never resolve.
                     self.ses.d = d;
                     self.c = 0;
+                    self.objects = Objects::default();
                     self.s = 0;
                     self.cfg = 0;
                     self.native_cfg = 0;
@@ -559,6 +564,45 @@ impl<'a> GuestEgl<'a> {
                     Ok(1)
                 }
                 _ => Err(Error::Unsupported),
+            }
+        }
+    }
+    /// # Safety
+    /// `api` must come from the native adapter linked to this exclusive context.
+    /// All pointers passed by the guest are resolved through ObjectIo.
+    pub unsafe fn dispatch_draw(
+        &mut self,
+        api: &DrawApi,
+        name: &str,
+        gp: [u64; 8],
+        sp: u64,
+        io: &mut impl ObjectIo,
+    ) -> Result<u32, Error> {
+        let surface = self.ses.current().map_err(Error::Backend)?;
+        let mut x = [0; 9];
+        x[..8].copy_from_slice(&gp);
+        // These are nine integer/pointer arguments: the ninth is at guest SP, never X8.
+        if matches!(name, "glTexImage2D" | "glTexSubImage2D") {
+            let mut bytes = [0; 8];
+            if sp == 0 || !io.read(sp, &mut bytes) {
+                return Err(Error::Memory);
+            }
+            x[8] = u64::from_le_bytes(bytes);
+        }
+        match self.objects.call(api, &surface, name, x, io) {
+            Ok(v) => Ok(v),
+            Err(DrawError::Memory) => Err(Error::Memory),
+            Err(DrawError::Unsupported) => Err(Error::Unsupported),
+            Err(DrawError::Backend(e)) => Err(Error::Backend(e)),
+            Err(DrawError::Guest(err)) => {
+                if !self.gl_errors.contains(&err) {
+                    *self
+                        .gl_errors
+                        .iter_mut()
+                        .find(|v| **v == 0)
+                        .ok_or(Error::Backend(GfxError::DriverGl))? = err;
+                }
+                Ok(0)
             }
         }
     }

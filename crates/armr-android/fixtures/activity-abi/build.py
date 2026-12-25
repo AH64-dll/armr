@@ -16,7 +16,14 @@ def main():
     for name in ("source-dir", "native-header", "clang", "lld", "out"):
         p.add_argument("--"+name, required=True, type=Path)
     p.add_argument("--egl-headers", type=Path, help="Khronos EGL/GLES include root (build the original EGL variant)")
+    p.add_argument("--jni-probe", action="store_true", help="compile original callback+JNI overlap regression instead of CPU/EGL app")
+    p.add_argument("--negative-jni-version", action="store_true", help="JNI probe deliberately reports an unsupported JNI version")
+    p.add_argument("--asset-probe", action="store_true", help="original native owned-asset access fixture")
+    p.add_argument("--desktop-probe", action="store_true", help="original opt-in fixed desktop Java worker test")
+    p.add_argument("--registered-probe", action="store_true", help="original registered-native integer method test")
     a = p.parse_args()
+    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe)))>1: p.error("incompatible fixture variants")
+    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (a.source_dir/"activity.c")
     if a.out.exists():
         p.error("destination exists")
     if hashlib.sha256(a.native_header.read_bytes()).hexdigest() != HEADER:
@@ -46,12 +53,13 @@ OFF(ANativeActivityCallbacks,onConfigurationChanged,112);OFF(ANativeActivityCall
 """,encoding="ascii")
         o=d/"guest.o"; image=d/"activity.so"
         variant = ["-DARMR_EGL_VARIANT","-DEGL_NO_PLATFORM_SPECIFIC_TYPES","-I",a.egl_headers] if a.egl_headers else []
+        if a.negative_jni_version: variant.append("-DARMR_NEGATIVE_JNI_VERSION")
         subprocess.run([str(a.clang),*variant,"--target=aarch64-linux-android26","-ffreestanding","-nostdinc","-include",h,"-I",d,
             "-O1","-fPIC","-fno-builtin","-fno-stack-protector","-fno-vectorize","-fno-slp-vectorize",
-            "-fvisibility=hidden","-Wall","-Wextra","-Werror","-std=c11","-c",a.source_dir/"activity.c","-o",o],check=True)
+            "-fvisibility=hidden","-Wall","-Wextra","-Werror","-std=c11","-c",source,"-o",o],check=True)
         subprocess.run([str(a.lld),"-shared","--hash-style=sysv","-z","max-page-size=4096","-soname","libarmrfixture.so","-o",image,o],check=True)
         with a.out.open("xb") as dst, image.open("rb") as src:
             shutil.copyfileobj(src,dst)
-        print("source",hashlib.sha256((a.source_dir/"activity.c").read_bytes()).hexdigest(),"elf",hashlib.sha256(image.read_bytes()).hexdigest())
+        print("source",hashlib.sha256(source.read_bytes()).hexdigest(),"elf",hashlib.sha256(image.read_bytes()).hexdigest())
 
 if __name__=="__main__": main()

@@ -437,24 +437,46 @@ impl OwnedCpu {
         if self.poisoned {
             return Err(NativeError::Poisoned);
         }
-        self.memory()
-            .instruction(entry)
-            .map_err(|_| NativeError::Invalid)?;
-        self.memory()
-            .instruction(continuation)
-            .map_err(|_| NativeError::Invalid)?;
-        let f = super::marshal(args, stack.size()).map_err(|_| NativeError::Invalid)?;
-        let sp = stack
-            .stage(self.memory_mut(), &f.stack)
-            .map_err(|_| NativeError::Invalid)?;
-        let mut r = Registers::at(entry, sp);
-        r.x[..8].copy_from_slice(&f.x);
-        r.v[..8].copy_from_slice(&f.v);
-        r.x[30] = continuation;
-        r.thread_pointer = thread_pointer;
-        Ok(r)
+        prepare_call_frame(
+            self.memory_mut(),
+            entry,
+            continuation,
+            stack,
+            args,
+            thread_pointer,
+        )
     }
 }
+/// Stage only a new AAPCS64 call on the caller's own stack. This helper is
+/// compatible with Machine::edit; it performs no guest execution or host I/O.
+/// The trusted caller separately proves the target belongs to admitted game code
+/// (e.g. CatalogImage::code), and verifies the exact continuation after RET.
+pub fn prepare_call_frame(
+    memory: &mut AddressSpace,
+    entry: u64,
+    continuation: u64,
+    stack: &armr_memory::stack::GuestStack,
+    args: &[super::Arg],
+    thread_pointer: u64,
+) -> Result<Registers, NativeError> {
+    memory
+        .instruction(entry)
+        .map_err(|_| NativeError::Invalid)?;
+    memory
+        .instruction(continuation)
+        .map_err(|_| NativeError::Invalid)?;
+    let f = super::marshal(args, stack.size()).map_err(|_| NativeError::Invalid)?;
+    let sp = stack
+        .stage(memory, &f.stack)
+        .map_err(|_| NativeError::Invalid)?;
+    let mut r = Registers::at(entry, sp);
+    r.x[..8].copy_from_slice(&f.x);
+    r.v[..8].copy_from_slice(&f.v);
+    r.x[30] = continuation;
+    r.thread_pointer = thread_pointer;
+    Ok(r)
+}
+
 #[cfg(test)]
 mod call_tests {
     use super::*;

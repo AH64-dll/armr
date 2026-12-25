@@ -20,7 +20,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
             );
             #[cfg(feature = "native-activity-fixture")]
-            println!("Owned staged NativeActivity (headless Linux): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
+            println!("Owned staged NativeActivity (headless fixture): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "supervised-activity")]
+            println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "native-fixture")]
             println!("Optional trusted fixture: armr fixture-run --trusted-owned-fixture <local-elf> <entry-export> <decimal-u64> [decimal-u64...]");
         }
@@ -41,6 +43,47 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             let receipt = armr_native_activity::owned_cpu::run_staged(path(2)?)
                 .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned activity: {e}")))?;
             println!("ARMR_OWNED_STAGED_ACTIVITY PASS posts={} pixels={} handled={} saved={:?} destroyed={} display=cpu_memory_headless signature=unverified general_apk=unsupported", receipt.posts, receipt.pixels, receipt.handled, receipt.saved, receipt.destroyed);
+        }
+        #[cfg(feature = "supervised-activity")]
+        (Some("launch-owned-activity"), 3 | 4) if args[1] == "--trusted-owned-fixture" => {
+            use armr_launcher::{Limits, Reason, Stop, Worker};
+            use std::{process::Command, time::Duration};
+            let timeout = if let Some(value) = args.get(3) {
+                value
+                    .to_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|n| (1..=60000).contains(n))
+                    .ok_or_else(|| {
+                        ArmrError::new(ErrorKind::InvalidInput, "timeout must be 1..=60000 ms")
+                    })?
+            } else {
+                20000
+            };
+            let mut child = Command::new(std::env::current_exe()?);
+            child
+                .args(["run-owned-activity", "--trusted-owned-fixture"])
+                .arg(path(2)?);
+            let result = Worker::start(
+                child,
+                Limits {
+                    timeout: Duration::from_millis(timeout),
+                    poll: Duration::from_millis(10),
+                },
+                Stop::default(),
+            )?
+            .finish()?;
+            if result.reason != Reason::Exited || !result.status.success() {
+                return Err(ArmrError::new(
+                    ErrorKind::Protocol,
+                    format!(
+                        "owned worker result={:?} exit={}",
+                        result.reason, result.status
+                    ),
+                ));
+            }
+            println!(
+                "ARMR_SUPERVISED_OWNED_ACTIVITY PASS worker=direct_child scope=owned_fixture_only"
+            );
         }
         (Some("doctor"), 1) => {
             println!(

@@ -4,12 +4,19 @@
 param(
     [string]$DynarmicSource,
     [string]$BoostRoot,
+    [string]$OwnedCpuElf,
     [switch]$Provision
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (-not $IsWindows -or [IntPtr]::Size -ne 8 -or $PSVersionTable.PSVersion -lt [version]'7.3') {
     throw 'Native Windows x64 and PowerShell 7.3+ required.'
+}
+if ($OwnedCpuElf) {
+    $OwnedCpuElf = (Resolve-Path -LiteralPath $OwnedCpuElf).Path
+    if ((Get-FileHash -LiteralPath $OwnedCpuElf -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'dd513e735a8975283bc509d5552270977ca1d925ad71d1a598179908aef7dc61') {
+        throw 'Owned fixture ELF hash differs from the reviewed original. Refusing execution.'
+    }
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $pin = '9d4582339990d4eae53f1dc7160686920fc2075c'
@@ -78,13 +85,20 @@ try {
         rustc +1.85.1 -vV
         if ((rustc +1.85.1 -vV | Select-String '^host:').Line -ne 'host: x86_64-pc-windows-msvc') { throw 'Wrong native Rust host target.' }
         cargo +1.85.1 test --locked @cargoFetch --workspace --all-targets --all-features
-        cargo +1.85.1 build --locked @cargoFetch --release -p armr-cli --features 'native-fixture,import-apk'
+        $features = 'native-fixture,import-apk'
+        if ($OwnedCpuElf) { $features += ',native-activity-fixture' }
+        cargo +1.85.1 build --locked @cargoFetch --release -p armr-cli --features $features
         $app = Join-Path $env:CARGO_TARGET_DIR 'release/armr.exe'
         # Windows searches the executable directory before PATH: use checked DLL bytes there.
         Copy-Item -LiteralPath (Join-Path $lib 'armr_dynarmic_owned.dll') -Destination (Split-Path $app -Parent)
         python tests/migration/cli_contract.py --exe $app
         python tests/migration/guest_cpu_contract.py --engine-cli --exe $app
         python tests/migration/package_cli_contract.py --namespace-checks --exe $app
+        if ($OwnedCpuElf) {
+            python tests/migration/staged_activity_cli_contract.py --exe $app --trusted-owned-elf $OwnedCpuElf --permit-no-symlink-privilege
+        } else {
+            Write-Host 'Owned staged NativeActivity path NOT RUN: no explicitly provided original ELF.'
+        }
         Write-Host 'Windows native bounded synthetic tests passed. No Android app, GUI/audio device, physical hardware, game, GMS or speed claim.'
     } finally { Pop-Location }
 } finally {

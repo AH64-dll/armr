@@ -56,6 +56,8 @@ pub struct Segment {
 pub struct LoadPlan<'a> {
     bytes: &'a [u8],
     segments: Vec<Segment>,
+    program_headers: &'a [u8],
+    guest_base: u64,
     bias: u64,
     entry: Option<u64>,
     dynamic: (u64, u64),
@@ -86,7 +88,8 @@ impl<'a> LoadPlan<'a> {
         let mut largest_alignment = 1;
         let mut segments = Vec::new();
         let mut dynamic = None;
-        for p in block(bytes, u64at(h, 32), u64::from(u16at(h, 56)) * 56)?.chunks_exact(56) {
+        let program_headers = block(bytes, u64at(h, 32), u64::from(u16at(h, 56)) * 56)?;
+        for p in program_headers.chunks_exact(56) {
             let tag = u32at(p, 0);
             let (offset, addr, filesz, memsz, align) = (
                 u64at(p, 8),
@@ -149,6 +152,8 @@ impl<'a> LoadPlan<'a> {
         let plan = Self {
             bytes,
             segments,
+            program_headers,
+            guest_base,
             bias,
             entry: if u64at(h, 24) == 0 {
                 None
@@ -168,6 +173,13 @@ impl<'a> LoadPlan<'a> {
     }
     pub fn entry(&self) -> Option<u64> {
         self.entry
+    }
+    /// Original validated Elf64_Phdr bytes, independent of any relocated segments.
+    pub fn program_headers(&self) -> &[u8] {
+        self.program_headers
+    }
+    pub fn guest_base(&self) -> u64 {
+        self.guest_base
     }
     pub fn load_bias(&self) -> u64 {
         self.bias

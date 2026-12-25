@@ -168,3 +168,6 @@ pub mod runtime;
 
 #[cfg(feature = "mapped-memory")]
 pub mod handles;
+
+#[cfg(feature = "mapped-memory")]
+pub mod catalog;

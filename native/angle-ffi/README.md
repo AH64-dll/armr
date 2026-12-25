@@ -30,8 +30,8 @@ libraries. Never expose the view or a native window handle to a guest.
 - `Presenter` reuses one bounded scratch buffer for both the sampled color
   metrics and RGB→BGR conversion. A swap, a nonzero probe, and a visibly
   interactive guest are three different claims.
-- `armr_gl_get_scalar_api_v1()` with `ScalarGles` executes the first 11 named
-  GLES imports (viewport, scissor, enables, clear/masks and sticky error reads)
+- `armr_gl_get_scalar_api_v1()` with `ScalarGles` executes the 32 named
+  GLES imports (viewport/scissor/clear, depth/stencil/blend/raster state, explicit flush/finish and sticky error reads)
   against the current context. Integers use low W0–W3, floats use low bits of
   V0–V3. Unimplemented imports return Unsupported, not success. The pbuffer
   fixture drives the actual two-color draw through this import adapter using
@@ -107,3 +107,37 @@ fixture backs its *virtual Android window* with a Mesa pbuffer. CPU buffer lock
 returns `-ENOSYS`. Other buffer geometries are not acknowledged as applied.
 
 The [optional NativeActivity graphics adapter](activity/README.md) connects the same guest EGL/GLES implementation to the actual ARM64 activity lifecycle and input callbacks, rather than calling a drawing entry point directly.
+
+The [opt-in desktop host](desktop/README.md) can provide an X11/XWayland or Win32 window to the shared Rust Activity driver. It is disabled by default and requires the known owned package. Its construction/link checks must not be presented as evidence of actual displayed pixels or hardware gameplay.
+
+[Named registration coverage](COVERAGE.md) tracks the remaining baseline symbols explicitly. Regenerate with `python3 native/angle-ffi/coverage.py --write` and verify with `--check`.
+
+### Shader and VBO rendering (scoped ES2)
+`armr_gl_get_draw_api_v1()` connects guest shader source, compile/link/status,
+program/attribute selection, VBO upload, and non-indexed draw calls to the
+current native GLES driver. Guest addresses never cross into GL: strings,
+length arrays, payloads and names are checked in guest memory. Only up to eight
+float attributes using registered `GL_ARRAY_BUFFER` byte offsets are supported;
+client pointers and index buffers are not. Eligible vertex ranges are checked
+against uploaded sizes before drawing. Resource names retire with each context.
+Limits: 256 live objects, 8 MiB per VBO/32 MiB allocated total, up to 32 shader
+strings and 64 KiB total per submission. This is not full GLES or game support. As in the rest of the opt-in runner, execute only owned fixtures.
+
+The same `ARMR_CHECK_EGL_LIFECYCLE=1` invocation now also compiles an original
+ARM64 ES2 triangle guest. It checks the guest's compiled red/green fragment
+shaders and uploaded geometry against 480 interior/exterior pixels across two
+contexts, excluding the raster-rule-dependent shared edge. It rejects an
+out-of-range vertex fetch, unbound client pointer, and stale shader name.
+It measures neither hardware performance nor displayed Windows graphics.
+
+
+### Sampled RGBA8 textures (scoped ES2)
+The same test now drives a real ARM64 guest textured quad too. Named 2D
+textures, eight texture units, level-zero RGBA/unsigned-byte uploads and bounded
+partial updates are supported; no compressed formats, framebuffer attachments
+or mipmaps are implied. Rust reads the ninth integer argument (the pixel pointer)
+from the guest stack, resolves it in guest memory and copies checked rows. The
+driver adapter refuses a mismatched unpack alignment, skip/row state, nonzero
+unpack-PBO or undersized host payload. The 3×2 synthetic pattern uses padded
+rows, a sampler on unit one and a changing texel; over two guest lifecycles
+the 512 rendered software pixels all have exact expected colors.

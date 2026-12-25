@@ -446,3 +446,124 @@ fn guest_dynamic_handles_refcount_error_isolation_scopes_and_unknown_names() {
     dl.detach_thread(8).unwrap();
     assert_eq!(dl.close(8, sibling, &mut m), Err(DlError::NoThread));
 }
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn catalog_callback_gate_accepts_real_dependency_but_not_other_executable_regions() {
+    use armr_memory::{AddressSpace, Permissions};
+    use std::collections::{BTreeMap, BTreeSet};
+    let base = linker_fixture();
+    let mut root = base.clone();
+    root[0x401..0x406].copy_from_slice(b"base1");
+    let cat = BTreeMap::from([("base1", base.as_slice()), ("root", root.as_slice())]);
+    let plan = modules::PreparedModules::prepare("root", &cat, 0x10000, &BTreeSet::from(["owned"]))
+        .unwrap();
+    let linked = plan.link(|_| Some(0x8200)).unwrap();
+    let mut image = linked.catalog_image(b"f", 65536, 16).unwrap();
+    let root = 0x10800;
+    let dep = (1u64 << 32) + root;
+    assert_eq!(image.entry, root);
+    assert_eq!(image.initializers, [dep, root]);
+    assert!(image.code.accepts(&image.memory, dep));
+    assert!(!image.code.accepts(&image.memory, dep + 1));
+    image.memory.map(0x2000, 16, Permissions::RX, &[]).unwrap();
+    assert!(!image.code.accepts(&image.memory, 0x2000));
+    let fake = AddressSpace::new(65536, 16);
+    assert!(!image.code.accepts(&fake, dep));
+    image.memory.unmap(dep - 0x800).unwrap();
+    image
+        .memory
+        .map(dep - 0x800, 4096, Permissions::RX, &[])
+        .unwrap();
+    assert!(!image.code.accepts(&image.memory, dep));
+}
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn dynamic_introspection_root_first_reentrant_current_snapshot_and_writable_contract() {
+    use armr_memory::{AddressSpace, Permissions};
+    use modules::runtime::{inspect::PhdrSnapshot, Open, Registry};
+    use std::collections::{BTreeMap, BTreeSet};
+    let base = linker_fixture();
+    let mut root = base.clone();
+    root[0x401..0x406].copy_from_slice(b"base1");
+    let cat = BTreeMap::from([
+        ("root", root.as_slice()),
+        ("base1", base.as_slice()),
+        ("late", base.as_slice()),
+    ]);
+    let mut r = Registry::new(0x10000).unwrap();
+    let mut mem = AddressSpace::new(4 << 20, 64);
+    let out = 0xd000u64;
+    mem.map(out, 128, Permissions::RW, &[0xaa; 128]).unwrap();
+    let stage = |r: &mut Registry, m: &mut AddressSpace, name: &str| {
+        let Open::Staged(t) = r
+            .stage(name, &cat, &BTreeSet::from(["owned"]), |_| Some(0x8200), m)
+            .unwrap()
+        else {
+            panic!()
+        };
+        while let Some(pc) = r.next_initializer(t).unwrap() {
+            r.initializer_returned(t, pc).unwrap();
+        }
+        r.commit(t, m).unwrap();
+    };
+    stage(&mut r, &mut mem, "root");
+    let snap = r.phdr_snapshot(&mem).unwrap();
+    assert_eq!(snap.len(), 2);
+    stage(&mut r, &mut mem, "late");
+    assert_eq!(r.phdr_snapshot(&mem).unwrap().len(), 3);
+    let mut root_name_ptr = 0;
+    for (index, expected, pc) in [
+        (0, "root", 0x10000u64),
+        (1, "base1", (1u64 << 32) + 0x10000),
+    ] {
+        assert_eq!(
+            snap.stage_next(index, &mut mem, out, 0xfeedbeef).unwrap(),
+            Some([out, 64, 0xfeedbeef])
+        );
+        let mut row = [0; 64];
+        mem.read(out, &mut row).unwrap();
+        assert_eq!(u64at(&row, 0), pc);
+        assert_eq!(u16at(&row, 24), 3);
+        assert_eq!(u64at(&row, 32), 2);
+        assert_eq!(&row[40..], &[0; 24]);
+        let name = u64at(&row, 8);
+        let hdr = u64at(&row, 16);
+        if index == 0 {
+            root_name_ptr = name
+        }
+        let mut got = vec![0xff; expected.len() + 1];
+        mem.read(name, &mut got).unwrap();
+        assert_eq!(&got[..got.len() - 1], expected.as_bytes());
+        assert_eq!(got[got.len() - 1], 0);
+        let mut ph = [0; 3 * 56];
+        mem.read(hdr, &mut ph).unwrap();
+        assert_eq!(&ph, &base[64..64 + 3 * 56]);
+        assert!(mem.write(hdr, &[17]).is_err());
+        assert!(mem.write(name, &[17]).is_err());
+        assert!(r.dladdr(&mut mem, pc + 0x800, out + 64).unwrap());
+        let mut info = [0xaa; 32];
+        mem.read(out + 64, &mut info).unwrap();
+        assert_eq!(u64at(&info, 0), name);
+        assert_eq!(u64at(&info, 8), pc);
+        assert_eq!(&info[16..], &[0; 16]);
+    }
+    assert_eq!(snap.stage_next(2, &mut mem, out, 0).unwrap(), None);
+    assert_eq!(PhdrSnapshot::callback_result(1u64 << 32), None);
+    assert_eq!(
+        PhdrSnapshot::callback_result(0xffff_fffd),
+        Some((-3i64) as u64)
+    );
+    assert!(!r.dladdr(&mut mem, 0x7fff, out).unwrap());
+    let mut miss = [0xdd; 32];
+    mem.read(out, &mut miss).unwrap();
+    assert_eq!(miss, [0; 32]);
+    assert!(r.dladdr(&mut mem, 0x10800, root_name_ptr).is_err());
+    let mut other = AddressSpace::new(4 << 20, 64);
+    assert!(snap.stage_next(0, &mut other, out, 0).is_err());
+    mem.unmap(root_name_ptr).unwrap();
+    mem.map(root_name_ptr, 256, Permissions::R, &[]).unwrap();
+    assert!(snap.stage_next(0, &mut mem, out, 0).is_err());
+    assert!(r.phdr_snapshot(&mem).is_err());
+}
