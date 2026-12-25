@@ -23,7 +23,7 @@ Branch `linux-runtime-port` from `rust-plan-v2-sound-linux`.
 - **Graphics:** `native_gles.cpp` runs on the system EGL/GLES in an SDL2
   window (`native_gles_posix*.inc`, `host_window_sdl.cpp`);
   `ArmrNativeGlesSmoke` passes on Linux with Mesa under Xvfb.
-- **Compile coverage:** 50 of the 65 original translation units compile on
+- **Compile coverage:** 51 of the 65 original translation units compile on
   Linux (22 before). Remaining: the game-window shell, the probes and the
   smokes that need Win32 (P6).
 - **Owner to verify on Linux:** `xtask/linux_core.sh --provision` ends with

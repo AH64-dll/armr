@@ -86,7 +86,7 @@ UndefinedBehaviorSanitizer on Linux.
   points the system driver does not export are looked up with
   `eglGetProcAddress`.
 
-50 of the 65 original translation units now compile on Linux. The 15 that do
+51 of the 65 original translation units now compile on Linux. The 14 that do
 not are the game-window shell and the programs that need Win32:
 
 * `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (the ARMR shell with
