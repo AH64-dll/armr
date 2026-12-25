@@ -9,10 +9,10 @@
   "cpp_declared_JNIEnv": 121,
   "rust_JNIEnv_status_counts": {
     "implemented-scoped": 36,
-    "not-dispatched": 69,
-    "partial": 16
+    "not-dispatched": 67,
+    "partial": 18
   },
-  "individually_exercised_via_original_guest": 50,
+  "individually_exercised_via_original_guest": 52,
   "JNIEnv": [
     {
       "slot": 4,
@@ -32,7 +32,8 @@
         "jni-lifecycle",
         "throwable-lifecycle",
         "array-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -74,7 +75,8 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "throwable-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -86,7 +88,8 @@
         "throwable-lifecycle",
         "string-lifecycle",
         "array-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -117,7 +120,8 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "shutdown-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -136,7 +140,8 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "jit-table",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -148,7 +153,8 @@
         "jni-lifecycle",
         "throwable-lifecycle",
         "array-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -190,7 +196,8 @@
       "actual_guest_fixtures": [
         "jni-lifecycle",
         "array-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
@@ -200,38 +207,45 @@
       "scope": "Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or general nested array covariance.",
       "actual_guest_fixtures": [
         "throwable-lifecycle",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-assets (exact staged Java/NDK bridge)"
       ]
     },
     {
       "slot": 33,
       "cpp_name": "GetMethodId",
       "rust": "partial",
-      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves and invokes exact inherited getAssets.",
       "actual_guest_fixtures": [
+        "java-assets (exact staged Java/NDK bridge)",
         "desktop-lifecycle (opt-in Linux OpenJDK)"
       ]
     },
     {
       "slot": 34,
       "cpp_name": "CallObjectMethod",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Only real zero-argument Activity.getAssets with live Activity owner",
+      "actual_guest_fixtures": [
+        "java-assets (exact staged Java/NDK bridge)"
+      ]
     },
     {
       "slot": 35,
       "cpp_name": "CallObjectMethodV",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Same inherited getAssets via va_list; no general Java invocation.",
+      "actual_guest_fixtures": [
+        "java-assets (exact staged Java/NDK bridge)"
+      ]
     },
     {
       "slot": 36,
       "cpp_name": "CallObjectMethodA",
       "rust": "partial",
-      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves and invokes exact inherited getAssets.",
       "actual_guest_fixtures": [
+        "java-assets (exact staged Java/NDK bridge)",
         "desktop-lifecycle (opt-in Linux OpenJDK)"
       ]
     },

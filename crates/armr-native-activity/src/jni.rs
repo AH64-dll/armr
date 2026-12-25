@@ -14,6 +14,7 @@ use armr_jni::{
 };
 use armr_memory::{heap::GuestHeap, AddressSpace, Permissions};
 mod arrays;
+mod assets;
 struct Buffers<'a>(&'a mut GuestHeap, &'a mut AddressSpace);
 impl GuestAllocator for Buffers<'_> {
     fn writable(&self, at: u64, n: usize) -> bool {
@@ -88,6 +89,8 @@ pub(crate) struct Jni {
     table: GuestTable,
     inv: Invocation,
     activity: Option<Ref>,
+    assets: assets::Binding,
+    env_mapping: armr_memory::MappingKey,
     pub(crate) calls: u64,
 }
 fn fault() -> Fault {
@@ -99,7 +102,7 @@ impl Jni {
         let t = ThreadKey(u64::from(tid));
         let e = vm.attach(t).map_err(|_| fault())?;
         for c in [
-            "android/app/NativeActivity",
+            assets::NAME,
             "[B",
             "[I",
             "[J",
@@ -108,6 +111,7 @@ impl Jni {
             "java/lang/Object",
         ]
         .into_iter()
+        .chain(assets::DECLARING.iter().copied())
         .chain(armr_jni::vm::THROWABLE_CLASSES.iter().copied())
         {
             vm.register_class(c).map_err(|_| fault())?;
@@ -136,6 +140,8 @@ impl Jni {
             table,
             inv,
             activity: None,
+            assets: assets::Binding::default(),
+            env_mapping: m.mapping_key(ENV, 8).map_err(|_| Fault::Memory)?,
             calls: 0,
         })
     }
@@ -158,6 +164,7 @@ impl Jni {
         Ok(global.raw())
     }
     pub(crate) fn retire_activity(&mut self) -> Result<(), Fault> {
+        self.assets.retire(&mut self.vm, self.t, self.e)?;
         let g = self.activity.take().ok_or_else(fault)?;
         self.vm
             .delete(self.t, self.e, g, RefKind::Global)
@@ -285,6 +292,20 @@ impl Jni {
                 self.calls = self.calls.saturating_add(1);
                 return Ok(());
             }
+            if matches!(slot, 33..=36) {
+                if let Some(value) = self.assets.call(
+                    &mut self.vm,
+                    (self.t, self.e),
+                    self.activity,
+                    slot,
+                    r.x[1..4].try_into().unwrap(),
+                    &m,
+                )? {
+                    r.x[0] = value;
+                    self.calls = self.calls.saturating_add(1);
+                    return Ok(());
+                }
+            }
             #[cfg(feature = "desktop-probe")]
             if crate::desktop::Probe::handles(slot) {
                 let p = self
@@ -301,7 +322,10 @@ impl Jni {
                 self.calls = self.calls.saturating_add(1);
                 return Ok(());
             }
-            if slot == 22 && self.activity.is_some_and(|a| a.raw() == r.x[1]) {
+            if slot == 22
+                && (self.activity.is_some_and(|a| a.raw() == r.x[1])
+                    || self.assets.borrowed(r.x[1]))
+            {
                 return Err(Fault::Service("borrowed activity JNI handle"));
             }
             if matches!(slot, 200 | 203 | 204 | 208 | 211 | 212) {
@@ -367,6 +391,23 @@ impl Jni {
             .map_err(|_| Fault::Service("native method expired"))?;
         Ok((entry.guest_pc, self.activity.ok_or(Fault::Ownership)?.raw()))
     }
+    pub(crate) fn validate_java_assets(
+        &self,
+        mem: &AddressSpace,
+        env: u64,
+        obj: u64,
+    ) -> Result<(), Fault> {
+        if self.activity.is_none()
+            || env != ENV
+            || !self.env_mapping.matches(mem, ENV, 8)
+            || mem.permissions(ENV, 8) != Ok(Permissions::R)
+            || self.vm.get_env(self.t, armr_jni::vm::JNI_VERSION) != Ok(self.e)
+        {
+            return Err(Fault::Ownership);
+        }
+        self.assets
+            .check(&self.vm, self.t, self.e, Ref::from_raw(obj))
+    }
     pub(crate) fn borrowed(&self) -> usize {
         self.loans.outstanding()
     }
@@ -381,6 +422,7 @@ impl Jni {
         let bad_strings = self.loans.drain(&mut Buffers(&mut self.loan_heap, mem));
         let bad_arrays = self.arrays.discard(&mut self.loan_heap, mem);
         self.activity = None;
+        self.assets = assets::Binding::default();
         self.natives = Natives::default();
         self.vm = Vm::new();
         if !probe_ok || bad_strings != 0 || bad_arrays != 0 {

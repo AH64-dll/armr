@@ -6,6 +6,29 @@ use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
 const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr inspect-compat <legacy.compat>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
+#[cfg(feature = "native-activity-fixture")]
+fn owned_route(
+    kind: armr_native_activity::owned_stage::OwnedStageKind,
+    supervised: bool,
+) -> Result<&'static str> {
+    use armr_native_activity::owned_stage::OwnedStageKind::*;
+    if supervised && !cfg!(feature = "supervised-activity") {
+        return Err(ArmrError::new(
+            ErrorKind::Unsupported,
+            "enable supervised-activity for an owned direct child",
+        ));
+    }
+    Ok(match (kind, supervised) {
+        (Cpu, false) => "run-owned-activity", (Cpu, true) => "launch-owned-activity",
+        (Assets, false) => "run-owned-assets", (Assets, true) => "launch-owned-assets",
+        (JavaAssets, false) => "run-owned-java-assets", (JavaAssets, true) => "launch-owned-java-assets",
+        (Graph, false) => "run-owned-graph", (Graph, true) => "launch-owned-graph",
+        (WorkerActivity, false) if cfg!(feature = "worker-activity-fixture") => "run-owned-worker-activity",
+        (WorkerActivity, true) if cfg!(feature = "supervised-worker-activity") => "launch-owned-worker-activity",
+        (WorkerActivity, _) => return Err(ArmrError::new(ErrorKind::Unsupported, "enable the matching owned worker Activity feature")),
+        (Egl, _) => return Err(ArmrError::new(ErrorKind::Unsupported, "exact EGL fixture requires the separate optional desktop or offscreen adapter; no CPU fallback")),
+    })
+}
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |i: usize| {
         args.get(i)
@@ -20,7 +43,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
             );
             #[cfg(feature = "native-activity-fixture")]
-            println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>");
+            println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>\nUnified exact owned headless selection: armr run-owned-stage --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "supervised-activity")]
+            println!("Unified owned child: armr launch-owned-stage --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged NativeActivity (headless fixture): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "native-activity-fixture")]
@@ -80,6 +105,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     "exact_elf_two_assets_manifest_selection",
                     "run-owned-assets",
                 ),
+                OwnedStageKind::JavaAssets => (
+                    "java_assets",
+                    "exact_elf_two_assets_manifest_selection",
+                    "run-owned-java-assets",
+                ),
                 OwnedStageKind::Graph => (
                     "graph",
                     "exact_two_elf_two_assets_manifest",
@@ -87,6 +117,28 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 ),
             };
             println!("owned_stage_kind={kind} admission_checked={checked} optional_launch={launch} signer=unverified execution=not_attempted general_apk=unsupported");
+        }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some(command @ ("run-owned-stage" | "launch-owned-stage")), 3 | 4)
+            if args[1] == "--trusted-owned-fixture"
+                && (command == "launch-owned-stage" || args.len() == 3) =>
+        {
+            // Classify exact approved bytes without executing; then the selected
+            // narrow handler repeats admission checks before any guest entry.
+            // No guest/user-provided command name, wildcard or fallback.
+            let kind = armr_native_activity::owned_stage::classify(path(2)?)?;
+            let target = owned_route(kind, command == "launch-owned-stage")?;
+            let mut child_args = args.to_vec();
+            child_args[0] = target.into();
+            return run(&child_args);
+        }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("run-owned-java-assets"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt =
+                armr_native_activity::owned_java_assets::run_staged(path(2)?).map_err(|e| {
+                    ArmrError::new(ErrorKind::Protocol, format!("owned Java assets: {e}"))
+                })?;
+            println!("ARMR_OWNED_STAGED_JAVA_ASSETS PASS files={} bytes={} guest_save={:02x?} provenance_refusals={} refs_after={} signer=unverified general_apk=unsupported", receipt.assets, receipt.bytes, receipt.guest_save, receipt.refused_provenance, receipt.references_after);
         }
         #[cfg(feature = "native-activity-fixture")]
         (Some("run-owned-activity"), 3) if args[1] == "--trusted-owned-fixture" => {
@@ -120,6 +172,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 subcommand @ ("launch-owned-activity"
                 | "launch-owned-assets"
                 | "launch-owned-graph"
+                | "launch-owned-java-assets"
                 | "launch-owned-worker-activity"),
             ),
             3 | 4,
@@ -146,6 +199,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     match subcommand {
                         "launch-owned-assets" => "run-owned-assets",
                         "launch-owned-graph" => "run-owned-graph",
+                        "launch-owned-java-assets" => "run-owned-java-assets",
                         "launch-owned-worker-activity" => "run-owned-worker-activity",
                         _ => "run-owned-activity",
                     },
@@ -173,6 +227,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             let kind = match subcommand {
                 "launch-owned-assets" => "ASSETS",
                 "launch-owned-graph" => "GRAPH",
+                "launch-owned-java-assets" => "JAVA_ASSETS",
                 "launch-owned-worker-activity" => "WORKER_ACTIVITY",
                 _ => "ACTIVITY",
             };

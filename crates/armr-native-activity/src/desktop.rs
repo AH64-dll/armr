@@ -5,10 +5,12 @@ use armr_jni::{
     abi::ReadGuest,
     vm::{Env, Ref, RefKind, ThreadKey, Vm},
 };
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
 fn unavailable() -> Fault {
     Fault::Service("owned desktop Java Probe unavailable or protocol fault")
 }
+#[cfg(target_os = "linux")]
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 #[cfg(target_os = "linux")]
 mod host {
@@ -272,11 +274,8 @@ impl Probe {
                 let id = match self.ids[index] {
                     Some(n) => n,
                     None => {
-                        let id = SERIAL
-                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| {
-                                x.checked_add(1)
-                            })
-                            .map_err(|_| unavailable())?;
+                        let id =
+                            armr_jni::methods::new_host_method_id().map_err(|_| unavailable())?;
                         self.ids[index] = Some(id);
                         id
                     }

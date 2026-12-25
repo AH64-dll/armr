@@ -51,3 +51,22 @@ Omit `--verify` to build/stage only (no guest execution until you start the laun
 For the actual native host manual smoke steps, see [USER-SMOKE.md](USER-SMOKE.md).
 
 For exact current remote checkpoint, test results, remaining blockers, and the six parallel review lanes, read [PROGRESS.md](PROGRESS.md) and [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md).
+
+### Unified exact owned-stage route (not arbitrary APK support)
+
+For the original **known, source-built fixtures only**, after explicit private
+staging, `armr classify-owned-stage --trusted-private-stage <stage>` reports
+the exact eligible canary without execution. Then use:
+
+```sh
+armr launch-owned-stage --trusted-owned-fixture <stage> 20000
+```
+
+Build features `supervised-worker-activity,import-apk`; `run-owned-stage` is
+the equivalent direct headless canary diagnostic. Optional direct-child
+supervision is not OS sandboxing and does not admit arbitrary files. The
+selector repeats every selected original fixture admission before entry;
+unknown or tampered stages fail. Known EGL original fixture needs the optional
+desktop/offscreen native backend and is explicitly refused by the headless
+selector, with no CPU fallback. Java→NDK asset fixture reads the two exact
+source-owned assets, not a general Android class or service provider.

@@ -33,3 +33,6 @@ pub mod shared_activity;
 
 #[cfg(feature = "worker-jni")]
 pub mod owned_worker_activity;
+
+#[cfg(feature = "native-jit")]
+pub mod owned_java_assets;

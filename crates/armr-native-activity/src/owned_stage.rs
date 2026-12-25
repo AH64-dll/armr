@@ -71,6 +71,7 @@ pub(crate) fn read_worker(root: &Path) -> io::Result<Vec<u8>> {
 #[derive(Clone, Copy)]
 enum Layout {
     Single,
+    StrictSingle,
     #[cfg(feature = "worker-jni")]
     Worker,
     Graph,
@@ -85,7 +86,7 @@ fn read_elf(root: &Path, hash: &str, layout: Layout) -> io::Result<(Vec<u8>, Str
     let files = match layout {
         #[cfg(feature = "worker-jni")]
         Layout::Worker => 4,
-        Layout::Single => 4,
+        Layout::Single | Layout::StrictSingle => 4,
         Layout::Graph => 5,
     };
     if receipt != format!("files_crc_verified={files}\nforeign_abi_skipped=0\napk_signature=unverified\ncode_execution=not_attempted\n").as_bytes() {
@@ -169,6 +170,17 @@ pub(crate) fn read_assets(root: &Path) -> io::Result<AssetFixture> {
     let grants = read_grants(root)?;
     Ok(AssetFixture { elf, entry, grants })
 }
+/// Authenticate the original four Java-to-native fixture payloads in
+/// memory before entering any guest. No package discovery or host paths.
+pub(crate) fn read_java_assets(root: &Path) -> io::Result<AssetFixture> {
+    let (elf, entry) = read_elf(
+        root,
+        "9da03ffa800e4ef7bea17f6c008b43fb5aecdaf4d8109e061382d026cea0fbde",
+        Layout::StrictSingle,
+    )?;
+    let grants = read_grants(root)?;
+    Ok(AssetFixture { elf, entry, grants })
+}
 type Grant = (&'static str, Vec<u8>);
 fn read_grants(root: &Path) -> io::Result<Vec<Grant>> {
     let base = root.join("payload").join("assets");
@@ -223,6 +235,7 @@ pub enum OwnedStageKind {
     Cpu,
     Egl,
     Assets,
+    JavaAssets,
     Graph,
 }
 pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
@@ -238,6 +251,9 @@ pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
     }
     if read_assets(root).is_ok() {
         return Ok(OwnedStageKind::Assets);
+    }
+    if read_java_assets(root).is_ok() {
+        return Ok(OwnedStageKind::JavaAssets);
     }
     if read_graph(root).is_ok() {
         return Ok(OwnedStageKind::Graph);

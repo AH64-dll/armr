@@ -54,6 +54,11 @@ pub struct Call {
     pub slot: u16,
 }
 const MAX_METHODS: usize = 4096;
+/// Shared nonreused ID allocator for host adapters. Authorization still
+/// requires the actual registry, method signature and receiver.
+pub fn new_host_method_id() -> Result<u64, MethodError> {
+    fresh().map_err(Into::into)
+}
 
 impl Methods {
     /// Used only during trusted host registration. The method survives deletion
@@ -84,7 +89,7 @@ impl Methods {
         if self.ids.len() >= MAX_METHODS {
             return Err(MethodError::Capacity);
         }
-        let id = fresh()?;
+        let id = new_host_method_id()?;
         self.ids.insert(key, id);
         self.entries.insert(
             id,

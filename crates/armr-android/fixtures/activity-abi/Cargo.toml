@@ -42,3 +42,7 @@ required-features=["worker-jni"]
 name="reference-arrays"
 path="src/bin/reference-arrays.rs"
 required-features=["worker-jni"]
+
+[[bin]]
+name="java-assets"
+path="src/bin/java-assets.rs"

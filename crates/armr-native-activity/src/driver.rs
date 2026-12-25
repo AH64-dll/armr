@@ -35,6 +35,7 @@ const HEAP: u64 = 0x5000_0000;
 const SAVED: u64 = 0x6000_0000;
 const LIBC: &[&str] = &["calloc", "malloc", "free", "memcpy", "memcmp"];
 const ASSETS: &[&str] = &[
+    "AAssetManager_fromJava",
     "AAssetManager_open",
     "AAsset_getLength64",
     "AAsset_getRemainingLength64",
@@ -894,7 +895,15 @@ impl<M: Media> Driver<M> {
         Ok(ret)
     }
     fn import(&mut self, name: &str, r: &mut Registers) -> Result<(), Fault> {
-        if LIBC.contains(&name) || ASSETS.contains(&name) {
+        if name == "AAssetManager_fromJava" {
+            self.jni
+                .validate_java_assets(self.cpu.memory(), r.x[0], r.x[1])?;
+            r.x[0] = self
+                .services
+                .asset_manager()
+                .map_err(|_| Fault::Ownership)?;
+            Ok(())
+        } else if LIBC.contains(&name) || ASSETS.contains(&name) {
             r.x[0] = self.libc(name, r.x[..6].try_into().unwrap())?;
             Ok(())
         } else if armr_input::guest::IMPORTS.contains(&name) {

@@ -200,6 +200,10 @@ fn modeled_assignable(actual: &str, want: &str) -> bool {
             return true;
         }
         n = match n {
+            "android/app/NativeActivity" => "android/app/Activity",
+            "android/app/Activity" => "android/view/ContextThemeWrapper",
+            "android/view/ContextThemeWrapper" => "android/content/ContextWrapper",
+            "android/content/ContextWrapper" => "android/content/Context",
             "java/lang/ArrayIndexOutOfBoundsException" => "java/lang/IndexOutOfBoundsException",
             "java/lang/OutOfMemoryError" => "java/lang/VirtualMachineError",
             "java/lang/VirtualMachineError" => "java/lang/Error",

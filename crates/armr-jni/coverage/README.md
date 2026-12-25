@@ -1,13 +1,13 @@
 # Stage A4: which baseline JNI operations are actually routed?
 
-As of the restored C11 reference-array source checkpoint, the preserved C++ source lists
+As of the restored C12 Java asset-manager checkpoint, the preserved C++ source lists
 **121 named JNIEnv slots** in `IsImplementedEnvironmentSlot`. On the Rust
-NativeActivity path **36 are implemented within stated bounds**, **16 are
+NativeActivity path **36 are implemented within stated bounds**, **18 are
 partial** (including six optional fixed desktop-Probe lookup/call slots), and
-**69 have no callable implementation**. Fifty distinct named slots have an
+**67 have no callable implementation**. Fifty-two distinct named slots have an
 identified real ARM64 guest fixture in this inventory. Others have source,
 portable-state or ABI tests, but those tests are not native parity evidence.
-Neither 52/121 nor a populated 233-entry trampoline table is a game
+Neither 54/121 nor a populated 233-entry trampoline table is a game
 compatibility score. The C++ baseline also has scoped behavior and profiles;
 a named C++ entry alone is not proof of real Android conformance.
 
@@ -54,3 +54,7 @@ Restored C11 adds slots 172–174 and GetArrayLength for bounded flat reference 
 Strings and Throwable messages now use an aggregate 8 MiB cap per VM covering actual UTF-16 backing capacity retained by references, arrays, loans or pending exceptions. All aliases share one allocation charge. NewString returns null on exhaustion with OutOfMemoryError; ThrowNew returns JNI_ERR with the same pending error. This is not a whole-process memory bound.
 
 Recovery evidence: exact reconstructed source passed all 30 portable JNI tests and strict Linux/MSVC cross-Clippy; then actual source-owned AArch64 serial and guest pthread variants produced OA5/OA7, with typed exceptions, nested graph refused and no owners/references remaining. Reconstructed source SHA-256 22b3d2a557cffaacc84c405f2ff0716eb76356f5a73f21b3220c0153df12986d; independently pinned serial ELF c76d6fe6d0900c870a9f692c8f455cc31af1450f61bb36b81af29754458674b1 and worker 9649a3119837fa389a3d65f6a66d479ad3ef1d626b275c8ab8e4d78bf297af6f. This run was Linux only. Independent review of recovered native snapshot is separate.
+
+C12 restores the actual serial Activity.getAssets bridge via GetMethodID and CallObjectMethod/V/A, with current inherited class, live receiver, one nonreused method-id allocator shared with other adapters, and the current checked JNIEnv object. AAssetManager_fromJava returns the same native capability as the Activity struct only for an alias of that real live Java manager. Other methods/Android framework families remain absent.
+
+The original C12 source c731f7aae75699fed8f2acd721b5dcae8d68850a367c36cedb531350669119dd rebuilt ELF 9da03ffa800e4ef7bea17f6c008b43fb5aecdaf4d8109e061382d026cea0fbde and unsigned synthetic package c37efa6b00c71a1b7e57b4ffd25845a91e401ee918ebf7a4531f32428a7a9851 byte-for-byte after recovery. The new host implementation read both exact staged files (77 bytes), saved ff b1 4d, refused six wrong/stale capabilities, and left no references. All 24 pre-entry mutation/link/receipt tests refused; no general APK, ART, device or Windows runtime claim.
