@@ -1,9 +1,13 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <objbase.h>
+#endif
 
 #include "guest_jni.h"
 
@@ -20,6 +24,7 @@
 #include <cmath>
 #include <fstream>
 #include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -241,6 +246,12 @@ constexpr std::string_view kVmDetach = "__isomr_jvm_detach";
 constexpr std::string_view kVmGetEnv = "__isomr_jvm_get_env";
 
 std::optional<float> NativeWindowsOutputVolume() {
+#ifndef _WIN32
+    // On Linux the sound server (PipeWire/PulseAudio/ALSA) applies the
+    // user's master volume after the app's output, so the app's own output
+    // is at full scale.
+    return 1.0f;
+#else
     const HRESULT initialization =
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool uninitialize = SUCCEEDED(initialization);
@@ -270,6 +281,7 @@ std::optional<float> NativeWindowsOutputVolume() {
     if (uninitialize) CoUninitialize();
     if (FAILED(result) || !std::isfinite(volume)) return std::nullopt;
     return std::clamp(volume, 0.0f, 1.0f);
+#endif
 }
 constexpr std::string_view kVmAttachDaemon =
     "__isomr_jvm_attach_daemon";
@@ -613,9 +625,7 @@ std::string UnsupportedEnvironmentName(std::size_t slot) {
 // boot sequence (FindClass/GetMethodID/RegisterNatives/...) is visible.
 bool JniTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_JNI_TRACE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_JNI_TRACE");
     }();
     return enabled;
 }
@@ -11113,7 +11123,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[3] == 0) {
                 std::fprintf(stderr,
                              "ISOMR_JNI_SOBJECT_V_ARGBAD tid=%u this=%p ts=%p errno=%llx regs_null=%d env=%llx env_ok=%d cur_env=%llx argp=%llx\n",
-                             (unsigned)GetCurrentThreadId(),
+                             (unsigned)host::CurrentThreadId(),
                              (void*)this,
                              (void*)thread_state_,
                              (unsigned long long)(
@@ -13572,7 +13582,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     method_references_.find((*registers)[2]);
                 std::fprintf(stderr,
                              "ISOMR_JNI_SOBJECT_A_FAIL tid=%u this=%p ts=%p env=%llx env_ok=%d cur_env=%llx cls=%llx mid=%llx jargs=%llx scratch=%llx m=%s.%s\n",
-                             (unsigned)GetCurrentThreadId(),
+                             (unsigned)host::CurrentThreadId(),
                              (void*)this,
                              (void*)thread_state_,
                              (unsigned long long)(*registers)[0],
@@ -14391,10 +14401,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                // through the serialized host dispatch (SVC yields pace the
                // JNI-mutex handoff), so the inline stub stays off unless
                // ARMR_INLINE_EXC=1 is set for experiments.
-               wchar_t flag[4] = {};
-               return GetEnvironmentVariableW(L"ARMR_INLINE_EXC", flag, 4) >
-                          0 &&
-                      flag[0] != L'0';
+               return host::EnvFlag("ARMR_INLINE_EXC");
            }())
               ? imports->RegisterInlineStub(
                     std::string(kExceptionCheck),

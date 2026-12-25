@@ -15,7 +15,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "host_platform.h"
 #include <string_view>
 #include <utility>
 
@@ -190,9 +190,7 @@ void BionicLog::MaybeDumpStack(
     // stack for module-range words (return addresses) so the managed
     // caller chain is recoverable offline.
     static const bool log_stack = [] {
-        wchar_t flag[8]{};
-        return GetEnvironmentVariableW(L"ISOMR_LOG_STACK", flag, 8) > 0 &&
-               flag[0] == L'1';
+        return host::Env("ISOMR_LOG_STACK").starts_with("1");
     }();
     static std::size_t stack_dump_count = 0;
     if (!log_stack || stack_dump_count >= 12 ||

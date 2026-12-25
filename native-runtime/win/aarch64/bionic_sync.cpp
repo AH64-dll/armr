@@ -1,6 +1,6 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "host_platform.h"
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -49,9 +49,7 @@ void SetError(std::string* error, std::string message) {
 // job-scheduler futex/condition traffic.
 bool SyncTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_SYNC_TRACE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_SYNC_TRACE");
     }();
     return enabled;
 }
@@ -65,12 +63,11 @@ bool SyncTraceEnabled() {
 // lost wake self-heals on the next predicate re-check, while a satisfied wait
 // returns normally the moment it is signaled. 0 disables the cap.
 std::atomic<std::uint32_t> g_sync_poll_ms{[] {
-    wchar_t flag[16] = {};
-    const DWORD n = GetEnvironmentVariableW(L"ISOMR_SYNC_POLL_MS", flag, 16);
-    if (n == 0) return 0u;
-    wchar_t* end = nullptr;
-    const unsigned long v = std::wcstoul(flag, &end, 10);
-    return (end != flag && v > 0 && v < 60000)
+    const std::string flag = host::Env("ISOMR_SYNC_POLL_MS");
+    if (flag.empty() || flag.size() >= 16) return 0u;
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(flag.c_str(), &end, 10);
+    return (end != flag.c_str() && v > 0 && v < 60000)
                ? static_cast<std::uint32_t>(v)
                : 0u;
 }()};
@@ -748,8 +745,7 @@ int BionicSync::ConditionTimedWait(std::uint64_t condition_address,
             static_cast<std::uint64_t>(absolute_time.seconds) *
                 1000000000ULL +
             static_cast<std::uint64_t>(absolute_time.nanoseconds);
-        ULONGLONG unbiased_ticks = 0;
-        QueryUnbiasedInterruptTimePrecise(&unbiased_ticks);
+        const std::uint64_t unbiased_ticks = host::MonotonicTime100ns(false);
         if (unbiased_ticks >
             std::numeric_limits<std::uint64_t>::max() / 100ULL)
             return kInvalid;

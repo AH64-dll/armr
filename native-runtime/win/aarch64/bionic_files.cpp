@@ -1,8 +1,11 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 #include <winternl.h>
+#endif
 
 #include "bionic_files.h"
 
@@ -96,9 +99,7 @@ void SetError(std::string* error, std::string message) {
 // stderr lines, which are otherwise hot writes during asset variant probing.
 bool FileTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_FILE_TRACE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_FILE_TRACE");
     }();
     return enabled;
 }
@@ -108,9 +109,7 @@ bool FileTraceEnabled() {
 // CPU-topology enumeration actually reaches the pseudo filesystem.
 bool PseudoFsTraceEnabled() {
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_TRACE_PSEUDOFS", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_TRACE_PSEUDOFS");
     }();
     return enabled;
 }
@@ -572,9 +571,9 @@ std::optional<std::string> BionicFileSystem::VirtualFileContent(
         // ISOMR_CPU_COUNT overrides the reported processor count so the
         // guest's threading model can be A/B tested (a single processor may
         // steer Unity toward synchronous rendering).
-        wchar_t flag[16] = {};
-        if (GetEnvironmentVariableW(L"ISOMR_CPU_COUNT", flag, 16) > 0) {
-            const unsigned parsed = static_cast<unsigned>(_wtoi64(flag));
+        if (host::EnvSet("ISOMR_CPU_COUNT")) {
+            const unsigned parsed =
+                static_cast<unsigned>(host::EnvInt("ISOMR_CPU_COUNT", 0));
             if (parsed != 0) return parsed;
         }
         const unsigned reported = std::thread::hardware_concurrency();

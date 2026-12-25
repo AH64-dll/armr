@@ -3,7 +3,6 @@
 #include "guest_heap.h"
 #include "import_registry.h"
 
-#include <windows.h>
 
 #include <vector>
 

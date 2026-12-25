@@ -1,7 +1,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <cerrno>
+#include <cstring>
+#endif
 
 #include "bionic_thread_state.h"
 
@@ -22,7 +31,7 @@ void SetError(std::string* error, std::string message) {
 }
 
 std::uint32_t CurrentThreadKey() {
-    return static_cast<std::uint32_t>(GetCurrentThreadId());
+    return static_cast<std::uint32_t>(host::CurrentThreadId());
 }
 
 }  // namespace
@@ -31,11 +40,7 @@ bool BionicThreadState::EnsureStackGuardLocked(std::string* error) {
     if (stack_guard_ != 0) return true;
     for (int attempt = 0; attempt < 4; ++attempt) {
         std::uint64_t candidate = 0;
-        const NTSTATUS status = BCryptGenRandom(
-            nullptr, reinterpret_cast<PUCHAR>(&candidate),
-            static_cast<ULONG>(sizeof(candidate)),
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-        if (status < 0) {
+        if (!host::RandomBytes(&candidate, sizeof(candidate))) {
             SetError(error, "native stack-guard generation failed");
             return false;
         }
@@ -139,9 +144,15 @@ bool BionicThreadState::DetachCurrentThread(bool release_storage,
         return false;
     }
     const auto named = thread_names_.find(CurrentThreadKey());
+#ifdef _WIN32
     if (named != thread_names_.end() &&
         FAILED(SetThreadDescription(
             GetCurrentThread(), named->second.original_description.c_str()))) {
+#else
+    if (named != thread_names_.end() &&
+        !host::SetCurrentThreadName(
+            host::PathToUtf8(named->second.original_description))) {
+#endif
         SetError(error, "native thread description restoration failed");
         return false;
     }
@@ -184,6 +195,7 @@ bool BionicThreadState::SetGuestThreadNice(
         SetError(error, "guest thread priority id is invalid");
         return false;
     }
+#ifdef _WIN32
     int windows_priority = THREAD_PRIORITY_NORMAL;
     if (android_nice <= -8)
         windows_priority = THREAD_PRIORITY_HIGHEST;
@@ -193,6 +205,7 @@ bool BionicThreadState::SetGuestThreadNice(
         windows_priority = THREAD_PRIORITY_LOWEST;
     else if (android_nice > 0)
         windows_priority = THREAD_PRIORITY_BELOW_NORMAL;
+#endif
     // Keep the attachment lock until SetThreadPriority finishes. A worker
     // cannot detach and let Windows recycle its native thread id while the
     // registered guest id is being resolved.
@@ -206,6 +219,7 @@ bool BionicThreadState::SetGuestThreadNice(
         SetError(error, "guest thread priority target is not attached");
         return false;
     }
+#ifdef _WIN32
     HANDLE thread = OpenThread(THREAD_SET_INFORMATION, FALSE, found->first);
     if (thread == nullptr) {
         SetError(error,
@@ -222,6 +236,18 @@ bool BionicThreadState::SetGuestThreadNice(
                      std::to_string(update_error));
         return false;
     }
+#else
+    // Linux nice values match Android's. Raising priority needs privileges;
+    // without them the thread keeps its current priority, as on a device
+    // whose scheduler ignores the hint.
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(found->first),
+                    android_nice) != 0 &&
+        errno != EPERM && errno != EACCES) {
+        SetError(error, std::string("native thread priority update failed: ") +
+                            std::strerror(errno));
+        return false;
+    }
+#endif
     guest_thread_nice_[found->first] = android_nice;
     return true;
 }
@@ -259,6 +285,7 @@ bool BionicThreadState::SetGuestThreadAffinity(
         SetError(error, "guest thread affinity target is not attached");
         return false;
     }
+#ifdef _WIN32
     HANDLE thread = OpenThread(
         THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE,
         found->first);
@@ -281,6 +308,30 @@ bool BionicThreadState::SetGuestThreadAffinity(
     }
     *previous_mask = static_cast<std::uintptr_t>(previous);
     return true;
+#else
+    const auto tid = static_cast<pid_t>(found->first);
+    cpu_set_t old_set;
+    CPU_ZERO(&old_set);
+    if (sched_getaffinity(tid, sizeof(old_set), &old_set) != 0) {
+        SetError(error, std::string("native thread affinity query failed: ") +
+                            std::strerror(errno));
+        return false;
+    }
+    cpu_set_t new_set;
+    CPU_ZERO(&new_set);
+    for (unsigned cpu = 0; cpu < sizeof(std::uintptr_t) * 8; ++cpu)
+        if ((affinity_mask >> cpu) & 1U) CPU_SET(cpu, &new_set);
+    if (sched_setaffinity(tid, sizeof(new_set), &new_set) != 0) {
+        SetError(error, std::string("native thread affinity update failed: ") +
+                            std::strerror(errno));
+        return false;
+    }
+    std::uintptr_t previous = 0;
+    for (unsigned cpu = 0; cpu < sizeof(std::uintptr_t) * 8; ++cpu)
+        if (CPU_ISSET(cpu, &old_set)) previous |= std::uintptr_t{1} << cpu;
+    *previous_mask = previous;
+    return true;
+#endif
 }
 
 std::optional<std::uintptr_t> BionicThreadState::GuestThreadAffinity(
@@ -293,6 +344,7 @@ std::optional<std::uintptr_t> BionicThreadState::GuestThreadAffinity(
             return attached.second == guest_thread_id;
         });
     if (found == guest_thread_ids_.end()) return std::nullopt;
+#ifdef _WIN32
     HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE,
                                found->first);
     if (thread == nullptr) return std::nullopt;
@@ -301,6 +353,17 @@ std::optional<std::uintptr_t> BionicThreadState::GuestThreadAffinity(
     CloseHandle(thread);
     if (!queried) return std::nullopt;
     return static_cast<std::uintptr_t>(affinity.Mask);
+#else
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(static_cast<pid_t>(found->first), sizeof(set),
+                          &set) != 0)
+        return std::nullopt;
+    std::uintptr_t mask = 0;
+    for (unsigned cpu = 0; cpu < sizeof(std::uintptr_t) * 8; ++cpu)
+        if (CPU_ISSET(cpu, &set)) mask |= std::uintptr_t{1} << cpu;
+    return mask;
+#endif
 }
 
 bool BionicThreadState::IsAttachedStorage(std::uint64_t storage) const {
@@ -371,6 +434,7 @@ int BionicThreadState::SetCurrentThreadNameWithLimit(
         name.find('\0') != std::string_view::npos)
         return kInvalid;
     std::wstring wide;
+#ifdef _WIN32
     if (!name.empty()) {
         const int required = MultiByteToWideChar(
             CP_UTF8, MB_ERR_INVALID_CHARS, name.data(),
@@ -383,6 +447,9 @@ int BionicThreadState::SetCurrentThreadNameWithLimit(
             required)
             return kInvalid;
     }
+#else
+    wide = host::PathFromUtf8(std::string(name));
+#endif
 
     const std::lock_guard lock(mutex_);
     const std::uint32_t key = CurrentThreadKey();
@@ -392,6 +459,7 @@ int BionicThreadState::SetCurrentThreadNameWithLimit(
     }
     auto named = thread_names_.find(key);
     std::wstring original;
+#ifdef _WIN32
     if (named == thread_names_.end()) {
         PWSTR description = nullptr;
         if (FAILED(GetThreadDescription(GetCurrentThread(), &description))) {
@@ -407,6 +475,21 @@ int BionicThreadState::SetCurrentThreadNameWithLimit(
         SetError(error, "native thread description update failed");
         return kIoError;
     }
+#else
+    if (named == thread_names_.end()) {
+        char current[64] = {0};
+        if (pthread_getname_np(pthread_self(), current, sizeof(current)) != 0) {
+            SetError(error, "native thread description query failed");
+            return kIoError;
+        }
+        original = host::PathFromUtf8(current);
+    }
+    // The OS name holds 15 bytes; the full guest name stays in thread_names_.
+    if (!host::SetCurrentThreadName(host::PathToUtf8(wide))) {
+        SetError(error, "native thread description update failed");
+        return kIoError;
+    }
+#endif
     if (named == thread_names_.end()) {
         thread_names_.emplace(
             key, ThreadNameState{std::string(name), std::move(original)});
@@ -537,7 +620,7 @@ bool RegisterBionicThreadIdentityImports(Aarch64ImportRegistry* imports,
     return imports->Register(
         "sched_yield",
         [](Aarch64ImportRegistry::Registers* registers, std::string*) {
-            (void)SwitchToThread();
+            host::YieldThread();
             (*registers)[0] = 0;
             return true;
         },

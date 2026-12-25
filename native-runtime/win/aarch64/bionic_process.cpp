@@ -1,7 +1,12 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "bionic_process.h"
 
@@ -197,12 +202,11 @@ std::uint64_t Fnv1a(std::string_view value) {
 }
 
 std::optional<std::uint64_t> PhysicalPageCount() {
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (!GlobalMemoryStatusEx(&status) || status.ullTotalPhys < kPageSize)
+    host::MemoryStatus status;
+    if (!host::QueryMemoryStatus(&status) || status.total_physical < kPageSize)
         return std::nullopt;
     return std::min<std::uint64_t>(
-        status.ullTotalPhys / kPageSize,
+        status.total_physical / kPageSize,
         static_cast<std::uint64_t>(
             std::numeric_limits<std::int64_t>::max()));
 }
@@ -224,10 +228,10 @@ bool ReturnSyscallError(BionicThreadState* threads, int error_number,
 bool GuestAffinityMaskBytes(std::size_t set_size,
                             std::vector<std::uint8_t>* mask) {
     mask->assign(set_size, 0);
-    wchar_t cpu_flag[16] = {};
     unsigned override_count = 0;
-    if (GetEnvironmentVariableW(L"ISOMR_CPU_COUNT", cpu_flag, 16) > 0)
-        override_count = static_cast<unsigned>(_wtoi64(cpu_flag));
+    if (host::EnvSet("ISOMR_CPU_COUNT"))
+        override_count =
+            static_cast<unsigned>(host::EnvInt("ISOMR_CPU_COUNT", 0));
     if (override_count != 0) {
         for (std::size_t cpu = 0;
              cpu < override_count && (cpu >> 3) < mask->size(); ++cpu)
@@ -235,11 +239,7 @@ bool GuestAffinityMaskBytes(std::size_t set_size,
                 static_cast<std::uint8_t>(1u << (cpu & 7));
         return true;
     }
-    DWORD_PTR process_mask = 0;
-    DWORD_PTR system_mask = 0;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &process_mask,
-                                &system_mask))
-        return false;
+    const std::uint64_t process_mask = host::ProcessAffinityMask();
     for (std::size_t byte = 0;
          byte < mask->size() && byte < sizeof(process_mask); ++byte)
         (*mask)[byte] = static_cast<std::uint8_t>(
@@ -290,7 +290,7 @@ bool ProcessVmReadSelf(GuestAddressSpace* memory, BionicThreadState* threads,
     const std::uint64_t remote_address = (*registers)[4];
     const std::uint64_t remote_count = (*registers)[5];
     const std::uint64_t flags = (*registers)[6];
-    if (process != GetCurrentProcessId())
+    if (process != host::CurrentProcessId())
         return ReturnSyscallError(threads, kNoSuchProcess, registers, error);
     if (flags != 0 || local_count > kMaximumIovecs ||
         remote_count > kMaximumIovecs)
@@ -544,16 +544,15 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                         // Unity's JobQueue worker fan-out can be A/B tested
                         // (a low count steers it toward inline execution);
                         // otherwise report the real host CPU count.
-                        wchar_t cpu_flag[16] = {};
-                        if (GetEnvironmentVariableW(L"ISOMR_CPU_COUNT",
-                                                    cpu_flag, 16) > 0) {
-                            const unsigned parsed =
-                                static_cast<unsigned>(_wtoi64(cpu_flag));
+                        if (host::EnvSet("ISOMR_CPU_COUNT")) {
+                            const unsigned parsed = static_cast<unsigned>(
+                                host::EnvInt("ISOMR_CPU_COUNT", 0));
                             if (parsed != 0) {
                                 (*registers)[0] = parsed;
                                 return true;
                             }
                         }
+#ifdef _WIN32
                         SYSTEM_INFO system_info{};
                         GetNativeSystemInfo(&system_info);
                         (*registers)[0] =
@@ -561,6 +560,12 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                                 ? static_cast<std::uint64_t>(
                                       system_info.dwNumberOfProcessors)
                                 : 1;
+#else
+                        const long online = sysconf(_SC_NPROCESSORS_ONLN);
+                        (*registers)[0] =
+                            online > 0 ? static_cast<std::uint64_t>(online)
+                                       : 1;
+#endif
                         return true;
                     }
                     case kBionicScPhysicalPages: {
@@ -871,7 +876,7 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
             "getpid",
             [](Aarch64ImportRegistry::Registers* registers,
                std::string*) {
-                (*registers)[0] = GetCurrentProcessId();
+                (*registers)[0] = host::CurrentProcessId();
                 return true;
             },
             error))
@@ -1358,11 +1363,7 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                         return true;
                     }
                     std::vector<std::uint8_t> rnd(len);
-                    if (len != 0 &&
-                        BCryptGenRandom(nullptr, rnd.data(),
-                                        static_cast<ULONG>(len),
-                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) !=
-                            0) {
+                    if (len != 0 && !host::RandomBytes(rnd.data(), len)) {
                         (*registers)[0] = raw_neg(-1);
                         return true;
                     }
@@ -1373,10 +1374,14 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                 case 113: {  // clock_gettime(clk,timespec)
                     const std::uint64_t ts_addr = (*registers)[2];
                     struct { std::int64_t sec, nsec; } ts{};
-                    FILETIME ft; GetSystemTimePreciseAsFileTime(&ft);
-                    std::int64_t ns =
-                        ((static_cast<std::int64_t>(ft.dwHighDateTime) << 32) |
-                         ft.dwLowDateTime - 116444736000000000LL) * 100;
+                    // Unix-epoch nanoseconds. (The previous inline FILETIME
+                    // math subtracted the epoch offset from the low word
+                    // only, through an operator-precedence slip.)
+                    const std::int64_t ns =
+                        static_cast<std::int64_t>(
+                            host::SystemTime100nsSince1601() -
+                            116444736000000000ULL) *
+                        100;
                     ts.sec = ns / 1000000000LL; ts.nsec = ns % 1000000000LL;
                     (*registers)[0] =
                         memory->Write(ts_addr, &ts, sizeof(ts)) ? 0
@@ -1389,7 +1394,9 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                         std::int64_t ms = req.sec * 1000 + req.nsec / 1000000;
                         if (ms < 0) ms = 0;
                         if (ms > 100) ms = 100;  // cap long guest sleeps
-                        if (ms > 0) Sleep(static_cast<DWORD>(ms));
+                        if (ms > 0)
+                            host::SleepMilliseconds(
+                                static_cast<std::uint32_t>(ms));
                     }
                     (*registers)[0] = 0;
                     return true;
@@ -1446,15 +1453,9 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                     // "free" (the nested call re-acquires, like a recursive
                     // mutex). Diagnostic to identify the divergent init path.
                     static const long once_break_val = [] {
-                        wchar_t t[16]{};
-                        SetLastError(ERROR_SUCCESS);
-                        const DWORD n = GetEnvironmentVariableW(
-                            L"ISOMR_ONCE_BREAK", t,
-                            static_cast<DWORD>(std::size(t)));
-                        if (n == 0 || n >= std::size(t)) return -1L;
-                        wchar_t* end = nullptr;
-                        const long v = std::wcstol(t, &end, 10);
-                        return v;
+                        const std::string t = host::Env("ISOMR_ONCE_BREAK");
+                        if (t.empty() || t.size() >= 16) return -1L;
+                        return std::strtol(t.c_str(), nullptr, 10);
                     }();
                     if (once_break_val >= 0 && timeout_addr == 0 &&
                         expected == 1) {
@@ -1532,13 +1533,7 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                     return ReturnSyscallError(
                         threads, kNoSuchProcess, registers,
                         dispatch_error);
-                DWORD_PTR process_mask = 0;
-                DWORD_PTR system_mask = 0;
-                if (!GetProcessAffinityMask(GetCurrentProcess(),
-                                            &process_mask,
-                                            &system_mask))
-                    return ReturnSyscallError(
-                        threads, kIoError, registers, dispatch_error);
+                const std::uint64_t process_mask = host::ProcessAffinityMask();
                 const std::uintptr_t effective_mask =
                     static_cast<std::uintptr_t>(requested_mask) &
                     static_cast<std::uintptr_t>(process_mask);
@@ -1587,9 +1582,8 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                 if (info_address == 0)
                     return ReturnSyscallError(threads, kBadAddress, registers,
                                               dispatch_error);
-                MEMORYSTATUSEX status{};
-                status.dwLength = sizeof(status);
-                if (!GlobalMemoryStatusEx(&status))
+                host::MemoryStatus status;
+                if (!host::QueryMemoryStatus(&status))
                     return ReturnSyscallError(threads, kIoError, registers,
                                               dispatch_error);
                 std::array<std::uint8_t, 112> info{};
@@ -1599,11 +1593,11 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                         info[offset + byte] = static_cast<std::uint8_t>(
                             (value >> (8 * byte)) & 0xff);
                 };
-                put64(0, GetTickCount64() / 1000);        // uptime seconds
-                put64(32, status.ullTotalPhys);           // totalram
-                put64(40, status.ullAvailPhys);           // freeram
-                put64(64, status.ullTotalPageFile);       // totalswap
-                put64(72, status.ullAvailPageFile);       // freeswap
+                put64(0, host::TickMilliseconds() / 1000);  // uptime seconds
+                put64(32, status.total_physical);           // totalram
+                put64(40, status.available_physical);       // freeram
+                put64(64, status.total_swap);               // totalswap
+                put64(72, status.available_swap);           // freeswap
                 put64(104, 1);                            // mem_unit bytes
                 if (!memory->Write(info_address, info.data(), info.size()))
                     return ReturnSyscallError(threads, kBadAddress, registers,
@@ -1616,7 +1610,7 @@ bool RegisterBionicProcessImports(Aarch64ImportRegistry* registry,
                 // logical processor so CPU topology queries resolve.
                 const std::uint64_t cpu_address = (*registers)[1];
                 const std::uint64_t node_address = (*registers)[2];
-                const std::uint32_t cpu = GetCurrentProcessorNumber();
+                const std::uint32_t cpu = host::CurrentProcessorNumber();
                 const std::uint32_t node = 0;
                 if ((cpu_address != 0 &&
                      !memory->Write(cpu_address, &cpu, sizeof(cpu))) ||

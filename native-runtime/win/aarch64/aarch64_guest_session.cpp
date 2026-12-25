@@ -1,6 +1,6 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "host_platform.h"
 
 #include "aarch64_guest_session.h"
 
@@ -346,24 +346,12 @@ const char* ExceptionName(A64::Exception exception) {
     return "unknown";
 }
 
-std::uint64_t FileTimeValue(const FILETIME& value) {
-    ULARGE_INTEGER converted{};
-    converted.LowPart = value.dwLowDateTime;
-    converted.HighPart = value.dwHighDateTime;
-    return converted.QuadPart;
-}
-
 bool ReadCurrentThreadCpuTime(std::uint64_t* result) {
     if (result == nullptr) return false;
-    FILETIME creation{};
-    FILETIME exit{};
-    FILETIME kernel{};
-    FILETIME user{};
-    if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel,
-                       &user) == FALSE)
+    std::uint64_t kernel_ticks = 0;
+    std::uint64_t user_ticks = 0;
+    if (!host::CurrentThreadCpuTime100ns(&kernel_ticks, &user_ticks))
         return false;
-    const std::uint64_t kernel_ticks = FileTimeValue(kernel);
-    const std::uint64_t user_ticks = FileTimeValue(user);
     if (kernel_ticks > UINT64_MAX - user_ticks) return false;
     *result = kernel_ticks + user_ticks;
     return true;
@@ -542,9 +530,7 @@ public:
         // so all accesses keep the exact checked-callback behavior.
         direct_heap_table_used_ = false;
         static const bool no_direct_table = [] {
-            wchar_t buf[8] = {};
-            return GetEnvironmentVariableW(L"ARMR_NO_DIRECT_TABLE", buf,
-                                           8) > 0;
+            return host::EnvSet("ARMR_NO_DIRECT_TABLE");
         }();
         if (!forensic_memory_callbacks_ && !no_direct_table &&
             heap_ != nullptr) {
@@ -982,8 +968,7 @@ public:
                                           true, jit_->GetPC());
         Dynarmic::HaltReason halt{};
         static const bool trace_call = [] {
-            wchar_t flag[8] = {};
-            return GetEnvironmentVariableW(L"ISOMR_CTR_TRACE", flag, 8) > 0;
+            return host::EnvSet("ISOMR_CTR_TRACE");
         }();
         if (trace_call)
             std::fprintf(stderr, "CE enter fn=0x%llx\n",
@@ -3175,7 +3160,7 @@ private:
                         "  mgr+40: %016llx %016llx %016llx %016llx "
                         "%016llx %016llx %016llx %016llx\n",
                         (unsigned long long)crash_pc,
-                        static_cast<unsigned long>(GetCurrentThreadId()),
+                        static_cast<unsigned long>(host::CurrentThreadId()),
                         (unsigned long long)g630,
                         (unsigned long long)g638,
                         (unsigned long long)x19,

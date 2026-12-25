@@ -6,6 +6,7 @@
 // lifecycle.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace isomr {

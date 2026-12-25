@@ -1,9 +1,12 @@
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
+#endif
 
 #include "candy_entry_bridge.h"
+#include "host_platform.h"
 
 #include "aarch64_profile_runtime.h"
 #include "bionic_runtime.h"
@@ -1113,6 +1116,7 @@ private:
     bool active_ = false;
 };
 
+#ifdef _WIN32
 bool ConvertPopupTextToUtf16(std::string_view input, std::wstring* output,
                              std::string* error) {
     if (output == nullptr ||
@@ -1222,6 +1226,20 @@ bool ShowSystemPopupDialog(
     SetError(error, "popup dialog returned an invalid dismissal result");
     return false;
 }
+#else
+// Linux has no system task dialog yet. The game window port (P5 in
+// docs/migration/LINUX-PORT.md) adds one; until then the request fails
+// with a clear error rather than pressing a button for the player.
+bool ShowSystemPopupDialog(
+    void* owner, const GuestJni::PopupDialogRequest& request,
+    bool* requested_button_pressed, std::string* error) {
+    (void)owner;
+    (void)request;
+    (void)requested_button_pressed;
+    SetError(error, "popup dialogs are not available on Linux yet");
+    return false;
+}
+#endif
 
 void PrefixError(std::string* error, std::string_view prefix) {
     if (error == nullptr) return;
@@ -1230,6 +1248,15 @@ void PrefixError(std::string* error, std::string_view prefix) {
 
 bool ReadCurrentThreadCpuTime100ns(std::uint64_t* value) {
     if (value == nullptr) return false;
+#ifndef _WIN32
+    std::uint64_t kernel_time = 0;
+    std::uint64_t user_time = 0;
+    if (!host::CurrentThreadCpuTime100ns(&kernel_time, &user_time) ||
+        user_time > std::numeric_limits<std::uint64_t>::max() - kernel_time)
+        return false;
+    *value = kernel_time + user_time;
+    return true;
+#else
     FILETIME creation{};
     FILETIME exit{};
     FILETIME kernel{};
@@ -1249,6 +1276,7 @@ bool ReadCurrentThreadCpuTime100ns(std::uint64_t* value) {
         return false;
     *value = kernel_value.QuadPart + user_value.QuadPart;
     return true;
+#endif
 }
 
 bool IsFinitePositive(float value, float maximum) {
@@ -1693,8 +1721,13 @@ bool DrainPopupDialogRequests(Aarch64ProfileRuntime* runtime,
         if (options.popup_dialog_mode ==
             CandyPopupDialogMode::kSystemTaskDialog) {
             ok = ShowSystemPopupDialog(
+#ifdef _WIN32
                 reinterpret_cast<HWND>(
                     runtime->bionic()->gles().window_handle()),
+#else
+                reinterpret_cast<void*>(
+                    runtime->bionic()->gles().window_handle()),
+#endif
                 *request, &requested_button_pressed, &callback_error);
         }
         if (ok)

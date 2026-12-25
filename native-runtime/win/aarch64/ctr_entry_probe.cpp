@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include "host_platform.h"
 #include "aarch64_profile_runtime.h"
 #include "bionic_runtime.h"
 #include "ctr_entry_bridge.h"
@@ -319,9 +320,7 @@ int wmain(int argc, wchar_t** argv) {
     // streaming. It exists only to feed the watchdog's stall tail dump.
     // Default it off; opt back in with ISOMR_IMPORT_JOURNAL=1.
     config.import_journal_enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_IMPORT_JOURNAL", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return isomr::host::EnvFlag("ISOMR_IMPORT_JOURNAL");
     }();
     // Package identity comes from the selected game profile. The legacy
     // positional launch (no profile) falls back to the CTR default that

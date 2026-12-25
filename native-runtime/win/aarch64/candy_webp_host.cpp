@@ -1,6 +1,9 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "candy_webp_host.h"
 
@@ -233,6 +236,29 @@ bool ConfigureCandyWebP103Host(
         SetError(error, "Candy WebP 1.0.3 library path must be absolute");
         return false;
     }
+#ifndef _WIN32
+    const std::string utf8_path = host::PathToUtf8(library_path);
+    if (!host::PathExists(utf8_path) || host::IsDirectory(utf8_path)) {
+        SetError(error, "Candy WebP 1.0.3 library is unavailable");
+        return false;
+    }
+    std::string load_error;
+    void* const module = host::OpenLibrary(utf8_path, &load_error);
+    if (module == nullptr) {
+        SetError(error, "Candy WebP 1.0.3 library load failed: " + load_error);
+        return false;
+    }
+    std::shared_ptr<void> owner(module, [](void* value) {
+        host::CloseLibrary(value);
+    });
+    CandyWebP103Api api;
+    api.get_decoder_version =
+        reinterpret_cast<CandyWebP103Api::GetDecoderVersion>(
+            host::LibrarySymbol(module, "ArmrWebP103GetDecoderVersion"));
+    api.decode_rgba_into = reinterpret_cast<CandyWebP103Api::DecodeRgbaInto>(
+        host::LibrarySymbol(module, "ArmrWebP103DecodeRGBAInto"));
+    return ConfigureValidatedApi(config, host, api, std::move(owner), error);
+#else
     const DWORD attributes = GetFileAttributesW(library_path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES ||
         (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -260,6 +286,7 @@ bool ConfigureCandyWebP103Host(
         CandyWebP103Api::DecodeRgbaInto>(GetProcAddress(
         module, "ArmrWebP103DecodeRGBAInto"));
     return ConfigureValidatedApi(config, host, api, std::move(owner), error);
+#endif
 }
 
 bool ConfigureCandyWebP103HostForTesting(

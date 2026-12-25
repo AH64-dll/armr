@@ -1,10 +1,14 @@
 #include "game_profile.h"
 
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cwctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -89,7 +93,11 @@ std::wstring NarrowToWide(const std::string& value) {
 
 bool LoadGameProfile(const std::wstring& path, GameProfile* profile,
                      std::string* error) {
-    std::ifstream in(path);
+#ifdef _WIN32
+    std::ifstream in{std::filesystem::path(path)};
+#else
+    std::ifstream in(host::PathToUtf8(path));
+#endif
     if (!in) {
         *error = "cannot open game profile";
         return false;
@@ -128,17 +136,21 @@ bool LoadGameProfile(const std::wstring& path, GameProfile* profile,
 std::wstring FindGamesDirectory() {
     // Walk up from the current working directory and the executable's
     // directory looking for a `games` folder.
+#ifdef _WIN32
     wchar_t cwd[MAX_PATH] = {};
     GetCurrentDirectoryW(MAX_PATH, cwd);
     wchar_t exe_dir[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+#else
+    const std::wstring cwd = host::PathFromUtf8(host::CurrentDirectory());
+    const std::wstring exe_dir = host::PathFromUtf8(host::ExecutableDirectory());
+#endif
     for (int start = 0; start < 2; ++start) {
         std::wstring dir = start == 0 ? std::wstring(cwd) : std::wstring(exe_dir);
         for (;;) {
-            const std::wstring candidate = dir + L"\\games";
-            const DWORD attr = GetFileAttributesW(candidate.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES &&
-                (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            const std::wstring candidate =
+                dir + host::kPathSeparatorW + L"games";
+            if (host::IsDirectory(host::PathToUtf8(candidate))) {
                 return candidate;
             }
             const std::size_t slash = dir.find_last_of(L"\\/");
@@ -152,6 +164,6 @@ std::wstring FindGamesDirectory() {
 std::wstring ResolveGameProfilePath(const std::wstring& game_id) {
     const std::wstring games = FindGamesDirectory();
     if (games.empty()) return std::wstring();
-    return games + L"\\" + game_id + L".profile";
+    return games + host::kPathSeparatorW + game_id + L".profile";
 }
 }  // namespace isomr

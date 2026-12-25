@@ -3,7 +3,6 @@
 #include "guest_jni_backend.h"
 
 #include <jni.h>
-#include <windows.h>
 
 #include <cstdint>
 #include <mutex>
@@ -73,7 +72,7 @@ private:
     using CreateJavaVm = jint(JNICALL*)(JavaVM**, void**, void*);
 
     mutable std::mutex mutex_;
-    HMODULE module_ = nullptr;
+    void* module_ = nullptr;  // host::OpenLibrary handle
     JavaVM* vm_ = nullptr;
     std::thread::id creator_thread_;
     std::unordered_set<std::thread::id> backend_attached_threads_;

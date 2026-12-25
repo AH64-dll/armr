@@ -1,5 +1,7 @@
 #include "desktop_jvm.h"
 
+#include "host_platform.h"
+
 #include <cstring>
 #include <utility>
 
@@ -28,17 +30,17 @@ bool DesktopJvm::Start(const std::wstring& jvm_path,
                                  : "desktop JVM configuration is invalid");
         return false;
     }
-    module_ = LoadLibraryW(jvm_path.c_str());
+    module_ = host::OpenLibrary(host::PathToUtf8(jvm_path), nullptr);
     if (module_ == nullptr) {
         SetError(error, "desktop JVM library could not be loaded");
         return false;
     }
-    const FARPROC procedure = GetProcAddress(module_, "JNI_CreateJavaVM");
+    void* const procedure = host::LibrarySymbol(module_, "JNI_CreateJavaVM");
     CreateJavaVm create = nullptr;
     static_assert(sizeof(create) == sizeof(procedure));
     std::memcpy(&create, &procedure, sizeof(create));
     if (create == nullptr) {
-        FreeLibrary(module_);
+        host::CloseLibrary(module_);
         module_ = nullptr;
         SetError(error, "desktop JVM JNI_CreateJavaVM export is missing");
         return false;
@@ -57,7 +59,7 @@ bool DesktopJvm::Start(const std::wstring& jvm_path,
             JNI_OK ||
         vm_ == nullptr || environment == nullptr) {
         vm_ = nullptr;
-        FreeLibrary(module_);
+        host::CloseLibrary(module_);
         module_ = nullptr;
         SetError(error, "desktop JVM creation failed");
         return false;
@@ -69,7 +71,7 @@ bool DesktopJvm::Start(const std::wstring& jvm_path,
 
 bool DesktopJvm::Shutdown(std::string* error) {
     JavaVM* vm = nullptr;
-    HMODULE module = nullptr;
+    void* module = nullptr;
     {
         const std::lock_guard lock(mutex_);
         if (!started_ || shutdown_) {
@@ -103,7 +105,7 @@ bool DesktopJvm::Shutdown(std::string* error) {
         module_ = nullptr;
         shutdown_ = true;
     }
-    FreeLibrary(module);
+    host::CloseLibrary(module);
     return true;
 }
 

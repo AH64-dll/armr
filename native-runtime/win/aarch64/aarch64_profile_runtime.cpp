@@ -4,7 +4,7 @@
 #include "bionic_runtime.h"
 #include "elf64_modules.h"
 
-#include <windows.h>
+#include "host_platform.h"
 
 #include <algorithm>
 #include <array>
@@ -84,9 +84,7 @@ bool ValidateCodeSubstitutions(
 }
 
 bool LaneProbeEnabled() {
-    wchar_t flag[8]{};
-    return GetEnvironmentVariableW(L"ISOMR_LANE_PROBE", flag, 8) > 0 &&
-           flag[0] == L'1';
+    return host::Env("ISOMR_LANE_PROBE").starts_with("1");
 }
 
 }  // namespace
@@ -108,9 +106,7 @@ Aarch64ProfileRuntime::~Aarch64ProfileRuntime() {
 }
 
 bool Aarch64ProfileRuntime::RaiseProbeEnabled() {
-    wchar_t flag[8]{};
-    return GetEnvironmentVariableW(L"ISOMR_RAISE_PROBE", flag, 8) > 0 &&
-           flag[0] == L'1';
+    return host::Env("ISOMR_RAISE_PROBE").starts_with("1");
 }
 
 void Aarch64ProfileRuntime::EnsureMainRaiseProbe() {
@@ -1079,12 +1075,9 @@ bool Aarch64ProfileRuntime::Load(const std::wstring& root_library,
                     // field reads 0 (min(0,req)=0 would force serial inline
                     // drain and strand the spawned lanes). A nonzero cap is
                     // left untouched so Unity's intent is preserved.
-                    wchar_t jqmax[16]{};
-                    if (maxf == 0 &&
-                        GetEnvironmentVariableW(L"ISOMR_CTR_JQMAX", jqmax,
-                                                16) > 0) {
-                        const std::uint32_t cap =
-                            static_cast<std::uint32_t>(_wtoi(jqmax));
+                    if (maxf == 0 && host::EnvSet("ISOMR_CTR_JQMAX")) {
+                        const std::uint32_t cap = static_cast<std::uint32_t>(
+                            host::EnvInt("ISOMR_CTR_JQMAX", 0));
                         if (cap > 0 && ctx >= 0x4000000000ULL &&
                             ctx < 0x800000000000ULL) {
                             as.Write(ctx + 0x38, &cap, 4);
@@ -1388,10 +1381,7 @@ bool Aarch64ProfileRuntime::Load(const std::wstring& root_library,
                     return nullptr;
             } else {
                 static const bool instr_count = [] {
-                    wchar_t flag[8] = {};
-                    return GetEnvironmentVariableW(
-                               L"ISOMR_PC_SAMPLE", flag, 8) > 0 &&
-                           flag[0] != L'0';
+                    return host::EnvFlag("ISOMR_PC_SAMPLE");
                 }();
                 if (instr_count) {
                     // Renewing inter-slice callback forces periodic slice
@@ -1664,9 +1654,7 @@ bool Aarch64ProfileRuntime::Load(const std::wstring& root_library,
     if (!main_session_) return fail_after_runtime_initialize();
     {
         static const bool instr_count = [] {
-            wchar_t flag[8] = {};
-            return GetEnvironmentVariableW(L"ISOMR_PC_SAMPLE", flag, 8) > 0 &&
-                   flag[0] != L'0';
+            return host::EnvFlag("ISOMR_PC_SAMPLE");
         }();
         if (instr_count) {
             std::string ignored;
@@ -2468,17 +2456,14 @@ void Aarch64ProfileRuntime::RegisterSignalSession(
         static bool first = true;
         if (first) {
             first = false;
-            wchar_t flag[8] = {};
-            const bool en =
-                GetEnvironmentVariableW(L"ISOMR_PC_SAMPLE", flag, 8) > 0;
+            const bool en = host::EnvSet("ISOMR_PC_SAMPLE");
             std::fprintf(stderr,
                          "RSS first-register handle=0x%llx pcsample-env=%d\n",
                          (unsigned long long)thread_handle, (int)en);
         }
     }
     static const bool trace = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_CTR_TRACE", flag, 8) > 0;
+        return host::EnvSet("ISOMR_CTR_TRACE");
     }();
     if (trace)
         std::fprintf(stderr, "RSS register key=0x%llx session=%p\n",
@@ -2491,9 +2476,7 @@ void Aarch64ProfileRuntime::RegisterSignalSession(
 void Aarch64ProfileRuntime::EnsurePcSampler() {
     if (pc_sampler_started_) return;
     static const bool enabled = [] {
-        wchar_t flag[8] = {};
-        return GetEnvironmentVariableW(L"ISOMR_PC_SAMPLE", flag, 8) > 0 &&
-               flag[0] != L'0';
+        return host::EnvFlag("ISOMR_PC_SAMPLE");
     }();
     if (!enabled) return;
     pc_sampler_started_ = true;

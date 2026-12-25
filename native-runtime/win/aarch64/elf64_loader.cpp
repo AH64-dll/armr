@@ -1,6 +1,9 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "elf64_loader.h"
 
@@ -139,6 +142,7 @@ bool ReadObject(const std::vector<std::uint8_t>& bytes, std::uint64_t offset,
     return true;
 }
 
+#ifdef _WIN32
 std::string WindowsError(const char* operation) {
     std::ostringstream message;
     message << operation << " failed with Windows error " << GetLastError();
@@ -187,6 +191,19 @@ bool ReadWindowsFile(const std::wstring& path, std::vector<std::uint8_t>* bytes,
     }
     return true;
 }
+#else
+bool ReadWindowsFile(const std::wstring& path, std::vector<std::uint8_t>* bytes,
+                     std::string* error) {
+    if (!host::ReadWholeFile(host::PathToUtf8(path), kMaximumFileSize, bytes,
+                             error))
+        return false;
+    if (bytes->size() < sizeof(Elf64Header)) {
+        *error = "ELF file size is outside the supported range";
+        return false;
+    }
+    return true;
+}
+#endif
 
 }  // namespace
 

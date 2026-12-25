@@ -1,6 +1,14 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #include "elf64_modules.h"
 
@@ -22,6 +30,15 @@ constexpr std::size_t kMaximumModules = 64;
 
 std::optional<std::wstring> CanonicalExistingPath(const std::wstring& path,
                                                   std::string* error) {
+#ifndef _WIN32
+    char resolved[PATH_MAX] = {0};
+    if (realpath(host::PathToUtf8(path).c_str(), resolved) == nullptr) {
+        *error = std::string("cannot canonicalize ELF module path (") +
+                 std::strerror(errno) + ")";
+        return std::nullopt;
+    }
+    return host::PathFromUtf8(resolved);
+#else
     HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
                              FILE_SHARE_READ | FILE_SHARE_WRITE |
                                  FILE_SHARE_DELETE,
@@ -53,6 +70,7 @@ std::optional<std::wstring> CanonicalExistingPath(const std::wstring& path,
     }
     result.resize(written);
     return result;
+#endif
 }
 
 std::wstring Lowercase(std::wstring value) {
@@ -82,6 +100,9 @@ std::optional<std::string> Utf8Basename(const std::wstring& path,
         *error = "ELF module basename is empty or too long";
         return std::nullopt;
     }
+#ifndef _WIN32
+    return host::PathToUtf8(std::wstring(basename));
+#else
     const int required = WideCharToMultiByte(
         CP_UTF8, WC_ERR_INVALID_CHARS, basename.data(),
         static_cast<int>(basename.size()), nullptr, 0, nullptr, nullptr);
@@ -97,6 +118,7 @@ std::optional<std::string> Utf8Basename(const std::wstring& path,
         return std::nullopt;
     }
     return result;
+#endif
 }
 
 std::optional<std::wstring> SafeDependencyName(std::string_view name,
@@ -108,6 +130,9 @@ std::optional<std::wstring> SafeDependencyName(std::string_view name,
         *error = "DT_NEEDED name is not a safe sibling filename";
         return std::nullopt;
     }
+#ifndef _WIN32
+    return host::PathFromUtf8(std::string(name));
+#else
     const int required = MultiByteToWideChar(
         CP_UTF8, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()),
         nullptr, 0);
@@ -123,6 +148,7 @@ std::optional<std::wstring> SafeDependencyName(std::string_view name,
         return std::nullopt;
     }
     return wide;
+#endif
 }
 
 }  // namespace
@@ -186,7 +212,8 @@ Elf64DynamicLoadResult Elf64ModuleSet::LoadSibling(std::string_view name) {
     const std::uint64_t previous_next_guest_base = next_guest_base_;
     const std::unordered_set<std::string> previous_host_dependencies =
         used_host_dependencies_;
-    const std::wstring candidate = allowed_directory_ + L"\\" + *wide;
+    const std::wstring candidate =
+        allowed_directory_ + host::kPathSeparatorW + *wide;
     Elf64Image* loaded = LoadModule(candidate, &error);
     if (loaded == nullptr) {
         std::unordered_set<const Elf64Image*> added;
@@ -508,7 +535,7 @@ Elf64Image* Elf64ModuleSet::LoadModule(const std::wstring& path,
                     continue;
                 }
                 const std::wstring candidate =
-                    allowed_directory_ + L"\\" + *wide;
+                    allowed_directory_ + host::kPathSeparatorW + *wide;
                 if (LoadModule(candidate, dependency_error) == nullptr) {
                     *dependency_error = "ELF dependency " + name +
                                         " failed: " + *dependency_error;

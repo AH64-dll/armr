@@ -1,10 +1,15 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "host_platform.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "guest_heap.h"
 
+#ifdef _WIN32
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;
+#endif
 
 #include "import_registry.h"
 
@@ -290,8 +295,7 @@ GuestHeap::GuestHeap(std::uint64_t guest_base, std::size_t capacity,
                                std::numeric_limits<std::uint64_t>::max() -
                                    aligned_capacity;
     if (!valid_configuration_) return;
-    memory_ = static_cast<std::uint8_t*>(VirtualAlloc(
-        nullptr, aligned_capacity, MEM_RESERVE, PAGE_NOACCESS));
+    memory_ = static_cast<std::uint8_t*>(host::ReservePages(aligned_capacity));
     if (memory_ == nullptr) {
         valid_configuration_ = false;
         return;
@@ -299,6 +303,10 @@ GuestHeap::GuestHeap(std::uint64_t guest_base, std::size_t capacity,
     capacity_ = aligned_capacity;
     committed_pages_.resize(
         (aligned_capacity + kHostPageSize - 1) / kHostPageSize);
+#ifndef _WIN32
+    os_committed_pages_ = std::make_unique<std::atomic<std::uint8_t>[]>(
+        committed_pages_.size());
+#endif
     blocks_.emplace(0, Block{aligned_capacity, false});
     free_extents_.Insert(FreeExtentIndex::MakeNode(0, aligned_capacity));
     if (watch_disabled) {
@@ -311,7 +319,7 @@ GuestHeap::GuestHeap(std::uint64_t guest_base, std::size_t capacity,
 GuestHeap::~GuestHeap() {
     const std::unique_lock lock(mutex_);
     AdvanceMetadataGenerationLocked();
-    if (memory_ != nullptr) VirtualFree(memory_, 0, MEM_RELEASE);
+    if (memory_ != nullptr) host::ReleaseReservedPages(memory_, capacity_);
 }
 
 std::optional<std::size_t> GuestHeap::NormalizeSize(
@@ -576,15 +584,18 @@ std::uint64_t GuestHeap::AllocateAlignedLocked(std::uint64_t size,
                 if ((big_src++ % 500) == 0) {
                     const auto imp =
                         ActiveAarch64ImportNameForCurrentThread();
+#ifdef _WIN32
                     void* frames[12] = {};
                     const USHORT nframes = CaptureStackBackTrace(
                         1, 12, frames, nullptr);
+#endif
                     std::fprintf(stderr,
                                  "ISOMR_BIGALLOC_SRC n=%llu size=%zx "
                                  "import=%s entry=%d",
                                  (unsigned long long)big_src, size,
                                  imp ? std::string(*imp).c_str() : "none",
                                  g_alloc_entry_tag);
+#ifdef _WIN32
                     const std::uintptr_t base =
                         reinterpret_cast<std::uintptr_t>(&__ImageBase);
                     for (USHORT f = 0; f < nframes; ++f) {
@@ -593,6 +604,7 @@ std::uint64_t GuestHeap::AllocateAlignedLocked(std::uint64_t size,
                                          frames[f]) -
                                          base);
                     }
+#endif
                     std::fprintf(stderr, "\n");
                     std::fflush(stderr);
                 }
@@ -917,13 +929,16 @@ bool GuestHeap::CommitRangeLocked(std::size_t offset, std::size_t size,
     const std::size_t end = offset + size;
     const std::size_t page_end =
         (end + kHostPageSize - 1) & ~(kHostPageSize - 1);
-    if (VirtualAlloc(memory_ + page_start, page_end - page_start,
-                     MEM_COMMIT, PAGE_READWRITE) == nullptr) {
-        SetError(error, "Win32 guest-page commit failed");
+    if (!host::CommitPages(memory_ + page_start, page_end - page_start)) {
+        SetError(error, "host guest-page commit failed");
         return false;
     }
     const std::size_t first_page = page_start / kHostPageSize;
     const std::size_t last_page = page_end / kHostPageSize;
+#ifndef _WIN32
+    for (std::size_t page = first_page; page < last_page; ++page)
+        os_committed_pages_[page].store(1, std::memory_order_release);
+#endif
     std::fill(committed_pages_.begin() +
                   static_cast<std::ptrdiff_t>(first_page),
               committed_pages_.begin() +
@@ -975,10 +990,13 @@ bool GuestHeap::DecommitRangeLocked(std::size_t offset, std::size_t size,
             std::size_t run_end = page + 1;
             while (run_end < last_page && !PagePinnedLocked(run_end))
                 ++run_end;
-            if (!VirtualFree(memory_ + page * kHostPageSize,
-                             (run_end - page) * kHostPageSize,
-                             MEM_DECOMMIT)) {
-                SetError(error, "Win32 guest-page decommit failed");
+#ifndef _WIN32
+            for (std::size_t p = page; p < run_end; ++p)
+                os_committed_pages_[p].store(0, std::memory_order_release);
+#endif
+            if (!host::DecommitPages(memory_ + page * kHostPageSize,
+                                     (run_end - page) * kHostPageSize)) {
+                SetError(error, "host guest-page decommit failed");
                 return false;
             }
             page = run_end;
@@ -1809,10 +1827,16 @@ bool GuestHeap::ReadPhys(std::uint64_t address, void* destination,
     const std::size_t end = offset + size;
     for (std::size_t page = offset & ~(kHostPageSize - 1); page < end;
          page += kHostPageSize) {
+#ifdef _WIN32
         MEMORY_BASIC_INFORMATION info{};
         if (VirtualQuery(memory_ + page, &info, sizeof(info)) == 0 ||
             info.State != MEM_COMMIT)
             return false;
+#else
+        if (os_committed_pages_[page / kHostPageSize].load(
+                std::memory_order_acquire) == 0)
+            return false;
+#endif
     }
     std::memcpy(destination, memory_ + offset, size);
     return true;
