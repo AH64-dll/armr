@@ -62,3 +62,23 @@ fn assets_require_explicit_manager_and_scoped_data_and_live_readonly_buffers() {
         Ok(0)
     );
 }
+
+#[test]
+fn host_java_view_is_the_exact_bound_arc_not_a_path_reader() {
+    use std::sync::Arc;
+    let s = armr_bionic::Services::new(armr_platform::SystemClocks);
+    s.bind_asset(b"scene/test", vec![0, 1, 255]).unwrap();
+    let a = s.read_bound_asset(b"scene/test").unwrap().unwrap();
+    let b = s.read_bound_asset(b"scene/test").unwrap().unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!(a.as_ref(), [0, 1, 255]);
+    assert!(s.read_bound_asset(b"missing").unwrap().is_none());
+    for p in [
+        &b"../outside"[..],
+        &b"/app/assets/scene/test"[..],
+        &b"scene/test\0x"[..],
+        &b"scene\\test"[..],
+    ] {
+        assert_eq!(s.read_bound_asset(p), Err(armr_bionic::Errno::ACCES))
+    }
+}

@@ -21,6 +21,9 @@ IMPLEMENTED={4,13,219,15,17,19,20,21,22,23,24,25,163,164,165,166,167,168,169,170
 PARTIAL={14:"Only explicitly modeled built-in Throwable classes and capped modified-UTF8 message, no guest constructors or stacktrace.",32:"Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or general nested array covariance.",6:"Only explicitly modeled classes, no general class loader.",31:"Only backed objects/classes, including backed primitive and flat reference arrays.",171:"Byte/int/long primitive and bounded leaf reference arrays; no other primitive arrays.",215:"Checked native registration; corresponding host-to-guest invocation currently only active Activity integer signatures.",216:"Tracked guest registry only; no arbitrary desktop JVM registration."}
 PARTIAL.update({172:"Bounded object arrays of modeled leaf identities and primitive arrays; nested reference arrays unsupported.",173:"Read a local alias or null from a supported object array.",174:"Store backed leaf identities with checked type/index; unsupported nested reference bodies refuse."})
 PARTIAL.update({34:"Only real zero-argument Activity.getAssets with live Activity owner",35:"Same inherited getAssets via va_list; no general Java invocation."})
+PARTIAL.update({i:"Actual bounded owned InputStream integer methods (available/read/byte array and region), direct/V/A; no general Java dispatch." for i in (49,50,51)})
+PARTIAL.update({i:"Actual bounded owned InputStream skip with signed jlong, direct/V/A; no general Java dispatch." for i in (52,53,54)})
+PARTIAL.update({i:"Actual owned stream close, direct/V; no general Java dispatch." for i in (61,62)})
 PROBE={33,36,63,113,116,143}
 NATIVE={}
 def native(slots,evidence):
@@ -33,6 +36,7 @@ native([6,17,24,25,31,176,179,180,184,187,188,192,195,196,200,203,204,208,211,21
 native([21],"shutdown-lifecycle")
 native([6,15,17,21,22,23,24,31,32,164,167,171,172,173,174],"reference-arrays (serial + guest pthread)")
 native([6,15,17,21,23,24,31,32,33,34,35,36],"java-assets (exact staged Java/NDK bridge)")
+native([6,15,17,21,22,24,32,33,34,35,36,49,50,51,52,53,54,61,62,63,163,167,176,200,208],"java-streams (exact staged owned input streams)")
 native([215,216],"registered-lifecycle")
 native(PROBE,"desktop-lifecycle (opt-in Linux OpenJDK)")
 def make():
@@ -50,7 +54,8 @@ def make():
         if no in IMPLEMENTED:status="implemented-scoped";scope="Capped serial JNI object/reference/array contract; not device conformance."
         if no in PARTIAL:status="partial";scope=PARTIAL[no]
         if no in PROBE:status="partial";scope="Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation."
-        if no in (33,36):scope+=" Serial Activity also resolves and invokes exact inherited getAssets."
+        if no in (33,34,35,36):scope+=" Serial Activity also resolves/invokes exact owned getAssets and AssetManager.open."
+        if no==63:scope+=" Serial Activity also implements exact owned InputStream.close."
         evidence=NATIVE.get(no,[])
         rows.append(dict(slot=no,cpp_name=name,rust=status,scope=scope,actual_guest_fixtures=evidence))
     android=[

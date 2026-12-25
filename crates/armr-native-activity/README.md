@@ -260,3 +260,37 @@ return measured counts and both guest save byte arrays, not a game verdict.
 checks the genuine stage plus pre-entry refusals. The exact first-party
 worker ELF and manifest, complete receipt and source-owned local hierarchy
 are required; unused assets and APK signatures are not authenticated here.
+
+### Owned shared primary media lane
+
+The optional worker-JNI runtime now exposes `SharedActivity::load_with_media`
+while retaining the existing no-media `load` route. This is one checked
+startup ELF graph, one Machine, one live JavaVM and trusted owner-supplied
+media adapter. Bionic worker import names are explicitly registered; an
+owner may bind a fixed immutable native asset, and a pre-opened read-only
+regular file to an exact guest name before Activity entry. These grants
+never discover or open guest-selected ambient host files. Actual typed
+AAPCS64 math dispatch preserves vector return registers.
+
+Input and graphics have a **separate primary-only import domain**. Its exact
+mapped RX SVC/RET pair and allocation receipt, actual primary TLS and
+guarded SP are checked before and after every host service (including
+control registers). Worker-side dispatch never has this domain. This
+first scoped lane also requires no live guest worker owners at media
+entry; it is same-session worker→primary rendering, not simultaneous
+worker graphics. Media callbacks use the short exclusive Machine memory
+gate, not a worker hook, and must never reenter guest execution or wait for
+workers while holding it. Scope is trusted bounded offscreen fixture
+media only. Primary queue identity, focus and lifecycle gate input;
+pause/window loss clears pending gestures, queue teardown retires the
+old capability, and failed callback completion stops the session.
+
+C14 dependencies: A3 typed worker frame dispatch and exact frame
+provenance including 3b42518, A2 secure code/memory receipts including
+840e6d6, A5 exact looper API and owner-output peer 6f3098a plus the actual
+instancing lane. Source overlay passed all native-activity Rust controls
+(three test groups: VM ownership, disjoint poll output and primary import
+remap/refusal) and strict Linux/MSVC cross-Clippy. The original owned
+shared-media fixture is independently maintained in native/angle-ffi.
+This source checkpoint has no arbitrary APK sandbox, Android framework,
+simultaneous GPU worker, hardware speaker or Windows runtime claim.

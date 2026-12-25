@@ -13,25 +13,25 @@ only or pending prerequisite, not a successful Rust substitution.
 | bionic_atexit | atexit.rs; 24 exact frozen C++ differential trace records, retry/discard | thread-local __cxa_thread_atexit_impl and invoking all destructors from runtime lifecycle |
 | bionic_dynamic_loader | lane2 ELF loader/namespace; cross-lane ownership | full dynamic loader parity with authorized module graph, no arbitrary dlopen host paths |
 | bionic_files | fd.rs, grants.rs, stat.rs, directories.rs, retained-handle platform backend; actual regular and directory create/stat/read/write/seek/dup/locks/remove/rename/iteration, pinned dirent, opaque DIR, virtual shadow protections, actual native ELF directory imports, random device | link/symlink/readlink, openat-style path-relative FDs, aliases/read_chk, pipes, virtual proc/sys data, append, file-backed MAP_SHARED, statfs/statvfs, modes/timestamps, full Windows/legacy game runtime parity |
-| bionic_format | open | typed register and AAPCS64 varargs, locale-aware printf/scanf, destination allocation; no host arbitrary format varargs |
+| bionic_format | format.rs; six checked direct/va_list buffer format imports with GPR/vector/stack args, bounded C-locale numeric/byte fields, atomic output/cursor publication and real native ELF | printf/log/FILE sinks, asprintf/vasprintf allocation, scanf, unsupported conversions, full locale/FPCR and Windows behavior |
 | bionic_jumps | open | full saved AArch64 registers, SP, FP and staged native execution non-local return; validate restoration against original assembly fixtures |
 | bionic_locales | strings.rs ASCII C-locale strcasecmp subset | locale objects, conversion and classification, C locale tables, wide/UTF multibyte, per-thread locale |
 | bionic_log | open | Android/systems logging through bounded/redacted diagnostics, typed formatting |
 | bionic_mappings | mappings.rs, core bounded guest pages; actual anonymous and granted-file MAP_PRIVATE snapshot, aligned offsets/partial EOF, bounded staging, discard and descriptor/cursor ownership | original MAP_SHARED writeback/coherence, stack and fixed flags, raw mapping syscall routing, beyond-EOF SIGBUS, native Windows |
-| bionic_math | partial | 52 scoped numerical imports with actual paused typed GPR/vector semantics (includes difftime and drand48); default FPCR only, FPSR unchanged, full fenv/rounding/exception parity open |
+| bionic_math | math.rs; 52 scoped numerical imports with actual typed vector/scalar returns, checked output pointers, exact bit scaling/decomposition and native ELF | nondefault FPCR, FP exception/FPSR parity, complete Android libm/NaN payload/Windows comparison |
 | bionic_memory | core checked GuestHeap + alloc.rs, actual bounded heap and pinned objects; same-owned allocation take for lifecycle saved state | remaining legacy allocation/address policy, full runtime parity and Windows |
 | bionic_memory_ops | memops.rs, strings.rs; checked byte copies/set/compare/search | remaining libc/fortify paths, wider coverage and performance equivalence |
 | bionic_numbers | numbers.rs; checked C-locale LP64 narrow/wide integer parsing/endptr/errno/range/ASCII, independent 2,286 libc comparisons | floating-point conversion/returns, locale-specific parsing and div aggregate ABI |
 | bionic_process | environment.rs, lib.rs, memory.rs; real process-local env, pid, auxv/page query, syscall 98 private futex | putenv pointer alias/environ, explicit exit/abort lifecycle, other syscall implementations, accurate resource/CPU/prctl/thread identities, no fabricated security values |
 | bionic_properties | properties.rs; checked __system_property_get for actual ARM64 guest ABI and ARMR product identity | Android API/release, security flags and integrity/device certification not established; no fabricated values and no GMS privilege or certification claims |
-| bionic_random | random.rs; OS entropy descriptor + deterministic integer rand streams | drand48 FP result and actual baseline full PRNG differential; corrected signed mrand48 result noted |
+| bionic_random | random.rs; OS entropy descriptor + deterministic integer rand streams, typed drand48 shared PRNG stream | actual baseline full PRNG differential; corrected signed mrand48 result noted |
 | bionic_runtime | partial shared Services; real ELF→Dynarmic→named imports, shared Broker | full all-module registration, runtime lifecycle/teardown/quiescence, packaging; lead coordination |
 | bionic_signals | signals.rs; actual 64-bit sets, masks, alt-stack and action ABI, exact target presence receipt, native inherited mask; 457 matched + 8 intended POSIX-corrected baseline rows independently | actual guest signal delivery/interruption not implemented (predecessor also explicitly refuses), no host signals or fake delivery |
 | bionic_stdio | stdio.rs; actual 22 checked descriptor-backed unbuffered FILE-style operations, cursor/EOF/ownership, stale descriptor reuse refusal | native FILE layout and __sF/stdin/out/err symbols, buffer/append, format/scan/varargs, remaining offsets and Windows |
 | bionic_sync | sync.rs/futex.rs/workers/once.rs; real mutex/condition/semaphore/rwlocks, actual native two-worker futex wait/wake, stack-preserving pthread_once and Stop | broader POSIX attrs/foreign inline mutex ABI, full deadlock/callback handling and original thread fixture/Windows parity, wall-clock timeout semantics |
 | bionic_thread_state | tls.rs/memory.rs; pinned errno, exact process MappingKey+guard, logical IDs and call lease, scoped static calendar storage, optional checked worker extension lifecycle | full native thread naming/priority/affinity, all Java-thread lifecycle scenarios, Windows/runtime native app parity |
 | bionic_threads | workers.rs; actual guest pthread_create/join/detach/exit/attrs/TLS destructors/once, shared CPU native scheduler, Stop and join cycle defense, inherited mask, checked ThreadHooks; lane5 actual two-worker JavaVM scoped fixture | broader pthread scheduling/attrs/sort, complete JNI lifecycle and application compatibility, simultaneous guest CPU execution and native Windows runtime |
-| bionic_time | actual host clock/timespec/timeval/Stop, numeric 56-byte UTC/localtime/gmtime/mktime/timegm and thread-owned pin cleanup; 2,400 libc differential, native worker calendar import; Windows precise clock Mincore link fix | strftime/strptime/locale/timezone full parity, difftime FP return, native Windows calendar and high-resolution waitable timer/telemetry parity |
+| bionic_time | actual host clock/timespec/timeval/Stop, numeric 56-byte UTC/localtime/gmtime/mktime/timegm and thread-owned pin cleanup; 2,400 libc differential, native worker calendar import; Windows precise clock Mincore link fix | strftime/strptime/locale/timezone full parity, native Windows calendar and high-resolution waitable timer/telemetry parity |
 | bionic_tls | tls.rs/workers.rs; actual per-thread key state, real bounded guest destructor invocation before thread detach, exact mapping and scope; static startup ELF TLS template native worker proof | general dynamic TLS/DTV/TLSDESC, key deletion/reschedule edge-case equivalence, original full thread tests and native Windows |
 | host_inflate.h | open | preserve exact validated input/output and status contracts; native dependency provenance; no unvalidated fast path |
 | pvz_inflate_host | open | same, owned synthetic compressed test data only; no protected payload |
@@ -292,3 +292,86 @@ Clippy pass; actual Windows C10 directory execution is pending and no
 Windows filesystem behavior is claimed from the Linux run. Directory
 FD/openat, virtual intermediate nonexistent dirs, chmod/chown timestamps,
 live-vs-snapshot directory coherence and links remain unsupported.
+
+
+C11 recovered typed math: 52 names incl predecessor math, difftime and
+drand48, under default guest FPCR only. Scalar-only route explicitly rejects
+typed imports. Mutable register frame returns low f32/f64 in V0 and preserves
+non-result registers/FPSR as predecessor. Exact signed LP64 exponent handling
+uses integer normalization and tie-even subnormal scaling; difftime computes
+signed subtraction before rounding. All guest pointer outputs preflight
+together. Shared route retains a real TLS lease and conservative mapping
+generation check across host math, with no host pointer passed or guest map
+lock held during computation. Reconstructed source (not lost-SHA identity)
+passed Linux optimized 66/66 including real ELF pow/sqrtf/frexp, 585 fixed
+host libm comparisons and independently 2,785 exact scoped comparisons
+(NaN class not payload). Native worker baseline tests passed; native Windows
+and nondefault FP environment remain unverified.
+
+C12 bounded byte formatting: sprintf/snprintf/vsprintf/vsnprintf and
+__vsprintf_chk/__vsnprintf_chk decode actual AAPCS64 general/vector/stack
+values or 32-byte va_list with checked offsets and bounded memory. 64 KiB
+format/result and 4 KiB fields; C-locale byte characters/strings, integer
+lengths and decimal FP f/e/g (default FPCR). Truncation respects snprintf's
+full-count and zero-size behavior, including null destination at size zero.
+Fortify checks object bounds. Unsupported %n/%m/wide/long-double/hex-float/
+positional conversions fail explicitly. Output and consumed va_list cursor
+are preflighted and written together, overlap refused; shared path stages
+reads via generation-checked short views and publishes only in the unchanged
+mapping generation. Original ARM64 mixed argument ELF truly executes
+snprintf and returns the count. Fixed libc differential covers 95 exact
+float rows and one documented host-specific %#.4G rounding-boundary
+difference at 9999.5 (our 1.000E+04 retains requested significant digits;
+glibc 1.E+04). No host variadic call uses guest formats; no printf/log sink,
+allocated output/scanf, broad locale/FPCR or native Windows parity claim.
+
+
+C11/C12 follow-up: exact math destination receipts permit unrelated guest
+mapping activity during pure math or same-allocation pointer updates, while
+refusing same-address remap. A native guest worker and nested pthread_once
+initializer each execute pow through the actual mutable typed frame and
+preserve the parent's live stack sentinel. Independently authored
+`tests/reference/format_guest.c` is freestanding AArch64 C with real
+compiler-generated va_start/va_list register saves and spills. It calls
+vsnprintf with seven integers, nine doubles, and one final string pointer;
+`examples/format_guest.rs` executes its compiled ELF through the actual
+owned CPU and checks exact bytes/count, canary and restored SP. To reproduce
+with a trusted Clang + LLD and the project's verified native JIT in the link
+and loader paths:
+
+```sh
+clang --target=aarch64-linux-android -O1 -fPIC -shared -nostdlib \
+  -fno-stack-protector -fno-builtin -fuse-ld=lld -Wl,--hash-style=sysv \
+  -Wl,-e,fixture_entry -Wl,-z,now -o /tmp/armr-format-owned.so \
+  crates/armr-bionic/tests/reference/format_guest.c
+cargo run -p armr-bionic --release --features native-jit-fixture \
+  --example format_guest -- /tmp/armr-format-owned.so
+```
+
+The no-stack-protector option is only for this owned standalone fixture;
+stack-guard migration is separate. No binary or proprietary input is
+included.
+
+Follow-up verification: optimized all-feature Bionic 73/73 actual Linux
+tests, including the genuine nested worker route and destination-receipt
+control; separate compiler-produced DSO example PASS. Linux default and
+all-feature strict Clippy and Windows MSVC all-feature cross lint PASS.
+Native Windows execution is not claimed by these checks.
+
+C14 combined secure global guard: original A2 compiler-protection slice
+merged with typed dispatch. Read-only OS-random global guard shares the
+session TP canary and exact map owner. Compiler-detected corruption is
+terminal (both native processors stopped), not a normal guest return.
+Actual strong-protector fixture returns 833 on healthy path and refuses
+the guarded write and mismatch controls; no disabled protection.
+
+Additional frame hardening: all genuine worker/primary and nested guest
+frame routes now validate exact live attached TP MappingKey and guarded
+stack/SP before any imported operation, including scalar leaf imports.
+The low-level scalar entry for controlled fixtures remains separate.
+Actual owned ARM64 worker controls switch SP to a nonstack writable map
+or TPIDR_EL0 to non-TLS data and then attempt gettid; both refuse
+InvalidStart, preserve join output canary, and reclaim worker resources.
+Combined optimized Linux Bionic 76/76 and strong-protector fixture pass;
+Linux and MSVC cross strict Clippy pass. Native Windows execution remains
+a separate integration/CI result.

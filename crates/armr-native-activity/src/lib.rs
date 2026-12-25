@@ -36,3 +36,6 @@ pub mod owned_worker_activity;
 
 #[cfg(feature = "native-jit")]
 pub mod owned_java_assets;
+
+#[cfg(feature = "native-jit")]
+pub mod owned_java_streams;

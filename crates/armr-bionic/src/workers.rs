@@ -953,7 +953,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                 .imports
                 .dispatch_shared(imm, pc_after, args, tid, &self.services, &self.machine)
                 .map(Action::Return)
-                .map_err(Error::Import);
+                .map_err(|error| self.terminal_import(error));
         }
         let (storage, id) = self
             .services
@@ -1084,6 +1084,15 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             }
         }
         Ok(())
+    }
+    /// A compiler stack-protector failure is process-terminal, including
+    /// unrelated guest workers and outstanding waits. Typed dispatch paths
+    /// must use this same error boundary instead of returning guest success.
+    pub(super) fn terminal_import(&self, error: ImportError) -> Error {
+        if error == ImportError::Dispatch(crate::DispatchError::StackProtection) {
+            self.request_stop();
+        }
+        Error::Import(error)
     }
     /// Stop is terminal for a session. Wake imports and stop bounded CPU slices.
     pub fn request_stop(&self) {

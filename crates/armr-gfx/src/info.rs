@@ -91,6 +91,17 @@ pub(crate) fn vao(api: &InfoApi, s: &CurrentSurface<'_>) -> R<bool> {
         _ => Err(DrawError::Backend(crate::GfxError::Abi)),
     }
 }
+pub(crate) fn instanced(api: &InfoApi, s: &CurrentSurface<'_>) -> R<bool> {
+    let mut b = [0; 4];
+    if call(api, s, 17, 0, 0, &mut b)? != 4 {
+        return Err(DrawError::Backend(crate::GfxError::Abi));
+    }
+    match u32::from_le_bytes(b) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(DrawError::Backend(crate::GfxError::Abi)),
+    }
+}
 pub(crate) fn query(
     api: &InfoApi,
     s: &CurrentSurface<'_>,

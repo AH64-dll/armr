@@ -110,7 +110,7 @@ The [optional NativeActivity graphics adapter](activity/README.md) connects the 
 
 The [opt-in desktop host](desktop/README.md) can provide an X11/XWayland or Win32 window to the shared Rust Activity driver. It is disabled by default and requires the known owned package. Its construction/link checks must not be presented as evidence of actual displayed pixels or hardware gameplay.
 
-[Named registration coverage](COVERAGE.md) tracks the remaining baseline symbols explicitly. Regenerate with `python3 native/angle-ffi/coverage.py --write` and verify with `--check`.
+[Named registration coverage](COVERAGE.md) tracks the remaining baseline symbols explicitly; [remaining parity groups](PARITY.md) describes open implementation bounds. Regenerate with `python3 native/angle-ffi/coverage.py --write` and verify with `--check`.
 
 ### Shader and VBO rendering (scoped ES2)
 `armr_gl_get_draw_api_v1()` connects guest shader source, compile/link/status,
@@ -383,8 +383,8 @@ attribute enable, checked offsets and formats belong to each VAO. Deleted
 buffer names cannot resolve again, but byte mirrors/storage stay charged
 while inactive VAOs retain them; the final reference release removes the
 retired allocation. Binding/deletion restores the actual default object
-state. Client-side pointers and ES3 integer/divisor/instancing remain outside
-this route.
+state. Client-side pointers and ES3 integer attributes remain outside this route;
+scoped divisor/instancing support is described separately below.
 
 The original AArch64 vao.c selects two native array objects through the
 three registered guest spellings, retires the first inactive object's
@@ -395,3 +395,32 @@ pixels; the effective native backend in this test is ES3.2 core, not a
 physical OES-only or EXT-only driver. A separate Rust control verifies that
 retired byte charges survive inactive/active references until their final
 release. This is not an ES3 compatibility or game performance claim.
+
+### Scoped instancing
+
+An owned VAO now includes native per-attribute divisors. Core and ANGLE
+guest instancing names map to the effective driver's complete divisor +
+arrays/elements table (core ES3 or actual ANGLE extension). The curated
+string adds only this bounded ANGLE-shaped capability when all three
+native functions exist. Both vertex-index and independent instance fetch
+ranges are checked against the authoritative owned buffer mirrors (even
+zero-instance index spans are bounded). A divisor greater than zero
+selects floor(instance/divisor), including index zero for non-instanced draws.
+Draw counts, instance counts and their product are capped; no client pointers,
+unsigned-int index path, indirect draw, arbitrary ES3 or hardware result is
+claimed.
+
+The original instanced_scene.h synthetic guest uses four offset instances
+and two color records with divisor two, checks invalid fifth instance and
+oversized counts, and actually draws non-indexed core and indexed ANGLE
+spellings across two 16×16 Mesa frames (512 exact pixels). The reusable
+scene is intended for the later unified native Activity/worker canary; that
+integration is separate from this standalone guest proof.
+
+### Combined shared Activity proof
+
+See [the owned shared Activity fixture](fixtures/shared-activity/README.md) for actual
+JNI-attached worker asset/file/math and join followed by owner-only instanced
+software EGL rendering, input-driven phase change, saved state and normal
+JNI unload. A forbidden guest worker media call reaches zero backend calls
+with clean cancellation. Not an installed APK or physical device result.

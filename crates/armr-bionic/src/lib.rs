@@ -8,6 +8,7 @@ mod calendar;
 mod directories;
 mod environment;
 pub mod fd;
+mod format;
 pub mod futex;
 pub mod grants;
 pub mod imports;
@@ -18,6 +19,7 @@ mod memory;
 mod numbers;
 mod properties;
 mod random;
+mod security;
 mod signals;
 mod stat;
 mod stdio;
@@ -134,11 +136,15 @@ pub enum DispatchError {
     UnknownImport,
     FrameRequired,
     UnsupportedFpMode,
+    FormatUnsupported,
+    FormatLimit,
     UnattachedThread,
     InvalidThreadStorage,
     ThreadBusy,
     GuestMemory(Errno),
     Fortify,
+    /// Compiler-detected stack corruption. Terminal for this guest session.
+    StackProtection,
     StringScanLimit,
     HeapUnavailable,
     SchedulerRequired,
@@ -149,9 +155,15 @@ pub enum DispatchError {
     HeapFault(armr_memory::Fault),
 }
 pub(crate) fn frame_required(name: &str) -> bool {
-    math::NAMES.contains(&name)
+    math::NAMES.contains(&name) || format::NAMES.contains(&name)
 }
 pub const IMPORTS: &[&str] = &[
+    "snprintf",
+    "sprintf",
+    "vsnprintf",
+    "vsprintf",
+    "__vsnprintf_chk",
+    "__vsprintf_chk",
     "acos",
     "asin",
     "atan",
@@ -204,6 +216,7 @@ pub const IMPORTS: &[&str] = &[
     "nanf",
     "difftime",
     "drand48",
+    "__stack_chk_fail",
     "mkdir",
     "unlink",
     "rmdir",
@@ -501,6 +514,14 @@ impl<C: ClockSource> Services<C> {
         }
         if frame_required(name) {
             return Err(DispatchError::FrameRequired);
+        }
+        if name == "__stack_chk_fail" {
+            drop(ts);
+            // Android's noreturn stack-protector failure must never be
+            // converted to normal libc success or errno. Session owners
+            // stop the guest CPU and discard the failed process.
+            self.request_stop();
+            return Err(DispatchError::StackProtection);
         }
         if signals::NAMES.contains(&name) {
             return Ok(self

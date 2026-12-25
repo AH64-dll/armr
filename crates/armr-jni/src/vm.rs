@@ -1,9 +1,11 @@
 //! Session-local JNI object model. The runtime must identify an attached
 //! guest thread with a stable token and provide it for every dispatch. A
 //! guest cannot choose another thread's token. Handles are never pointers.
+mod asset_stream;
 mod object_array;
 use crate::array::{Array, Element};
 use crate::text::{JavaString, TextError};
+pub use asset_stream::{AssetError, AssetOp, AssetSession, MAX_ASSET_STREAMS};
 use object_array::{component_name, ObjectArray};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -106,6 +108,7 @@ enum Object {
     },
     Array(Array),
     Objects(ObjectArray),
+    Stream(asset_stream::Stream),
 }
 impl Object {
     fn java_type(&self) -> &str {
@@ -115,6 +118,7 @@ impl Object {
             Self::Text(_) => "java/lang/String",
             Self::Array(a) => a.descriptor(),
             Self::Objects(a) => a.class(),
+            Self::Stream(_) => "java/io/InputStream",
         }
     }
 }
@@ -161,6 +165,7 @@ pub struct Vm {
     array_bytes: Arc<AtomicUsize>,
     object_slots: Arc<AtomicUsize>,
     text_bytes: Arc<AtomicUsize>,
+    stream_slots: Arc<AtomicUsize>,
 }
 
 /// Core built-in Java exception families supported in this model. We do not
@@ -168,6 +173,8 @@ pub struct Vm {
 pub const THROWABLE_CLASSES: &[&str] = &[
     "java/lang/Throwable",
     "java/lang/Exception",
+    "java/io/IOException",
+    "java/io/FileNotFoundException",
     "java/lang/RuntimeException",
     "java/lang/ArrayStoreException",
     "java/lang/NegativeArraySizeException",
@@ -213,7 +220,8 @@ fn modeled_assignable(actual: &str, want: &str) -> bool {
             | "java/lang/IllegalStateException"
             | "java/lang/IllegalArgumentException"
             | "java/lang/NullPointerException" => "java/lang/RuntimeException",
-            "java/lang/RuntimeException" => "java/lang/Exception",
+            "java/io/FileNotFoundException" => "java/io/IOException",
+            "java/io/IOException" | "java/lang/RuntimeException" => "java/lang/Exception",
             "java/lang/NoSuchMethodError" => "java/lang/IncompatibleClassChangeError",
             "java/lang/NoClassDefFoundError" | "java/lang/IncompatibleClassChangeError" => {
                 "java/lang/LinkageError"

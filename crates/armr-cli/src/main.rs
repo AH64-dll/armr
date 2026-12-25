@@ -22,6 +22,8 @@ fn owned_route(
         (Cpu, false) => "run-owned-activity", (Cpu, true) => "launch-owned-activity",
         (Assets, false) => "run-owned-assets", (Assets, true) => "launch-owned-assets",
         (JavaAssets, false) => "run-owned-java-assets", (JavaAssets, true) => "launch-owned-java-assets",
+        (JavaStreams, false) => "run-owned-java-streams",
+        (JavaStreams, true) => "launch-owned-java-streams",
         (Graph, false) => "run-owned-graph", (Graph, true) => "launch-owned-graph",
         (WorkerActivity, false) if cfg!(feature = "worker-activity-fixture") => "run-owned-worker-activity",
         (WorkerActivity, true) if cfg!(feature = "supervised-worker-activity") => "launch-owned-worker-activity",
@@ -110,6 +112,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     "exact_elf_two_assets_manifest_selection",
                     "run-owned-java-assets",
                 ),
+                OwnedStageKind::JavaStreams => (
+                    "java_streams",
+                    "exact_elf_two_assets_manifest_selection",
+                    "run-owned-java-streams",
+                ),
                 OwnedStageKind::Graph => (
                     "graph",
                     "exact_two_elf_two_assets_manifest",
@@ -139,6 +146,14 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     ArmrError::new(ErrorKind::Protocol, format!("owned Java assets: {e}"))
                 })?;
             println!("ARMR_OWNED_STAGED_JAVA_ASSETS PASS files={} bytes={} guest_save={:02x?} provenance_refusals={} refs_after={} signer=unverified general_apk=unsupported", receipt.assets, receipt.bytes, receipt.guest_save, receipt.refused_provenance, receipt.references_after);
+        }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("run-owned-java-streams"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt =
+                armr_native_activity::owned_java_streams::run_staged(path(2)?).map_err(|e| {
+                    ArmrError::new(ErrorKind::Protocol, format!("owned Java streams: {e}"))
+                })?;
+            println!("ARMR_OWNED_STAGED_JAVA_STREAMS PASS files={} bytes={} saved={:02x?} provenance_refusals={} refs_after={} signer=unverified general_apk=unsupported", receipt.assets, receipt.bytes, receipt.saved, receipt.refused, receipt.references_after);
         }
         #[cfg(feature = "native-activity-fixture")]
         (Some("run-owned-activity"), 3) if args[1] == "--trusted-owned-fixture" => {
@@ -173,6 +188,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 | "launch-owned-assets"
                 | "launch-owned-graph"
                 | "launch-owned-java-assets"
+                | "launch-owned-java-streams"
                 | "launch-owned-worker-activity"),
             ),
             3 | 4,
@@ -200,6 +216,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                         "launch-owned-assets" => "run-owned-assets",
                         "launch-owned-graph" => "run-owned-graph",
                         "launch-owned-java-assets" => "run-owned-java-assets",
+                        "launch-owned-java-streams" => "run-owned-java-streams",
                         "launch-owned-worker-activity" => "run-owned-worker-activity",
                         _ => "run-owned-activity",
                     },
@@ -228,6 +245,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 "launch-owned-assets" => "ASSETS",
                 "launch-owned-graph" => "GRAPH",
                 "launch-owned-java-assets" => "JAVA_ASSETS",
+                "launch-owned-java-streams" => "JAVA_STREAMS",
                 "launch-owned-worker-activity" => "WORKER_ACTIVITY",
                 _ => "ACTIVITY",
             };

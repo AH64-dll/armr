@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-KINDS = {"cpu":"ACTIVITY", "assets":"ASSETS", "graph":"GRAPH", "worker":"WORKER_ACTIVITY", "java_assets":"JAVA_ASSETS"}
+KINDS = {"cpu":"ACTIVITY", "assets":"ASSETS", "graph":"GRAPH", "worker":"WORKER_ACTIVITY", "java_assets":"JAVA_ASSETS", "java_streams":"JAVA_STREAMS"}
 
 
 def hashes(root):
@@ -20,10 +20,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--exe", required=True, type=Path)
     for kind in [*KINDS, "egl"]:
-        ap.add_argument(f"--{kind.replace('_','-')}", required=True, type=Path)
+        ap.add_argument(f"--{kind.replace('_','-')}", required=kind != "java_streams", type=Path)
     a = ap.parse_args()
     exe = a.exe.resolve(strict=True)
-    stages = {k:getattr(a,k).resolve(strict=True) for k in [*KINDS,"egl"]}
+    stages = {k:getattr(a,k).resolve(strict=True) for k in [*KINDS,"egl"] if getattr(a,k) is not None}
     before = {k:hashes(v) for k,v in stages.items()}
     positive = negative = 0
 

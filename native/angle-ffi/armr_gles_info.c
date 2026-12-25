@@ -114,7 +114,7 @@ static int32_t info(const armr_angle_view_v1 *v,uint32_t op,uint32_t key,uint32_
     switch(key){
     case GL_CURRENT_VERTEX_ATTRIB:n=4;break;
     case GL_VERTEX_ATTRIB_ARRAY_ENABLED:case GL_VERTEX_ATTRIB_ARRAY_SIZE:case GL_VERTEX_ATTRIB_ARRAY_STRIDE:
-    case GL_VERTEX_ATTRIB_ARRAY_TYPE:case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED:case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:n=1;break;
+    case GL_VERTEX_ATTRIB_ARRAY_TYPE:case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED:case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:case 0x88fe:n=1;break;
     default:*err=GL_INVALID_ENUM;return ARMR_GFX_OK;
     }
     if(cap<n*4u||object>=8)return ARMR_GFX_BAD_ARGUMENT;
@@ -166,6 +166,11 @@ static int32_t info(const armr_angle_view_v1 *v,uint32_t op,uint32_t key,uint32_
  if(op==16){
     if(cap!=4)return ARMR_GFX_BAD_ARGUMENT;
     int enabled=armr_gl_vao_supported();*err=glGetError();if(*err)return ARMR_GFX_OK;
+    emit(dst,(uint32_t)(enabled!=0));*written=4;return ARMR_GFX_OK;
+ }
+ if(op==17){
+    if(cap!=4)return ARMR_GFX_BAD_ARGUMENT;
+    int enabled=armr_gl_instanced_supported();*err=glGetError();if(*err)return ARMR_GFX_OK;
     emit(dst,(uint32_t)(enabled!=0));*written=4;return ARMR_GFX_OK;
  }
  return ARMR_GFX_BAD_ARGUMENT;

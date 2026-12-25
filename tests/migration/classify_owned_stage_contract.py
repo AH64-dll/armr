@@ -23,12 +23,13 @@ EXPECTED = {
     "egl": "exact_elf_manifest_selection",
     "assets": "exact_elf_two_assets_manifest_selection",
     "java_assets": "exact_elf_two_assets_manifest_selection",
+    "java_streams": "exact_elf_two_assets_manifest_selection",
     "graph": "exact_two_elf_two_assets_manifest",
     "worker_activity": "exact_elf_manifest_unused_assets_unverified",
 }
 LAUNCH = {
     "cpu": "run-owned-activity", "egl": "optional_desktop_or_offscreen",
-    "assets": "run-owned-assets", "java_assets": "run-owned-java-assets", "graph": "run-owned-graph",
+    "assets": "run-owned-assets", "java_assets": "run-owned-java-assets", "java_streams": "run-owned-java-streams", "graph": "run-owned-graph",
     "worker_activity": "run-owned-worker-activity",
 }
 
@@ -96,7 +97,7 @@ def run(exe, stages):
             p = out / f"linked-{kind}"
             p.symlink_to(stage, target_is_directory=True)
             attempt(p)
-            if kind in ("assets", "java_assets", "graph"):
+            if kind in ("assets", "java_assets", "java_streams", "graph"):
                 for file in (MARKER, NOTE):
                     p = copy(kind, f"tamper-{file.name}")
                     tamper(p/file)
@@ -125,7 +126,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe", type=Path, required=True)
     for kind in EXPECTED:
-        p.add_argument(f"--{kind.replace('_','-')}", type=Path, required=kind not in ("worker_activity", "java_assets"))
+        p.add_argument(f"--{kind.replace('_','-')}", type=Path, required=kind not in ("worker_activity", "java_assets", "java_streams"))
     a = p.parse_args()
     run(a.exe.resolve(strict=True), {k: getattr(a, k).resolve(strict=True)
                                     for k in EXPECTED if getattr(a,k) is not None})

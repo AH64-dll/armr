@@ -14,6 +14,7 @@ typedef struct armr_gl_draw_api_v1 {
 } armr_gl_draw_api_v1;
 const armr_gl_draw_api_v1 *armr_gl_get_draw_api_v1(void);
 int armr_gl_vao_supported(void);
+int armr_gl_instanced_supported(void);
 #ifdef __cplusplus
 }
 #endif

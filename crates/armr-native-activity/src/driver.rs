@@ -88,7 +88,7 @@ pub trait Media {
     /// Host-provided implementation handles only media import names it explicitly advertised.
     fn call(&mut self, name: &str, r: &mut Registers, m: &mut AddressSpace) -> Result<(), Fault>;
 }
-struct Io<'a>(&'a mut AddressSpace, &'a CodeMap);
+pub(crate) struct Io<'a>(pub(crate) &'a mut AddressSpace, pub(crate) &'a CodeMap);
 impl GuestIo for Io<'_> {
     fn executable(&self, pc: u64) -> bool {
         self.1.accepts(self.0, pc)
@@ -1040,10 +1040,13 @@ impl<M: Media> Driver<M> {
                 Exit::Budget if self.namespace.is_some() => {}
                 Exit::Svc(0x7f) if r.pc == RETURN + 4 && r.sp == top => return Ok(r.x[0]),
                 Exit::Svc(n) if crate::jni::Jni::accepts(n) => {
-                    if let Err(e) = self
-                        .jni
-                        .dispatch(n, &mut r, self.cpu.memory_mut(), &self.code)
-                    {
+                    if let Err(e) = self.jni.dispatch(
+                        n,
+                        &mut r,
+                        self.cpu.memory_mut(),
+                        &self.code,
+                        &self.services,
+                    ) {
                         self.last_fault = Some(e);
                         return Err(AbiError::GuestFault);
                     }

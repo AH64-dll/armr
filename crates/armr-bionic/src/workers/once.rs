@@ -109,6 +109,38 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
     ) -> Result<Action, Error> {
         self.dispatch_register_depth(tid, imm, cpu, paused, stack, 0)
     }
+    /// Every genuine paused frame must still belong to the same attached
+    /// logical worker and live guarded stack. Unlike fixture-only scalar
+    /// invocation, actual CPU execution cannot substitute TP/SP even for a
+    /// leaf import that does not otherwise dereference them.
+    fn validate_paused(
+        &self,
+        tid: u32,
+        paused: &Registers,
+        stack: &GuestStack,
+    ) -> Result<(), Error> {
+        let (tp, key) = self
+            .services
+            .threads
+            .lock()
+            .map_err(|_| Error::Cleanup)?
+            .receipt(tid)
+            .map_err(|_| Error::InvalidStart)?;
+        let valid = self
+            .machine
+            .inspect(|m| {
+                paused.thread_pointer == tp
+                    && key.matches(m, tp, 64)
+                    && m.check_write(tp, 64).is_ok()
+                    && stack.validate_sp(m, paused.sp).is_ok()
+            })
+            .map_err(Error::Cpu)?;
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::InvalidStart)
+        }
+    }
     fn dispatch_register_depth(
         self: &Arc<Self>,
         tid: u32,
@@ -124,16 +156,10 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
             .map_err(Error::Cpu)?;
         if matches!(name,Ok(n) if crate::frame_required(n)) {
             let _active = self.begin_dispatch()?;
-            let valid = self
-                .machine
-                .inspect(|m| stack.validate_sp(m, paused.sp).is_ok())
-                .map_err(Error::Cpu)?;
-            if !valid {
-                return Err(Error::InvalidStart);
-            }
+            self.validate_paused(tid, paused, stack)?;
             self.imports
                 .dispatch_registers_shared(imm, paused, tid, &self.services, &self.machine)
-                .map_err(Error::Import)?;
+                .map_err(|e| self.terminal_import(e))?;
             return Ok(Action::Return(paused.x[0]));
         }
         self.dispatch_depth(tid, imm, cpu, paused, stack, depth)
@@ -148,6 +174,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         depth: usize,
     ) -> Result<Action, Error> {
         let _active = self.begin_dispatch()?;
+        self.validate_paused(tid, paused, stack)?;
         let name = match self
             .machine
             .inspect(|m| self.imports.name(imm, paused.pc, m))

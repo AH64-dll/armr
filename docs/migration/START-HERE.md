@@ -70,3 +70,11 @@ unknown or tampered stages fail. Known EGL original fixture needs the optional
 desktop/offscreen native backend and is explicitly refused by the headless
 selector, with no CPU fallback. Java→NDK asset fixture reads the two exact
 source-owned assets, not a general Android class or service provider.
+
+For the source-pinned Linux owned canaries, the [one-command native Linux
+acceptance matrix](coverage/owned-linux-matrix.md) archives exact reviewed
+source, builds locally offline with supplied trusted toolchain/bridge, and
+records actual bounded verification results and digests. The separate
+[shared Activity+worker+media source canary](../../native/angle-ffi/fixtures/shared-activity/README.md)
+checks actual combined ARM64 guest execution in software Mesa, not hardware
+or general Android application admission.

@@ -103,6 +103,7 @@ impl Jni {
         let e = vm.attach(t).map_err(|_| fault())?;
         for c in [
             assets::NAME,
+            assets::STREAM,
             "[B",
             "[I",
             "[J",
@@ -194,6 +195,7 @@ impl Jni {
         r: &mut Registers,
         mem: &mut AddressSpace,
         code_map: &CodeMap,
+        services: &armr_bionic::Services<armr_platform::SystemClocks>,
     ) -> Result<(), Fault> {
         let mut m = Mem(mem);
         if n == u32::from(JVM_TRAP) {
@@ -292,14 +294,17 @@ impl Jni {
                 self.calls = self.calls.saturating_add(1);
                 return Ok(());
             }
-            if matches!(slot, 33..=36) {
+            if matches!(slot, 33..=63) {
                 if let Some(value) = self.assets.call(
                     &mut self.vm,
                     (self.t, self.e),
                     self.activity,
-                    slot,
-                    r.x[1..4].try_into().unwrap(),
+                    assets::Call {
+                        slot,
+                        raw: r.x[1..6].try_into().unwrap(),
+                    },
                     &m,
+                    services,
                 )? {
                     r.x[0] = value;
                     self.calls = self.calls.saturating_add(1);

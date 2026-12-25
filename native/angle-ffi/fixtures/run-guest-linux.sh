@@ -31,7 +31,7 @@ if [ "${ARMR_CHECK_EGL_LIFECYCLE:-0}" = 1 ]; then
   ${AARCH64_AS:-aarch64-linux-gnu-as} -o "$build/input.o" "$build/input.S"
   ${AARCH64_LD:-aarch64-linux-gnu-ld} -shared --hash-style=sysv -z separate-code -z noexecstack -o "$build/input.so" "$build/input.o"
   "$build/target/debug/armr-guest-input" "$build/input.so"
-  for scene in lifecycle triangle texture indices uniforms framebuffer mips state reflect eglcontrol copy vao; do
+  for scene in lifecycle triangle texture indices uniforms framebuffer mips state reflect eglcontrol copy vao instanced; do
     ${AARCH64_CC:-aarch64-linux-gnu-gcc} ${GUEST_CPPFLAGS:-} -ffreestanding -fPIC -fno-builtin -fno-stack-protector -Os \
       -DEGL_NO_PLATFORM_SPECIFIC_TYPES -I"$repo/fixtures/migration/native-activity" \
       -S -o "$build/$scene.S" "$here/fixtures/guest/$scene.c"

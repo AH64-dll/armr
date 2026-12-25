@@ -132,6 +132,68 @@ mod typed {
             }
         }
     }
+    /// Capture output allocation identity before computation. Cross-region
+    /// ranges use conservative generation fallback, while pure arithmetic and
+    /// same-allocation pointers survive unrelated sibling-thread mappings.
+    pub(crate) struct Destinations {
+        generation: u64,
+        writes: Vec<(u64, usize, Option<armr_memory::MappingKey>)>,
+    }
+    impl Destinations {
+        pub(crate) fn stage(
+            name: &str,
+            r: &Registers,
+            m: &AddressSpace,
+        ) -> Result<Self, DispatchError> {
+            let p = r.x[0];
+            let ranges = match name {
+                "sincos" => [Some((p, 8)), Some((r.x[1], 8))],
+                "sincosf" => [Some((p, 4)), Some((r.x[1], 4))],
+                "frexp" | "modff" => [Some((p, 4)), None],
+                "modf" => [Some((p, 8)), None],
+                _ => [None, None],
+            };
+            let mut writes = Vec::new();
+            for (a, n) in ranges.into_iter().flatten() {
+                GuestMemory::check_write(m, a, n).map_err(DispatchError::GuestMemory)?;
+                writes.push((a, n, m.mapping_key(a, n).ok()));
+            }
+            Ok(Self {
+                generation: m.generation(),
+                writes,
+            })
+        }
+        pub(crate) fn check(&self, m: &AddressSpace) -> Result<(), DispatchError> {
+            for (a, n, k) in &self.writes {
+                if !k.as_ref().map_or_else(
+                    || self.generation == m.generation(),
+                    |key| key.matches(m, *a, *n),
+                ) {
+                    return Err(DispatchError::GuestMemory(crate::Errno::FAULT));
+                }
+                GuestMemory::check_write(m, *a, *n).map_err(DispatchError::GuestMemory)?;
+            }
+            Ok(())
+        }
+    }
+    #[cfg(test)]
+    #[test]
+    fn exact_destination_receipts_survive_unrelated_but_not_reused_mapping() {
+        use armr_memory::Permissions;
+        let mut m = AddressSpace::new(16384, 16);
+        m.map(0x1000, 64, Permissions::RW, &[]).unwrap();
+        let mut r = Registers::default();
+        r.x[0] = 0x1000;
+        let p = Destinations::stage("frexp", &r, &m).unwrap();
+        let pure = Destinations::stage("pow", &r, &m).unwrap();
+        m.map(0x2000, 64, Permissions::RW, &[]).unwrap();
+        assert!(p.check(&m).is_ok());
+        assert!(pure.check(&m).is_ok());
+        m.unmap(0x1000).unwrap();
+        m.map(0x1000, 64, Permissions::RW, &[]).unwrap();
+        assert!(p.check(&m).is_err());
+        assert!(pure.check(&m).is_ok());
+    }
     pub(crate) struct Prepared {
         result: Option<u64>,
         writes: Vec<(u64, Vec<u8>)>,
@@ -294,4 +356,4 @@ mod typed {
     }
 }
 #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
-pub(crate) use typed::compute;
+pub(crate) use typed::{compute, Destinations};

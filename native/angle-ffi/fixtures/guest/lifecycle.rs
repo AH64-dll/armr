@@ -134,6 +134,7 @@ fn main() {
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
+    let instances = std::env::args().nth(2).as_deref() == Some("instanced");
     let vao = std::env::args().nth(2).as_deref() == Some("vao");
     let copy = std::env::args().nth(2).as_deref() == Some("copy");
     let eglcontrol = std::env::args().nth(2).as_deref() == Some("eglcontrol");
@@ -261,7 +262,7 @@ fn main() {
                 guest.successful_swaps(),
                 before + if fbo || mips || copy { 2 } else { 1 }
             );
-            if vao {
+            if vao || instances {
                 for y in 0..16 {
                     for x in 0..16 {
                         let color = if x < 8 {
@@ -432,6 +433,10 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if instances {
+        println!("PASS: AArch64 actual native/core and ANGLE-shaped instanced draws, divisor-aware independent fetch bounds and 512 exact Mesa pixels.");
+        return;
+    }
     if vao {
         println!("PASS: AArch64 core/OES/EXT guest VAO spellings, real separate VBO/element geometry, retained inactive deleted buffers and virtual names, 512 Mesa pixels.");
         return;

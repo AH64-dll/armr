@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 COVERAGE=ROOT/"docs/migration/coverage"
 BASELINE="04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5"
-REVIEW="b0e05f10d726fdd9e469307f898ce950ba245850"
+REVIEW="82fb108b5a783b3064f108e4bac924244086a0e6"
 PARTIAL="partial_scoped_counterpart"
 OPEN="retained_unported_or_unverified"
 REFERENCE="reference_or_oracle"
@@ -31,12 +31,13 @@ def row(path,lane,core):
         if path.endswith(".lua") or name=="game_script":
             return info(OPEN,"Legacy scripting retained unchanged","Actual safe Lua/script host compatibility, original native app lifecycle and script semantics.")
         if name=="aarch64_profile_runtime":
-            return info(PARTIAL,"Owned NativeActivity startup/teardown and fixed stage/namespace canaries","General profile-directed loader, full guest/worker framework and OS isolation.")
+            return info(PARTIAL,"Owned NativeActivity startup/teardown, one shared Activity+guest worker+owned FD/assets+owner software EGL/input session and fixed stage/namespace canaries","General profile-directed loader, full guest/worker framework and OS isolation.")
         return info(OPEN,"Retained original title-specific probes/launch script; no game assets or titled app run","General reusable runtime replacing title-specific paths, native original behavior and legal corpus acceptance.")
     if lane==3:
         partial={
             "bionic_assets":"checked scoped immutable asset grants",
             "bionic_atexit":"24 exact original finalizer traces and scoped teardown",
+            "bionic_format":"actual bounded typed ARM64 direct/va-list buffer formatting and compiler-generated stack-spill controls; 2126 exact oracle rows plus explicit refusals",
             "bionic_files":"private FD grants/mounts/stat/lock, MAP_PRIVATE and actual scoped directory operations",
             "bionic_locales":"ASCII C-locale string/number subset",
             "bionic_math":"52 checked scoped numeric imports through genuine typed guest register frames; 2785 independent LP64 math cases",
@@ -62,7 +63,7 @@ def row(path,lane,core):
         if name=="native_opensles":
             return info(PARTIAL,"Actual guest OpenSL scoped PCM queue/object ABI timed-discard","Audible device output and full OpenSL/AAudio; current backend silent.")
         if name in ("game_window","game_window_messages","main"):
-            return info(PARTIAL,"Optional native window shell and Rust headless CLI/profile copy/owned supervisor, not GUI default","Real physical window/input, desktop launcher feature parity and OS isolation.")
+            return info(PARTIAL,"Optional native window shell and unified Rust headless exact stage/profile copy/owned supervisor; real shared owner software graphics canary, not GUI default","Real physical window/input, desktop launcher feature parity and OS isolation.")
         return info(OPEN,"Legacy chat-head overlay retained","Equivalent UI, focus/accessibility and native desktop test.")
     if lane==5:
         if path.endswith("Probe.java"):

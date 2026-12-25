@@ -9,10 +9,10 @@
   "cpp_declared_JNIEnv": 121,
   "rust_JNIEnv_status_counts": {
     "implemented-scoped": 36,
-    "not-dispatched": 67,
-    "partial": 18
+    "not-dispatched": 59,
+    "partial": 26
   },
-  "individually_exercised_via_original_guest": 52,
+  "individually_exercised_via_original_guest": 60,
   "JNIEnv": [
     {
       "slot": 4,
@@ -33,7 +33,8 @@
         "throwable-lifecycle",
         "array-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -76,7 +77,8 @@
       "actual_guest_fixtures": [
         "throwable-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -89,7 +91,8 @@
         "string-lifecycle",
         "array-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -121,7 +124,8 @@
       "actual_guest_fixtures": [
         "shutdown-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -130,7 +134,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -154,7 +159,8 @@
         "throwable-lifecycle",
         "array-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -208,16 +214,18 @@
       "actual_guest_fixtures": [
         "throwable-lifecycle",
         "reference-arrays (serial + guest pthread)",
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
       "slot": 33,
       "cpp_name": "GetMethodId",
       "rust": "partial",
-      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves and invokes exact inherited getAssets.",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves/invokes exact owned getAssets and AssetManager.open.",
       "actual_guest_fixtures": [
         "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)",
         "desktop-lifecycle (opt-in Linux OpenJDK)"
       ]
     },
@@ -225,27 +233,30 @@
       "slot": 34,
       "cpp_name": "CallObjectMethod",
       "rust": "partial",
-      "scope": "Only real zero-argument Activity.getAssets with live Activity owner",
+      "scope": "Only real zero-argument Activity.getAssets with live Activity owner Serial Activity also resolves/invokes exact owned getAssets and AssetManager.open.",
       "actual_guest_fixtures": [
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
       "slot": 35,
       "cpp_name": "CallObjectMethodV",
       "rust": "partial",
-      "scope": "Same inherited getAssets via va_list; no general Java invocation.",
+      "scope": "Same inherited getAssets via va_list; no general Java invocation. Serial Activity also resolves/invokes exact owned getAssets and AssetManager.open.",
       "actual_guest_fixtures": [
-        "java-assets (exact staged Java/NDK bridge)"
+        "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
       "slot": 36,
       "cpp_name": "CallObjectMethodA",
       "rust": "partial",
-      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves and invokes exact inherited getAssets.",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also resolves/invokes exact owned getAssets and AssetManager.open.",
       "actual_guest_fixtures": [
         "java-assets (exact staged Java/NDK bridge)",
+        "java-streams (exact staged owned input streams)",
         "desktop-lifecycle (opt-in Linux OpenJDK)"
       ]
     },
@@ -336,44 +347,56 @@
     {
       "slot": 49,
       "cpp_name": "CallIntMethod",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream integer methods (available/read/byte array and region), direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 50,
       "cpp_name": "CallIntMethodV",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream integer methods (available/read/byte array and region), direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 51,
       "cpp_name": "CallIntMethodA",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream integer methods (available/read/byte array and region), direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 52,
       "cpp_name": "CallLongMethod",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream skip with signed jlong, direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 53,
       "cpp_name": "CallLongMethodV",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream skip with signed jlong, direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 54,
       "cpp_name": "CallLongMethodA",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual bounded owned InputStream skip with signed jlong, direct/V/A; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 55,
@@ -420,23 +443,28 @@
     {
       "slot": 61,
       "cpp_name": "CallVoidMethod",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual owned stream close, direct/V; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 62,
       "cpp_name": "CallVoidMethodV",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Actual owned stream close, direct/V; no general Java dispatch.",
+      "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)"
+      ]
     },
     {
       "slot": 63,
       "cpp_name": "CallVoidMethodA",
       "rust": "partial",
-      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation. Serial Activity also implements exact owned InputStream.close.",
       "actual_guest_fixtures": [
+        "java-streams (exact staged owned input streams)",
         "desktop-lifecycle (opt-in Linux OpenJDK)"
       ]
     },
@@ -690,7 +718,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "string-lifecycle"
+        "string-lifecycle",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -730,7 +759,8 @@
       "actual_guest_fixtures": [
         "jni-lifecycle",
         "jit-table",
-        "reference-arrays (serial + guest pthread)"
+        "reference-arrays (serial + guest pthread)",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -802,7 +832,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "array-lifecycle"
+        "array-lifecycle",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -883,7 +914,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "array-lifecycle"
+        "array-lifecycle",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {
@@ -910,7 +942,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "array-lifecycle"
+        "array-lifecycle",
+        "java-streams (exact staged owned input streams)"
       ]
     },
     {

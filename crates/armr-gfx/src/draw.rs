@@ -112,6 +112,12 @@ pub const IMPORTS: &[&str] = &[
     "glBindVertexArrayEXT",
     "glDeleteVertexArraysEXT",
     "glIsVertexArrayEXT",
+    "glVertexAttribDivisor",
+    "glDrawArraysInstanced",
+    "glDrawElementsInstanced",
+    "glVertexAttribDivisorANGLE",
+    "glDrawArraysInstancedANGLE",
+    "glDrawElementsInstancedANGLE",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -211,6 +217,7 @@ struct Attrib {
     offset: usize,
     w: usize,
     stride: usize,
+    divisor: u32,
 }
 #[derive(Default, Clone, Copy)]
 struct VertexState {
@@ -518,7 +525,7 @@ impl Objects {
             _ => Err(DrawError::Guest(ENUM)),
         }
     }
-    fn check_vertex(&self, last: usize) -> R<()> {
+    fn check_vertex(&self, last: usize, instances: usize) -> R<()> {
         for att in self.attr.iter().filter(|a| a.enabled) {
             let limit = self
                 .bf
@@ -526,7 +533,12 @@ impl Objects {
                 .ok_or(DrawError::Guest(OP))?
                 .data
                 .len();
-            let end = last
+            let fetch = if att.divisor == 0 {
+                last
+            } else {
+                (instances - 1) / att.divisor as usize
+            };
+            let end = fetch
                 .checked_mul(att.stride)
                 .and_then(|k| k.checked_add(att.offset))
                 .and_then(|k| k.checked_add(att.w));
@@ -584,6 +596,64 @@ impl Objects {
                 return self.fb.delete_textures(&mut self.tex, x, io, invoke);
             }
             return self.tex.call(opcode, x, io, invoke);
+        }
+        if (106..=111).contains(&opcode) {
+            let op = 106 + (opcode - 106) % 3;
+            if op == 106 {
+                let att = self
+                    .attr
+                    .get_mut(a[0] as usize)
+                    .ok_or(DrawError::Guest(VALUE))?;
+                invoke(op, a, &[])?;
+                att.divisor = a[1];
+                return Ok(0);
+            }
+            if self.program == 0 {
+                return Err(DrawError::Guest(OP));
+            }
+            if op == 107 {
+                let first = nonneg(x[1])?;
+                let n = nonneg(x[2])?;
+                let instances = nonneg(x[3])?;
+                if n > 1 << 20
+                    || instances > 4096
+                    || n.checked_mul(instances).is_none_or(|v| v > 1 << 20)
+                {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                if n != 0 && instances != 0 {
+                    self.check_vertex(first + n - 1, instances)?;
+                }
+                return invoke(op, [a[0], a[1], a[2], a[3], 0, 0], &[]);
+            }
+            let n = nonneg(x[1])?;
+            let instances = nonneg(x[4])?;
+            if n > 1 << 20
+                || instances > 4096
+                || n.checked_mul(instances).is_none_or(|v| v > 1 << 20)
+            {
+                return Err(DrawError::Guest(VALUE));
+            }
+            let ix = match a[2] {
+                0x1401 => 1,
+                0x1403 => 2,
+                _ => return Err(DrawError::Guest(ENUM)),
+            };
+            let at = usize::try_from(x[3]).map_err(|_| DrawError::Guest(OP))?;
+            if at % ix != 0 {
+                return Err(DrawError::Guest(OP));
+            }
+            let buf = self
+                .bf
+                .get_mut(&self.elements)
+                .ok_or(DrawError::Guest(OP))?;
+            let max = buf.max_index(at, n, ix)?;
+            if instances != 0 {
+                if let Some(max) = max {
+                    self.check_vertex(max, instances)?;
+                }
+            }
+            return invoke(op, [a[0], a[1], a[2], at as u32, a[4], 0], &[]);
         }
         if (94..=105).contains(&opcode) {
             return self.vao_call(opcode, x, io, invoke);
@@ -923,7 +993,7 @@ impl Objects {
                     return Err(DrawError::Guest(OP));
                 }
                 if n > 0 {
-                    self.check_vertex(first + n - 1)?;
+                    self.check_vertex(first + n - 1, 1)?;
                 }
                 invoke(opcode, a, &[])
             }
@@ -950,7 +1020,7 @@ impl Objects {
                 }
                 let max = buf.max_index(at, n, ix)?;
                 if let Some(last) = max {
-                    self.check_vertex(last)?;
+                    self.check_vertex(last, 1)?;
                 }
                 invoke(opcode, [a[0], a[1], a[2], at as u32, 0, 0], &[])
             }
@@ -1072,5 +1142,52 @@ mod vao_lifetimes {
         o.attr[0].buffer = 0;
         o.sweep_buffers();
         assert!(!o.bf.contains_key(&41));
+    }
+}
+
+#[cfg(test)]
+mod instance_bounds {
+    use super::*;
+    #[test]
+    fn independent_vertex_and_instance_fetch_ranges() {
+        let mut o = Objects::default();
+        o.bf.insert(
+            1,
+            Buffer {
+                name: 1,
+                deleted: false,
+                data: vec![0; 32],
+                index_cache: None,
+            },
+        );
+        o.bf.insert(
+            2,
+            Buffer {
+                name: 2,
+                deleted: false,
+                data: vec![0; 8],
+                index_cache: None,
+            },
+        );
+        o.attr[0] = Attrib {
+            enabled: true,
+            buffer: 1,
+            offset: 0,
+            w: 8,
+            stride: 8,
+            divisor: 0,
+        };
+        o.attr[1] = Attrib {
+            enabled: true,
+            buffer: 2,
+            offset: 0,
+            w: 4,
+            stride: 4,
+            divisor: 2,
+        };
+        assert_eq!(o.check_vertex(3, 4), Ok(()));
+        assert_eq!(o.check_vertex(3, 5), Err(DrawError::Guest(OP)));
+        assert_eq!(o.check_vertex(4, 4), Err(DrawError::Guest(OP)));
+        assert_eq!(o.check_vertex(3, 1), Ok(()));
     }
 }

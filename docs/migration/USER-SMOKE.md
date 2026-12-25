@@ -58,6 +58,11 @@ X11/EGL/GLES development files. No automatic install is required by the
 runtime. Build and stage only the original fixture with the matching
 [AOSP header/source recipe](../../crates/armr-android/fixtures/activity-abi/README.md).
 
+For one reproducible exact owned-source acceptance matrix, follow
+[the native Linux verifier](coverage/owned-linux-matrix.md); it explicitly
+requires supplied pinned local tools, writes a fresh private evidence folder,
+never downloads, and does not run arbitrary APKs.
+
 First test the owned CPU headless and software EGL routes per
 [fixture instructions](../../native/angle-ffi/activity/README.md).
 Prepare a local bounded offline canary folder using the optional

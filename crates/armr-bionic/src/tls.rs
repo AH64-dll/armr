@@ -22,6 +22,7 @@ pub struct Threads {
     threads: BTreeMap<u32, Thread>,
     next: Option<u32>,
     stack_guard: Option<u64>,
+    global_guard: Option<(u64, MappingKey)>,
     owner: Option<MappingKey>,
 }
 impl Threads {
@@ -32,6 +33,7 @@ impl Threads {
             threads: BTreeMap::new(),
             next: Some(1),
             stack_guard: None,
+            global_guard: None,
             owner: None,
         }
     }
@@ -61,6 +63,54 @@ impl Threads {
         }
         Err(Errno::IO)
     }
+    /// Host-owned global libc data symbol, never a callable import. The same
+    /// per-session OS-random canary initializes both global and TP-relative
+    /// stack protection. Bind this receipt to one guest address space.
+    pub(crate) fn install_global_guard(
+        &mut self,
+        base: u64,
+        mem: &mut AddressSpace,
+    ) -> Result<u64, Errno> {
+        use armr_memory::{Fault, Permissions};
+        if base == 0 || base % 8 != 0 || base.checked_add(8).is_none() {
+            return Err(Errno::INVAL);
+        }
+        if self.global_guard.is_some() {
+            return Err(Errno::BUSY);
+        }
+        if self.owner.as_ref().is_some_and(|key| !key.belongs_to(mem)) {
+            return Err(Errno::FAULT);
+        }
+        self.prepare_guard()?;
+        let value = self.stack_guard.ok_or(Errno::IO)?;
+        mem.map(base, 8, Permissions::R, &value.to_le_bytes())
+            .map_err(|e| match e {
+                Fault::Overlap => Errno::BUSY,
+                Fault::Limit | Fault::Exhausted => Errno::AGAIN,
+                Fault::Invalid | Fault::Overflow => Errno::INVAL,
+                _ => Errno::FAULT,
+            })?;
+        let key = mem.mapping_key(base, 8).map_err(|_| Errno::FAULT)?;
+        if self.owner.is_none() {
+            self.owner = Some(key.clone());
+        }
+        self.global_guard = Some((base, key));
+        Ok(base)
+    }
+    pub(crate) fn global_guard_address(&self, mem: &AddressSpace) -> Result<u64, Errno> {
+        let (base, key) = self.global_guard.as_ref().ok_or(Errno::INVAL)?;
+        if !key.matches(mem, *base, 8)
+            || mem.permissions(*base, 8) != Ok(armr_memory::Permissions::R)
+        {
+            return Err(Errno::FAULT);
+        }
+        let mut actual = [0; 8];
+        mem.read(*base, &mut actual).map_err(|_| Errno::FAULT)?;
+        if u64::from_le_bytes(actual) != self.stack_guard.ok_or(Errno::IO)? {
+            return Err(Errno::FAULT);
+        }
+        Ok(*base)
+    }
     /// Attach a caller-owned, pinned 64-byte guest allocation. Session must keep
     /// this range mapped RW and prohibit rebinding until thread detach.
     pub(crate) fn attach_at(&mut self, addr: u64, mem: &mut AddressSpace) -> Result<u32, Errno> {
@@ -74,6 +124,9 @@ impl Threads {
             .is_some_and(|owner| !owner.belongs_to(mem))
         {
             return Err(Errno::FAULT);
+        }
+        if self.global_guard.is_some() {
+            self.global_guard_address(mem)?;
         }
         let allocation = mem.mapping_key(addr, 64).map_err(|_| Errno::FAULT)?;
         if self

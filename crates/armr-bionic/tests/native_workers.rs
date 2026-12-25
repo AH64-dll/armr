@@ -194,6 +194,42 @@ fn elf() -> Vec<u8> {
     {
         p32(&mut b, 0xb00 + i * 4, w);
     }
+    // Direct worker calls actual pow(d0,d1) and returns its exact low bits;
+    // arg block contains {pow stub, double a, double b}.
+    for (i, w) in [
+        0xaa1e03f3, 0xf940000a, 0xfd400400, 0xfd400801, 0xd63f0140, 0x9e660000, 0xd61f0260,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0xb40 + i * 4, w);
+    }
+    // Nested once initializer uses caller's live x21 and stack; typed result
+    // travels through mutable callback frame rather than old scalar path.
+    for (i, w) in [
+        0xa9bf7bfd, 0xf9401aaa, 0xfd401ea0, 0xfd4022a1, 0xd63f0140, 0xf9400ea9, 0xfd000120,
+        0xa8c17bfd, 0xd65f03c0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0xb80 + i * 4, w);
+    }
+    // Invalid owned frame controls. Attempt a *normal* scalar gettid after
+    // replacing SP with a separate writable nonstack mapping, or TP with
+    // the same non-TLS argument. No privileged host instruction or host data.
+    for (i, w) in [0xf940000a, 0x9100001f, 0xd63f0140, 0xd4200000]
+        .into_iter()
+        .enumerate()
+    {
+        p32(&mut b, 0xbc0 + i * 4, w);
+    }
+    for (i, w) in [0xf940000a, 0xd51bd040, 0xd63f0140, 0xd4200000]
+        .into_iter()
+        .enumerate()
+    {
+        p32(&mut b, 0xc00 + i * 4, w);
+    }
     b
 }
 fn run_case(exit: bool, destructor: bool, detach: bool, stop: bool, invalid: bool) {
@@ -1311,4 +1347,191 @@ fn genuine_native_extension_hook_worker_lifecycle_and_refusal() {
         assert_eq!(hooks.threads.lock().unwrap().len(), usize::from(mode == 4));
         services.detach_thread(tid, true, &machine).unwrap();
     }
+}
+
+#[test]
+fn actual_guest_worker_and_once_callback_receive_typed_pow_result() {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let once = builder.register("pthread_once").unwrap();
+    let pow = builder.register("pow").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = elf();
+    let catalog = BTreeMap::from([("worker.so", bytes.as_slice())]);
+    let mods = PreparedModules::prepare("worker.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+    let image = mods
+        .link(|n| imports.resolve(n))
+        .unwrap()
+        .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+        .unwrap();
+    let mut m = image.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 512, Permissions::RW, &[]).unwrap();
+    m.map(TP, 64, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    let put =
+        |m: &mut armr_memory::AddressSpace, p: u64, v: u64| m.write(p, &v.to_le_bytes()).unwrap();
+    for (i, v) in [pow, 2f64.to_bits(), 10f64.to_bits()]
+        .into_iter()
+        .enumerate()
+    {
+        put(&mut m, DATA + 64 + i as u64 * 8, v)
+    }
+    let ctrl = DATA + 32;
+    let result = DATA + 40;
+    for (i, v) in [
+        ctrl,
+        BASE + 0xb80,
+        once,
+        result,
+        0,
+        u64::MAX,
+        pow,
+        3f64.to_bits(),
+        4f64.to_bits(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(&mut m, DATA + 128 + i as u64 * 8, v)
+    }
+    let s = Arc::new(Services::new(SystemClocks));
+    let tid = s.attach_serial(TP, &mut m).unwrap();
+    let machine = Machine::new(m, 3).unwrap();
+    let rt = ThreadRuntime::new(
+        machine.clone(),
+        s,
+        imports,
+        image.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 2,
+            max_created: 4,
+            return_gate: TERM,
+            slice_ticks: 2048,
+            max_slices: 4096,
+        },
+    )
+    .unwrap();
+    let call = |stub: u64, a, b, c, d| {
+        rt.dispatch(
+            tid,
+            ((stub - IMPORT) / 8 + 1) as u32,
+            stub + 4,
+            [a, b, c, d, 0, 0],
+        )
+        .unwrap()
+    };
+    let word = |at| {
+        machine
+            .inspect(|m| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        call(create, DATA, 0, BASE + 0xb40, DATA + 64),
+        Action::Return(0)
+    );
+    assert_eq!(call(join, word(DATA), DATA + 16, 0, 0), Action::Return(0));
+    assert_eq!(word(DATA + 16), 1024f64.to_bits());
+    assert_eq!(
+        call(create, DATA + 8, 0, BASE + 0x9c4, DATA + 128),
+        Action::Return(0)
+    );
+    assert_eq!(
+        call(join, word(DATA + 8), DATA + 24, 0, 0),
+        Action::Return(0)
+    );
+    assert_eq!(word(DATA + 24), 0x1234);
+    assert_eq!(word(ctrl) & 0xffff_ffff, 2);
+    assert_eq!(word(result), 81f64.to_bits());
+    assert_eq!(word(DATA + 168), 0);
+    rt.shutdown(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn genuine_scalar_guest_worker_rejects_wrong_stack_and_thread_pointer() {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let gettid = builder.register("gettid").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = elf();
+    let cat = BTreeMap::from([("worker.so", bytes.as_slice())]);
+    let modules = PreparedModules::prepare("worker.so", &cat, BASE, &BTreeSet::new()).unwrap();
+    let img = modules
+        .link(|n| imports.resolve(n))
+        .unwrap()
+        .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+        .unwrap();
+    let mut m = img.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 128, Permissions::RW, &[]).unwrap();
+    m.map(TP, 64, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    m.write(DATA + 64, &gettid.to_le_bytes()).unwrap();
+    m.write(DATA + 16, &0xa5a5a5a5a5a5a5a5u64.to_le_bytes())
+        .unwrap();
+    let s = Arc::new(Services::new(SystemClocks));
+    let tid = s.attach_serial(TP, &mut m).unwrap();
+    let machine = Machine::new(m, 2).unwrap();
+    let rt = ThreadRuntime::new(
+        machine.clone(),
+        s,
+        imports,
+        img.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 1,
+            max_created: 4,
+            return_gate: TERM,
+            slice_ticks: 2048,
+            max_slices: 4096,
+        },
+    )
+    .unwrap();
+    let call = |stub: u64, a, b, c, d| {
+        rt.dispatch(
+            tid,
+            ((stub - IMPORT) / 8 + 1) as u32,
+            stub + 4,
+            [a, b, c, d, 0, 0],
+        )
+    };
+    let word = |at| {
+        machine
+            .inspect(|m| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            })
+            .unwrap()
+    };
+    for entry in [BASE + 0xbc0, BASE + 0xc00] {
+        assert_eq!(
+            call(create, DATA, 0, entry, DATA + 64).unwrap(),
+            Action::Return(0)
+        );
+        let handle = word(DATA);
+        assert!(
+            matches!(
+                call(join, handle, DATA + 16, 0, 0),
+                Err(armr_bionic::workers::Error::InvalidStart)
+            ),
+            "{entry:x}"
+        );
+        assert_eq!(word(DATA + 16), 0xa5a5a5a5a5a5a5a5);
+        assert!(machine
+            .inspect(|m| m.read(handle, &mut [0; 1]).is_err())
+            .unwrap());
+    }
+    rt.shutdown(Duration::from_secs(2)).unwrap();
 }

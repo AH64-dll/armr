@@ -1,13 +1,13 @@
 # Stage A4: which baseline JNI operations are actually routed?
 
-As of the restored C12 Java asset-manager checkpoint, the preserved C++ source lists
+As of the C13 Java stream checkpoint, the preserved C++ source lists
 **121 named JNIEnv slots** in `IsImplementedEnvironmentSlot`. On the Rust
-NativeActivity path **36 are implemented within stated bounds**, **18 are
+NativeActivity path **36 are implemented within stated bounds**, **26 are
 partial** (including six optional fixed desktop-Probe lookup/call slots), and
-**67 have no callable implementation**. Fifty-two distinct named slots have an
+**59 have no callable implementation**. Sixty distinct named slots have an
 identified real ARM64 guest fixture in this inventory. Others have source,
 portable-state or ABI tests, but those tests are not native parity evidence.
-Neither 54/121 nor a populated 233-entry trampoline table is a game
+Neither 62/121 nor a populated 233-entry trampoline table is a game
 compatibility score. The C++ baseline also has scoped behavior and profiles;
 a named C++ entry alone is not proof of real Android conformance.
 
@@ -58,3 +58,7 @@ Recovery evidence: exact reconstructed source passed all 30 portable JNI tests a
 C12 restores the actual serial Activity.getAssets bridge via GetMethodID and CallObjectMethod/V/A, with current inherited class, live receiver, one nonreused method-id allocator shared with other adapters, and the current checked JNIEnv object. AAssetManager_fromJava returns the same native capability as the Activity struct only for an alias of that real live Java manager. Other methods/Android framework families remain absent.
 
 The original C12 source c731f7aae75699fed8f2acd721b5dcae8d68850a367c36cedb531350669119dd rebuilt ELF 9da03ffa800e4ef7bea17f6c008b43fb5aecdaf4d8109e061382d026cea0fbde and unsigned synthetic package c37efa6b00c71a1b7e57b4ffd25845a91e401ee918ebf7a4531f32428a7a9851 byte-for-byte after recovery. The new host implementation read both exact staged files (77 bytes), saved ff b1 4d, refused six wrong/stale capabilities, and left no references. All 24 pre-entry mutation/link/receipt tests refused; no general APK, ART, device or Windows runtime claim.
+
+C13 adds actual scoped AssetManager.open(String) and InputStream.read(), read(byte[]), read(byte[],offset,count), available(), skip(long), close(), using direct/V/A typed integer/object/long/void calls. Every opened object aliases exactly the already-bound immutable native catalog bytes; no host file path fallback. Each VM limits active/retained stream bodies to 4096 with the same cursor and close state across aliases. Activities revoke their old stream generations. Invalid Java names/absent assets raise FileNotFoundException, closed streams IOException, null/range errors typed; unsupported methods, stale ownership and malformed ABI calls refuse rather than return fabricated success.
+
+Exact original source-owned canary source SHA 7bec85662b5b3233dc84a5b26c58b393725cb69ed50a648f2ac46e590e992c6f, ARM64 ELF 77e7ebdb4d858179c41573d071253bfa674b507bb66102aff2296d91e3f3a9f2, unsigned fixture package SHA 198494342cafb3ac0a32be9f28e75fd484083f32ec5140786ece9e0df1cf42b8. Linux compatibility JIT guest reads both verified staged files (77 bytes), including the same native AssetManager payload; independent opens, alias cursor, array range atomicity, EOF/zero length, exception identity, typed AAPCS64 methods, and four wrong receiver/ABI/stale generation controls pass with zero references. No budget increase was necessary; fixture uses native-local automatic cleanup and whole buffer read. No broad Java/Android, proprietary APK or Windows runtime claim.

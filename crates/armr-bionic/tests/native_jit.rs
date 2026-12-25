@@ -369,3 +369,70 @@ fn native_elf_calls_typed_pow_sqrtf_and_frexp() {
     assert_eq!(word(&cpu, DATA + 16), (-0.75f64).to_bits());
     assert_eq!(word(&cpu, DATA + 24) & 0xffff_ffff, 4);
 }
+
+#[test]
+fn native_elf_formats_mixed_register_and_stack_arguments() {
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    builder.register("snprintf").unwrap();
+    let imports = builder.seal().unwrap();
+    // Original guest code executes the relocated import and stores its real
+    // return count, while the fixture gives it a valid AAPCS64 frame.
+    let elf = fixture_with(
+        &["snprintf"],
+        &[0xf940026a, 0xd63f0140, 0xf9000280, 0xd61f02c0],
+    );
+    let plan = LoadPlan::parse(&elf, ELF_BASE).unwrap();
+    let rel = plan
+        .dynamic()
+        .unwrap()
+        .relocate(|s| imports.resolve(s))
+        .unwrap();
+    let mut mem = rel.address_space(1024 * 1024, 16).unwrap();
+    imports.map(&mut mem).unwrap();
+    mem.map(STACK, 65536, Permissions::RW, &[]).unwrap();
+    mem.map(THREAD, 64, Permissions::RW, &[]).unwrap();
+    mem.map(STOP, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    mem.write(DATA + 16, b"%d/%x/%.2f/%s/%lld/%u/%c\0").unwrap();
+    mem.write(DATA + 64, b"hello\0").unwrap();
+    let sp = STACK + 65536 - 16;
+    mem.write(sp, &u64::from(b'!').to_le_bytes()).unwrap();
+    let s = Services::new(SystemClocks);
+    let tid = s.attach_serial(THREAD, &mut mem).unwrap();
+    let mut cpu = OwnedCpu::new(mem).unwrap();
+    let mut r = Registers::at(plan.entry().unwrap(), sp);
+    r.thread_pointer = THREAD;
+    r.x[19] = ELF_BASE + 0x1000;
+    r.x[20] = DATA;
+    r.x[22] = STOP;
+    r.x[0] = DATA + 128;
+    r.x[1] = 64;
+    r.x[2] = DATA + 16;
+    r.x[3] = (-7i32) as u64;
+    r.x[4] = 42;
+    r.x[5] = DATA + 64;
+    r.x[6] = (-99i64) as u64;
+    r.x[7] = 8;
+    r.v[0] = [3.25f64.to_bits(), 0];
+    let mut count = 0;
+    for _ in 0..5 {
+        match cpu.run(&mut r, 4096).unwrap().exit {
+            Exit::Svc(0) => break,
+            Exit::Svc(imm) => {
+                imports
+                    .dispatch_registers(imm, &mut r, tid, &s, cpu.memory_mut())
+                    .unwrap();
+                count += 1;
+            }
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+    assert_eq!(count, 1);
+    assert_eq!(r.pc, STOP + 4);
+    assert_eq!(r.sp, sp);
+    let expected = b"-7/2a/3.25/hello/-99/8/!\0";
+    let mut b = vec![0; expected.len()];
+    cpu.memory().read(DATA + 128, &mut b).unwrap();
+    assert_eq!(b, expected);
+    assert_eq!(word(&cpu, DATA), (expected.len() - 1) as u64);
+}

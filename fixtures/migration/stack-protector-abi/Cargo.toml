@@ -1,0 +1,16 @@
+[package]
+name = "armr-stack-protector-fixture"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+armr-elf = { path = "../../../crates/armr-elf", features = ["mapped-memory"] }
+armr-memory = { path = "../../../crates/armr-memory" }
+armr-cpu = { path = "../../../crates/armr-cpu", features = ["multi-cpu"] }
+armr-bionic = { path = "../../../crates/armr-bionic", features = ["thread-runtime"] }
+armr-platform = { path = "../../../crates/armr-platform" }

@@ -46,3 +46,7 @@ required-features=["worker-jni"]
 [[bin]]
 name="java-assets"
 path="src/bin/java-assets.rs"
+
+[[bin]]
+name="java-streams"
+path="src/bin/java-streams.rs"

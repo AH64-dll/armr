@@ -181,6 +181,15 @@ pub(crate) fn read_java_assets(root: &Path) -> io::Result<AssetFixture> {
     let grants = read_grants(root)?;
     Ok(AssetFixture { elf, entry, grants })
 }
+pub(crate) fn read_java_streams(root: &Path) -> io::Result<AssetFixture> {
+    let (elf, entry) = read_elf(
+        root,
+        "77e7ebdb4d858179c41573d071253bfa674b507bb66102aff2296d91e3f3a9f2",
+        Layout::StrictSingle,
+    )?;
+    let grants = read_grants(root)?;
+    Ok(AssetFixture { elf, entry, grants })
+}
 type Grant = (&'static str, Vec<u8>);
 fn read_grants(root: &Path) -> io::Result<Vec<Grant>> {
     let base = root.join("payload").join("assets");
@@ -236,6 +245,7 @@ pub enum OwnedStageKind {
     Egl,
     Assets,
     JavaAssets,
+    JavaStreams,
     Graph,
 }
 pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
@@ -254,6 +264,9 @@ pub fn classify(root: &Path) -> io::Result<OwnedStageKind> {
     }
     if read_java_assets(root).is_ok() {
         return Ok(OwnedStageKind::JavaAssets);
+    }
+    if read_java_streams(root).is_ok() {
+        return Ok(OwnedStageKind::JavaStreams);
     }
     if read_graph(root).is_ok() {
         return Ok(OwnedStageKind::Graph);

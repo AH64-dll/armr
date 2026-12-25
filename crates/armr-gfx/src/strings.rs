@@ -81,6 +81,12 @@ fn extensions(api: &InfoApi, s: &CurrentSurface<'_>) -> Result<Vec<u8>, DrawErro
         }
         list.extend_from_slice(b"GL_OES_vertex_array_object");
     }
+    if info::instanced(api, s)? {
+        if !list.is_empty() {
+            list.push(b' ');
+        }
+        list.extend_from_slice(b"GL_ANGLE_instanced_arrays");
+    }
     list.push(0);
     Ok(list)
 }

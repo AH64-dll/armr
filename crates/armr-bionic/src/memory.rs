@@ -286,6 +286,11 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             .unwrap_or_else(|p| p.into_inner())
             .manager()
     }
+    /// Host-side Java adapter shares the authenticated immutable catalog.
+    /// This is not a guest import or a filesystem lookup.
+    pub fn read_bound_asset(&self, name: &[u8]) -> Result<Option<std::sync::Arc<[u8]>>, Errno> {
+        self.assets.lock().map_err(|_| Errno::IO)?.read_bound(name)
+    }
     pub fn bind_asset(&self, name: &[u8], data: Vec<u8>) -> Result<(), Errno> {
         self.assets
             .lock()
@@ -390,6 +395,9 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         if r.thread_pointer != storage {
             return Err(crate::DispatchError::InvalidThreadStorage);
         }
+        if crate::format::NAMES.contains(&name) {
+            return crate::format::prepare(name, r, map)?.publish(r, map);
+        }
         let prepared = crate::math::compute(name, r, || {
             Ok(self
                 .random
@@ -419,15 +427,32 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             .map_err(|_| crate::DispatchError::MemoryUnavailable)?
             .begin_call(tid)?;
         let _lease = Lease(&self.threads, tid);
-        let generation = map
+        let (generation, destinations) = map
             .with_read(|m| {
                 validate_thread(m, storage, &allocation)?;
                 if r.thread_pointer != storage {
                     return Err(crate::DispatchError::InvalidThreadStorage);
                 }
-                Ok(m.generation())
+                let destinations = if crate::math::NAMES.contains(&name) {
+                    Some(crate::math::Destinations::stage(name, r, m)?)
+                } else {
+                    None
+                };
+                Ok((m.generation(), destinations))
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
+        if crate::format::NAMES.contains(&name) {
+            let prepared = crate::format::prepare(name, r, &SharedView { map, generation })?;
+            return map
+                .with_write(|m| {
+                    validate_thread(m, storage, &allocation)?;
+                    if generation != m.generation() {
+                        return Err(crate::DispatchError::GuestMemory(Errno::FAULT));
+                    }
+                    prepared.publish(r, m)
+                })
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+        }
         let prepared = crate::math::compute(name, r, || {
             Ok(self
                 .random
@@ -437,9 +462,10 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         })?;
         map.with_write(|m| {
             validate_thread(m, storage, &allocation)?;
-            if generation != m.generation() {
-                return Err(crate::DispatchError::GuestMemory(Errno::FAULT));
-            }
+            destinations
+                .as_ref()
+                .ok_or(crate::DispatchError::UnknownImport)?
+                .check(m)?;
             prepared.publish(r, m)
         })
         .map_err(|_| crate::DispatchError::MemoryUnavailable)?

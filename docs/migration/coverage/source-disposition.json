@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseline": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
-  "code_scope_snapshot": "b0e05f10d726fdd9e469307f898ce950ba245850",
+  "code_scope_snapshot": "82fb108b5a783b3064f108e4bac924244086a0e6",
   "scope": "Each original blob dispositioned by responsibility; no complete-Rust-file or compatibility percentage; all actual checkpoints independently scoped and native devices external.",
   "statuses": {
     "partial_scoped_counterpart": "Some source counterpart exists with scoped evidence; NOT equivalent full file.",
@@ -10,10 +10,10 @@
     "retained_external_dependency": "External pinned dependency deliberately retained and reviewed separately."
   },
   "counts": {
-    "partial_scoped_counterpart": 83,
+    "partial_scoped_counterpart": 85,
     "reference_or_oracle": 34,
     "retained_external_dependency": 2,
-    "retained_unported_or_unverified": 39
+    "retained_unported_or_unverified": 37
   },
   "rows": [
     {
@@ -245,7 +245,7 @@
       "original_blob": "b45a1a2dca6e6baec0c08fcd295e9df8c776297c",
       "lane": 4,
       "status": "partial_scoped_counterpart",
-      "scope": "Optional native window shell and Rust headless CLI/profile copy/owned supervisor, not GUI default",
+      "scope": "Optional native window shell and unified Rust headless exact stage/profile copy/owned supervisor; real shared owner software graphics canary, not GUI default",
       "remaining": "Real physical window/input, desktop launcher feature parity and OS isolation."
     },
     {
@@ -277,7 +277,7 @@
       "original_blob": "8e355bfbb03f49fe5967c0368a3d47aef0b7c59a",
       "lane": 1,
       "status": "partial_scoped_counterpart",
-      "scope": "Owned NativeActivity startup/teardown and fixed stage/namespace canaries",
+      "scope": "Owned NativeActivity startup/teardown, one shared Activity+guest worker+owned FD/assets+owner software EGL/input session and fixed stage/namespace canaries",
       "remaining": "General profile-directed loader, full guest/worker framework and OS isolation."
     },
     {
@@ -285,7 +285,7 @@
       "original_blob": "06da1111df51dac0781841a5156f822ba4ca2a2d",
       "lane": 1,
       "status": "partial_scoped_counterpart",
-      "scope": "Owned NativeActivity startup/teardown and fixed stage/namespace canaries",
+      "scope": "Owned NativeActivity startup/teardown, one shared Activity+guest worker+owned FD/assets+owner software EGL/input session and fixed stage/namespace canaries",
       "remaining": "General profile-directed loader, full guest/worker framework and OS isolation."
     },
     {
@@ -372,17 +372,17 @@
       "original_path": "native-runtime/win/aarch64/bionic_format.cpp",
       "original_blob": "956f8247de8640a7f1f49ad1c1b81b015f41ec5c",
       "lane": 3,
-      "status": "retained_unported_or_unverified",
-      "scope": "Retained legacy file; no equivalent general Rust contract verified",
-      "remaining": "Typed FP/varargs/nonlocal jumps/logging or host title-specific wrappers/inflate as appropriate; real source/ABI parity required."
+      "status": "partial_scoped_counterpart",
+      "scope": "actual bounded typed ARM64 direct/va-list buffer formatting and compiler-generated stack-spill controls; 2126 exact oracle rows plus explicit refusals",
+      "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
       "original_path": "native-runtime/win/aarch64/bionic_format.h",
       "original_blob": "dec868113d966282a1ab785d226cf32d51aa8b60",
       "lane": 3,
-      "status": "retained_unported_or_unverified",
-      "scope": "Retained legacy file; no equivalent general Rust contract verified",
-      "remaining": "Typed FP/varargs/nonlocal jumps/logging or host title-specific wrappers/inflate as appropriate; real source/ABI parity required."
+      "status": "partial_scoped_counterpart",
+      "scope": "actual bounded typed ARM64 direct/va-list buffer formatting and compiler-generated stack-spill controls; 2126 exact oracle rows plus explicit refusals",
+      "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
       "original_path": "native-runtime/win/aarch64/bionic_jumps.cpp",
@@ -1197,7 +1197,7 @@
       "original_blob": "c70cc51875dde150264cde117bc1ce2dab378fd8",
       "lane": 4,
       "status": "partial_scoped_counterpart",
-      "scope": "Optional native window shell and Rust headless CLI/profile copy/owned supervisor, not GUI default",
+      "scope": "Optional native window shell and unified Rust headless exact stage/profile copy/owned supervisor; real shared owner software graphics canary, not GUI default",
       "remaining": "Real physical window/input, desktop launcher feature parity and OS isolation."
     },
     {
@@ -1205,7 +1205,7 @@
       "original_blob": "307fdc2122a80399a0ccb5cb1c4175d875c19041",
       "lane": 4,
       "status": "partial_scoped_counterpart",
-      "scope": "Optional native window shell and Rust headless CLI/profile copy/owned supervisor, not GUI default",
+      "scope": "Optional native window shell and unified Rust headless exact stage/profile copy/owned supervisor; real shared owner software graphics canary, not GUI default",
       "remaining": "Real physical window/input, desktop launcher feature parity and OS isolation."
     },
     {
@@ -1213,7 +1213,7 @@
       "original_blob": "51dc8b21a5fd924a7d47f3054c1a4b4fd751050e",
       "lane": 4,
       "status": "partial_scoped_counterpart",
-      "scope": "Optional native window shell and Rust headless CLI/profile copy/owned supervisor, not GUI default",
+      "scope": "Optional native window shell and unified Rust headless exact stage/profile copy/owned supervisor; real shared owner software graphics canary, not GUI default",
       "remaining": "Real physical window/input, desktop launcher feature parity and OS isolation."
     },
     {

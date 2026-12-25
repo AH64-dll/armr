@@ -61,6 +61,21 @@ static int vao_functions(struct vao_api *a){
  return a->gen&&a->bind&&a->drop&&a->exists;
 }
 int armr_gl_vao_supported(void){struct vao_api a;return vao_functions(&a);}
+typedef void (GL_APIENTRYP divisor_fn)(GLuint,GLuint);
+typedef void (GL_APIENTRYP arrays_inst_fn)(GLenum,GLint,GLsizei,GLsizei);
+typedef void (GL_APIENTRYP elements_inst_fn)(GLenum,GLsizei,GLenum,const void*,GLsizei);
+struct inst_api{divisor_fn divisor;arrays_inst_fn arrays;elements_inst_fn elements;};
+static int inst_functions(struct inst_api *a){
+ const char *v=(const char*)glGetString(GL_VERSION),*ex=(const char*)glGetString(GL_EXTENSIONS);
+ if(!v||!ex)return 0;
+ int core=strncmp(v,"OpenGL ES 3.",12)==0;
+ if(!core&&!has_ext(ex,"GL_ANGLE_instanced_arrays"))return 0;
+ a->divisor=(divisor_fn)eglGetProcAddress(core?"glVertexAttribDivisor":"glVertexAttribDivisorANGLE");
+ a->arrays=(arrays_inst_fn)eglGetProcAddress(core?"glDrawArraysInstanced":"glDrawArraysInstancedANGLE");
+ a->elements=(elements_inst_fn)eglGetProcAddress(core?"glDrawElementsInstanced":"glDrawElementsInstancedANGLE");
+ return a->divisor&&a->arrays&&a->elements;
+}
+int armr_gl_instanced_supported(void){struct inst_api a;return inst_functions(&a);}
 static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[6],
                        const uint8_t *bytes,size_t n,uint32_t *value,uint32_t *err) {
     armr_angle_view_v1 actual; GLint i=0;
@@ -200,6 +215,18 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
         else if(op==96)vao.drop(1,&a[0]);
         else *value=vao.exists(a[0])?1u:0u;
         break;
+    }
+    case 106:case 107:case 108:{
+        struct inst_api ainst;
+        if(!inst_functions(&ainst)){*err=GL_INVALID_OPERATION;return ARMR_GFX_OK;}
+        if(op==106){ainst.divisor(a[0],a[1]);}
+        else if(op==107)ainst.arrays(a[0],(GLint)a[1],(GLsizei)a[2],(GLsizei)a[3]);
+        else{
+            glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&i);
+            *err=glGetError();if(*err)return ARMR_GFX_OK;
+            if(!i){*err=GL_INVALID_OPERATION;return ARMR_GFX_OK;}
+            ainst.elements(a[0],(GLsizei)a[1],a[2],(const void*)(uintptr_t)a[3],(GLsizei)a[4]);
+        }break;
     }
     default:return ARMR_GFX_BAD_ARGUMENT;
     }

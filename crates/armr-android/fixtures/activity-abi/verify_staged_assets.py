@@ -15,13 +15,14 @@ def main():
     ap.add_argument("--runner",type=Path,required=True)
     ap.add_argument("--owned-stage",type=Path,required=True)
     mode=ap.add_mutually_exclusive_group()
+    mode.add_argument("--java-streams",action="store_true",help="all four exact Java stream fixture payloads")
     mode.add_argument("--java-assets",action="store_true",help="all four exact Java asset manager payloads")
     mode.add_argument("--worker",action="store_true",help="test only the staged manifest/ELF and lifecycle-worker receipt; assets unused")
     mode.add_argument("--graph", action="store_true", help="check the exact two-DSO TLS/asset runner and manifest pins")
     ap.add_argument("--engine-cli",action="store_true",help="Call actual root CLI")
     a=ap.parse_args()
     runner=a.runner.resolve()
-    kind="java-assets" if a.java_assets else ("worker-activity" if a.worker else ("graph" if a.graph else "assets"))
+    kind="java-streams" if a.java_streams else ("java-assets" if a.java_assets else ("worker-activity" if a.worker else ("graph" if a.graph else "assets")))
     def run(stage):
         if a.engine_cli:
             args=[runner,"run-owned-"+kind,"--trusted-owned-fixture",stage]
@@ -31,6 +32,9 @@ def main():
     base=run(a.owned_stage)
     expected = "libraries=2 assets=2 asset_bytes=77 saved=[04, ff, b1, 4d]" if a.graph else "files=2 bytes=77 guest_save=[ff, b1, 4d]"
     refused = "owned graph stage:" if a.graph else "owned stage validation:"
+    if a.java_streams:
+        expected="files=2 bytes=77 saved=[0e, 3f, a5] provenance_refusals=4 refs_after=0"
+        refused="original Java streams stage:"
     if a.java_assets:
         expected="files=2 bytes=77 guest_save=[ff, b1, 4d] provenance_refusals=6 refs_after=0"
         refused="original Java asset stage:"
@@ -43,7 +47,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         home=Path(td)
         entries=["assets/marker.bin","assets/notes/scene.txt","lib/arm64-v8a/libarmrfixture.so"]
-        if a.java_assets: entries.append("AndroidManifest.xml")
+        if a.java_assets or a.java_streams: entries.append("AndroidManifest.xml")
         if a.worker: entries=["AndroidManifest.xml","lib/arm64-v8a/libarmrfixture.so"]
         if a.graph: entries.extend(["AndroidManifest.xml","lib/arm64-v8a/libarmrprocess.so"])
         for sub in entries:
@@ -65,7 +69,7 @@ def main():
             p=run(stage)
             if p.returncode==0 or refused not in p.stderr: raise SystemExit((sub,p.stdout,p.stderr))
             done+=1
-        if a.graph or a.worker or a.java_assets:
+        if a.graph or a.worker or a.java_assets or a.java_streams:
             cases=["incomplete","missing-receipt","wrong-generation-receipt","manifest-extraneous-byte"]
             if a.graph: cases.append("swapped-dsos")
             for case in cases:

@@ -69,6 +69,13 @@ impl Assets {
             Ok(m)
         }
     }
+    /// Host-only accessor for the exact immutable registered byte catalog.
+    pub(crate) fn read_bound(&self, name: &[u8]) -> Result<Option<Arc<[u8]>>, Errno> {
+        if !valid_name(name) {
+            return Err(Errno::ACCES);
+        }
+        Ok(self.registered.get(name).cloned())
+    }
     /// The package/session owner registers only bytes it is authorized to read.
     /// Max 128 MiB total and 4096 entries; no archive expansion performed here.
     pub(crate) fn bind(&mut self, name: &[u8], bytes: Vec<u8>) -> Result<(), Errno> {
