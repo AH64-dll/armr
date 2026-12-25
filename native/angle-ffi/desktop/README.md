@@ -15,3 +15,13 @@ The bounded native shim translates OS events only. Rust owns the guest lifecycle
 Expected **manual** check: see blue field and asymmetric yellow top-left/purple bottom-right markers; click-release changes center to orange, release again to blue. Resize, minimize/restore, focus away/return and close with title bar or Escape. Review actual colors/orientation/clicks before reporting success. Native swap count is not a visible correctness result, hardware GPU proof or game-performance measure. The separate Mesa pbuffer test is not a window acceptance test.
 
 A healthy close dispatches orderly activity events and then exactly one process-finalization call. Failure or deadline shuts down without additional guest callbacks. This uses the migration driver process-lifecycle update (`aed9da3` or its integrated equivalent).
+
+The dedicated, focused client accepts letters, digits, space, arrows, Enter,
+Backspace and Delete as NDK key transitions (Windows VK or X11 unmodified
+keysym mapping). Escape remains a local close shortcut; no global capture,
+composition, typed text, keyboard modifiers or IME is supplied. Key delivery
+uses the same guest queue and callback safe point as motion. Minimize/focus
+loss drops unobserved input; at healthy guest-requested finish, the shell
+drains the pending request after returning from the guest and does not dispatch
+duplicate teardown. Deadline/fault still cancels without any extra guest calls.
+Physical input and visible display remain unverified in the restricted cloud.

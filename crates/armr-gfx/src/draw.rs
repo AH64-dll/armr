@@ -73,6 +73,13 @@ pub const IMPORTS: &[&str] = &[
     "glIsRenderbuffer",
     "glGetRenderbufferParameteriv",
     "glGetFramebufferAttachmentParameteriv",
+    "glGenerateMipmap",
+    "glIsTexture",
+    "glTexParameterf",
+    "glTexParameterfv",
+    "glTexParameteriv",
+    "glGetTexParameterfv",
+    "glGetTexParameteriv",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -372,6 +379,9 @@ impl Objects {
             if opcode == 29 {
                 return self.fb.delete_textures(&mut self.tex, x, io, invoke);
             }
+            return self.tex.call(opcode, x, io, invoke);
+        }
+        if (67..=73).contains(&opcode) {
             return self.tex.call(opcode, x, io, invoke);
         }
         if (53..=66).contains(&opcode) {

@@ -132,6 +132,7 @@ fn main() {
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
+    let mips = std::env::args().nth(2).as_deref() == Some("mips");
     let fbo = std::env::args().nth(2).as_deref() == Some("framebuffer");
     let mut cap = Capture(Vec::new(), Vec::new());
     let mut old = 0;
@@ -240,8 +241,20 @@ fn main() {
             assert_eq!(surface_ids.len(), 1);
             assert_ne!(old, surface_ids[0]);
             old = surface_ids[0];
-            assert_eq!(guest.successful_swaps(), before + if fbo { 2 } else { 1 });
-            if fbo {
+            assert_eq!(
+                guest.successful_swaps(),
+                before + if fbo || mips { 2 } else { 1 }
+            );
+            if mips {
+                let color = if phase == 0 {
+                    [0, 255, 0, 255]
+                } else {
+                    [0, 255, 255, 255]
+                };
+                assert_eq!(cap.1.len(), 16 * 16 * 4);
+                assert!(cap.1.chunks_exact(4).all(|p| p == color));
+                assert!(cap.0.chunks_exact(4).all(|p| p == [0, 0, 255, 255]));
+            } else if fbo {
                 assert_eq!(cap.1.len(), 16 * 16 * 4);
                 assert!(cap.1.chunks_exact(4).all(|q| q == [255, 0, 0, 255]));
                 for y in 0..16 {
@@ -348,6 +361,10 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if mips {
+        println!("PASS: AArch64 actual RGB565 mip sampling and update plus generated red mips, 1024 exact Mesa pixels; alpha/luminance/LA/4444/5551 pixel controls and checked out-of-level bounds.");
+        return;
+    }
     if fbo {
         println!("PASS: AArch64 offscreen colour attachment rendered and sampled; 1024 exact window pixels across four swaps, incomplete/retired resources, crop bounds, deferred deletion and swap binding restoration verified on Mesa.");
         return;

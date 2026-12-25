@@ -129,3 +129,65 @@ cancelled route never executes guest cleanup. Run first-party
 for modified/missing/linked/oversized files, swapped DSOs, wrong receipt or
 manifest, and incomplete stage negative controls. Unknown additional stage
 files are never loaded, mounted or considered part of the admitted graph.
+
+`--callbacks-probe` / `--bin callbacks-lifecycle`: compiled against the pinned
+AOSP 16-slot ANativeActivityCallbacks layout. The guest installs all callbacks,
+checks stable window/queue identity and content rect coordinates, serializes
+its observed mask and frees its last allocation only after all 16 genuinely
+ran. The host passes a read-only temporary guest ARect; invalid ordering is
+refused before dispatch and its address is not retained after the callback.
+Headless callback ABI evidence only, not device-window or soft-keyboard parity.
+
+`ANativeActivity_finish`: on the serial guest Activity thread, posting finish
+returns immediately. A host calls `drain_finish_request(&mut activity)` at an
+event-loop safe point. `false` means no request; `true` means that Activity has
+already been destroyed after the required pause, input/window retirement and
+stop. Callbacks are not invoked reentrantly by the guest import. Repeated
+requests coalesce; a pending finish blocks new input and non-teardown work.
+The next Activity uses a fresh non-recycled address; an old pointer cannot finish
+its replacement. The `--finish-probe` / `finish-lifecycle` fixture verifies
+normal ordering and stale rejection. This is not an implementation of guest
+worker-thread finish or all Android framework UI. External destruction or
+cancellation is not a finish request: do not poll drain on a retired Activity.
+
+### An owned NativeActivity that loads another library while running
+
+The `load_owned_namespace` diagnostic joins the same Rust guest module registry
+used for startup with six actual guest libdl calls (`dlopen`, `dlsym`,
+`dlclose`, `dlerror`, `dladdr`, and `dl_iterate_phdr`). The separately
+named mode keeps the simple fixed-graph loader and existing staged APK
+allowlists unchanged. Catalog names select **only exact bytes passed by the
+embedding caller**, never host files or host library entrypoints. Mapped
+guest code origins are refreshed when opening/initializing modules, including
+the owning thread’s pending transaction. A nested constructor or PHDR callback
+uses a separate guarded stack, preserves the paused CPU context, and shares
+the outer execution budget. Up to eight nested calls and 128 initializer hooks;
+known modules only during teardown. Normal close runs JNI_OnUnload and reverse
+guest destructors; cancellation runs no guest code.
+
+For the *specific* hash-checked original workload, compile the four DSOs from
+`native/dynarmic-ffi/fixtures/activity_loader/build.py` with the pinned ABI
+headers/recipe there. With the usual native bridge installed, run:
+
+    cargo run --release --manifest-path crates/armr-android/fixtures/activity-abi/Cargo.toml --bin namespace-lifecycle -- /path/to/four-built-dsos
+
+The startup provider owns static TLS; the root constructor looks up its own
+code and the provider’s TLS through the pending namespace. Actual JNI_OnLoad
+gets its env/version. Activity creation opens an initially unloaded TLS-free
+library; that library’s constructor reenters its own handle, resolves a
+symbol and its containing module, and receives three guest PHDR callbacks.
+It installs its own save callback into the root’s Activity. The callback uses
+real JNI class identity and returns six bytes, including a cross-process
+restore counter. The guest checks two distinct negative opens: a present DSO
+with an unsupported new TLS template and an absent name. The harness also
+withholds the startup provider or the late library separately. Three reverse
+finalizers free all three allocations only after the expected lifecycle.
+One more process verifies cancellation never calls these finalizers.
+
+This is a headless single-owner Linux JIT proof using first-party C sources,
+not a game, APK launch, ART, dynamic TLS-growth, arbitrary native-code sandbox
+or Windows device test. Guarded stacks preserve caller-local values but do not
+claim same-stack backtracing/unwinding across loader callbacks. Libraries stay
+mapped until process exit; closing the last guest handle is not an unload.
+Build hashes depend on exact clang/lld/headers; unknown bytes are refused and
+must not be accepted just to make the test pass.

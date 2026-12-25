@@ -224,6 +224,19 @@ impl Registry {
 }
 
 impl Registry {
+    pub(in crate::modules) fn code_map_for(
+        &self,
+        pending: Option<u64>,
+        mem: &AddressSpace,
+    ) -> Result<crate::modules::catalog::CodeMap, OpenError> {
+        self.verify_scope(mem, pending)?;
+        crate::modules::catalog::CodeMap::from_ranges(
+            mem,
+            self.all_visible(pending)
+                .flat_map(|m| m.info.executable.iter().copied()),
+        )
+        .map_err(Into::into)
+    }
     pub(in crate::modules) fn callback_for(
         &self,
         pending: Option<u64>,

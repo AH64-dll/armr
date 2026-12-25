@@ -719,6 +719,13 @@ fn guest_libdl_errors_are_per_thread_and_faulting_ctor_quarantined_with_handles(
     };
     assert!(loader.handles().callback_allowed(1, &mem, pc).unwrap());
     assert!(!loader.handles().callback_allowed(2, &mem, pc).unwrap());
+    let pending_map = loader.handles().code_map(1, &mem).unwrap();
+    let other_map = loader.handles().code_map(2, &mem).unwrap();
+    assert!(pending_map.accepts(&mem, pc));
+    assert!(!other_map.accepts(&mem, pc));
+    mem.map(0xe000, 4, Permissions::RX, &[]).unwrap();
+    assert!(!pending_map.accepts(&mem, 0xe000));
+    assert!(!pending_map.accepts(&AddressSpace::new(1 << 20, 64), pc));
     assert_eq!(loader.handles().phdr_snapshot(1, &mem).unwrap().len(), 2);
     assert_eq!(loader.handles().phdr_snapshot(2, &mem).unwrap().len(), 1);
     let Reply::Return(h) = loader
@@ -746,8 +753,10 @@ fn guest_libdl_errors_are_per_thread_and_faulting_ctor_quarantined_with_handles(
             .unwrap(),
         Reply::Return(0)
     ));
+    mem.unmap(0xe000).unwrap();
     loader.fail_initializer(1, token, &mut mem).unwrap();
     assert_eq!(mem.mapped_bytes(), used);
+    assert!(!pending_map.accepts(&mem, pc));
     assert!(mem.instruction(pc).is_err());
     assert!(matches!(
         loader

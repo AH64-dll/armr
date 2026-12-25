@@ -56,6 +56,16 @@ pub trait Host {
     fn data_id(&self, at: u64, len: usize) -> Option<u64>;
     fn code_id(&self, pc: u64) -> Option<u64>;
     fn call_guest(&mut self, pc: u64, args: &[u64]) -> Result<u64, AbiError>;
+    /// Provide a borrowed, read-only LP64 ARect (four little-endian signed
+    /// i32s) during one real callback. A host without that binding refuses.
+    fn call_content_rect(
+        &mut self,
+        _pc: u64,
+        _activity: u64,
+        _rect: [i32; 4],
+    ) -> Result<(), AbiError> {
+        Err(AbiError::Layout)
+    }
     /// Copy from an actual owned guest malloc allocation, then free exactly
     /// it. Must not act on a host address, interior pointer or oversize range.
     fn take_saved(&mut self, at: u64, size: usize) -> Result<Vec<u8>, AbiError>;
@@ -276,12 +286,17 @@ impl NativeActivity {
             Event::WindowDestroyed(w) => (10, Some(w)),
             Event::InputQueueCreated(q) => (11, Some(q)),
             Event::InputQueueDestroyed(q) => (12, Some(q)),
+            Event::ContentRectChanged(_) => (13, None),
             Event::ConfigurationChanged => (14, None),
             Event::LowMemory => (15, None),
         };
         let Some(target) = self.bound[slot] else {
             return Ok(Delivery::NotRegistered);
         };
+        if let Event::ContentRectChanged(rect) = event {
+            host.call_content_rect(target.pc, self.layout.activity, rect)?;
+            return Ok(Delivery::Called);
+        }
         if event == Event::SaveInstanceState
             && !host.write(self.layout.out_size, &0u64.to_le_bytes())
         {
@@ -315,6 +330,13 @@ impl NativeActivity {
             return Ok(Delivery::Saved(state));
         }
         Ok(Delivery::Called)
+    }
+    pub fn resources(&self) -> (Option<u64>, Option<u64>, bool) {
+        (
+            self.state.window(),
+            self.state.queue(),
+            self.state.focused(),
+        )
     }
     pub fn accepts_pointer_input(&self) -> bool {
         !self.terminal && self.state.accepts_pointer_input()

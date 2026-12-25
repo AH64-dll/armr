@@ -132,7 +132,7 @@ impl Threads {
     }
     /// No host callback is invoked here. Session must execute guest destructors on
     /// the guest CPU, or set process_exit=true for the _exit bypass.
-    pub fn detach(&mut self, id: u32, process_exit: bool) -> Result<(), Errno> {
+    pub(crate) fn check_detach(&self, id: u32, process_exit: bool) -> Result<(), Errno> {
         let t = self.threads.get(&id).ok_or(Errno::INVAL)?;
         if t.in_call {
             return Err(Errno::BUSY);
@@ -145,6 +145,26 @@ impl Threads {
         {
             return Err(Errno::BUSY);
         }
+        Ok(())
+    }
+    pub(crate) fn receipt(&self, id: u32) -> Result<(u64, MappingKey), Errno> {
+        self.threads
+            .get(&id)
+            .and_then(|t| t.storage.clone())
+            .ok_or(Errno::FAULT)
+    }
+    /// Low-level detach for registry-only fixtures. Real threads with mapped
+    /// storage must instead use Services::detach_* so their pinned objects
+    /// cannot be orphaned by bypassing runtime cleanup.
+    pub fn detach(&mut self, id: u32, process_exit: bool) -> Result<(), Errno> {
+        self.check_detach(id, process_exit)?;
+        if self.receipt(id).is_ok() {
+            return Err(Errno::BUSY);
+        }
+        self.finish_detach(id, process_exit)
+    }
+    pub(crate) fn finish_detach(&mut self, id: u32, process_exit: bool) -> Result<(), Errno> {
+        self.check_detach(id, process_exit)?;
         self.threads.remove(&id);
         Ok(())
     }

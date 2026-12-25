@@ -30,6 +30,7 @@ pub enum Event {
     Focus(bool),
     LowMemory,
     ConfigurationChanged,
+    ContentRectChanged([i32; 4]),
     SaveInstanceState,
 }
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -62,6 +63,15 @@ impl Activity {
     }
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+    pub fn window(&self) -> Option<u64> {
+        self.window
+    }
+    pub fn queue(&self) -> Option<u64> {
+        self.queue
+    }
+    pub fn focused(&self) -> bool {
+        self.focused
     }
     pub fn window_size(&self) -> Option<(u32, u32)> {
         self.size
@@ -126,6 +136,11 @@ impl Activity {
                 | InputQueueDestroyed(_),
             ) => return Err(UnexpectedResource),
             (_, Focus(v)) => self.focused = v,
+            (_, ContentRectChanged([left, top, right, bottom])) => {
+                if right < left || bottom < top {
+                    return Err(InvalidGeometry);
+                }
+            }
             (_, LowMemory | ConfigurationChanged | SaveInstanceState) => {}
             _ => return Err(WrongPhase),
         }

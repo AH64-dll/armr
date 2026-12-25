@@ -11,22 +11,26 @@ only or pending prerequisite, not a successful Rust substitution.
 |---|---|---|
 | bionic_assets | assets.rs; assets fixture checks manager ownership, independent file positions, read/seek/length, guest read-only pinned buffers | fromJava requires lane5 real JNI provenance, compressed/large asset streaming, old title path conventions |
 | bionic_atexit | atexit.rs; 24 exact frozen C++ differential trace records, retry/discard | thread-local __cxa_thread_atexit_impl and invoking all destructors from runtime lifecycle |
+| bionic_dynamic_loader | lane2 ELF loader/namespace; cross-lane ownership | full dynamic loader parity with authorized module graph, no arbitrary dlopen host paths |
 | bionic_files | fd.rs, grants.rs, stat.rs, platform/contained, metadata, positioned, locks; native regular-file create/read/write/seek/stat/dup/locks, traversal and link refusal, random device | directory iteration and create/remove/rename/link, aliases/read_chk, pipes, virtual proc/sys data, append, file-backed MAP_SHARED, statfs/statvfs, modes/timestamps, original lock rollback/Windows runtime parity |
 | bionic_format | open | typed register and AAPCS64 varargs, locale-aware printf/scanf, destination allocation; no host arbitrary format varargs |
 | bionic_jumps | open | full saved AArch64 registers, SP, FP and staged native execution non-local return; validate restoration against original assembly fixtures |
 | bionic_locales | strings.rs ASCII C-locale strcasecmp subset | locale objects, conversion and classification, C locale tables, wide/UTF multibyte, per-thread locale |
 | bionic_log | open | Android/systems logging through bounded/redacted diagnostics, typed formatting |
+| bionic_mappings | mappings.rs, core bounded guest pages; anonymous/private-granted snapshot tests | original MAP_SHARED snapshot/writeback, stack flags, raw syscall routing, beyond-EOF SIGBUS, native Windows |
 | bionic_math | open | result vector regs and IEEE special cases, rounding, FPCR, exception semantics |
-| bionic_numbers | open | C-locale parsing with endptr/errno/range, FP returns and div aggregate ABI |
+| bionic_memory | core checked GuestHeap + alloc.rs; actual bounded heap fixture | legacy allocation/address policy, runtime parity and Windows |
+| bionic_memory_ops | memops.rs, strings.rs; checked byte copies/set/compare/search | remaining libc/fortify paths, wider coverage and performance equivalence |
+| bionic_numbers | partial numbers.rs | C-locale parsing with endptr/errno/range, FP returns and div aggregate ABI |
 | bionic_process | environment.rs, lib.rs, memory.rs; real process-local env, pid, auxv/page query, syscall 98 private futex | putenv pointer alias/environ, explicit exit/abort lifecycle, other syscall implementations, accurate resource/CPU/prctl/thread identities, no fabricated security values |
-| bionic_properties | open | report only explicitly supported runtime capabilities; previous SDK/model properties not sufficient evidence; no device certification spoofing |
+| bionic_properties | properties.rs; checked __system_property_get for actual ARM64 guest ABI and ARMR product identity | Android API/release, security flags and integrity/device certification not established; no fabricated values and no GMS privilege or certification claims |
 | bionic_random | random.rs; OS entropy descriptor + deterministic integer rand streams | drand48 FP result and actual baseline full PRNG differential; corrected signed mrand48 result noted |
 | bionic_runtime | partial shared Services; real ELF→Dynarmic→named imports, shared Broker | full all-module registration, runtime lifecycle/teardown/quiescence, packaging; lead coordination |
 | bionic_signals | open | checked guest signal ABI and dispatch/signal masks, never deliver arbitrary host signals |
-| bionic_stdio | open | guest FILE representation and buffered I/O/format/scan/offset semantics, per-thread stdio safety |
+| bionic_stdio | partial stdio.rs | guest FILE representation and buffered I/O/format/scan/offset semantics, per-thread stdio safety |
 | bionic_sync | sync.rs/futex.rs; real mutex/condition/semaphore host threads, actual native AArch64 two-worker futex wait/wake and TLS/errno cancellation | rwlocks, broader attributes and foreign/inline mutex ABI, guest scheduler and original thread fixture parity, monotonic deadline correction under arbitrary wall-clock changes |
 | bionic_thread_state | tls.rs/memory.rs; pinned errno slot+stack guard, logical IDs, lease and allocation identity, scheduler yield | native thread naming/priority/affinity, Java detach integrated before storage release |
-| bionic_threads | actual shared CPU worker fixture only | user guest pthread_create/join/detach/attrs/scheduling, guest callback ordering/once/sort, session-owned registry of workers; requires integrated scheduler |
+| bionic_threads | actual guest pthread scheduler and shared CPU fixture; partial workers.rs | user guest pthread_create/join/detach/attrs/scheduling, guest callback ordering/once/sort, session-owned registry of workers; requires integrated scheduler |
 | bionic_time | platform linux_clock/windows_clock + lib.rs; real OS clock domains, CPU clocks, timespec/timeval, nanosleep/usleep, cancel | calendar/timezone/gmtime/localtime/strftime/strptime, difftime FP return, Windows high-resolution waitable backend and telemetry, exact invalid-input/clock parity |
 | bionic_tls | tls.rs; key allocation/deletion/reuse, per-thread values, deterministic guest-destructor passes, attach/detach validation | runtime must drive guest destructor callbacks with bounded iterations before thread detach; original thread callbacks/Windows evidence pending |
 | host_inflate.h | open | preserve exact validated input/output and status contracts; native dependency provenance; no unvalidated fast path |
@@ -162,3 +166,44 @@ foreign attach at different address and foreign rebind after final
 thread detach are refused without modifying foreign bytes. Same-session
 reattach at a new allocation after detach still works. Raw fixture-only
 call/call_shared do not authorize named CPU dispatch.
+
+
+Read-only guest property subset: `__system_property_get` reports the actual
+ARM64 guest ABI and ARMR-branded identity, preserves bounded C-string
+contract including empty value for unknown keys, and performs a whole
+value+terminator checked write. The predecessor's unverified Android 15 /
+SDK35 / ro.secure / ro.debuggable claims are intentionally not simulated.
+No fingerprint, verification/boot state, Google services, host environment
+or borrowed device identity is exposed by the property registry. Checked
+Linux fixture proves seven admitted identities, unknown/protected/unverified
+keys return empty, and malformed input/output faults without partial bytes.
+This improves property ABI coverage but is not an Android SDK-level or
+Play certification claim.
+
+Calendar slice: actual `gmtime`, `gmtime_r`, `localtime`, `localtime_r`,
+`mktime`, `timegm` use numeric Android LP64 56-byte `struct tm`, with
+checked signed proleptic Gregorian UTC conversion and real host local
+calendar/time-zone/DST conversion. Guest fields normalize before native
+conversion; time_t=-1 can be valid; no host tz-name pointer crosses the
+boundary (matching predecessor's null `tm_zone`). Native timezone work
+runs after staging guest input, outside the process-wide memory write
+lock. Single-region output uses its exact MappingKey so unrelated maps
+remain valid and remapped output is refused; cross-page output uses a
+conservative generation check. gmtime/localtime share a per-thread
+pinned heap result (not guest-freeable), released at `Services::detach_*`
+before worker TLS and stack are freed. Raw registry-only `Threads.detach`
+now refuses mapped real threads; production must call the validated
+Services detach path. Failed cleanup is fatal, not successful detach.
+Linux actual fixture verifies ABI bytes, runtime pin ownership, separate
+thread results, local offset, normalization, valid -1/errno, target
+permission/overflow faults, static return and final detach. An actual
+native guest-created worker executes gmtime through its SVC and returns
+`tm_year=100`, with its previously mapped static result reclaimed before
+join. Independently checkable glibc differential covers 1,200 UTC
+conversions plus 1,200 dirty-field timegm normalizations; complete
+platform fixtures also pass in UTC and America/New_York test settings.
+Windows x64 MSVC calendar adapter uses UCRT's actual local conversions
+with checked narrower 1970–3000 range, and is cross-compiled/linted only;
+it has not reproduced the predecessor's pre-epoch FileTime local range
+on Windows. `strftime`, `strptime`, full locale handling, difftime FP
+return, and native Windows testing remain open.

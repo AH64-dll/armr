@@ -5,6 +5,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/XKBlib.h>
 #include <EGL/egl.h>
 #include <errno.h>
 #include <poll.h>
@@ -36,7 +37,8 @@ armr_host_window *armr_win_open(uint32_t w,uint32_t h,armr_window_handles *out){
     Window root=RootWindow(p->d,vis[0].screen);
     p->cm=XCreateColormap(p->d,root,vis[0].visual,AllocNone);
     XSetWindowAttributes a={0};a.colormap=p->cm;a.border_pixel=0;
-    a.event_mask=StructureNotifyMask|FocusChangeMask|ExposureMask|ButtonPressMask|ButtonReleaseMask|ButtonMotionMask|KeyPressMask;
+    Bool detectable=False;(void)XkbSetDetectableAutoRepeat(p->d,True,&detectable);
+    a.event_mask=StructureNotifyMask|FocusChangeMask|ExposureMask|ButtonPressMask|ButtonReleaseMask|ButtonMotionMask|KeyPressMask|KeyReleaseMask;
     p->w=XCreateWindow(p->d,root,0,0,w,h,0,vis[0].depth,InputOutput,vis[0].visual,CWColormap|CWBorderPixel|CWEventMask,&a);
     XFree(vis);if(!p->w)goto bad;
     p->protocols=XInternAtom(p->d,"WM_PROTOCOLS",False);p->close=XInternAtom(p->d,"WM_DELETE_WINDOW",False);
@@ -46,6 +48,15 @@ armr_host_window *armr_win_open(uint32_t w,uint32_t h,armr_window_handles *out){
     XStoreName(p->d,p->w,"ARMR | Owned NativeActivity");XMapWindow(p->d,p->w);XFlush(p->d);
     *out=(armr_window_handles){1,ARMR_X11,(uintptr_t)p->d,p->w,p->w,(uint32_t)visual};return p;
 bad:armr_win_close(p);return NULL;
+}
+static uint32_t android_key(KeySym key){
+    if(key>=XK_a&&key<=XK_z)return 29+(uint32_t)(key-XK_a);
+    if(key>=XK_A&&key<=XK_Z)return 29+(uint32_t)(key-XK_A);
+    if(key>=XK_0&&key<=XK_9)return 7+(uint32_t)(key-XK_0);
+    switch(key){
+     case XK_BackSpace:return 67;case XK_Return:return 66;case XK_Delete:return 112;
+     case XK_Left:return 21;case XK_Right:return 22;case XK_Up:return 19;case XK_Down:return 20;
+     case XK_space:return 62;default:return 0;}
 }
 int armr_win_poll(armr_host_window *p,uint32_t timeout,armr_window_event *out){
     if(!p||!out||timeout>1000)return -1;
@@ -59,14 +70,25 @@ int armr_win_poll(armr_host_window *p,uint32_t timeout,armr_window_event *out){
     XEvent e;XNextEvent(p->d,&e);if(e.xany.window!=p->w)return 0;
     *out=(armr_window_event){0};switch(e.type){
     case ClientMessage:if(e.xclient.message_type!=p->protocols||e.xclient.format!=32||(Atom)e.xclient.data.l[0]!=p->close)return 0;out->kind=ARMR_WIN_CLOSE;break;
-    case DestroyNotify:p->w=0;out->kind=ARMR_WIN_CLOSE;break;
+    case DestroyNotify:p->w=0;out->kind=ARMR_WIN_LOST;break;
     case MapNotify:case UnmapNotify:out->kind=ARMR_WIN_MAPPED;out->x=e.type==MapNotify;break;
     case ConfigureNotify:out->kind=ARMR_WIN_RESIZE;out->x=e.xconfigure.width;out->y=e.xconfigure.height;break;
     case Expose:if(e.xexpose.count)return 0;out->kind=ARMR_WIN_REDRAW;break;
     case FocusIn:case FocusOut:out->kind=ARMR_WIN_FOCUS;out->x=e.type==FocusIn;break;
     case ButtonPress:case ButtonRelease:if(e.xbutton.button!=Button1)return 0;out->kind=e.type==ButtonPress?ARMR_WIN_DOWN:ARMR_WIN_UP;out->x=e.xbutton.x;out->y=e.xbutton.y;break;
     case MotionNotify:out->kind=ARMR_WIN_MOVE;out->x=e.xmotion.x;out->y=e.xmotion.y;break;
-    case KeyPress:if(XLookupKeysym(&e.xkey,0)!=XK_Escape)return 0;out->kind=ARMR_WIN_ESCAPE;break;
+    case KeyPress:case KeyRelease:{
+        KeySym sym=XLookupKeysym(&e.xkey,0);
+        if(e.type==KeyPress&&sym==XK_Escape){out->kind=ARMR_WIN_ESCAPE;break;}
+        uint32_t key=android_key(sym);if(!key)return 0;
+        // Servers without detectable autorepeat send adjacent release/press
+        // pairs with the same keycode and timestamp; skip only that release.
+        if(e.type==KeyRelease&&XEventsQueued(p->d,QueuedAlready)>0){
+            XEvent next;XPeekEvent(p->d,&next);
+            if(next.type==KeyPress&&next.xkey.window==e.xkey.window&&next.xkey.keycode==e.xkey.keycode&&next.xkey.time==e.xkey.time)return 0;
+        }
+        out->kind=e.type==KeyPress?ARMR_WIN_KEY_DOWN:ARMR_WIN_KEY_UP;out->x=(int32_t)key;break;
+    }
     default:return 0;}
     return 1;
 }

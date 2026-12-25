@@ -5,7 +5,7 @@ use armr_android::{native::Delivery, Event, Phase};
 use armr_gfx::{session::Target, Blit};
 #[cfg(not(windows))]
 use armr_gfx::{Extent, GfxError, PresentPath};
-use armr_input::{PointerAction, Viewport};
+use armr_input::{KeyAction, PointerAction, Viewport};
 use armr_native_activity::{
     owned_stage::{self, Variant},
     Driver,
@@ -118,21 +118,35 @@ fn event_loop<B: Blit>(
     let mut a = check(d.create(None))?;
     let q = d.queue();
     let mut mapped = false;
-    let mut focused = false;
+    let mut wants_focus = false;
+    let mut finished_by_guest = false;
     let mut size = (W, H);
     let t = Instant::now();
     let loop_result = (|| -> GResult<()> {
-        check(d.event(&mut a, Event::Start))?;
-        check(d.event(&mut a, Event::WindowCreated(WIN)))?;
-        check(d.event(&mut a, Event::InputQueueCreated(q)))?;
+        for e in [
+            Event::Start,
+            Event::WindowCreated(WIN),
+            Event::InputQueueCreated(q),
+        ] {
+            if check(d.drain_finish_request(&mut a))? {
+                finished_by_guest = true;
+                return Ok(());
+            }
+            check(d.event(&mut a, e))?;
+        }
         loop {
             if limit.is_some_and(|x| t.elapsed() >= x) {
                 return Err("owned window smoke deadline reached; cancelled without executing further guest code".into());
+            }
+            if check(d.drain_finish_request(&mut a))? {
+                finished_by_guest = true;
+                break;
             }
             let Some(ev) = win.poll(50)? else {
                 continue;
             };
             match ev.kind {
+                13 => return Err("owned window was destroyed outside orderly close".into()),
                 1 | 8 => break, // Close/Escape
                 2 if (2..=4096).contains(&ev.x) && (2..=4096).contains(&ev.y) => {
                     size = (ev.x, ev.y);
@@ -145,10 +159,27 @@ fn event_loop<B: Blit>(
                     check(d.event(&mut a, Event::WindowRedraw(WIN)))?;
                 }
                 4 => {
-                    focused = ev.x != 0;
-                    check(d.event(&mut a, Event::Focus(focused)))?;
+                    wants_focus = ev.x != 0;
+                    let focused = mapped && wants_focus;
+                    if a.resources().2 != focused {
+                        check(d.event(&mut a, Event::Focus(focused)))?;
+                    }
                 }
-                5 | 6 | 7 | 10 if mapped && focused && a.phase() == Phase::Resumed => {
+                11 | 12 if a.accepts_pointer_input() => {
+                    let code = u32::try_from(ev.x).map_err(|_| "bad native key code")?;
+                    let act = if ev.kind == 11 {
+                        KeyAction::Down(code)
+                    } else {
+                        KeyAction::Up(code)
+                    };
+                    check(d.key(
+                        &a,
+                        act,
+                        u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                    ))?;
+                    check(d.pump(&a))?;
+                }
+                5 | 6 | 7 | 10 if a.accepts_pointer_input() => {
                     let act = match ev.kind {
                         5 => PointerAction::Down,
                         6 => PointerAction::Up,
@@ -169,7 +200,21 @@ fn event_loop<B: Blit>(
                     if next != mapped {
                         if next {
                             check(d.event(&mut a, Event::Resume))?;
+                            if check(d.drain_finish_request(&mut a))? {
+                                finished_by_guest = true;
+                                break;
+                            }
+                            if wants_focus && !a.resources().2 {
+                                check(d.event(&mut a, Event::Focus(true)))?;
+                            }
                         } else {
+                            if a.resources().2 {
+                                check(d.event(&mut a, Event::Focus(false)))?;
+                                if check(d.drain_finish_request(&mut a))? {
+                                    finished_by_guest = true;
+                                    break;
+                                }
+                            }
                             check(d.event(&mut a, Event::Pause))?;
                         }
                         mapped = next;
@@ -188,6 +233,12 @@ fn event_loop<B: Blit>(
         return Err(err);
     }
     let close = (|| -> GResult<()> {
+        if finished_by_guest {
+            return Ok(());
+        }
+        if a.resources().2 {
+            check(d.event(&mut a, Event::Focus(false)))?;
+        }
         if a.phase() == Phase::Resumed {
             check(d.event(&mut a, Event::Pause))?;
         }
@@ -207,7 +258,7 @@ fn event_loop<B: Blit>(
         return Err(err);
     }
     let hooks = check(d.finish_process())?;
-    if swaps == 0 {
+    if swaps == 0 && !finished_by_guest {
         return Err("no guest frame presented before close".into());
     }
     println!("owned_native_window session_closed=true swaps={swaps} guest_motion_handled={handled} process_finalizers={} jni_unload={}; visual correctness and physical GPU must be verified on this host.",hooks.finalizers,hooks.jni_on_unload);

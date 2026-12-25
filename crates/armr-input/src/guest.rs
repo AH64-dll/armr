@@ -1,13 +1,13 @@
-//! Bounded NDK motion-event queue for one NativeActivity owner thread.
+//! Bounded NDK motion/key event queue for one NativeActivity owner thread.
 //!
 //! Host window events enter `window_mut()`. The runtime pumps a ready callback
 //! *outside* the window procedure, enters the guest PC on its normal executor,
 //! and supplies the result to `complete_callback`. No guest pointer is a host
-//! pointer. This slice is single-touch; it does not fabricate keyboard,
+//! pointer. This slice is single-touch; it does not fabricate text/IME,
 //! sensor, native fd reads, `pollOnce`, or Android system predispatch events.
-use crate::{PointerAction, PointerEvent, WindowInput, LIMIT};
+use crate::{KeyAction, PointerAction, PointerEvent, WindowInput, LIMIT};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -29,6 +29,15 @@ pub const IMPORTS: &[&str] = &[
     "AMotionEvent_getDownTime",
     "AMotionEvent_getEventTime",
     "AMotionEvent_getToolType",
+    "AKeyEvent_getAction",
+    "AKeyEvent_getFlags",
+    "AKeyEvent_getKeyCode",
+    "AKeyEvent_getMetaState",
+    "AKeyEvent_getRepeatCount",
+    "AKeyEvent_getScanCode",
+    "AKeyEvent_getDownTime",
+    "AKeyEvent_getEventTime",
+    "AInputEvent_getDeviceId",
 ];
 
 pub trait GuestIo {
@@ -56,6 +65,8 @@ pub enum Error {
     OutOfHandles,
     Protocol,
     Closed,
+    Key,
+    Full,
 }
 fn token() -> Result<u64, Error> {
     static NEXT: AtomicU64 = AtomicU64::new(0x4950_0000_0000_0001);
@@ -72,6 +83,20 @@ struct Attach {
 struct Motion {
     event: PointerEvent,
     down_time: u64,
+}
+#[derive(Clone, Copy)]
+struct Key {
+    code: u32,
+    down: bool,
+    start: u64,
+    now: u64,
+    repeat: u32,
+    cancelled: bool,
+}
+#[derive(Clone, Copy)]
+enum Issued {
+    Motion(Motion),
+    Key(Key),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Callback {
@@ -92,7 +117,10 @@ pub struct GuestInput {
     looper: u64,
     attach: Option<Attach>,
     active: Option<(u64, u64)>,
-    handed_out: BTreeMap<u64, Motion>,
+    handed_out: BTreeMap<u64, Issued>,
+    key_queue: VecDeque<Key>,
+    key_active: BTreeMap<u32, Key>,
+    key_delivered: BTreeMap<u32, Key>,
     finished: Finished,
     down_time: Option<u64>,
     last_delivered: Option<PointerEvent>,
@@ -109,6 +137,9 @@ impl GuestInput {
             attach: None,
             active: None,
             handed_out: BTreeMap::new(),
+            key_queue: VecDeque::new(),
+            key_active: BTreeMap::new(),
+            key_delivered: BTreeMap::new(),
             finished: Finished::default(),
             down_time: None,
             last_delivered: None,
@@ -124,6 +155,64 @@ impl GuestInput {
     pub fn finished(&self) -> Finished {
         self.finished
     }
+    /// Basic physical Android key code events from the focused owned window.
+    /// Text/UTF-16 and IME composition are deliberately not treated as key downs.
+    pub fn submit_key(&mut self, action: KeyAction, now: u64) -> Result<(), Error> {
+        if self.stopped {
+            return Err(Error::Closed);
+        }
+        self.window.check(now).map_err(|_| Error::Protocol)?;
+        let (code, down) = match action {
+            KeyAction::Down(k) => (k, true),
+            KeyAction::Up(k) => (k, false),
+            KeyAction::Utf16(_) => return Err(Error::Unsupported),
+        };
+        if !(1..=288).contains(&code) {
+            return Err(Error::Key);
+        }
+        let old = self.key_active.get(&code).copied();
+        if !down && old.is_none() {
+            return Ok(());
+        }
+        let first = down && old.is_none();
+        if first && self.key_active.len() >= 64 {
+            return Err(Error::Full);
+        }
+        let reserve = self.key_active.len() + usize::from(first);
+        // Reserve enough slots to release every accepted held key; a saturated
+        // repeat stream cannot strand an accepted Down. Up consumes its reserve.
+        if down && self.key_queue.len() + reserve >= LIMIT {
+            return Err(Error::Full);
+        }
+        if self.key_queue.len() >= LIMIT {
+            return Err(Error::Full);
+        }
+        let start = old.map_or(now, |o| o.start);
+        let repeat = if down {
+            old.map_or(0, |o| o.repeat.saturating_add(1).min(i32::MAX as u32))
+        } else {
+            0
+        };
+        let event = Key {
+            code,
+            down,
+            start,
+            now,
+            repeat,
+            cancelled: false,
+        };
+        if down {
+            self.key_active.insert(code, event);
+        } else {
+            self.key_active.remove(&code);
+        }
+        self.key_queue.push_back(event);
+        self.window.last_ns = now;
+        Ok(())
+    }
+    fn pending(&self) -> bool {
+        self.window.pending().next().is_some() || !self.key_queue.is_empty()
+    }
     /// On pause/focus loss, discard unobserved mouse gestures instead of
     /// replaying taps after resume. If an Android Down already reached the
     /// guest, preserve exactly one Cancel for the next allowed dispatch.
@@ -132,7 +221,20 @@ impl GuestInput {
         self.window.pointers.clear();
         self.window.keys.clear();
         self.window.active = None;
+        self.key_queue.clear();
+        self.key_active.clear();
         if !self.stopped {
+            // Reconcile only presses that actually reached the guest. Any
+            // undelivered Down is discarded; observed ones receive a cancelled Up.
+            for key in self.key_delivered.values() {
+                self.key_queue.push_back(Key {
+                    down: false,
+                    now: self.window.last_ns,
+                    repeat: 0,
+                    cancelled: true,
+                    ..*key
+                });
+            }
             if let Some(e) = self.last_delivered {
                 self.window.pointers.push_back(PointerEvent {
                     action: PointerAction::Cancel,
@@ -147,6 +249,9 @@ impl GuestInput {
         self.attach = None;
         self.active = None;
         self.handed_out.clear();
+        self.key_queue.clear();
+        self.key_active.clear();
+        self.key_delivered.clear();
         self.window = WindowInput::default();
         self.down_time = None;
         self.last_delivered = None;
@@ -163,10 +268,7 @@ impl GuestInput {
         let Some(a) = self.attach else {
             return Ok(None);
         };
-        if self.active.is_some()
-            || self.window.pending().next().is_none()
-            || self.handed_out.len() >= LIMIT
-        {
+        if self.active.is_some() || !self.pending() || self.handed_out.len() >= LIMIT {
             return Ok(None);
         }
         let receipt = token()?;
@@ -233,40 +335,60 @@ impl GuestInput {
             }
             "AInputQueue_hasEvents" => {
                 self.check_queue(x[0])?;
-                Ok(X0(u64::from(self.window.pending().next().is_some())))
+                Ok(X0(u64::from(self.pending())))
             }
             "AInputQueue_getEvent" => {
                 self.check_queue(x[0])?;
-                let Some(e) = self.window.pending().next().copied() else {
-                    return Ok(X0((-11i32) as u32 as u64));
-                };
-                if self.handed_out.len() >= LIMIT {
+                if !self.pending() || self.handed_out.len() >= LIMIT {
                     return Ok(X0((-11i32) as u32 as u64));
                 }
-                let down_time = match e.action {
-                    PointerAction::Down => e.time_ns,
-                    _ => self.down_time.ok_or(Error::Protocol)?,
+                let motion = self.window.pending().next().copied();
+                // Merge timestamp order; ties deterministically prefer pointer.
+                let key = self
+                    .key_queue
+                    .front()
+                    .copied()
+                    .filter(|k| motion.is_none_or(|m| k.now < m.time_ns));
+                let event = if let Some(k) = key {
+                    Issued::Key(k)
+                } else {
+                    let e = motion.ok_or(Error::Protocol)?;
+                    let down_time = match e.action {
+                        PointerAction::Down => e.time_ns,
+                        _ => self.down_time.ok_or(Error::Protocol)?,
+                    };
+                    Issued::Motion(Motion {
+                        event: e,
+                        down_time,
+                    })
                 };
                 let handle = token()?;
                 if x[1] == 0 || !io.write_handle(x[1], handle) {
                     return Err(Error::Memory);
                 }
-                self.window.acknowledge(e).map_err(|_| Error::Protocol)?;
-                self.handed_out.insert(
-                    handle,
-                    Motion {
-                        event: e,
-                        down_time,
-                    },
-                );
-                self.last_delivered = match e.action {
-                    PointerAction::Up | PointerAction::Cancel => None,
-                    _ => Some(e),
-                };
-                self.down_time = match e.action {
-                    PointerAction::Up | PointerAction::Cancel => None,
-                    _ => Some(down_time),
-                };
+                match event {
+                    Issued::Key(k) => {
+                        self.key_queue.pop_front();
+                        if k.down {
+                            self.key_delivered.insert(k.code, k);
+                        } else {
+                            self.key_delivered.remove(&k.code);
+                        }
+                    }
+                    Issued::Motion(m) => {
+                        let e = m.event;
+                        self.window.acknowledge(e).map_err(|_| Error::Protocol)?;
+                        self.last_delivered = match e.action {
+                            PointerAction::Up | PointerAction::Cancel => None,
+                            _ => Some(e),
+                        };
+                        self.down_time = match e.action {
+                            PointerAction::Up | PointerAction::Cancel => None,
+                            _ => Some(m.down_time),
+                        };
+                    }
+                }
+                self.handed_out.insert(handle, event);
                 Ok(X0(0))
             }
             "AInputQueue_preDispatchEvent" | "AInputQueue_finishEvent" => {
@@ -287,7 +409,28 @@ impl GuestInput {
                 Ok(Void)
             }
             _ if IMPORTS.contains(&name) => {
-                let m = self.handed_out.get(&x[0]).ok_or(Error::InvalidHandle)?;
+                let issued = self.handed_out.get(&x[0]).ok_or(Error::InvalidHandle)?;
+                if name == "AInputEvent_getDeviceId" {
+                    return Ok(X0(0));
+                }
+                if let Issued::Key(k) = issued {
+                    return match name {
+                        "AInputEvent_getType" => Ok(X0(1)),
+                        "AInputEvent_getSource" => Ok(X0(0x101)),
+                        "AKeyEvent_getAction" => Ok(X0(u64::from(!k.down))),
+                        "AKeyEvent_getFlags" => Ok(X0(if k.cancelled { 0x20 } else { 0 })),
+                        "AKeyEvent_getKeyCode" => Ok(X0(u64::from(k.code))),
+                        // No fabricated host scan code/modifier/IME metadata.
+                        "AKeyEvent_getMetaState" | "AKeyEvent_getScanCode" => Ok(X0(0)),
+                        "AKeyEvent_getRepeatCount" => Ok(X0(u64::from(k.repeat))),
+                        "AKeyEvent_getDownTime" => Ok(X0(k.start)),
+                        "AKeyEvent_getEventTime" => Ok(X0(k.now)),
+                        _ => Err(Error::Key),
+                    };
+                }
+                let Issued::Motion(m) = issued else {
+                    unreachable!()
+                };
                 let e = &m.event;
                 match name {
                     "AInputEvent_getType" => Ok(X0(2)), // AINPUT_EVENT_TYPE_MOTION
@@ -547,5 +690,37 @@ mod suspend_tests {
         s.complete_callback(cb, true).unwrap();
         s.discard_pending();
         assert!(s.begin_callback(7).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod key_capacity {
+    use super::*;
+    #[test]
+    fn every_held_key_can_release_after_repeat_saturation() {
+        let mut q = GuestInput::new(true).unwrap();
+        for code in 1..=64 {
+            q.submit_key(KeyAction::Down(code), 1).unwrap();
+        }
+        assert_eq!(q.submit_key(KeyAction::Down(65), 2), Err(Error::Full));
+        let mut count = 0;
+        for _ in 0..LIMIT {
+            if q.submit_key(KeyAction::Down(29), 2).is_err() {
+                break;
+            }
+            count += 1;
+        }
+        assert_eq!(count, LIMIT - 2 * 64);
+        for code in 1..=64 {
+            q.submit_key(KeyAction::Up(code), 3).unwrap();
+        }
+        assert_eq!(q.key_queue.len(), LIMIT);
+        q.discard_pending();
+        assert!(!q.pending());
+        assert_eq!(
+            q.submit_key(KeyAction::Utf16(0xd800), 4),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(q.submit_key(KeyAction::Down(29), 2), Err(Error::Protocol));
     }
 }

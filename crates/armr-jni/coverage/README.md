@@ -1,6 +1,6 @@
 # Stage A4: which baseline JNI operations are actually routed?
 
-As of the C7 source-owned graph checkpoint, the preserved C++ source lists
+As of the C8 content-rectangle callback checkpoint, the preserved C++ source lists
 **121 named JNIEnv slots** in `IsImplementedEnvironmentSlot`. On the Rust
 NativeActivity path **34 are implemented within stated bounds**, **11 are
 partial** (including six optional fixed desktop-Probe lookup/call slots), and
@@ -22,9 +22,11 @@ pointer or automatically guaranteed to stay true after code edits.
 **Platform/lifecycle split.** JNI GetEnv is dispatched on the serial guest
 thread. The portable VM has attach/detach state but real guest
 AttachCurrentThread/DetachCurrentThread on a scheduled worker are still open.
-Fifteen of the 16 NativeActivity callback slots have a dispatch route;
-onContentRectChanged has none. The report distinguishes actual guest execution,
-handler registration without a device run, and source-only routes. The create
+All 16 NativeActivity callback slots were actually called in the dedicated
+original ARM64 `callbacks-lifecycle` fixture, including exact signed ARect
+coordinates from a temporarily read-only guest mapping. An inverted rectangle
+was refused without cancelling the Activity. This one synthetic lifecycle is
+not general Android display, configuration service, IME, or hardware coverage. The create
 export, JNI load/unload hooks and ELF init/fini are separate, not extra NDK
 callback slots. The five-file package exercises two admitted ELF images,
 bounded static startup TLS and two genuine guest asset reads; it is unsigned

@@ -481,10 +481,7 @@ fn active_guest_call_blocks_detach_and_revalidates_before_return() {
         thread::spawn(move || s.invoke(tid, "time", args(0, 0, 0, 0), &m))
     };
     started.wait();
-    assert_eq!(
-        s.threads.lock().unwrap().detach(tid, true),
-        Err(Errno::BUSY)
-    );
+    assert_eq!(s.detach_thread(tid, true, &m), Err(Errno::BUSY));
     assert_eq!(
         s.invoke(tid, "gettid", args(0, 0, 0, 0), &m),
         Err(DispatchError::ThreadBusy)
@@ -499,7 +496,8 @@ fn active_guest_call_blocks_detach_and_revalidates_before_return() {
         worker.join().unwrap(),
         Err(DispatchError::InvalidThreadStorage)
     );
-    assert!(s.threads.lock().unwrap().detach(tid, true).is_ok());
+    // Broken TLS receipt is a fatal session teardown condition, not success.
+    assert_eq!(s.detach_thread(tid, true, &m), Err(Errno::FAULT));
 }
 #[test]
 fn memory_imports_use_guest_pointers_and_copy_overlap_without_partial_preflight() {
@@ -713,7 +711,8 @@ fn session_thread_storage_cannot_cross_process_or_rebind_after_detach() {
     assert_eq!(preserved, [0xa5; 64]);
     // Even after original receipt's allocation is gone the Services belongs
     // to that process and its FD/heap/thread state must not be reused remotely.
-    s.threads.lock().unwrap().detach(t, true).unwrap();
+    assert_eq!(s.threads.lock().unwrap().detach(t, true), Err(Errno::BUSY));
+    s.detach_serial(t, true, &mut first).unwrap();
     first.unmap(BASE).unwrap();
     assert_eq!(s.attach_thread_at(BASE + 128, &foreign), Err(Errno::FAULT));
     first.map(BASE + 128, 64, Permissions::RW, &[]).unwrap();

@@ -4,6 +4,7 @@
 mod alloc;
 mod assets;
 pub mod atexit;
+mod calendar;
 mod environment;
 pub mod fd;
 pub mod futex;
@@ -13,6 +14,7 @@ mod mappings;
 mod memops;
 mod memory;
 mod numbers;
+mod properties;
 mod random;
 mod stat;
 mod stdio;
@@ -142,6 +144,13 @@ pub enum DispatchError {
     HeapFault(armr_memory::Fault),
 }
 pub const IMPORTS: &[&str] = &[
+    "gmtime",
+    "gmtime_r",
+    "localtime",
+    "localtime_r",
+    "mktime",
+    "timegm",
+    "__system_property_get",
     "strlen",
     "__strlen_chk",
     "strnlen",
@@ -329,6 +338,7 @@ pub struct Services<C> {
     environment: Mutex<environment::Environment>,
     assets: Mutex<assets::Assets>,
     mappings: Mutex<Option<armr_memory::pages::AnonymousMappings>>,
+    calendar: Mutex<calendar::Results>,
     snapshot_gate: Mutex<()>,
     random: Mutex<random::Random>,
     pub grants: Mutex<grants::Grants>,
@@ -348,6 +358,7 @@ impl<C: ClockSource> Services<C> {
             environment: Mutex::default(),
             assets: Mutex::default(),
             mappings: Mutex::default(),
+            calendar: Mutex::default(),
             snapshot_gate: Mutex::default(),
             random: Mutex::default(),
             grants: Mutex::default(),
@@ -471,6 +482,12 @@ impl<C: ClockSource> Services<C> {
         if environment::NAMES.contains(&name) {
             return Err(DispatchError::HeapUnavailable);
         }
+        if name == "__system_property_get" {
+            return Ok(Return {
+                x0: properties::get(a[0], a[1], mem)?,
+                set_errno: None,
+            });
+        }
         if name == "getauxval" {
             let (x0, set_errno) = match a[0] {
                 6 => (4096, None),
@@ -479,6 +496,11 @@ impl<C: ClockSource> Services<C> {
                 _ => (0, Some(Errno::NOENT)),
             };
             return Ok(Return { x0, set_errno });
+        }
+        if calendar::NAMES.contains(&name) {
+            // Calendar calls with returned static memory and native time-zone
+            // work need the authoritative stopped CPU/shared dispatch path.
+            return Err(DispatchError::HeapUnavailable);
         }
         if mappings::NAMES.contains(&name) {
             return Err(DispatchError::MappingsUnavailable);

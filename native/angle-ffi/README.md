@@ -193,6 +193,25 @@ presenter uses the same safe rule rather than failing solely on odd-width
 8-byte alignment. Non-neutral skip/PBO state remains refused; ABI v1 continues to reject non-default framebuffers. The guest verifies a six-pixel crop crossing two
 texture rows, padding/canaries, preserved pack state, and out-of-surface refusal.
 
+### ES2 texture upload and mipmaps (bounded)
+
+A texture can now own up to twelve levels (2048×2048 maximum at level zero,
+smaller ceilings at each level), with one aggregate 32 MiB charged budget at
+four bytes/pixel independent of actual guest format. Actual ES2 RGB/RGBA,
+alpha/luminance/luminance-alpha U8 and RGB565/RGBA4444/RGBA5551 formats pass
+checked copy lengths and native row alignment. The driver generates mipmaps
+from allocated level zero, with every new level charged before the call;
+explicit subuploads must stay in a previously defined compatible level. New
+opcodes preserve the older C-table calls. Scalar and vector float/integer
+texture parameters and their queries return real native results.
+
+The original ARM64 `mips.c` fixture minifies a guest texture to its explicit
+green/yellow RGB565 level, then generates red mips from its real base level.
+Two contexts produce four swaps with 1024 exact software-Mesa pixels. It
+additionally verifies one-pixel alpha/luminance/LA/4444/5551 uploads and
+stale/invalid-level/extent refusals. Cubemaps, compressed formats, arbitrary
+ES3 formats, immutable storage and native PBO paths remain unsupported.
+
 ### ES2 render-to-texture (bounded)
 
 The guest can generate, bind, delete and query its own framebuffer names,
@@ -222,3 +241,16 @@ are **not** provided. The offscreen fixture tests separate depth/stencil: a
 white shader fragment first fails and then passes each comparison according
 to actual stored values. A driver reporting its normal framebuffer status is
 required. Packed storage is an admitted request, not a portability promise.
+
+### Owned NDK key input
+
+A bounded NDK queue now carries basic physical Android key-down/up codes
+alongside the existing motion handles, with real guest-visible key timing,
+repeat count and source. Chronological merge uses pointer-first ordering for
+identical timestamps. Capacity is reserved for each held key's release;
+focus loss drops undelivered presses but sends one cancelled Up for each
+pressed key that the guest had observed. UTF-16 text, IME, complex keyboard
+layouts/modifier metadata and Android global input injection remain unsupported.
+The freestanding AArch64 `input.c` check actually drains seven key/motion
+events through guest import slots, verifies timestamps/repeat/cancel flags and
+ensures unseen events are discarded. It does not capture physical input.

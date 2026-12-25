@@ -2,7 +2,7 @@
 //! graph. Unlike one fixed address window, it also accepts actual code in an
 //! admitted dependency. A mapped import trampoline is not a guest callback.
 use super::{ModuleSet, EXECUTE, WRITE};
-use armr_memory::{AddressSpace, Fault, MappingKey};
+use armr_memory::{AddressSpace, Fault, MappingKey, Permissions};
 struct Executable {
     start: u64,
     end: u64,
@@ -10,6 +10,34 @@ struct Executable {
 }
 pub struct CodeMap(Vec<Executable>);
 impl CodeMap {
+    pub(super) fn from_ranges(
+        mem: &AddressSpace,
+        ranges: impl Iterator<Item = (u64, u64)>,
+    ) -> Result<Self, Fault> {
+        let mut code = Vec::new();
+        for (start, end) in ranges {
+            let len = usize::try_from(end.checked_sub(start).ok_or(Fault::Invalid)?)
+                .map_err(|_| Fault::Overflow)?;
+            if len == 0
+                || !matches!(
+                    mem.permissions(start, len)?,
+                    Permissions::X | Permissions::RX
+                )
+            {
+                return Err(Fault::Denied);
+            }
+            code.push(Executable {
+                start,
+                end,
+                mapping: mem.mapping_key(start, len)?,
+            });
+        }
+        code.sort_unstable_by_key(|r| r.start);
+        if code.windows(2).any(|w| w[0].end > w[1].start) {
+            return Err(Fault::Overlap);
+        }
+        Ok(Self(code))
+    }
     pub fn accepts(&self, mem: &AddressSpace, pc: u64) -> bool {
         if pc & 3 != 0 {
             return false;
@@ -21,7 +49,10 @@ impl CodeMap {
         let Some(r) = i.checked_sub(1).and_then(|i| self.0.get(i)) else {
             return false;
         };
-        end <= r.end && r.mapping.matches(mem, pc, 4) && mem.instruction(pc).is_ok()
+        end <= r.end
+            && r.mapping.matches(mem, pc, 4)
+            && matches!(mem.permissions(pc, 4), Ok(Permissions::X | Permissions::RX))
+            && mem.instruction(pc).is_ok()
     }
 }
 #[derive(Debug)]

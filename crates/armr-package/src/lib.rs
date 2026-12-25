@@ -2,6 +2,8 @@
 //! Import is intentionally separate from inspection: no APK code is loaded here.
 #![forbid(unsafe_code)]
 mod archive;
+mod compat;
+pub use compat::{inspect_compat, CompatInspection};
 mod profile;
 mod profile_edit;
 pub use archive::{inspect, Abi, ArchiveInfo, ArchiveKind, InspectionLimits};

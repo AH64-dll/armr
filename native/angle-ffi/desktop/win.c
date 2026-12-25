@@ -18,6 +18,15 @@ static void emit(armr_host_window *p,uint32_t k,int32_t x,int32_t y){
     if(p->n==CAP){p->failed=1;return;}
     p->events[(p->head+p->n++)%CAP]=(armr_window_event){k,x,y};
 }
+static uint32_t android_key(WPARAM key){
+    if(key>='A'&&key<='Z')return 29+(uint32_t)(key-'A');
+    if(key>='0'&&key<='9')return 7+(uint32_t)(key-'0');
+    switch(key){
+      case VK_BACK:return 67;case VK_RETURN:return 66;case VK_DELETE:return 112;
+      case VK_LEFT:return 21;case VK_RIGHT:return 22;case VK_UP:return 19;case VK_DOWN:return 20;
+      case VK_SPACE:return 62;default:return 0;
+    }
+}
 static LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     armr_host_window *p=(armr_host_window *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
     if(msg==WM_NCCREATE){
@@ -48,8 +57,13 @@ static LRESULT CALLBACK wnd(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONDOWN:SetCapture(hwnd);emit(p,ARMR_WIN_DOWN,GET_X_LPARAM(lp),GET_Y_LPARAM(lp));return 0;
     case WM_LBUTTONUP:emit(p,ARMR_WIN_UP,GET_X_LPARAM(lp),GET_Y_LPARAM(lp));if(GetCapture()==hwnd)ReleaseCapture();return 0;
     case WM_MOUSEMOVE:if(wp&MK_LBUTTON)emit(p,ARMR_WIN_MOVE,GET_X_LPARAM(lp),GET_Y_LPARAM(lp));return 0;
-    case WM_KEYDOWN:if(wp==VK_ESCAPE){emit(p,ARMR_WIN_ESCAPE,0,0);return 0;}break;
-    case WM_NCDESTROY:SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);p->hwnd=NULL;emit(p,ARMR_WIN_CLOSE,0,0);break;
+    case WM_KEYDOWN:case WM_KEYUP:{
+        if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){emit(p,ARMR_WIN_ESCAPE,0,0);return 0;}
+        uint32_t key=android_key(wp);
+        if(key){emit(p,msg==WM_KEYDOWN?ARMR_WIN_KEY_DOWN:ARMR_WIN_KEY_UP,(int32_t)key,0);return 0;}
+        break;
+    }
+    case WM_NCDESTROY:SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);p->hwnd=NULL;emit(p,ARMR_WIN_LOST,0,0);break;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }

@@ -13,7 +13,7 @@ static int has_ext(const char *list,const char *name){
     }return 0;
 }
 static int eq(GLenum key,GLint expected){GLint v=-1;glGetIntegerv(key,&v);return glGetError()==GL_NO_ERROR&&v==expected;}
-static int valid_unpack(uint32_t w,uint32_t h,uint32_t align,size_t len){
+static int valid_unpack(uint32_t w,uint32_t h,uint32_t align,uint32_t bpp,size_t len){
     const char *version=(const char *)glGetString(GL_VERSION), *ext=(const char *)glGetString(GL_EXTENSIONS);
     if(!version||!ext||strncmp(version,"OpenGL ES ",10)!=0||(version[10]!='2'&&version[10]!='3')||version[11]!='.'||
        !(align==1||align==2||align==4||align==8)||w>2048||h>2048)return 0;
@@ -21,7 +21,7 @@ static int valid_unpack(uint32_t w,uint32_t h,uint32_t align,size_t len){
     if(!eq(GL_UNPACK_ALIGNMENT,(GLint)align))return 0;
     if((es3||has_ext(ext,"GL_EXT_unpack_subimage"))&&(!eq(0x0cf2,0)||!eq(0x0cf3,0)||!eq(0x0cf4,0)))return 0;
     if((es3||has_ext(ext,"GL_NV_pixel_buffer_object")||has_ext(ext,"GL_EXT_pixel_buffer_object"))&&!eq(0x88ef,0))return 0;
-    size_t row=(size_t)w*4,stride=(row+align-1)&~(size_t)(align-1);return len==(h?(h-1)*stride+row:0);
+    size_t row=(size_t)w*bpp,stride=(row+align-1)&~(size_t)(align-1);return len==(h?(h-1)*stride+row:0);
 }
 static GLfloat float32(uint32_t bits){GLfloat v;_Static_assert(sizeof(v)==4,"GLES float32");memcpy(&v,&bits,4);return v;}
 static uint32_t le32(const uint8_t *p){return(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
@@ -87,7 +87,7 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 0x1002: glPixelStorei(GL_PACK_ALIGNMENT,(GLint)a[1]);break;
     case 26: glPixelStorei(GL_UNPACK_ALIGNMENT,(GLint)a[1]);break;
     case 27: case 28:
-        if(!valid_unpack(a[2],a[3],a[4],n))return ARMR_GFX_PACK_STATE;
+        if(!valid_unpack(a[2],a[3],a[4],4,n))return ARMR_GFX_PACK_STATE;
         if(op==27)glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,(GLsizei)a[2],(GLsizei)a[3],0,GL_RGBA,GL_UNSIGNED_BYTE,bytes);
         else {glTexSubImage2D(GL_TEXTURE_2D,0,(GLint)a[0],(GLint)a[1],(GLsizei)a[2],(GLsizei)a[3],GL_RGBA,GL_UNSIGNED_BYTE,bytes);}break;
     case 29: glDeleteTextures(1,&a[0]);break;
@@ -124,6 +124,23 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 64:*value=glIsRenderbuffer(a[0])?1u:0u;break;
     case 65:glGetRenderbufferParameteriv(GL_RENDERBUFFER,a[0],&i);*value=(uint32_t)i;break;
     case 66:glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,a[0],a[1],&i);*value=(uint32_t)i;break;
+    case 0x1004:case 0x1005:{
+        uint32_t align=a[4]&255u,level=a[4]>>8,fmt=a[5]&65535u,ty=a[5]>>16,bpp=0;
+        if(ty==GL_UNSIGNED_BYTE){switch(fmt){case GL_ALPHA:case GL_LUMINANCE:bpp=1;break;case GL_LUMINANCE_ALPHA:bpp=2;break;case GL_RGB:bpp=3;break;case GL_RGBA:bpp=4;break;}}
+        if((fmt==GL_RGB&&ty==GL_UNSIGNED_SHORT_5_6_5)||(fmt==GL_RGBA&&(ty==GL_UNSIGNED_SHORT_4_4_4_4||ty==GL_UNSIGNED_SHORT_5_5_5_1)))bpp=2;
+        if(!bpp||level>11||a[2]>(2048u>>level)||a[3]>(2048u>>level)||!valid_unpack(a[2],a[3],align,bpp,n))return ARMR_GFX_PACK_STATE;
+        /* Explicit packed shorts are little-endian on the supported x64 hosts.
+           Storage is copied, resource-bounded and guest-independent. */
+        if(op==0x1004)glTexImage2D(GL_TEXTURE_2D,(GLint)level,(GLint)fmt,(GLsizei)a[2],(GLsizei)a[3],0,fmt,ty,bytes);
+        else glTexSubImage2D(GL_TEXTURE_2D,(GLint)level,(GLint)a[0],(GLint)a[1],(GLsizei)a[2],(GLsizei)a[3],fmt,ty,bytes);
+        break;
+    }
+    case 67:glGenerateMipmap(GL_TEXTURE_2D);break;
+    case 68:*value=glIsTexture(a[0])?1u:0u;break;
+    case 69:case 70:glTexParameterf(GL_TEXTURE_2D,a[1],float32(a[2]));break;
+    case 71:glTexParameteri(GL_TEXTURE_2D,a[1],(GLint)a[2]);break;
+    case 72:{GLfloat f=0;glGetTexParameterfv(GL_TEXTURE_2D,a[1],&f);memcpy(value,&f,4);break;}
+    case 73:glGetTexParameteriv(GL_TEXTURE_2D,a[1],&i);*value=(uint32_t)i;break;
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

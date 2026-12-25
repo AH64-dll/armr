@@ -5,7 +5,7 @@ use armr_package::{inspect, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
-const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
+const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr inspect-compat <legacy.compat>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |i: usize| {
         args.get(i)
@@ -149,6 +149,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("inspect"), 2) => {
             let i = inspect(path(1)?, InspectionLimits::default())?;
             println!("archive={:?} entries={} advertised_unpacked_bytes={} manifest={} dex={} abis={:?} nested_apks={} signature=unverified execution=not_attempted",i.kind,i.entries,i.advertised_unpacked_bytes,i.has_manifest,i.has_dex,i.abis,i.nested_apks.len());
+        }
+        (Some("inspect-compat"), 2) => {
+            let info = armr_package::inspect_compat(path(1)?)?;
+            println!("legacy_compat_rules={} exact={} wildcard={} nontrailing_wildcard={} repeated_selectors={} activation=unsupported values=not_replayed runtime_api_coverage=unverified",info.rules,info.exact,info.wildcard,info.nontrailing_wildcard,info.repeated_selectors);
         }
         (Some("profile"), 2) => {
             let p = load_profile(path(1)?)?;

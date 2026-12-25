@@ -27,8 +27,13 @@ dependencies = [
  "armr-cpu",
  "armr-elf",
  "armr-gfx",
+ "armr-input",
  "armr-memory",
 ]
+
+[[package]]
+name = "armr-input"
+version = "0.1.0"
 
 [[package]]
 name = "armr-memory"

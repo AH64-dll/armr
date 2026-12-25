@@ -161,6 +161,17 @@ fn elf() -> Vec<u8> {
         p32(&mut b, 0xa00 + i * 4, w);
     }
     p32(&mut b, 0xa40, 0xd4200000); // failing initializer, no ordinary return
+                                    // Worker arg points at {time_t pointer, gmtime import, pointer-out}.
+                                    // Execute real gmtime, report its pinned guest result address, return tm_year.
+    for (i, w) in [
+        0xaa1e03f3, 0xaa0003f4, 0xf940068a, 0xf9400280, 0xd63f0140, 0xf9400a89, 0xf9000120,
+        0xb9401400, 0xd61f0260,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p32(&mut b, 0xa80 + i * 4, w);
+    }
 
     b
 }
@@ -811,4 +822,110 @@ fn actual_pthread_workers_get_independent_static_elf_tls_templates() {
         })
         .unwrap();
     runtime.shutdown(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn actual_guest_worker_calendar_pin_is_released_on_detach_before_join() {
+    use armr_memory::heap::GuestHeap;
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    let create = builder.register("pthread_create").unwrap();
+    let join = builder.register("pthread_join").unwrap();
+    let gmtime = builder.register("gmtime").unwrap();
+    let imports = Arc::new(builder.seal().unwrap());
+    let bytes = elf();
+    let catalog = BTreeMap::from([("worker.so", bytes.as_slice())]);
+    let mods = PreparedModules::prepare("worker.so", &catalog, BASE, &BTreeSet::new()).unwrap();
+    let image = mods
+        .link(|n| imports.resolve(n))
+        .unwrap()
+        .catalog_image(b"main_worker_fixture", 1024 * 1024, 64)
+        .unwrap();
+    let mut m = image.memory;
+    imports.map(&mut m).unwrap();
+    m.map(DATA, 128, Permissions::RW, &[]).unwrap();
+    m.map(TP, 64, Permissions::RW, &[]).unwrap();
+    m.map(TERM, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    let stack = GuestStack::map(&mut m, STACK, 65536).unwrap();
+    m.write(DATA + 64, &(DATA + 96).to_le_bytes()).unwrap();
+    m.write(DATA + 72, &gmtime.to_le_bytes()).unwrap();
+    m.write(DATA + 80, &(DATA + 104).to_le_bytes()).unwrap();
+    m.write(DATA + 96, &951782400i64.to_le_bytes()).unwrap();
+    let services = Arc::new(Services::new(SystemClocks));
+    services
+        .install_heap(GuestHeap::new(0x8000_0000, 65536).unwrap())
+        .unwrap();
+    let tid = services.attach_serial(TP, &mut m).unwrap();
+    let machine = Machine::new(m, 3).unwrap();
+    let runtime = ThreadRuntime::new(
+        machine.clone(),
+        services.clone(),
+        imports,
+        image.code,
+        WorkerConfig {
+            arena: ARENA,
+            stack_size: 65536,
+            max_workers: 2,
+            max_created: 4,
+            return_gate: TERM,
+            slice_ticks: 4096,
+            max_slices: 1024,
+        },
+    )
+    .unwrap();
+    let mut cpu = machine.attach().unwrap();
+    let mut regs = cpu
+        .prepare_call(
+            image.entry,
+            TERM,
+            &stack,
+            &[
+                Arg::Gpr(DATA),
+                Arg::Gpr(BASE + 0xa80),
+                Arg::Gpr(DATA + 64),
+                Arg::Gpr(create),
+                Arg::Gpr(join),
+            ],
+            TP,
+        )
+        .unwrap();
+    let mut completed = false;
+    for _ in 0..32 {
+        match cpu.run(&mut regs, 4096).unwrap().exit {
+            Exit::Svc(0) => {
+                assert_eq!(regs.pc, TERM + 4);
+                completed = true;
+                break;
+            }
+            Exit::Svc(imm) => match runtime
+                .dispatch(tid, imm, regs.pc, regs.x[..6].try_into().unwrap())
+                .unwrap()
+            {
+                Action::Return(x) => regs.x[0] = x,
+                _ => panic!("unexpected parent exit"),
+            },
+            other => panic!("unexpected parent exit {other:?}"),
+        }
+    }
+    assert!(completed);
+    machine
+        .inspect(|m| {
+            let read = |at| {
+                let mut b = [0; 8];
+                m.read(at, &mut b).unwrap();
+                u64::from_le_bytes(b)
+            };
+            assert_eq!(read(DATA + 8), 0);
+            assert_eq!(read(DATA + 24), 0);
+            assert_eq!(read(DATA + 16), 100); // tm_year from actual native guest gmtime
+            let pointer = read(DATA + 104);
+            assert_eq!(pointer, 0x8000_0000);
+            assert!(
+                m.read(pointer, &mut [0; 1]).is_err(),
+                "thread-owned pinned calendar buffer must be unmapped before joined worker cleanup"
+            );
+        })
+        .unwrap();
+    runtime.shutdown(Duration::from_secs(2)).unwrap();
+    services.detach_thread(tid, true, &machine).unwrap();
 }

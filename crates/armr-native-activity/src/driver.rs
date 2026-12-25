@@ -17,15 +17,20 @@ use armr_platform::SystemClocks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+mod namespace;
+use armr_memory::stack::GuestStack;
+use namespace::Namespace;
 const BASE: u64 = 0x1000_0000;
 const TRAPS: u64 = 0x2000_0000;
 const RETURN: u64 = TRAPS + 0x1000;
 const DATA: u64 = 0x3000_0000;
+const ACTIVITY_ARENA: u64 = 0x7100_0000;
+const MAX_ACTIVITY_GENERATIONS: u32 = 65536;
 const TLS: u64 = 0x3400_0000;
 const CTOR_ARGS: u64 = 0x3600_0000;
+const CONTENT_RECT: u64 = 0x3700_0000;
 const MAX_PROCESS_HOOKS: usize = 128;
 const STACK: u64 = 0x4000_0000;
-const TOP: u64 = STACK + 65536;
 const HEAP: u64 = 0x5000_0000;
 const SAVED: u64 = 0x6000_0000;
 const LIBC: &[&str] = &["calloc", "malloc", "free", "memcpy", "memcmp"];
@@ -49,6 +54,7 @@ pub enum Fault {
     Import(String),
     Memory,
     InvalidMedia,
+    FinishPending,
     Service(&'static str),
     Input,
     Stopped,
@@ -94,6 +100,10 @@ impl GuestIo for Io<'_> {
 /// This is **not** a sandbox boundary for untrusted applications. Use an isolated process.
 pub struct Driver<M: Media> {
     cpu: OwnedCpu,
+    namespace: Option<Namespace>,
+    stacks: Vec<GuestStack>,
+    depth: usize,
+    fuel: usize,
     code: CodeMap,
     jni: crate::jni::Jni,
     input: GuestInput,
@@ -107,6 +117,9 @@ pub struct Driver<M: Media> {
     active: bool,
     owner: u64,
     retired_handled: u64,
+    activity_generation: u32,
+    activity_mapping: Option<(u64, u64)>,
+    finish_requested: bool,
     initialized: usize,
     finalizers: Vec<u64>,
     on_unload: Option<u64>,
@@ -127,7 +140,27 @@ impl<M: Media> Driver<M> {
         root: &str,
         catalog: &BTreeMap<&str, &[u8]>,
         export: &[u8],
+        media: M,
+    ) -> Result<Self, Fault> {
+        Self::build(root, catalog, export, media, false)
+    }
+    /// Opt-in owned-fixture namespace: startup graph and later dlopen both
+    /// select only caller-supplied in-memory DSOs, never host paths or native libraries.
+    /// This diagnostic is not process isolation for untrusted code.
+    pub fn load_owned_namespace(
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        export: &[u8],
+        media: M,
+    ) -> Result<Self, Fault> {
+        Self::build(root, catalog, export, media, true)
+    }
+    fn build(
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        export: &[u8],
         mut media: M,
+        dynamic: bool,
     ) -> Result<Self, Fault> {
         let total = catalog
             .values()
@@ -136,17 +169,13 @@ impl<M: Media> Driver<M> {
         if total > 8 * 1024 * 1024 || catalog.len() > 32 || export.is_empty() {
             return Err(Fault::Bounds);
         }
-        let set =
-            PreparedModules::prepare(root, catalog, BASE, &BTreeSet::new()).map_err(
-                |e| match e {
-                    ModuleError::Missing(_) => Fault::Dependency,
-                    _ => Fault::InvalidElf,
-                },
-            )?;
         let mut imports = LIBC.to_vec();
         imports.extend_from_slice(ASSETS);
         imports.push("ANativeActivity_finish");
         imports.extend_from_slice(armr_input::guest::IMPORTS);
+        if dynamic {
+            imports.extend(namespace::DL.iter().map(|(n, _)| *n));
+        }
         let first_media = imports.len();
         imports.extend_from_slice(media.imports());
         if imports.len() > 256
@@ -155,31 +184,67 @@ impl<M: Media> Driver<M> {
         {
             return Err(Fault::InvalidMedia);
         }
-        let mut unknown = None;
-        let (modules, static_tls) = set
-            .link_static_tls(|name| {
-                let pos = imports.iter().position(|s| s.as_bytes() == name);
-                if pos.is_none() {
-                    unknown = Some(String::from_utf8_lossy(name).into_owned())
-                }
-                pos.map(|i| TRAPS + 8 * i as u64)
-            })
-            .map_err(|_| unknown.map_or(Fault::InvalidElf, Fault::Import))?;
-        let CatalogImage {
-            memory: mut m,
-            code,
+        let (
+            mut m,
+            static_tls,
+            static_code,
             entry,
             initializers,
             finalizers,
-        } = modules
-            .catalog_image(export, 16 * 1024 * 1024, 256)
-            .map_err(|_| Fault::MissingEntry)?;
-        // Same fixed workload scope as guest entry; an ELF export is not an
-        // application sandbox. No callbacks outside these validated catalog mappings.
+            mut on_load,
+            on_unload,
+            pending,
+        ) = if dynamic {
+            let mut m = AddressSpace::new(16 * 1024 * 1024, 256);
+            let (p, t) = namespace::Pending::stage(root, catalog, &imports, &mut m)?;
+            (m, t, None, 0, vec![], vec![], None, None, Some(p))
+        } else {
+            let set = PreparedModules::prepare(root, catalog, BASE, &BTreeSet::new()).map_err(
+                |e| match e {
+                    ModuleError::Missing(_) => Fault::Dependency,
+                    _ => Fault::InvalidElf,
+                },
+            )?;
+            let mut unknown = None;
+            let (modules, static_tls) = set
+                .link_static_tls(|name| {
+                    let pos = imports.iter().position(|s| s.as_bytes() == name);
+                    if pos.is_none() {
+                        unknown = Some(String::from_utf8_lossy(name).into_owned())
+                    }
+                    pos.map(|i| TRAPS + 8 * i as u64)
+                })
+                .map_err(|_| unknown.map_or(Fault::InvalidElf, Fault::Import))?;
+            let CatalogImage {
+                memory: m,
+                code,
+                entry,
+                initializers,
+                finalizers,
+            } = modules
+                .catalog_image(export, 16 * 1024 * 1024, 256)
+                .map_err(|_| Fault::MissingEntry)?;
+
+            let load = modules.root().metadata.export(b"JNI_OnLoad");
+            let unload = modules.root().metadata.export(b"JNI_OnUnload");
+            (
+                m,
+                static_tls,
+                Some(code),
+                entry,
+                initializers,
+                finalizers,
+                load,
+                unload,
+                None,
+            )
+        };
+        // An ELF export is not an application sandbox. Invoke callbacks only
+        // inside executable mappings of this owned catalog.
         if initializers.len().saturating_add(finalizers.len()) > MAX_PROCESS_HOOKS {
             return Err(Fault::Bounds);
         }
-        if !initializers.is_empty() {
+        if dynamic || !initializers.is_empty() {
             // AOSP constructors receive argc, argv, envp. The fixture owns one
             // argument and an empty environment; never copy host env or paths.
             let mut b = vec![0u8; 64];
@@ -205,9 +270,16 @@ impl<M: Media> Driver<M> {
         // The bionic owner may initialize only its first 64 bytes. DT_TPREL
         // relocations and per-module initial contents follow that prefix.
         static_tls.map(&mut m, TLS).map_err(|_| Fault::Memory)?;
-        for (base, size) in [(DATA, 4096), (STACK, 65536)] {
-            m.map(base, size, Permissions::RW, &[])
-                .map_err(|_| Fault::Memory)?;
+        m.map(DATA, 4096, Permissions::RW, &[])
+            .map_err(|_| Fault::Memory)?;
+        // Synchronous loader callbacks never overwrite or re-stage the
+        // paused caller's stack; each level has independently checked guards.
+        let mut stacks = Vec::new();
+        for i in 0..if dynamic { namespace::MAX_DEPTH } else { 1 } {
+            stacks.push(
+                GuestStack::map(&mut m, STACK + i as u64 * namespace::GAP, 65536)
+                    .map_err(|_| Fault::Memory)?,
+            );
         }
         m.write(DATA + 0x300, b"/data/user/0/armr.fixture\0")
             .map_err(|_| Fault::Memory)?;
@@ -227,8 +299,12 @@ impl<M: Media> Driver<M> {
             .attach_serial(TLS, &mut m)
             .map_err(|_| Fault::Memory)?;
         let jni = crate::jni::Jni::install(tid, &mut m)?;
-        let on_load = modules.root().metadata.export(b"JNI_OnLoad");
-        let on_unload = modules.root().metadata.export(b"JNI_OnUnload");
+        let (code, namespace) = if let Some(p) = pending {
+            let (n, c) = p.attach(tid, &m)?;
+            (c, Some(n))
+        } else {
+            (static_code.ok_or(Fault::InvalidElf)?, None)
+        };
         if [on_load, on_unload]
             .into_iter()
             .flatten()
@@ -237,6 +313,10 @@ impl<M: Media> Driver<M> {
             return Err(Fault::InvalidElf);
         }
         let mut host = Self {
+            namespace,
+            stacks,
+            depth: 0,
+            fuel: 0,
             code,
             jni,
             cpu: OwnedCpu::new(m).map_err(|_| Fault::Service("Dynarmic unavailable"))?,
@@ -251,11 +331,36 @@ impl<M: Media> Driver<M> {
             active: false,
             owner: 0,
             retired_handled: 0,
+            activity_generation: 0,
+            activity_mapping: None,
+            finish_requested: false,
             initialized: 0,
             finalizers,
             on_unload,
             last_fault: None,
         };
+        if let Some(n) = &mut host.namespace {
+            let r = n.start(tid, host.cpu.memory())?;
+            host.refresh_code()?;
+            if host.loader_result(r)? != 0 {
+                return Err(Fault::InvalidElf);
+            }
+            let (e, l, u) = host
+                .namespace
+                .as_ref()
+                .ok_or(Fault::InvalidElf)?
+                .exports(root, export)?;
+            if [Some(e), l, u]
+                .into_iter()
+                .flatten()
+                .any(|pc| !host.code.accepts(host.cpu.memory(), pc))
+            {
+                return Err(Fault::InvalidElf);
+            }
+            host.entry = e;
+            on_load = l;
+            host.on_unload = u;
+        }
         for pc in initializers {
             host.checked_process_call(pc, &[1, CTOR_ARGS, CTOR_ARGS + 16])?;
             host.initialized += 1;
@@ -286,7 +391,19 @@ impl<M: Media> Driver<M> {
             return Err(Fault::Ownership);
         }
         let unload = self.on_unload.take();
-        let finalizers = std::mem::take(&mut self.finalizers);
+        let finalizers = if let Some(n) = &mut self.namespace {
+            n.closing = true;
+            self.initialized = n.ctors;
+            match n.finalizers() {
+                Ok(v) => v,
+                Err(e) => {
+                    self.stop();
+                    return Err(e);
+                }
+            }
+        } else {
+            std::mem::take(&mut self.finalizers)
+        };
         let mut receipt = ProcessReceipt {
             initializers: self.initialized,
             jni_on_unload: false,
@@ -300,6 +417,9 @@ impl<M: Media> Driver<M> {
             for pc in finalizers {
                 self.checked_process_call(pc, &[])?;
                 receipt.finalizers += 1;
+            }
+            if let Some(n) = &mut self.namespace {
+                n.close(self.tid, self.cpu.memory_mut())?;
             }
             Ok(receipt)
         })();
@@ -324,37 +444,85 @@ impl<M: Media> Driver<M> {
             return Err(Fault::Ownership);
         }
         let saved = saved.filter(|s| !s.is_empty());
-        if let Some(b) = saved {
-            if b.len() > MAX_SAVED {
-                return Err(Fault::Bounds);
-            }
-            self.cpu
-                .memory_mut()
-                .map(SAVED, b.len(), Permissions::R, b)
-                .map_err(|_| Fault::Memory)?;
+        if saved.is_some_and(|b| b.len() > MAX_SAVED) {
+            return Err(Fault::Bounds);
         }
+        // Allocate a fresh capability for each guest activity. Do not recycle
+        // the same numeric ANativeActivity* while stale guest code may hold it.
+        // Only one page is live; the fixed limit bounds total generations.
+        if self.activity_generation >= MAX_ACTIVITY_GENERATIONS {
+            self.stop();
+            return Err(Fault::Bounds);
+        }
+        let ptr = ACTIVITY_ARENA + 4096 * u64::from(self.activity_generation);
+        self.activity_generation += 1;
+        let mapped = self
+            .cpu
+            .memory_mut()
+            .map(ptr, 4096, Permissions::RW, &[])
+            .and_then(|_| self.cpu.memory().allocation_id(ptr, 4096));
+        let map_id = match mapped {
+            Ok(id) => id,
+            Err(_) => {
+                self.stop();
+                return Err(Fault::Memory);
+            }
+        };
+        self.activity_mapping = Some((ptr, map_id));
+        self.finish_requested = false;
         let layout = Layout {
-            activity: DATA,
-            callbacks: DATA + 0x100,
-            out_size: DATA + 0x180,
+            activity: ptr,
+            callbacks: ptr + 0x100,
+            out_size: ptr + 0x180,
         };
         // Genuine guest-bound portable JNI subset; no desktop JVM/ART is implied.
-        let f = Fields {
-            java_vm: crate::jni::VM,
-            jni_env: crate::jni::ENV,
-            java_activity: self.jni.activity()?,
-            internal_path: DATA + 0x300,
-            external_path: 0,
-            sdk: 26,
-            asset_manager: self
-                .services
-                .asset_manager()
-                .map_err(|_| Fault::Service("asset manager"))?,
-            obb_path: 0,
+        let f = (|| {
+            Ok::<_, Fault>(Fields {
+                java_vm: crate::jni::VM,
+                jni_env: crate::jni::ENV,
+                java_activity: self.jni.activity()?,
+                internal_path: DATA + 0x300,
+                external_path: 0,
+                sdk: 26,
+                asset_manager: self
+                    .services
+                    .asset_manager()
+                    .map_err(|_| Fault::Service("asset manager"))?,
+                obb_path: 0,
+            })
+        })();
+        let f = match f {
+            Ok(f) => f,
+            Err(e) => {
+                self.stop();
+                return Err(e);
+            }
         };
-        self.owner = NEXT_OWNER
+        self.owner = match NEXT_OWNER
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| Fault::Ownership)?;
+        {
+            Ok(id) => id,
+            Err(_) => {
+                self.stop();
+                return Err(Fault::Ownership);
+            }
+        };
+        let save_id = if let Some(b) = saved {
+            match self
+                .cpu
+                .memory_mut()
+                .map(SAVED, b.len(), Permissions::R, b)
+                .and_then(|_| self.cpu.memory().allocation_id(SAVED, b.len()))
+            {
+                Ok(id) => Some((id, b.len())),
+                Err(_) => {
+                    self.stop();
+                    return Err(Fault::Memory);
+                }
+            }
+        } else {
+            None
+        };
         let r = NativeActivity::create(
             self,
             self.owner,
@@ -363,11 +531,12 @@ impl<M: Media> Driver<M> {
             self.entry,
             saved.map(|b| (SAVED, b.len())),
         );
-        if saved.is_some() {
-            self.cpu
-                .memory_mut()
-                .unmap(SAVED)
-                .map_err(|_| Fault::Memory)?;
+        if let Some((id, n)) = save_id {
+            let mem = self.cpu.memory_mut();
+            if mem.allocation_id(SAVED, n) != Ok(id) || mem.unmap(SAVED).is_err() {
+                self.stop();
+                return Err(Fault::Memory);
+            }
         }
         match r {
             Ok(a) => {
@@ -386,6 +555,19 @@ impl<M: Media> Driver<M> {
         }
         if !self.active || a.owner() != self.owner {
             return Err(Fault::Ownership);
+        }
+        if self.finish_requested
+            && !matches!(
+                event,
+                Event::Focus(false)
+                    | Event::Pause
+                    | Event::InputQueueDestroyed(_)
+                    | Event::WindowDestroyed(_)
+                    | Event::Stop
+                    | Event::Destroy
+            )
+        {
+            return Err(Fault::FinishPending);
         }
         if matches!(event,Event::InputQueueCreated(q)|Event::InputQueueDestroyed(q) if q!=self.input.queue())
         {
@@ -419,6 +601,11 @@ impl<M: Media> Driver<M> {
                         return Err(e);
                     }
                     self.active = false;
+                    self.finish_requested = false;
+                    if self.release_activity_mapping().is_err() {
+                        self.stop();
+                        return Err(Fault::Memory);
+                    }
                 }
                 Ok(d)
             }
@@ -429,6 +616,49 @@ impl<M: Media> Driver<M> {
                 Err(self.last_fault.take().unwrap_or(e.into()))
             }
         }
+    }
+    fn release_activity_mapping(&mut self) -> Result<(), Fault> {
+        if let Some((p, id)) = self.activity_mapping.take() {
+            let mem = self.cpu.memory_mut();
+            if mem.allocation_id(p, 4096) != Ok(id) {
+                return Err(Fault::Memory);
+            }
+            mem.unmap(p).map_err(|_| Fault::Memory)?;
+        }
+        Ok(())
+    }
+    /// Handle the asynchronous ANativeActivity_finish request *after* the
+    /// requesting guest stack has returned. A missing request does nothing.
+    /// Normal Activity teardown is separate from terminating the guest process.
+    pub fn drain_finish_request(&mut self, a: &mut NativeActivity) -> Result<bool, Fault> {
+        if self.stopped {
+            return Err(Fault::Stopped);
+        }
+        if !self.active || a.owner() != self.owner || a.cancelled() {
+            return Err(Fault::Ownership);
+        }
+        if !self.finish_requested {
+            return Ok(false);
+        }
+        use armr_android::Phase;
+        let (w, q, focused) = a.resources();
+        if focused {
+            self.event(a, Event::Focus(false))?;
+        }
+        if a.phase() == Phase::Resumed {
+            self.event(a, Event::Pause)?;
+        }
+        if let Some(queue) = q {
+            self.event(a, Event::InputQueueDestroyed(queue))?;
+        }
+        if let Some(win) = w {
+            self.event(a, Event::WindowDestroyed(win))?;
+        }
+        if matches!(a.phase(), Phase::Started | Phase::Paused) {
+            self.event(a, Event::Stop)?;
+        }
+        self.event(a, Event::Destroy)?;
+        Ok(true)
     }
     pub fn pointer(
         &mut self,
@@ -445,8 +675,25 @@ impl<M: Media> Driver<M> {
             .map_err(|_| Fault::Input)?;
         Ok(())
     }
+    pub fn key(
+        &mut self,
+        a: &NativeActivity,
+        action: armr_input::KeyAction,
+        time: u64,
+    ) -> Result<(), Fault> {
+        self.can_input(a)?;
+        self.input
+            .submit_key(action, time)
+            .map_err(|_| Fault::Input)?;
+        Ok(())
+    }
     fn can_input(&self, a: &NativeActivity) -> Result<(), Fault> {
-        if self.stopped || !self.active || a.owner() != self.owner || !a.accepts_pointer_input() {
+        if self.stopped
+            || self.finish_requested
+            || !self.active
+            || a.owner() != self.owner
+            || !a.accepts_pointer_input()
+        {
             Err(Fault::Input)
         } else {
             Ok(())
@@ -476,6 +723,10 @@ impl<M: Media> Driver<M> {
             return;
         }
         self.stopped = true;
+        self.finish_requested = false;
+        if self.release_activity_mapping().is_err() && self.last_fault.is_none() {
+            self.last_fault = Some(Fault::Memory);
+        }
         if let Err(e) = self.jni.shutdown(self.cpu.memory_mut()) {
             if self.last_fault.is_none() {
                 self.last_fault = Some(e);
@@ -531,6 +782,9 @@ impl<M: Media> Driver<M> {
     ) -> Result<i32, Fault> {
         if self.stopped || !self.active || a.owner() != self.owner || a.cancelled() {
             return Err(Fault::Ownership);
+        }
+        if self.finish_requested {
+            return Err(Fault::FinishPending);
         }
         if ints.len() > 6 || name.is_empty() || name.len() > 128 {
             return Err(Fault::Bounds);
@@ -613,8 +867,16 @@ impl<M: Media> Driver<M> {
                 Value::S0(x) => r.v[0] = [u64::from(x), 0],
             }
             Ok(())
+        } else if let Some((_, op)) = namespace::DL.iter().find(|(n, _)| *n == name) {
+            r.x[0] = self.dyn_import(*op, [r.x[0], r.x[1]])?;
+            Ok(())
         } else if name == "ANativeActivity_finish" {
-            Err(Fault::Service("guest requested finish"))
+            let (activity, id) = self.activity_mapping.ok_or(Fault::Ownership)?;
+            if r.x[0] != activity || self.cpu.memory().allocation_id(activity, 4096) != Ok(id) {
+                return Err(Fault::Ownership);
+            }
+            self.finish_requested = true;
+            Ok(())
         } else {
             self.media.call(name, r, self.cpu.memory_mut())
         }
@@ -636,6 +898,30 @@ impl<M: Media> Host for Driver<M> {
         }
         self.cpu.memory().instruction(pc).ok()?;
         self.cpu.memory().allocation_id(pc, 4).ok()
+    }
+    fn call_content_rect(
+        &mut self,
+        pc: u64,
+        activity: u64,
+        rect: [i32; 4],
+    ) -> Result<(), AbiError> {
+        let mut bytes = [0; 16];
+        for (v, chunk) in rect.iter().zip(bytes.chunks_exact_mut(4)) {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
+        let mem = self.cpu.memory_mut();
+        mem.map(CONTENT_RECT, bytes.len(), Permissions::R, &bytes)
+            .map_err(|_| AbiError::Memory)?;
+        let id = mem
+            .allocation_id(CONTENT_RECT, 16)
+            .map_err(|_| AbiError::Memory)?;
+        let result = self.call_guest(pc, &[activity, CONTENT_RECT]);
+        let mem = self.cpu.memory_mut();
+        if mem.allocation_id(CONTENT_RECT, 16) != Ok(id) {
+            return Err(AbiError::StaleData);
+        }
+        mem.unmap(CONTENT_RECT).map_err(|_| AbiError::Memory)?;
+        result.map(|_| ())
     }
     fn take_saved(&mut self, p: u64, n: usize) -> Result<Vec<u8>, AbiError> {
         let &(size, id) = self.live.get(&p).ok_or(AbiError::SavedState)?;
@@ -669,17 +955,36 @@ impl<M: Media> Driver<M> {
         if args.len() > 8 {
             return Err(AbiError::GuestFault);
         }
-        let mut r = Registers::at(pc, TOP);
+        let stack = self.stacks.get(self.depth).ok_or(AbiError::GuestFault)?;
+        let top = stack.top();
+        stack
+            .validate_sp(self.cpu.memory(), top)
+            .map_err(|_| AbiError::GuestFault)?;
+        if self.depth == 0 {
+            self.fuel = 128;
+        }
+        self.depth += 1;
+        let result = self.drive(pc, top, args);
+        self.depth -= 1;
+        result
+    }
+    fn drive(&mut self, pc: u64, top: u64, args: &[u64]) -> Result<u64, AbiError> {
+        let mut r = Registers::at(pc, top);
         r.thread_pointer = TLS;
         r.x[..args.len()].copy_from_slice(args);
         r.x[30] = RETURN;
-        for _ in 0..128 {
+        while let Some(rem) = self.fuel.checked_sub(1) {
+            self.fuel = rem;
             let run = self
                 .cpu
                 .run(&mut r, 8192)
                 .map_err(|_| AbiError::GuestFault)?;
+            self.stacks[self.depth - 1]
+                .validate_sp(self.cpu.memory(), r.sp)
+                .map_err(|_| AbiError::GuestFault)?;
             match run.exit {
-                Exit::Svc(0x7f) if r.pc == RETURN + 4 && r.sp == TOP => return Ok(r.x[0]),
+                Exit::Budget if self.namespace.is_some() => {}
+                Exit::Svc(0x7f) if r.pc == RETURN + 4 && r.sp == top => return Ok(r.x[0]),
                 Exit::Svc(n) if crate::jni::Jni::accepts(n) => {
                     if let Err(e) = self
                         .jni

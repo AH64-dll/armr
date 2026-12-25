@@ -1,18 +1,38 @@
-//! Level-zero RGBA8 texture uploads. Native GL sees owned, bounds-checked bytes.
-//! Mip levels, non-2D targets, compressed textures and PBOs are not implemented.
-use crate::draw::{id, nonneg, DrawError, ObjectIo, ENUM, MAX_OBJS, OOM, OP, R, VALUE};
+//! ES2 2D texture levels and generated mips. Native GL sees owned, checked bytes.
+//! Non-2D targets, compressed textures, sized ES3 storage and PBOs are excluded.
+use crate::draw::{get, id, nonneg, DrawError, ObjectIo, ENUM, MAX_OBJS, OOM, OP, R, VALUE};
 use std::collections::BTreeMap;
 const TARGET: u32 = 0x0de1;
-const RGBA: u32 = 0x1908;
 const UBYTE: u32 = 0x1401;
+const LEVELS: usize = 12;
+const BUDGET: usize = 32 << 20;
+#[derive(Default, Clone, Copy)]
+struct Level {
+    w: u32,
+    h: u32,
+    format: u32,
+}
+impl Level {
+    fn bytes(self) -> usize {
+        self.w as usize * self.h as usize * 4
+    }
+}
+fn pixel_size(format: u32, ty: u32) -> R<usize> {
+    match (format, ty) {
+        (0x1906 | 0x1909, UBYTE) => Ok(1),
+        (0x190a, UBYTE) | (0x1907, 0x8363) | (0x1908, 0x8033 | 0x8034) => Ok(2),
+        (0x1907, UBYTE) => Ok(3),
+        (0x1908, UBYTE) => Ok(4),
+        _ => Err(DrawError::Guest(ENUM)),
+    }
+}
 const UNIT: u32 = 0x84c0;
 #[derive(Default)]
 struct Texture {
     name: u32,
     retired: bool,
     references: usize,
-    w: usize,
-    h: usize,
+    levels: [Level; LEVELS],
 }
 #[derive(Default)]
 pub(crate) struct Textures {
@@ -22,6 +42,13 @@ pub(crate) struct Textures {
     unpack: u32,
 }
 impl Textures {
+    fn charge(&self) -> usize {
+        self.map
+            .values()
+            .flat_map(|t| t.levels.iter())
+            .map(|l| l.bytes())
+            .sum()
+    }
     pub(crate) fn name(&self, id: u32) -> R<u32> {
         self.map
             .get(&id)
@@ -32,7 +59,7 @@ impl Textures {
     pub(crate) fn size(&self, id: u32) -> (u32, u32) {
         self.map
             .get(&id)
-            .map(|t| (t.w as u32, t.h as u32))
+            .map(|t| (t.levels[0].w, t.levels[0].h))
             .unwrap_or_default()
     }
     pub(crate) fn retain(&mut self, id: u32) {
@@ -167,35 +194,43 @@ impl Textures {
                 Ok(0)
             }
             27 | 28 => {
-                if a[0] != TARGET || a[6] != RGBA || a[7] != UBYTE {
+                if a[0] != TARGET {
                     return Err(DrawError::Guest(ENUM));
                 }
-                if a[1] != 0 {
+                let level = nonneg(x[1])?;
+                if level >= LEVELS {
                     return Err(DrawError::Guest(VALUE));
                 }
-                let tex = self
-                    .map
-                    .get(&self.units[self.active])
-                    .ok_or(DrawError::Guest(OP))?;
+                let format = a[6];
+                let ty = a[7];
+                let bpp = pixel_size(format, ty)?;
+                let id = self.units[self.active];
+                let old = self.map.get(&id).ok_or(DrawError::Guest(OP))?.levels[level];
                 let (l, b, w, h) = if op == 27 {
-                    if a[2] != RGBA || a[5] != 0 {
+                    if a[2] != format || a[5] != 0 {
                         return Err(DrawError::Guest(VALUE));
                     }
                     (0, 0, nonneg(x[3])?, nonneg(x[4])?)
                 } else {
                     (nonneg(x[2])?, nonneg(x[3])?, nonneg(x[4])?, nonneg(x[5])?)
                 };
-                if w > 2048 || h > 2048 {
+                let max = 2048 >> level;
+                if w > max || h > max {
                     return Err(DrawError::Guest(VALUE));
                 }
-                if op == 28 && (l + w > tex.w || b + h > tex.h) {
-                    return Err(DrawError::Guest(VALUE));
-                }
-                if op == 27
-                    && self.map.values().map(|t| t.w * t.h * 4).sum::<usize>() - tex.w * tex.h * 4
-                        + w * h * 4
-                        > 32 << 20
-                {
+                let next = Level {
+                    w: w as u32,
+                    h: h as u32,
+                    format,
+                };
+                if op == 28 {
+                    if old.format != format {
+                        return Err(DrawError::Guest(OP));
+                    }
+                    if l + w > old.w as usize || b + h > old.h as usize {
+                        return Err(DrawError::Guest(VALUE));
+                    }
+                } else if self.charge() - old.bytes() + next.bytes() > BUDGET {
                     return Err(DrawError::Guest(OOM));
                 }
                 let align = if self.unpack == 0 {
@@ -203,30 +238,93 @@ impl Textures {
                 } else {
                     self.unpack as usize
                 };
-                let row = w * 4;
+                let row = w * bpp;
                 let stride = row.next_multiple_of(align);
-                let size = if h == 0 { 0 } else { (h - 1) * stride + row };
-                let mut bytes = vec![0; size];
-                if size > 0 {
-                    if x[8] != 0 {
-                        if !io.read(x[8], &mut bytes) {
+                let n = if h == 0 { 0 } else { (h - 1) * stride + row };
+                let mut bytes = vec![0; n];
+                if n > 0 {
+                    if x[8] == 0 {
+                        if op == 28 {
                             return Err(DrawError::Memory);
                         }
-                    } else if op == 28 {
+                    } else if !io.read(x[8], &mut bytes) {
                         return Err(DrawError::Memory);
                     }
                 }
                 invoke(
-                    op,
-                    [l as u32, b as u32, w as u32, h as u32, align as u32, 0],
+                    if op == 27 { 0x1004 } else { 0x1005 },
+                    [
+                        l as u32,
+                        b as u32,
+                        w as u32,
+                        h as u32,
+                        align as u32 | ((level as u32) << 8),
+                        format | (ty << 16),
+                    ],
                     &bytes,
                 )?;
                 if op == 27 {
-                    let t = self.map.get_mut(&self.units[self.active]).unwrap();
-                    t.w = w;
-                    t.h = h;
+                    self.map.get_mut(&id).unwrap().levels[level] = next;
                 }
                 Ok(0)
+            }
+            67 => {
+                if a[0] != TARGET {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                let id = self.units[self.active];
+                let t = self.map.get(&id).ok_or(DrawError::Guest(OP))?;
+                let base = t.levels[0];
+                if base.format == 0 || base.w == 0 || base.h == 0 {
+                    return Err(DrawError::Guest(OP));
+                }
+                let mut levels = t.levels;
+                let mut l = base;
+                let mut i = 1;
+                while l.w > 1 || l.h > 1 {
+                    l.w = (l.w / 2).max(1);
+                    l.h = (l.h / 2).max(1);
+                    levels[i] = l;
+                    i += 1;
+                }
+                let charged = self.charge() - t.levels.iter().map(|l| l.bytes()).sum::<usize>()
+                    + levels.iter().map(|l| l.bytes()).sum::<usize>();
+                if charged > BUDGET {
+                    return Err(DrawError::Guest(OOM));
+                }
+                invoke(op, [0; 6], &[])?;
+                self.map.get_mut(&id).unwrap().levels = levels;
+                Ok(0)
+            }
+            68 => {
+                if let Ok(h) = self.name(a[0]) {
+                    invoke(op, [h, 0, 0, 0, 0, 0], &[])
+                } else {
+                    Ok(0)
+                }
+            }
+            69..=73 => {
+                if a[0] != TARGET || !matches!(a[1], 0x2800..=0x2803) {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                if self.units[self.active] == 0 {
+                    return Err(DrawError::Guest(OP));
+                }
+                if op >= 72 {
+                    if x[2] == 0 || !io.writable(x[2], 4) {
+                        return Err(DrawError::Memory);
+                    }
+                    let value = invoke(op, args, &[])?;
+                    if !io.write(x[2], &value.to_le_bytes()) {
+                        return Err(DrawError::Memory);
+                    }
+                    Ok(0)
+                } else {
+                    if op == 70 || op == 71 {
+                        args[2] = u32::from_le_bytes(get(io, x[2], 0)?);
+                    }
+                    invoke(op, args, &[])
+                }
             }
             _ => Err(DrawError::Unsupported),
         }

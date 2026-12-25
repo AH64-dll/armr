@@ -625,6 +625,9 @@ impl<'a> GuestEgl<'a> {
                 x[i + 1] = u64::from(bits);
             }
         }
+        if name == "glTexParameterf" {
+            x[2] = u64::from(fp[0]);
+        }
         // These are nine integer/pointer arguments: the ninth is at guest SP, never X8.
         if matches!(name, "glTexImage2D" | "glTexSubImage2D") {
             let mut bytes = [0; 8];

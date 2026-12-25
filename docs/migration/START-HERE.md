@@ -46,4 +46,6 @@ python3 xtask/build_owned_linux.py --trusted-wrapper /path/to/libarmr_dynarmic_o
 
 Omit `--verify` to build/stage only (no guest execution until you start the launcher). This accepts only the original exact native ELF SHA, does not fetch toolchains, SDKs, games or credentials, and does not overwrite existing folders. Cargo dependencies must already be available per the pinned lockfile. Use a trusted private parent and a trusted local build environment. `BUNDLE.json` identifies checked source and payloads; the start script rechecks its two exact native binaries against locally recorded digests. The folder is not a signed release, portable OS sandbox, general APK runner or hardware test. System native runtime dependencies may still be required.
 
+For the actual native host manual smoke steps, see [USER-SMOKE.md](USER-SMOKE.md).
+
 For exact current remote checkpoint, test results, remaining blockers, and the six parallel review lanes, read [PROGRESS.md](PROGRESS.md) and [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md).

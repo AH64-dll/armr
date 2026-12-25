@@ -201,6 +201,18 @@ impl Handles {
             .dladdr_for(self.owner_token(tid)?, mem, pc, out)
             .map_err(|_| DlError::Guest)
     }
+    /// A fresh exact-origin code map for a single scheduler owner. While a
+    /// constructor transaction is pending, its code is included only for that
+    /// owner. Do not hand an owner-scoped snapshot to a different guest thread.
+    pub fn code_map(
+        &self,
+        tid: u32,
+        mem: &AddressSpace,
+    ) -> Result<super::catalog::CodeMap, DlError> {
+        self.registry
+            .code_map_for(self.owner_token(tid)?, mem)
+            .map_err(|_| DlError::Storage)
+    }
     pub fn callback_allowed(&self, tid: u32, mem: &AddressSpace, pc: u64) -> Result<bool, DlError> {
         self.registry
             .callback_for(self.owner_token(tid)?, mem, pc)

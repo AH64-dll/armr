@@ -304,10 +304,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
     }
     fn detach_tls(&self, res: &Resources) -> Result<(), Error> {
         self.services
-            .threads
-            .lock()
-            .map_err(|_| Error::Cleanup)?
-            .detach(res.tid, true)
+            .detach_thread(res.tid, true, &self.machine)
             .map_err(|_| Error::Cleanup)
     }
     fn release_memory(&self, res: &Resources) -> Result<(), Error> {

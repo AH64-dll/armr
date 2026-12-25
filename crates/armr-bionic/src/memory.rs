@@ -265,6 +265,10 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             self.asset_import(name, a, map)?
         } else if crate::environment::NAMES.contains(&name) {
             self.environment_import(name, a, map)?
+        } else if crate::calendar::NAMES.contains(&name) {
+            let prepared = crate::calendar::stage(name, a, map)
+                .and_then(|input| crate::calendar::compute(name, input));
+            self.commit_calendar(tid, name, prepared, map)?
         } else if crate::mappings::NAMES.contains(&name) {
             let snapshot = self.prepare_mapping(name, a, map.remaining_bytes())?;
             self.map_import(name, a, map, snapshot)?
@@ -279,6 +283,73 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
                 .map_err(|_| crate::DispatchError::InvalidThreadStorage)?;
         }
         Ok(result.x0)
+    }
+    fn commit_calendar(
+        &self,
+        tid: u32,
+        name: &str,
+        prepared: Result<crate::calendar::Prepared, Errno>,
+        map: &mut AddressSpace,
+    ) -> Result<crate::Return, crate::DispatchError> {
+        let prepared = match prepared {
+            Ok(p) => p,
+            Err(e) => return Ok(crate::calendar::fail(name, e)),
+        };
+        match prepared.publish(name, map) {
+            crate::calendar::Publication::Complete(result) => Ok(result),
+            crate::calendar::Publication::Static(bytes) => {
+                let mut heap = self.heap.lock().unwrap_or_else(|p| p.into_inner());
+                self.calendar
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .write(
+                        tid,
+                        &bytes,
+                        map,
+                        heap.as_mut().ok_or(crate::DispatchError::HeapUnavailable)?,
+                    )
+            }
+        }
+    }
+    fn release_calendar(&self, tid: u32, map: &mut AddressSpace) -> Result<(), Errno> {
+        let mut heap = self.heap.lock().unwrap_or_else(|p| p.into_inner());
+        self.calendar
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .release(tid, map, heap.as_mut())
+    }
+    /// Real thread detach: call after guest key destructors, before releasing
+    /// its owning TLS/stack. A cleanup fault is fatal to the session.
+    pub fn detach_serial(
+        &self,
+        tid: u32,
+        process_exit: bool,
+        map: &mut AddressSpace,
+    ) -> Result<(), Errno> {
+        let mut threads = self.threads.lock().map_err(|_| Errno::IO)?;
+        threads.check_detach(tid, process_exit)?;
+        let (storage, key) = threads.receipt(tid)?;
+        validate_thread(map, storage, &key).map_err(|_| Errno::FAULT)?;
+        self.release_calendar(tid, map)?;
+        threads.finish_detach(tid, process_exit)
+    }
+    /// Shared equivalent; no new invocation can begin while the logical
+    /// registry owns detach, and no process-wide lock spans external I/O.
+    pub fn detach_thread(
+        &self,
+        tid: u32,
+        process_exit: bool,
+        map: &impl GuestMemoryBroker,
+    ) -> Result<(), Errno> {
+        let mut threads = self.threads.lock().map_err(|_| Errno::IO)?;
+        threads.check_detach(tid, process_exit)?;
+        let (storage, key) = threads.receipt(tid)?;
+        map.with_write(|m| {
+            validate_thread(m, storage, &key).map_err(|_| Errno::FAULT)?;
+            self.release_calendar(tid, m)
+        })
+        .map_err(|_| Errno::IO)??;
+        threads.finish_detach(tid, process_exit)
     }
     /// Initialize guest errno and TPIDR stack guard using caller-owned, pinned storage.
     pub fn attach_thread_at(&self, addr: u64, map: &impl GuestMemoryBroker) -> Result<u32, Errno> {
@@ -319,6 +390,19 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             map.with_write(|m| {
                 validate_thread(m, storage, &allocation)?;
                 self.environment_import(name, a, m)
+            })
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)??
+        } else if crate::calendar::NAMES.contains(&name) {
+            let staged = map
+                .with_read(|m| {
+                    validate_thread(m, storage, &allocation)?;
+                    Ok(crate::calendar::stage(name, a, m))
+                })
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
+            let prepared = staged.and_then(|input| crate::calendar::compute(name, input));
+            map.with_write(|m| {
+                validate_thread(m, storage, &allocation)?;
+                self.commit_calendar(tid, name, prepared, m)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::mappings::NAMES.contains(&name) {

@@ -975,102 +975,118 @@
       "slot": 0,
       "name": "onStart",
       "status": "dispatched",
-      "scope": "portable callback host test; controlled native scene has no registered start callback"
+      "scope": "portable callback host test; controlled native scene has no registered start callback",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 1,
       "name": "onResume",
       "status": "dispatched",
-      "scope": "original CPU/EGL activity"
+      "scope": "original CPU/EGL activity",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 2,
       "name": "onSaveInstanceState",
       "status": "dispatched",
-      "scope": "actual guest data copied from checked malloc storage"
+      "scope": "actual guest data copied from checked malloc storage",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 3,
       "name": "onPause",
       "status": "dispatched",
-      "scope": "original CPU/EGL activity and native registered-method case"
+      "scope": "original CPU/EGL activity and native registered-method case",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 4,
       "name": "onStop",
       "status": "dispatched",
-      "scope": "state transition; original CPU fixture has no registered stop callback"
+      "scope": "state transition; original CPU fixture has no registered stop callback",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 5,
       "name": "onDestroy",
       "status": "dispatched",
-      "scope": "actual CPU/EGL and two-DSO process closure"
+      "scope": "actual CPU/EGL and two-DSO process closure",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 6,
       "name": "onWindowFocusChanged",
       "status": "dispatched",
-      "scope": "controlled host input focus gate; original native CPU fixture has no registered focus callback"
+      "scope": "controlled host input focus gate; original native CPU fixture has no registered focus callback",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 7,
       "name": "onNativeWindowCreated",
       "status": "dispatched",
-      "scope": "original CPU/EGL activity"
+      "scope": "original CPU/EGL activity",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 8,
       "name": "onNativeWindowResized",
       "status": "dispatched",
-      "scope": "original native registers handler; physical window resize not established"
+      "scope": "original native registers handler; physical window resize not established",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 9,
       "name": "onNativeWindowRedrawNeeded",
       "status": "dispatched",
-      "scope": "original CPU/EGL activity; no new output during pause"
+      "scope": "original CPU/EGL activity; no new output during pause",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 10,
       "name": "onNativeWindowDestroyed",
       "status": "dispatched",
-      "scope": "original CPU/EGL activity"
+      "scope": "original CPU/EGL activity",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 11,
       "name": "onInputQueueCreated",
       "status": "dispatched",
-      "scope": "genuine native queue registration"
+      "scope": "genuine native queue registration",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 12,
       "name": "onInputQueueDestroyed",
       "status": "dispatched",
-      "scope": "genuine guest callback + host queue lifetime retirement"
+      "scope": "genuine guest callback + host queue lifetime retirement",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 13,
       "name": "onContentRectChanged",
-      "status": "not-dispatched",
-      "scope": "callback slot validated but no Rust Event/guest delivery"
+      "status": "dispatched",
+      "scope": "temporary read-only guest ARect; inverted geometry rejected without a guest call",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 14,
       "name": "onConfigurationChanged",
       "status": "dispatched",
-      "scope": "dispatch path; no Android resource reconfiguration claim"
+      "scope": "dispatch path; no Android resource reconfiguration claim",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     },
     {
       "slot": 15,
       "name": "onLowMemory",
       "status": "dispatched",
-      "scope": "dispatch path; no Android low-memory policy claim"
+      "scope": "dispatch path; no Android low-memory policy claim",
+      "actual_original_ARM64_fixture": "callbacks-lifecycle"
     }
   ],
   "other_lifecycle": [
     "ANativeActivity_onCreate: real export and session on AArch64, not one of the 16 callback table entries.",
     "Optional JNI_OnLoad before activity and JNI_OnUnload only on healthy explicit finish after destroy; genuine original ELF constructors/finalizers and serial static startup TLS on two-DSO fixture.",
-    "ANativeActivity_finish is currently a terminal unsupported/requested-finish fault, not an asynchronous graceful finish implementation."
+    "ANativeActivity_finish: on the serial NativeActivity path, coalesced owner-validated guest request; host explicitly drains pause, queue/window release, stop and destroy after the caller returns. Other-thread finish is not yet supported."
   ]
 }
