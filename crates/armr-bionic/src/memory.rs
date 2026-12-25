@@ -87,11 +87,9 @@ impl Drop for Lease<'_> {
 fn validate_thread(
     map: &AddressSpace,
     storage: u64,
-    allocation: u64,
+    allocation: &armr_memory::MappingKey,
 ) -> Result<(), crate::DispatchError> {
-    if map.allocation_id(storage, 64).ok() != Some(allocation)
-        || map.check_write(storage, 64).is_err()
-    {
+    if !allocation.matches(map, storage, 64) || map.check_write(storage, 64).is_err() {
         Err(crate::DispatchError::InvalidThreadStorage)
     } else {
         Ok(())
@@ -122,7 +120,7 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             map,
         )
     }
-    /// Install a session reserved anonymous VA arena (must belong to the same
+    /// Install a session reserved mapping VA arena (must belong to the same
     /// authoritative address space). Fixed-address guest replacement is refused.
     pub fn install_mappings(
         &self,
@@ -135,11 +133,42 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         *m = Some(maps);
         Ok(())
     }
+    fn prepare_mapping(
+        &self,
+        name: &str,
+        a: [u64; 6],
+        capacity: usize,
+    ) -> Result<Option<crate::mappings::Snapshot<'_>>, crate::DispatchError> {
+        // Availability first; never read disk if the session did not install
+        // an arena. The one-time installed arena cannot be removed or replaced.
+        if self
+            .mappings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            return Err(crate::DispatchError::MappingsUnavailable);
+        }
+        if !crate::mappings::is_private_file(name, a) {
+            return Ok(None);
+        }
+        // No guest map lock here. Serialize only this session's temporary file
+        // snapshots, keeping their total in-flight staging at one bounded buffer.
+        let reservation = self
+            .snapshot_gate
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+        Ok(Some(crate::mappings::Snapshot {
+            bytes: crate::mappings::private_snapshot(self, a, capacity),
+            _reservation: reservation,
+        }))
+    }
     fn map_import(
         &self,
         name: &str,
         a: [u64; 6],
         map: &mut AddressSpace,
+        snapshot: Option<crate::mappings::Snapshot<'_>>,
     ) -> Result<crate::Return, crate::DispatchError> {
         let mut m = self.mappings.lock().unwrap_or_else(|p| p.into_inner());
         Ok(crate::mappings::call(
@@ -148,6 +177,9 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             map,
             name,
             a,
+            snapshot
+                .as_ref()
+                .map(|s| s.bytes.as_deref().map_err(|e| *e)),
         ))
     }
     /// Optional profile seeding by explicit guest name/value; never host environment.
@@ -211,11 +243,9 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
     /// Single owning CPU uses a unique mutable map while stopped at a host
     /// boundary. This path never takes a process-wide memory mutex.
     pub fn attach_serial(&self, addr: u64, map: &mut AddressSpace) -> Result<u32, Errno> {
-        let allocation = map.allocation_id(addr, 64).map_err(|_| Errno::FAULT)?;
-        self.threads
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .attach_at(addr, allocation, map)
+        let mut threads = self.threads.lock().unwrap_or_else(|p| p.into_inner());
+        threads.prepare_guard()?;
+        threads.attach_at(addr, map)
     }
     pub fn invoke_serial(
         &self,
@@ -230,19 +260,20 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
             .unwrap_or_else(|p| p.into_inner())
             .begin_call(tid)?;
         let _lease = Lease(&self.threads, tid);
-        validate_thread(map, storage, allocation)?;
+        validate_thread(map, storage, &allocation)?;
         let result = if crate::assets::NAMES.contains(&name) {
             self.asset_import(name, a, map)?
         } else if crate::environment::NAMES.contains(&name) {
             self.environment_import(name, a, map)?
         } else if crate::mappings::NAMES.contains(&name) {
-            self.map_import(name, a, map)?
+            let snapshot = self.prepare_mapping(name, a, map.remaining_bytes())?;
+            self.map_import(name, a, map, snapshot)?
         } else if crate::alloc::NAMES.contains(&name) {
             self.allocate(name, a, map)?
         } else {
             self.call(tid, name, a, map)?
         };
-        validate_thread(map, storage, allocation)?;
+        validate_thread(map, storage, &allocation)?;
         if let Some(errno) = result.set_errno {
             GuestMemory::write(map, storage, &errno.0.to_le_bytes())
                 .map_err(|_| crate::DispatchError::InvalidThreadStorage)?;
@@ -253,11 +284,9 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
     pub fn attach_thread_at(&self, addr: u64, map: &impl GuestMemoryBroker) -> Result<u32, Errno> {
         // Match dispatcher lock ordering: thread registry -> guest map.
         let mut t = self.threads.lock().unwrap_or_else(|p| p.into_inner());
-        map.with_write(|m| {
-            let allocation = m.allocation_id(addr, 64).map_err(|_| Errno::FAULT)?;
-            t.attach_at(addr, allocation, m)
-        })
-        .map_err(|_| Errno::IO)?
+        t.prepare_guard()?;
+        map.with_write(|m| t.attach_at(addr, m))
+            .map_err(|_| Errno::IO)?
     }
     /// Guest-session entry. Requires a pinned thread allocation and publishes libc
     /// errno into that thread's little-endian slot; pthread results preserve errno.
@@ -276,31 +305,36 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         let _lease = Lease(&self.threads, tid);
         let generation = map
             .with_read(|m| {
-                validate_thread(m, storage, allocation)?;
+                validate_thread(m, storage, &allocation)?;
                 Ok(m.generation())
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
         let result = if crate::assets::NAMES.contains(&name) {
             map.with_write(|m| {
-                validate_thread(m, storage, allocation)?;
+                validate_thread(m, storage, &allocation)?;
                 self.asset_import(name, a, m)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::environment::NAMES.contains(&name) {
             map.with_write(|m| {
-                validate_thread(m, storage, allocation)?;
+                validate_thread(m, storage, &allocation)?;
                 self.environment_import(name, a, m)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::mappings::NAMES.contains(&name) {
+            let capacity = map
+                .with_read(AddressSpace::remaining_bytes)
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?;
+            // All file reads occur before taking the exclusive guest map lock.
+            let snapshot = self.prepare_mapping(name, a, capacity)?;
             map.with_write(|m| {
-                validate_thread(m, storage, allocation)?;
-                self.map_import(name, a, m)
+                validate_thread(m, storage, &allocation)?;
+                self.map_import(name, a, m, snapshot)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
         } else if crate::alloc::NAMES.contains(&name) {
             map.with_write(|m| {
-                validate_thread(m, storage, allocation)?;
+                validate_thread(m, storage, &allocation)?;
                 self.allocate(name, a, m)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??
@@ -314,13 +348,13 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         };
         if let Some(e) = result.set_errno {
             map.with_write(|m| {
-                validate_thread(m, storage, allocation)?;
+                validate_thread(m, storage, &allocation)?;
                 GuestMemory::write(m, storage, &e.0.to_le_bytes())
                     .map_err(|_| crate::DispatchError::InvalidThreadStorage)
             })
             .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
         } else {
-            map.with_read(|m| validate_thread(m, storage, allocation))
+            map.with_read(|m| validate_thread(m, storage, &allocation))
                 .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
         }
         Ok(result.x0)
@@ -382,8 +416,9 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         })();
         Ok(crate::Return::from_libc(result))
     }
-    /// Preferred multithreaded entry. No memory lock is held across host
-    /// syscalls or nanosleep; mapping generation is verified on every copy.
+    /// Low-level shared fixture entry; not a named guest CPU dispatch and
+    /// does not publish errno. Runtime callers use `invoke`, which additionally
+    /// requires a process-bound thread lease and revalidates it before return.
     pub fn call_shared(
         &self,
         tid: u32,

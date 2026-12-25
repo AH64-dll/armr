@@ -25,6 +25,9 @@ BOOLEAN = {"allowBackup", "extractNativeLibs", "hasCode", "exported"}
 INTEGER = {"versionCode", "minSdkVersion", "targetSdkVersion"}
 PACKAGE_ID = "org.armr.fixture.nativeactivity"
 LIBRARY = "lib/arm64-v8a/libarmrfixture.so"
+PROCESS_HELPER = "lib/arm64-v8a/libarmrprocess.so"
+PROCESS_ROOT_SHA = "5c5b2ac2e947df7b4a59231f4445a9de268e030d13cb8d52ecdb4efad77c8316"
+PROCESS_HELPER_SHA = "d2d24670944af758d6b895bf92b2c60aeba9ac0ef2708125420b912e4e17385c"
 # Deliberately distinguish asset byte order, binary zeros and non-ASCII text.
 ASSETS = {"assets/marker.bin": b"ARMR-OWNED\x00\x10\xff\n",
           "assets/notes/scene.txt": "Original criterion: blue, orange, yellow, purple. اختبار\n".encode()}
@@ -137,18 +140,28 @@ def add(z, name, contents, storage, alignment=1):
     z.writestr(info, contents, compress_type=storage, compresslevel=9)
 
 
-def write_package(out_stream, elf, utf8=True, compression=zipfile.ZIP_STORED, manifest=None):
+def validate_elf(elf):
     if not 64 <= len(elf) <= MAX_ELF:
         raise ValueError("fixture ELF outside size budget")
     if elf[:7] != b"\x7fELF\2\1\1" or struct.unpack_from("<HH",elf,16) != (3,183):
         raise ValueError("expected original little-endian AArch64 ET_DYN")
+
+
+def write_package(out_stream, elf, utf8=True, compression=zipfile.ZIP_STORED, manifest=None, process_helper=None):
+    validate_elf(elf)
+    if process_helper is not None:
+        validate_elf(process_helper)
+        if hashlib.sha256(elf).hexdigest()!=PROCESS_ROOT_SHA or hashlib.sha256(process_helper).hexdigest()!=PROCESS_HELPER_SHA:
+            raise ValueError("two-module package variant accepts only the exact original process-TLS + asset fixture ELF pair")
     with zipfile.ZipFile(out_stream,"w",allowZip64=False) as z:
         add(z, "AndroidManifest.xml", make_manifest(utf8) if manifest is None else manifest, compression)
         for name,value in ASSETS.items():
             add(z,name,value,compression)
         add(z,LIBRARY,elf,zipfile.ZIP_STORED,16384)
+        if process_helper is not None:
+            add(z,PROCESS_HELPER,process_helper,zipfile.ZIP_STORED,16384)
         for i in z.infolist():
-            if i.filename==LIBRARY:
+            if i.filename in (LIBRARY,PROCESS_HELPER):
                 assert (i.header_offset+30+len(i.filename.encode())+len(i.extra))%16384==0
 
 
@@ -156,14 +169,23 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--trusted-owned-elf",type=Path,required=True,
                     help="Self-authored ARM64 .so (expected ANativeActivity_onCreate); never store external code here")
+    ap.add_argument("--trusted-owned-helper",type=Path,help="optional exact original process-TLS asset helper libarmrprocess.so; only paired with its original root")
     ap.add_argument("--encoding",choices=("utf8","utf16"),default="utf8")
     ap.add_argument("--storage",choices=("stored","deflate"),default="stored")
     ap.add_argument("--out",type=Path,required=True,help="new local package output")
     a=ap.parse_args()
     with a.trusted_owned_elf.open("rb") as f:
         elf=f.read(MAX_ELF+1)
+    helper=None
+    if a.trusted_owned_helper:
+        with a.trusted_owned_helper.open("rb") as f:
+            helper=f.read(MAX_ELF+1)
+        validate_elf(elf)
+        validate_elf(helper)
+        if hashlib.sha256(elf).hexdigest()!=PROCESS_ROOT_SHA or hashlib.sha256(helper).hexdigest()!=PROCESS_HELPER_SHA:
+            raise SystemExit("two-module package variant requires the original process-TLS asset pair")
     with a.out.open("xb") as out:
-        write_package(out,elf,a.encoding=="utf8",zipfile.ZIP_STORED if a.storage=="stored" else zipfile.ZIP_DEFLATED)
+        write_package(out,elf,a.encoding=="utf8",zipfile.ZIP_STORED if a.storage=="stored" else zipfile.ZIP_DEFLATED,process_helper=helper)
     print("Unsigned local test package; never installed. " + hashlib.sha256(a.out.read_bytes()).hexdigest())
 
 

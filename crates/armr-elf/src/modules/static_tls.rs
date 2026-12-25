@@ -10,7 +10,7 @@ const MAX_STATIC_BYTES: usize = 4 << 20;
 pub struct StaticTls {
     bytes: Vec<u8>,
     alignment: u64,
-    offsets: BTreeMap<String, (u64, u64)>,
+    offsets: BTreeMap<String, (u64, u64, u64)>,
 }
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TlsTarget {
@@ -43,7 +43,8 @@ impl StaticTls {
             this.bytes[first as usize..first as usize + t.initialized.len()]
                 .copy_from_slice(t.initialized);
             this.alignment = this.alignment.max(t.alignment);
-            this.offsets.insert((*name).to_owned(), (first, end));
+            let id = this.offsets.len() as u64 + 1;
+            this.offsets.insert((*name).to_owned(), (first, end, id));
         }
         Ok(this)
     }
@@ -76,8 +77,14 @@ impl StaticTls {
     pub fn module_offset(&self, name: &str) -> Option<u64> {
         self.offsets.get(name).map(|r| r.0)
     }
+    pub(crate) fn module_info(&self, name: &str) -> Option<(u64, u64)> {
+        self.offsets.get(name).map(|&(first, _, id)| (id, first))
+    }
+    pub fn requires_copy(&self) -> bool {
+        !self.offsets.is_empty()
+    }
     pub(crate) fn target(&self, name: &str, off: u64) -> Option<TlsTarget> {
-        let &(first, end) = self.offsets.get(name)?;
+        let &(first, end, _) = self.offsets.get(name)?;
         let addr = first.checked_add(off).filter(|&a| a < end)?;
         Some(TlsTarget { addr, first, end })
     }

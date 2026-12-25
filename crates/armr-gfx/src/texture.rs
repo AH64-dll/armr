@@ -1,6 +1,6 @@
 //! Level-zero RGBA8 texture uploads. Native GL sees owned, bounds-checked bytes.
 //! Mip levels, non-2D targets, compressed textures and PBOs are not implemented.
-use crate::draw::{get, id, nonneg, DrawError, ObjectIo, ENUM, MAX_OBJS, OOM, OP, R, VALUE};
+use crate::draw::{id, nonneg, DrawError, ObjectIo, ENUM, MAX_OBJS, OOM, OP, R, VALUE};
 use std::collections::BTreeMap;
 const TARGET: u32 = 0x0de1;
 const RGBA: u32 = 0x1908;
@@ -9,6 +9,8 @@ const UNIT: u32 = 0x84c0;
 #[derive(Default)]
 struct Texture {
     name: u32,
+    retired: bool,
+    references: usize,
     w: usize,
     h: usize,
 }
@@ -20,6 +22,45 @@ pub(crate) struct Textures {
     unpack: u32,
 }
 impl Textures {
+    pub(crate) fn name(&self, id: u32) -> R<u32> {
+        self.map
+            .get(&id)
+            .filter(|t| !t.retired)
+            .map(|t| t.name)
+            .ok_or(DrawError::Guest(OP))
+    }
+    pub(crate) fn size(&self, id: u32) -> (u32, u32) {
+        self.map
+            .get(&id)
+            .map(|t| (t.w as u32, t.h as u32))
+            .unwrap_or_default()
+    }
+    pub(crate) fn retain(&mut self, id: u32) {
+        if let Some(t) = self.map.get_mut(&id) {
+            t.references += 1;
+        }
+    }
+    pub(crate) fn release(&mut self, id: u32) {
+        if let Some(t) = self.map.get_mut(&id) {
+            t.references -= 1;
+            if t.references == 0 && t.retired {
+                self.map.remove(&id);
+            }
+        }
+    }
+    pub(crate) fn retire(&mut self, id: u32) {
+        if let Some(t) = self.map.get_mut(&id) {
+            t.retired = true;
+            if t.references == 0 {
+                self.map.remove(&id);
+            }
+        }
+        for u in &mut self.units {
+            if *u == id {
+                *u = 0;
+            }
+        }
+    }
     pub(crate) fn binding(&self) -> u32 {
         self.units[self.active]
     }
@@ -96,11 +137,7 @@ impl Textures {
                 if a[0] != TARGET {
                     return Err(DrawError::Guest(ENUM));
                 }
-                let h = if a[1] == 0 {
-                    0
-                } else {
-                    self.map.get(&a[1]).ok_or(DrawError::Guest(OP))?.name
-                };
+                let h = if a[1] == 0 { 0 } else { self.name(a[1])? };
                 invoke(op, [h, 0, 0, 0, 0, 0], &[])?;
                 self.units[self.active] = a[1];
                 Ok(0)
@@ -188,27 +225,6 @@ impl Textures {
                     let t = self.map.get_mut(&self.units[self.active]).unwrap();
                     t.w = w;
                     t.h = h;
-                }
-                Ok(0)
-            }
-            29 => {
-                let n = nonneg(x[0])?;
-                if n > MAX_OBJS {
-                    return Err(DrawError::Guest(VALUE));
-                }
-                let ids = (0..n)
-                    .map(|i| get(io, x[1], i).map(u32::from_le_bytes))
-                    .collect::<R<Vec<_>>>()?;
-                for i in ids {
-                    if let Some(t) = self.map.get(&i) {
-                        invoke(op, [t.name, 0, 0, 0, 0, 0], &[])?;
-                        self.map.remove(&i);
-                        for u in &mut self.units {
-                            if *u == i {
-                                *u = 0;
-                            }
-                        }
-                    }
                 }
                 Ok(0)
             }

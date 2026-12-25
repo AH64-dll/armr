@@ -45,7 +45,7 @@ static int has_ext(const char *s, const char *name) {
 static int is_zero(GLenum key) {
     GLint val=-1; glGetIntegerv(key,&val); return val==0 && glGetError()==GL_NO_ERROR;
 }
-static int32_t layout_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint32_t *alignment){
+static int32_t layout_for(uint32_t expected,armr_angle_extent_v1 ext,const uint32_t rect[4],uint32_t *alignment){
     if(!rect||!alignment)return ARMR_GFX_BAD_ARGUMENT;
     uint32_t x=rect[0],y=rect[1],w=rect[2],h=rect[3];
     if(x>ext.width||y>ext.height||w>ext.width-x||h>ext.height-y||
@@ -61,9 +61,10 @@ static int32_t layout_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint32
     int maj=ver[10]-'0';
     const char *ex=(const char *)glGetString(GL_EXTENSIONS);
     if(!ex) return ARMR_GFX_GL_ERROR;
-    if(!is_zero(maj>=3 || has_ext(ex,"GL_ANGLE_framebuffer_blit") || has_ext(ex,"GL_NV_framebuffer_blit")
-                    ? 0x8caa /* READ_FRAMEBUFFER_BINDING */ : GL_FRAMEBUFFER_BINDING))
-        return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+    GLenum binding=maj>=3 || has_ext(ex,"GL_ANGLE_framebuffer_blit") || has_ext(ex,"GL_NV_framebuffer_blit")
+                    ? 0x8caa /* READ_FRAMEBUFFER_BINDING */ : GL_FRAMEBUFFER_BINDING;
+    GLint active=0;glGetIntegerv(binding,&active);
+    if(glGetError()!=GL_NO_ERROR||(GLuint)active!=expected)return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
     GLint align=0; glGetIntegerv(GL_PACK_ALIGNMENT,&align);
     if(glGetError()!=GL_NO_ERROR || !(align==1||align==2||align==4||align==8))
         return ARMR_GFX_PACK_STATE;
@@ -78,10 +79,10 @@ static int32_t layout_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint32
     *alignment=(uint32_t)align;return ARMR_GFX_OK;
 }
 static int32_t layout(const armr_angle_view_v1 *v,const uint32_t rect[4],uint32_t *alignment){
-    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?layout_for(ext,rect,alignment):r;
+    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?layout_for(0,ext,rect,alignment):r;
 }
-static int32_t copy_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint8_t *dst,size_t len){
-    uint32_t align=0;int32_t r=layout_for(ext,rect,&align);if(r!=ARMR_GFX_OK)return r;
+static int32_t copy_for(uint32_t fbo,armr_angle_extent_v1 ext,const uint32_t rect[4],uint8_t *dst,size_t len){
+    uint32_t align=0;int32_t r=layout_for(fbo,ext,rect,&align);if(r!=ARMR_GFX_OK)return r;
     size_t expected=(size_t)rect[2]*rect[3]*4;
     if(len!=expected||(!dst&&len))return ARMR_GFX_BOUND;
     if(!len)return ARMR_GFX_OK;
@@ -95,12 +96,33 @@ static int32_t copy_for(armr_angle_extent_v1 ext,const uint32_t rect[4],uint8_t 
     return error==GL_NO_ERROR?ARMR_GFX_OK:ARMR_GFX_GL_ERROR;
 }
 static int32_t copy(const armr_angle_view_v1 *v,const uint32_t rect[4],uint8_t *dst,size_t len){
-    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?copy_for(ext,rect,dst,len):r;
+    armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);return r==ARMR_GFX_OK?copy_for(0,ext,rect,dst,len):r;
 }
 const armr_pixel_api_v1 *armr_gl_get_pixel_api_v1(void){static const armr_pixel_api_v1 api={1,sizeof(armr_pixel_api_v1),layout,copy};return &api;}
+static int32_t target_extent(const armr_angle_view_v1 *v,const uint32_t *q,armr_angle_extent_v1 *out){
+    if(!q||!out)return ARMR_GFX_BAD_ARGUMENT;
+    if(!q[4])return armr_angle_extent(v,out);
+    int32_t r=check(v);if(r!=ARMR_GFX_OK)return r;
+    GLint active=0;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&active);
+    if(glGetError()!=GL_NO_ERROR||(GLuint)active!=q[4])return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+    GLenum state=glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if(glGetError()!=GL_NO_ERROR)return ARMR_GFX_GL_ERROR;
+    if(state!=GL_FRAMEBUFFER_COMPLETE)return ARMR_GFX_INCOMPLETE_FBO;
+    if(!q[5]||!q[6]||q[5]>2048||q[6]>2048)return ARMR_GFX_BOUND;
+    out->width=q[5];out->height=q[6];return ARMR_GFX_OK;
+}
+static int32_t layout2(const armr_angle_view_v1 *v,const uint32_t *q,uint32_t *alignment){
+    armr_angle_extent_v1 ext;int32_t r=target_extent(v,q,&ext);
+    return r==ARMR_GFX_OK?layout_for(q[4],ext,q,alignment):r;
+}
+static int32_t copy2(const armr_angle_view_v1 *v,const uint32_t *q,uint8_t *dst,size_t len){
+    armr_angle_extent_v1 ext;int32_t r=target_extent(v,q,&ext);
+    return r==ARMR_GFX_OK?copy_for(q[4],ext,q,dst,len):r;
+}
+const armr_pixel_api_v1 *armr_gl_get_pixel_api_v2(void){static const armr_pixel_api_v1 api={2,sizeof(armr_pixel_api_v1),layout2,copy2};return &api;}
 int32_t armr_angle_read_rgba8(const armr_angle_view_v1 *v,uint8_t *dst,size_t len){
     armr_angle_extent_v1 ext;int32_t r=armr_angle_extent(v,&ext);if(r!=ARMR_GFX_OK)return r;
-    const uint32_t rect[4]={0,0,ext.width,ext.height};return copy_for(ext,rect,dst,len);
+    const uint32_t rect[4]={0,0,ext.width,ext.height};return copy_for(0,ext,rect,dst,len);
 }
 int32_t armr_angle_swap(const armr_angle_view_v1 *v) {
     int32_t r=check(v); if(r!=ARMR_GFX_OK) return r;

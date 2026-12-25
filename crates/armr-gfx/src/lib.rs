@@ -4,12 +4,14 @@
 use std::{marker::PhantomData, rc::Rc};
 
 pub mod draw;
+mod framebuffer;
 pub mod gles;
 pub mod guest_egl;
 pub mod info;
 pub mod pacing;
 pub mod pixels;
 pub mod proc_slot;
+mod renderbuffer;
 pub mod session;
 pub mod strings;
 mod texture;
@@ -24,6 +26,7 @@ pub enum GfxError {
     PackState,
     Bound,
     Framebuffer,
+    FramebufferIncomplete,
     Abi,
     Allocation,
     Blit,
@@ -41,6 +44,7 @@ fn status(n: i32) -> Result<(), GfxError> {
         5 => GfxError::PackState,
         6 => GfxError::Bound,
         7 => GfxError::Framebuffer,
+        8 => GfxError::FramebufferIncomplete,
         v => GfxError::Unknown(v),
     })
 }

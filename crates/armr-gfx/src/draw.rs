@@ -59,6 +59,20 @@ pub const IMPORTS: &[&str] = &[
     "glUniform2f",
     "glUniform3f",
     "glUniform4f",
+    "glGenFramebuffers",
+    "glBindFramebuffer",
+    "glFramebufferTexture2D",
+    "glCheckFramebufferStatus",
+    "glDeleteFramebuffers",
+    "glIsFramebuffer",
+    "glGenRenderbuffers",
+    "glBindRenderbuffer",
+    "glRenderbufferStorage",
+    "glFramebufferRenderbuffer",
+    "glDeleteRenderbuffers",
+    "glIsRenderbuffer",
+    "glGetRenderbufferParameteriv",
+    "glGetFramebufferAttachmentParameteriv",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -161,6 +175,7 @@ struct Attrib {
 #[derive(Default)]
 pub(crate) struct Objects {
     tex: crate::texture::Textures,
+    fb: crate::framebuffer::Framebuffers,
     sh: BTreeMap<u32, Shader>,
     pg: BTreeMap<u32, Program>,
     bf: BTreeMap<u32, Buffer>,
@@ -261,12 +276,19 @@ impl Objects {
             0x8b8d => Some(self.program),
             0x8894 => Some(self.array),
             0x8895 => Some(self.elements),
+            0x8ca7 => Some(self.fb.renderbuffer_binding()),
+            0x8ca6 => Some(self.fb.bound()),
             0x8069 => Some(self.tex.binding()),
             _ => None,
         }
     }
+    pub(crate) fn target(&self) -> (u32, u32, u32) {
+        self.fb.target(&self.tex)
+    }
     fn room(&self, n: usize) -> R<()> {
-        if self.tex.count() + self.bf.len() + self.sh.len() + self.pg.len() + n > MAX_OBJS {
+        if self.fb.count() + self.tex.count() + self.bf.len() + self.sh.len() + self.pg.len() + n
+            > MAX_OBJS
+        {
             Err(DrawError::Guest(OOM))
         } else {
             Ok(())
@@ -347,7 +369,16 @@ impl Objects {
             if opcode == 22 {
                 self.room(nonneg(x[0])?)?;
             }
+            if opcode == 29 {
+                return self.fb.delete_textures(&mut self.tex, x, io, invoke);
+            }
             return self.tex.call(opcode, x, io, invoke);
+        }
+        if (53..=66).contains(&opcode) {
+            if matches!(opcode, 53 | 59) {
+                self.room(nonneg(x[0])?)?;
+            }
+            return self.fb.call(&mut self.tex, opcode, x, io, invoke);
         }
         match name {
             "glCreateShader" | "glCreateProgram" => {

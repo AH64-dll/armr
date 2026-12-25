@@ -225,6 +225,14 @@ impl<'a> Dynamic<'a> {
     pub fn versioned_export(&self, name: &[u8], version: &[u8]) -> Option<u64> {
         self.versioned_exports.get(name)?.get(version).copied()
     }
+    pub(crate) fn tls_exports(&self) -> impl Iterator<Item = (&[u8], u64)> + '_ {
+        self.tls_exports.iter().map(|(&n, &v)| (n, v))
+    }
+    pub(crate) fn tls_versioned_exports(&self) -> impl Iterator<Item = (&[u8], &[u8], u64)> + '_ {
+        self.tls_versions
+            .iter()
+            .flat_map(|(&n, vs)| vs.iter().map(move |(&v, &a)| (n, v, a)))
+    }
     pub(crate) fn tls_export(&self, name: &[u8], version: Option<&[u8]>) -> Option<u64> {
         match version {
             Some(v) => self.tls_versions.get(name)?.get(v).copied(),

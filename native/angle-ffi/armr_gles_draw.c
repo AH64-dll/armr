@@ -110,6 +110,20 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 50:glUniform2f((GLint)a[0],float32(a[1]),float32(a[2]));break;
     case 51:glUniform3f((GLint)a[0],float32(a[1]),float32(a[2]),float32(a[3]));break;
     case 52:glUniform4f((GLint)a[0],float32(a[1]),float32(a[2]),float32(a[3]),float32(a[4]));break;
+    case 53:{GLuint h=0;glGenFramebuffers(1,&h);*value=h;break;}
+    case 54:glBindFramebuffer(GL_FRAMEBUFFER,a[0]);break;
+    case 55:glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,a[0],0);break;
+    case 56:*value=glCheckFramebufferStatus(GL_FRAMEBUFFER);break;
+    case 57:glDeleteFramebuffers(1,&a[0]);break;
+    case 58:*value=glIsFramebuffer(a[0])?1u:0u;break;
+    case 59:{GLuint h=0;glGenRenderbuffers(1,&h);*value=h;break;}
+    case 60:glBindRenderbuffer(GL_RENDERBUFFER,a[0]);break;
+    case 61:glRenderbufferStorage(GL_RENDERBUFFER,a[0],(GLsizei)a[1],(GLsizei)a[2]);break;
+    case 62:glFramebufferRenderbuffer(GL_FRAMEBUFFER,a[0],GL_RENDERBUFFER,a[1]);break;
+    case 63:glDeleteRenderbuffers(1,&a[0]);break;
+    case 64:*value=glIsRenderbuffer(a[0])?1u:0u;break;
+    case 65:glGetRenderbufferParameteriv(GL_RENDERBUFFER,a[0],&i);*value=(uint32_t)i;break;
+    case 66:glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,a[0],a[1],&i);*value=(uint32_t)i;break;
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

@@ -19,7 +19,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
-    fn armr_gl_get_pixel_api_v1() -> *const PixelApi;
+    fn armr_gl_get_pixel_api_v2() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
@@ -87,7 +87,7 @@ impl<B: Blit> NativeGles<B> {
         };
         // SAFETY: caller provides the appropriate native target lifetime/thread.
         Ok(Self {
-            pixels: unsafe { armr_gl_get_pixel_api_v1().as_ref() }
+            pixels: unsafe { armr_gl_get_pixel_api_v2().as_ref() }
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,
             info: unsafe { armr_gl_get_info_api_v1().as_ref() }
                 .ok_or(Error::Setup(armr_gfx::session::InitError::Abi))?,

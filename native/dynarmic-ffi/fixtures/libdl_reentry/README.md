@@ -23,3 +23,12 @@ thread; a separate Rust control verifies rollback/quarantine, cross-thread
 refusal and per-thread error buffer identity. Recursive loading of an unrelated
 new graph, guest ELF TLS relocation, general app thread orchestration and any
 native Windows execution are outside this evidence.
+
+The same oracle also supports whole-graph startup re-entry: add the build flag
+--startup, then invoke fixture_reentrant with --startup before its three paths.
+The root now has a real dependency relocation and a constructor of its own.
+A trusted single owner calls the initial graph constructors; plugin and root can
+open their own pending handles and inspect the pending graph without exposing its
+handles to another logical thread. Only after both real callbacks return is the
+root published to subsequent calls. Both constructors run once, three phdr
+callbacks return correctly, and the retained handle cleanup is still one.

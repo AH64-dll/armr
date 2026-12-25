@@ -139,6 +139,45 @@ impl<'a> PreparedModules<'a> {
         }
         Ok((ModuleSet { ready }, tls))
     }
+    /// Open later TLS-free objects that may use initial-exec references into
+    /// a committed startup template. No module may enlarge that template.
+    pub(crate) fn link_with_prior_tls(
+        &self,
+        mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,
+        mut tls: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<static_tls::TlsTarget>,
+        mut host: impl FnMut(&[u8]) -> Option<u64>,
+    ) -> std::result::Result<ModuleSet<'_>, ModuleError> {
+        let mut ready: Vec<LoadedModule<'_>> = Vec::new();
+        for (name, p) in &self.order {
+            if p.tls().is_some() {
+                return Err(Error::Unsupported(1030).into());
+            }
+            let metadata = p.dynamic()?;
+            let image = metadata.relocate_initial_exec(
+                |sym, version| {
+                    prior(sym, version).or_else(|| match version {
+                        Some(r) => ready
+                            .iter()
+                            .find(|m| m.name.as_bytes() == r.library)?
+                            .metadata
+                            .versioned_export(sym, r.version),
+                        None => ready
+                            .iter()
+                            .find_map(|m| m.metadata.export(sym))
+                            .or_else(|| host(sym)),
+                    })
+                },
+                None,
+                &mut tls,
+            )?;
+            ready.push(LoadedModule {
+                name,
+                metadata,
+                image,
+            });
+        }
+        Ok(ModuleSet { ready })
+    }
     pub(crate) fn link_with_prior(
         &self,
         mut prior: impl FnMut(&[u8], Option<VersionRequirement<'_>>) -> Option<u64>,

@@ -43,3 +43,7 @@ required-features = ["native-jit"]
 [[example]]
 name = "fixture_tls"
 required-features = ["multi-cpu"]
+
+[[example]]
+name = "fixture_tls_loader"
+required-features = ["native-jit"]

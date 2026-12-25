@@ -65,3 +65,7 @@ This is neither a Windows test nor a game, APK, ART or production desktop JVM ac
 Later integration: `armr-native-activity` binds these tables on the checked guest main thread and handles JNI implicit scopes, GetObjectClass and JNI_OnLoad in real ARM64 calls. Its separate, deliberately narrow opt-in desktop-probe test forwards only five known signatures to the real original Java Probe in a bounded, isolated *process*, with six actual invocations from one native guest. Compared with the standalone Java oracle above, this exercises the guest→Rust→Java path, not just Java itself; it still does not verify an in-process JVM adapter, arbitrary JVM methods, ART or Android games.
 
 The opt-in native Activity driver also handles genuine RegisterNatives and UnregisterNatives (215/216) against exact admitted executable-mapping identity, and can invoke a registered activity instance method returning an int with at most six int parameters on the actual guest CPU. The original registered-lifecycle test observes 79 for 4×21−5, validates the actual activity receiver, rejects wrong arity/unknown name and refuses the same call after the guest unregisters its class. This deliberately limited typed invocation does not dispatch arbitrary method signatures into the host JVM.
+
+See [the generated A4 parity inventory](coverage/README.md) for a complete
+named C++ baseline vs actual Rust runtime slot comparison. It overrides early
+component-level scope summaries where subsequent integration added a real route.

@@ -28,7 +28,10 @@ def main():
     p.add_argument("--process-helper-out", type=Path, help="build matching two-DSO initializer/finalizer variant")
     p.add_argument("--process-tls", action="store_true", help="two DSO original activity using native initial-exec static TLS")
     p.add_argument("--shutdown-probe", action="store_true", help="release intentionally outstanding JNI buffers on stop")
+    p.add_argument("--process-package", action="store_true", help="combine TLS/constructors and real package-owned asset reads")
     a = p.parse_args()
+    if a.process_package and not a.process_tls: p.error("--process-package requires --process-tls")
+
     if a.process_tls and not a.process_helper_out: p.error("--process-tls requires --process-helper-out")
 
     if a.process_helper_out and (not a.process_probe or a.process_helper_out.exists() or a.process_helper_out.absolute()==a.out.absolute()):
@@ -66,6 +69,7 @@ OFF(ANativeActivityCallbacks,onConfigurationChanged,112);OFF(ANativeActivityCall
         o=d/"guest.o"; image=d/"activity.so"
         variant = ["-DARMR_EGL_VARIANT","-DEGL_NO_PLATFORM_SPECIFIC_TYPES","-I",a.egl_headers] if a.egl_headers else []
         if a.negative_jni_version: variant.append("-DARMR_NEGATIVE_JNI_VERSION")
+        if a.process_package: variant.append("-DARMR_PACKAGE_ASSETS")
         if a.process_helper_out: variant.append("-DARMR_HELPER")
         if a.process_tls: variant.extend(["-DARMR_STATIC_TLS","-fno-emulated-tls","-ftls-model=initial-exec"])
         cc = [str(a.clang),*variant,("--target=aarch64-linux-android29" if a.process_tls else "--target=aarch64-linux-android26"),"-ffreestanding","-nostdinc","-include",h,"-I",d,
@@ -78,8 +82,13 @@ OFF(ANativeActivityCallbacks,onConfigurationChanged,112);OFF(ANativeActivityCall
             subprocess.run([*cc,HERE/"process_helper.c","-o",d/"helper.o"],check=True)
             subprocess.run([*linker,"-soname",helper.name,"-o",helper,d/"helper.o"],check=True)
             deps=[helper]
+        extra=[]
+        if a.process_package:
+            asset_o=d/"assets.o"
+            subprocess.run([*cc,"-DANativeActivity_onCreate=armr_package_assets",HERE/"staged_asset_canary.c","-o",asset_o],check=True)
+            extra.append(asset_o)
         subprocess.run([*cc,source,"-o",o],check=True)
-        subprocess.run([*linker,"-soname","libarmrfixture.so","-o",image,o,*deps],check=True)
+        subprocess.run([*linker,"-soname","libarmrfixture.so","-o",image,o,*extra,*deps],check=True)
         if a.process_helper_out:
             with a.process_helper_out.open("xb") as dst, helper.open("rb") as src:
                 shutil.copyfileobj(src,dst)

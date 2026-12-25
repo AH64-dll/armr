@@ -4,7 +4,7 @@ use armr_android::{native::Delivery, Event, Phase};
 use armr_cpu::owned::Registers;
 use armr_memory::AddressSpace;
 use std::path::Path;
-struct NoMedia;
+pub(crate) struct NoMedia;
 impl Media for NoMedia {
     fn imports(&self) -> &'static [&'static str] {
         &[]

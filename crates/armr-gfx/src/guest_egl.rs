@@ -524,10 +524,17 @@ impl<'a> GuestEgl<'a> {
                         return Err(Error::Egl(BAD_CTX));
                     }
                     let mut view = self.ses.current().map_err(Error::Backend)?;
-                    self.last_probe = self
-                        .presenter
-                        .present(&mut view, path, target, true, false)
-                        .map_err(Error::Backend)?;
+                    let (bound, _, _) = self.objects.target();
+                    if bound != 0 {
+                        crate::gles::switch_framebuffer(self.gl, &view, bound, 0)
+                            .map_err(Error::Backend)?;
+                    }
+                    let presented = self.presenter.present(&mut view, path, target, true, false);
+                    if bound != 0 {
+                        crate::gles::switch_framebuffer(self.gl, &view, 0, bound)
+                            .map_err(Error::Backend)?;
+                    }
+                    self.last_probe = presented.map_err(Error::Backend)?;
                     Ok(1)
                 }
                 "eglDestroyContext" => {
@@ -684,7 +691,7 @@ impl<'a> GuestEgl<'a> {
         io: &mut impl ObjectIo,
     ) -> Result<(), Error> {
         let s = self.ses.current().map_err(Error::Backend)?;
-        let result = crate::pixels::read(api, &s, x, io);
+        let result = crate::pixels::read(api, &s, x, self.objects.target(), io);
         self.finish_graphics(result)
     }
     pub fn dispatch_gl(&mut self, name: &str, x: [u64; 4], v: [u64; 4]) -> Result<u32, Error> {

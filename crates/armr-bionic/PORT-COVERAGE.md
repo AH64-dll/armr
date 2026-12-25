@@ -127,3 +127,38 @@ private TLS using TPIDR_EL0. Both return 42 from their independent seed 41,
 main thread stays 41, joined full blocks become unmapped. This is
 startup initial-exec TLS only, not a generic dynamic TLS vector or later
 dlopen TLS, nor Java worker attachment.
+
+Import ownership follow-up: a sealed bionic Imports table installs once in
+its authoritative process map. Every named SVC validates its full-region
+MappingKey, exact RX permissions and selected SVC/RET bytes. Independent
+byte-identical maps, stale remaps, writable/non-RX tables and duplicate
+installations refuse rather than invoking a host service from wrong scope.
+
+Granted-file mapping slice: mmap/mmap64 admit actual regular readable
+FDs for MAP_PRIVATE snapshots, checked aligned offset, page-rounded
+bounded length (64 MiB per in-flight session snapshot), final partial
+EOF page zero-fill and refusal of pages wholly beyond EOF. Stage bytes
+with positioned reads outside the process-wide memory lock; retain the
+original open-file description during read and never advance shared FD
+cursor. Private guest writes are not written back; MADV_DONTNEED restores
+the saved image. Descriptor grants authorize data only, not execution.
+Actual Linux file controls verify serial and shared import path, FD cursor,
+byte positions/EOF, close/reuse, no writeback, restore, denied executable
+mapping, refused MAP_SHARED and Stop. The original bionic_mappings.cpp
+supports a file-backed MAP_SHARED snapshot and munmap flush, so this is a
+useful supported subset/extension rather than that baseline equivalence:
+MAP_SHARED writeback/coherence, fixed-address and grow-down stack flags,
+raw mapping syscalls, and SIGBUS beyond EOF remain outstanding. Native
+Windows execution remains unverified.
+
+Thread-storage owner follow-up (requires core 8ba572d): real Services
+attachment binds the thread registry to one AddressSpace owner for its
+entire lifetime, even if its first allocation has since been freed or all
+threads detached. Each invocation and scheduler/once path validates its
+thread's exact MappingKey rather than trusting numeric allocation IDs
+shared by independent maps. Stack guard entropy is generated outside any
+shared guest memory write lock. Cross-process byte-identical TLS,
+foreign attach at different address and foreign rebind after final
+thread detach are refused without modifying foreign bytes. Same-session
+reattach at a new allocation after detach still works. Raw fixture-only
+call/call_shared do not authorize named CPU dispatch.

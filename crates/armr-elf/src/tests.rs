@@ -795,3 +795,74 @@ fn guest_libdl_errors_are_per_thread_and_faulting_ctor_quarantined_with_handles(
     assert_eq!(loader.discard_for_exit(&mut mem), Ok(1));
     assert_eq!(mem.mapped_bytes(), used);
 }
+
+#[cfg(feature = "mapped-memory")]
+#[test]
+fn initial_graph_only_owner_reenters_until_dependency_then_root_complete() {
+    use armr_memory::AddressSpace;
+    use modules::{
+        handles::{DlError, Handles, OpenReply},
+        runtime::{Open, Registry},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let dep = linker_fixture();
+    let mut root = dep.clone();
+    root[0x401..0x406].copy_from_slice(b"base1");
+    let cat = BTreeMap::from([("base1", dep.as_slice()), ("root", root.as_slice())]);
+    let host = BTreeMap::from([(
+        "owned".to_owned(),
+        BTreeMap::from([(b"service".to_vec(), 0xc800)]),
+    )]);
+    let mut m = AddressSpace::new(1 << 20, 64);
+    let mut r = Registry::new(0x10000).unwrap();
+    let Open::Staged(token) = r
+        .stage(
+            "root",
+            &cat,
+            &BTreeSet::from(["owned"]),
+            |_| Some(0xc800),
+            &mut m,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut dl = Handles::new_startup(r, token, 1, host, 0xf0000, 16, 4096).unwrap();
+    dl.attach_thread(1).unwrap();
+    assert_eq!(dl.attach_thread(2), Err(DlError::Busy));
+    let OpenReply::CallInitializer { address, token } =
+        dl.start_initializers(1, token, &m).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(address, 0x10800 + (1u64 << 32));
+    let OpenReply::Handle(global) = dl.open(1, None, 2, &cat, &mut m).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dl.symbol(1, global, b"f", &m), Ok(0x10800));
+    assert_eq!(dl.phdr_snapshot(1, &m).unwrap().len(), 2);
+    let OpenReply::Handle(root) = dl.open(1, Some(b"root"), 2, &cat, &mut m).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dl.symbol(1, root, b"f", &m), Ok(0x10800));
+    let OpenReply::CallInitializer { address, token } =
+        dl.initializer_returned(1, token, address, &m).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(address, 0x10800);
+    assert_eq!(dl.attach_thread(2), Err(DlError::Busy));
+    assert_eq!(
+        dl.initializer_returned(1, token, address, &m),
+        Ok(OpenReply::Handle(0))
+    );
+    dl.attach_thread(2).unwrap();
+    assert_eq!(dl.symbol(2, root, b"f", &m), Ok(address));
+    assert_eq!(
+        dl.open(2, Some(b"root"), 2, &cat, &mut m).unwrap(),
+        OpenReply::Handle(root)
+    );
+    dl.close(2, root, &mut m).unwrap();
+    dl.close(1, root, &mut m).unwrap();
+    dl.close(1, global, &mut m).unwrap();
+}

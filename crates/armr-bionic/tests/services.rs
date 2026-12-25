@@ -673,3 +673,54 @@ fn stat_wire_and_truncate_observe_actual_regular_file() {
     assert_eq!(call("getcwd", args(out, 2, 0, 0), &mut m), ok(out));
     assert_eq!(&m.data[32..34], b"/\0");
 }
+
+#[test]
+fn session_thread_storage_cannot_cross_process_or_rebind_after_detach() {
+    use armr_memory::{AddressSpace, Permissions};
+    use std::sync::Mutex;
+    let s = Services::new(Fixed);
+    // Numeric allocation IDs and addresses are identical but not authority.
+    let mut first = AddressSpace::new(128, 2);
+    first.map(BASE, 64, Permissions::RW, &[]).unwrap();
+    let mut second = AddressSpace::new(128, 2);
+    second.map(BASE, 64, Permissions::RW, &[0xa5; 64]).unwrap();
+    second
+        .map(BASE + 128, 64, Permissions::RW, &[0xa6; 64])
+        .unwrap();
+    assert_eq!(
+        first.allocation_id(BASE, 64),
+        second.allocation_id(BASE, 64)
+    );
+    let t = s.attach_serial(BASE, &mut first).unwrap();
+    assert_eq!(
+        s.invoke_serial(t, "close", args(99, 0, 0, 0), &mut second),
+        Err(DispatchError::InvalidThreadStorage)
+    );
+    let foreign = Mutex::new(second);
+    assert_eq!(
+        s.invoke(t, "close", args(99, 0, 0, 0), &foreign),
+        Err(DispatchError::InvalidThreadStorage)
+    );
+    assert_eq!(s.attach_thread_at(BASE + 128, &foreign), Err(Errno::FAULT));
+    let mut preserved = [0; 64];
+    foreign
+        .lock()
+        .unwrap()
+        .read(BASE + 128, &mut preserved)
+        .unwrap();
+    assert_eq!(preserved, [0xa6; 64]);
+    foreign.lock().unwrap().read(BASE, &mut preserved).unwrap();
+    assert_eq!(preserved, [0xa5; 64]);
+    // Even after original receipt's allocation is gone the Services belongs
+    // to that process and its FD/heap/thread state must not be reused remotely.
+    s.threads.lock().unwrap().detach(t, true).unwrap();
+    first.unmap(BASE).unwrap();
+    assert_eq!(s.attach_thread_at(BASE + 128, &foreign), Err(Errno::FAULT));
+    first.map(BASE + 128, 64, Permissions::RW, &[]).unwrap();
+    let next = s.attach_serial(BASE + 128, &mut first).unwrap();
+    assert!(next > t);
+    assert_eq!(
+        s.invoke_serial(next, "gettid", [0; 6], &mut first),
+        Ok(u64::from(next))
+    );
+}

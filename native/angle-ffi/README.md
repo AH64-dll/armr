@@ -190,6 +190,35 @@ writes the guest pixel rows without touching padding. Ordinary 1/2/4/8 pack
 alignment is supported: an odd-width read may temporarily request tight native
 rows, with the original alignment restored before returning. The fallback
 presenter uses the same safe rule rather than failing solely on odd-width
-8-byte alignment. Non-neutral skip/PBO and non-default framebuffer remain
-explicitly unsupported here. The guest verifies a six-pixel crop crossing two
+8-byte alignment. Non-neutral skip/PBO state remains refused; ABI v1 continues to reject non-default framebuffers. The guest verifies a six-pixel crop crossing two
 texture rows, padding/canaries, preserved pack state, and out-of-surface refusal.
+
+### ES2 render-to-texture (bounded)
+
+The guest can generate, bind, delete and query its own framebuffer names,
+attach a level-zero RGBA2D texture at COLOR_ATTACHMENT0 and query actual native
+driver completeness. The texture stays charged to the same storage budget while
+a non-current FBO retains it after deletion. Readback ABI v2 checks the expected
+native binding and the *attachment* dimensions; the four-word v1 ABI is unchanged.
+During fallback presentation the host temporarily selects the actual default
+framebuffer and restores the guest binding even when the blit fails. This
+does not add MRTs, per-target ES3 read/draw, arbitrary mip levels, hardware tests, or new extensions.
+
+The freestanding AArch64 framebuffer fixture first clears the window blue, then
+draws a scissored shader patch into a separate 4×4 texture, swaps in a 2×1 colour attachment to check real contents and changed bounds, restores the original, then swaps while the FBO is still
+bound, samples the texture with a real shader and swaps again. Across two
+contexts it checks 1,024 exact Mesa pixels plus missing-attachment, crop-bound,
+deleted-texture, stale-name and failed-presentation controls. This is software
+pbuffer evidence only, not a game or a visible Windows/Linux window.
+
+The A5 renderbuffer path implements the C++ reference's three storage formats:
+DEPTH_COMPONENT16, STENCIL_INDEX8 and DEPTH24_STENCIL8 (when the actual driver
+accepts it). It bounds each dimension to 2048 and charges at most 32 MiB per
+context for renderbuffer storage, retaining storage for attachments in other
+FBOs after a guest name is deleted. The guest may attach depth, stencil or
+combined depth/stencil at the supported combined framebuffer target. Colour
+renderbuffers, MSAA, ES3-only draw/read targets and automatic format emulation
+are **not** provided. The offscreen fixture tests separate depth/stencil: a
+white shader fragment first fails and then passes each comparison according
+to actual stored values. A driver reporting its normal framebuffer status is
+required. Packed storage is an admitted request, not a portability promise.

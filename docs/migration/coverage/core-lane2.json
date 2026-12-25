@@ -1,0 +1,612 @@
+{
+  "schema": 1,
+  "baseline_commit": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
+  "core_source_tip": "a2f19312d8bc31e9a51934d7c4063df81f64eea8",
+  "scope": "A2 lane 2 disposition crosswalk; a status is a bounded contract, not full implementation, all-app parity, or Stage B promotion. Evidence IDs are exact historical lane commits or prefixes, and not claims of fresh tests against all source revisions. Independent integration ledger owns current combined evidence.",
+  "status_meaning": {
+    "implemented-scoped": "core contract passes specific controls; known wider/runtime gaps listed",
+    "partial": "actual implemented subset, incomplete baseline and wider scope",
+    "unported": "no equivalent full implementation for original contract"
+  },
+  "rows": [
+    {
+      "original_path": "native-runtime/win/aarch64/aarch64_guest_session.cpp",
+      "original_blob": "c6ae8d18ce44859e9e87494b8c43a16080c3ae43",
+      "status": "partial",
+      "paths": [
+        "crates/armr-cpu/src/lib.rs",
+        "crates/armr-cpu/src/owned.rs",
+        "crates/armr-cpu/src/owned/shared.rs",
+        "native/dynarmic-ffi/owned.cpp"
+      ],
+      "verified": [
+        "real pinned Linux Dynarmic call/return with checked scalar, vector and spill argument ABI",
+        "bounded slices, Stop, SVC, TPIDR_EL0, read/write/execute and exclusive operations",
+        "shared-map multi-owner serialized slices; exact locked address-space receipts"
+      ],
+      "evidence": [
+        "d416c33",
+        "5f1f8d9",
+        "3c2d33b",
+        "d27c596",
+        "2184981"
+      ],
+      "open": [
+        "native Windows execution and complete legacy call/error differential",
+        "all owner inter-slice breakpoint/redirect, process-signal coordination and rich instruction/import tracing",
+        "optional direct page-table/fast memory optimization and physical cost profiling; Stage B remains gated"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/aarch64_guest_session.h",
+      "original_blob": "4b12817e8c3ef7a5676bdb1418b21b36920bf7c6",
+      "status": "partial",
+      "paths": [
+        "crates/armr-cpu/src/lib.rs",
+        "crates/armr-cpu/src/owned.rs",
+        "crates/armr-cpu/src/owned/shared.rs",
+        "native/dynarmic-ffi/owned.cpp"
+      ],
+      "verified": [
+        "real pinned Linux Dynarmic call/return with checked scalar, vector and spill argument ABI",
+        "bounded slices, Stop, SVC, TPIDR_EL0, read/write/execute and exclusive operations",
+        "shared-map multi-owner serialized slices; exact locked address-space receipts"
+      ],
+      "evidence": [
+        "d416c33",
+        "5f1f8d9",
+        "3c2d33b",
+        "d27c596",
+        "2184981"
+      ],
+      "open": [
+        "native Windows execution and complete legacy call/error differential",
+        "all owner inter-slice breakpoint/redirect, process-signal coordination and rich instruction/import tracing",
+        "optional direct page-table/fast memory optimization and physical cost profiling; Stage B remains gated"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/armr_call_view.cpp",
+      "original_blob": "6f8f8c6bae0fa17cc80d3b74dd77a05685f6dd55",
+      "status": "unported",
+      "paths": [],
+      "verified": [],
+      "evidence": [],
+      "open": [
+        "original Windows live diagnostic viewer, file-tail classification and interactive filters; no equivalent Rust GUI claimed"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_dynamic_loader.cpp",
+      "original_blob": "cf13311ba13d12c4b51a514f9be3b5cf78387eeb",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/modules/runtime.rs",
+        "crates/armr-elf/src/modules/handles.rs",
+        "crates/armr-elf/src/modules/introspection.rs",
+        "crates/armr-elf/src/modules/libdl.rs"
+      ],
+      "verified": [
+        "exact input-catalog dependency load and transactional staging",
+        "real startup and later constructor same-owner reentry; staged visibility, failed graph quarantine and handle lifetime",
+        "actual guest dlopen/dlsym/dlclose/dlerror and introspection callbacks with root-first metadata",
+        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS"
+      ],
+      "evidence": [
+        "8062392",
+        "3e0349c",
+        "574efbc",
+        "a2058fe",
+        "eba6a3e",
+        "d6d2445",
+        "a2f1931"
+      ],
+      "open": [
+        "arbitrary nested new graph loads, full loader flags/namespaces and full ELF symbol interposition semantics",
+        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS; explicit refusal",
+        "full staged app integration and actual Windows/general third-party compatibility not yet verified"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_dynamic_loader.h",
+      "original_blob": "21b98411100da2efad16550592dbf82dfbc75077",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/modules/runtime.rs",
+        "crates/armr-elf/src/modules/handles.rs",
+        "crates/armr-elf/src/modules/introspection.rs",
+        "crates/armr-elf/src/modules/libdl.rs"
+      ],
+      "verified": [
+        "exact input-catalog dependency load and transactional staging",
+        "real startup and later constructor same-owner reentry; staged visibility, failed graph quarantine and handle lifetime",
+        "actual guest dlopen/dlsym/dlclose/dlerror and introspection callbacks with root-first metadata",
+        "fixed startup initial-exec TLS namespace; per-thread dlsym TLS addresses and real TLS fields; late TLS-free import of existing TLS"
+      ],
+      "evidence": [
+        "8062392",
+        "3e0349c",
+        "574efbc",
+        "a2058fe",
+        "eba6a3e",
+        "d6d2445",
+        "a2f1931"
+      ],
+      "open": [
+        "arbitrary nested new graph loads, full loader flags/namespaces and full ELF symbol interposition semantics",
+        "late TLS-bearing modules, dynamic TLS vectors, GD/LD/TLSDESC, arbitrary weak TLS; explicit refusal",
+        "full staged app integration and actual Windows/general third-party compatibility not yet verified"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_mappings.cpp",
+      "original_blob": "68dd10994c04a7083f2ff6990c4912a5b9e855eb",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/pages.rs",
+        "crates/armr-bionic/src/mappings.rs"
+      ],
+      "verified": [
+        "bounded anonymous mmap, munmap, mprotect and madvise with checked page ownership",
+        "private file snapshot model from supplied bytes; no escaped host path"
+      ],
+      "evidence": [
+        "560059a",
+        "5abddf6"
+      ],
+      "open": [
+        "host FD snapshot integration is platform lane and independently gated",
+        "legacy file-backed shared flush, live MAP_SHARED coherence and full VM ABI not claimed"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_mappings.h",
+      "original_blob": "3367e2a74d70f32f0bace6d72bfb60d84eb99d67",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/pages.rs",
+        "crates/armr-bionic/src/mappings.rs"
+      ],
+      "verified": [
+        "bounded anonymous mmap, munmap, mprotect and madvise with checked page ownership",
+        "private file snapshot model from supplied bytes; no escaped host path"
+      ],
+      "evidence": [
+        "560059a",
+        "5abddf6"
+      ],
+      "open": [
+        "host FD snapshot integration is platform lane and independently gated",
+        "legacy file-backed shared flush, live MAP_SHARED coherence and full VM ABI not claimed"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_memory.cpp",
+      "original_blob": "df75473f1f9363c9f2bb6ce3e40e971098658b2f",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/heap.rs",
+        "crates/armr-bionic/src/alloc.rs"
+      ],
+      "verified": [
+        "bounded first-fit malloc/alignment, zero-filled calloc, realloc, pinned blocks and free",
+        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers"
+      ],
+      "evidence": [
+        "ddec960",
+        "0895230"
+      ],
+      "open": [
+        "exact legacy full allocator import matrix/mallinfo and diagnostic counters; allocation traces/performance optimizations deferred"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_memory.h",
+      "original_blob": "ae5151e0d521950f028f1d3d07dd78cba4019cad",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/heap.rs",
+        "crates/armr-bionic/src/alloc.rs"
+      ],
+      "verified": [
+        "bounded first-fit malloc/alignment, zero-filled calloc, realloc, pinned blocks and free",
+        "origin-bound allocator and stale allocation refusal, verified in actual guest heap consumers"
+      ],
+      "evidence": [
+        "ddec960",
+        "0895230"
+      ],
+      "open": [
+        "exact legacy full allocator import matrix/mallinfo and diagnostic counters; allocation traces/performance optimizations deferred"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_memory_ops.cpp",
+      "original_blob": "bce35ce1403faa603cc10b3f6a7893ee869811b6",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/lib.rs",
+        "crates/armr-bionic/src/memops.rs",
+        "crates/armr-bionic/src/strings.rs"
+      ],
+      "verified": [
+        "checked permission and range handling, correct bytes and denial without partial guest mutation; bionic portable string/memory adapters maintained by lane 3"
+      ],
+      "evidence": [
+        "2acb5cd",
+        "d83fe3e",
+        "58734e8"
+      ],
+      "open": [
+        "full original libc edge-case inventory, runtime-optimized bulk operations and native Windows end-to-end evidence"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/bionic_memory_ops.h",
+      "original_blob": "89ce66c40e08cace51ef40d13264487ffbbaf4ad",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/lib.rs",
+        "crates/armr-bionic/src/memops.rs",
+        "crates/armr-bionic/src/strings.rs"
+      ],
+      "verified": [
+        "checked permission and range handling, correct bytes and denial without partial guest mutation; bionic portable string/memory adapters maintained by lane 3"
+      ],
+      "evidence": [
+        "2acb5cd",
+        "d83fe3e",
+        "58734e8"
+      ],
+      "open": [
+        "full original libc edge-case inventory, runtime-optimized bulk operations and native Windows end-to-end evidence"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/elf64_loader.cpp",
+      "original_blob": "cd4bd13d6b03cf6a19a269632824f3d254f38c59",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/lib.rs",
+        "crates/armr-elf/src/link.rs",
+        "crates/armr-elf/src/packed.rs",
+        "crates/armr-elf/src/versions.rs",
+        "crates/armr-elf/src/modules/static_tls.rs"
+      ],
+      "verified": [
+        "checked little-endian AArch64 ET_DYN load plans and load-bias alignment",
+        "actual C++ emitted fixtures matched loader accept/refuse, relocation and post-relocation bytes",
+        "ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE, RELR, Android packed RELA, ctor/dtor order",
+        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph"
+      ],
+      "evidence": [
+        "5772192",
+        "75c7469",
+        "97cd527",
+        "7423b6d",
+        "2184981",
+        "a2f1931"
+      ],
+      "open": [
+        "unsupported ELF types/architectures/relocations, GNU IFUNC, non-RELA, untyped external host versions",
+        "general DTV and late TLS-bearing objects; broader ELF corpus and Windows test"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/elf64_loader.h",
+      "original_blob": "313a4b30c4b398003ab54b176ff6c5356f5f8154",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/lib.rs",
+        "crates/armr-elf/src/link.rs",
+        "crates/armr-elf/src/packed.rs",
+        "crates/armr-elf/src/versions.rs",
+        "crates/armr-elf/src/modules/static_tls.rs"
+      ],
+      "verified": [
+        "checked little-endian AArch64 ET_DYN load plans and load-bias alignment",
+        "actual C++ emitted fixtures matched loader accept/refuse, relocation and post-relocation bytes",
+        "ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE, RELR, Android packed RELA, ctor/dtor order",
+        "exact named ELF versions for admitted matching provider; static initial-exec TLS for explicit startup graph"
+      ],
+      "evidence": [
+        "5772192",
+        "75c7469",
+        "97cd527",
+        "7423b6d",
+        "2184981",
+        "a2f1931"
+      ],
+      "open": [
+        "unsupported ELF types/architectures/relocations, GNU IFUNC, non-RELA, untyped external host versions",
+        "general DTV and late TLS-bearing objects; broader ELF corpus and Windows test"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/elf64_modules.cpp",
+      "original_blob": "57fa16aea0302817dec2458ab6398960a15d331b",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/modules.rs",
+        "crates/armr-elf/src/modules/runtime.rs",
+        "crates/armr-elf/src/modules/catalog.rs"
+      ],
+      "verified": [
+        "deterministic root/dependency admission, exact module and version names, checked relocation and mapped transaction",
+        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO"
+      ],
+      "evidence": [
+        "a827907",
+        "7cdb0ca",
+        "052ea66",
+        "e68353f",
+        "a2f1931"
+      ],
+      "open": [
+        "cyclic dependency loading and general dynamic namespace semantics not claimed",
+        "legacy executable code substitution not enabled in migration; no game-specific behavior patching",
+        "full arbitrary package launcher integration remains separate"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/elf64_modules.h",
+      "original_blob": "97e1c1587816ebedf8b313567e4bc9d8b2693b6b",
+      "status": "partial",
+      "paths": [
+        "crates/armr-elf/src/modules.rs",
+        "crates/armr-elf/src/modules/runtime.rs",
+        "crates/armr-elf/src/modules/catalog.rs"
+      ],
+      "verified": [
+        "deterministic root/dependency admission, exact module and version names, checked relocation and mapped transaction",
+        "real native multi-module constructors/destructors; export scope and callback origin checks across dependency DSO"
+      ],
+      "evidence": [
+        "a827907",
+        "7cdb0ca",
+        "052ea66",
+        "e68353f",
+        "a2f1931"
+      ],
+      "open": [
+        "cyclic dependency loading and general dynamic namespace semantics not claimed",
+        "legacy executable code substitution not enabled in migration; no game-specific behavior patching",
+        "full arbitrary package launcher integration remains separate"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/elf64_probe.cpp",
+      "original_blob": "ce5e14262728ae79b3c58f87b9031939103568cb",
+      "status": "partial",
+      "paths": [
+        "crates/armr-cpu/examples/fixture_call.rs",
+        "crates/armr-cpu/examples/fixture_modules.rs",
+        "crates/armr-cpu/examples/fixture_versioned.rs",
+        "crates/armr-cpu/examples/fixture_tls_loader.rs"
+      ],
+      "verified": [
+        "bounded genuine native diagnostic runs on explicitly supplied self-authored original ELF controls; exact independent fixture receipts"
+      ],
+      "evidence": [
+        "d416c33",
+        "052ea66",
+        "7423b6d",
+        "a2f1931"
+      ],
+      "open": [
+        "legacy probe CLI flags/output/real application diagnostic parity; no generic APK execution documented by these examples"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_address_space.cpp",
+      "original_blob": "7ef3277d743905a3d1683b052e20d41e4026a237",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/lib.rs",
+        "crates/armr-memory/src/batch.rs",
+        "crates/armr-memory/src/broker.rs"
+      ],
+      "verified": [
+        "bounded checked sparse address maps, permissions, instruction fetch, atomic compare/exchange and mapping identity",
+        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes"
+      ],
+      "evidence": [
+        "2acb5cd",
+        "2ef70c0",
+        "b10212f",
+        "d83fe3e",
+        "a2058fe",
+        "0895230"
+      ],
+      "open": [
+        "exact original range/query diagnostics, every libc string scan and general shared file mappings; no fast page-table claim"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_address_space.h",
+      "original_blob": "7e48ad1aefb24fab75178cb96939002b070382bb",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/lib.rs",
+        "crates/armr-memory/src/batch.rs",
+        "crates/armr-memory/src/broker.rs"
+      ],
+      "verified": [
+        "bounded checked sparse address maps, permissions, instruction fetch, atomic compare/exchange and mapping identity",
+        "transactional map publication/release; same-space shared-memory broker; no partial cross-page denied writes"
+      ],
+      "evidence": [
+        "2acb5cd",
+        "2ef70c0",
+        "b10212f",
+        "d83fe3e",
+        "a2058fe",
+        "0895230"
+      ],
+      "open": [
+        "exact original range/query diagnostics, every libc string scan and general shared file mappings; no fast page-table claim"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_function_table.cpp",
+      "original_blob": "4e9dff5082bcfd47c1d5ffc6fcd73d999f6178b4",
+      "status": "partial",
+      "paths": [
+        "crates/armr-jni/src/table.rs",
+        "crates/armr-native-activity/src/jni.rs"
+      ],
+      "verified": [
+        "actual guest JavaVM/JNIEnv table ABI via specialized typed JNI objects and exact SVC/owner dispatch; guest class/string/ref operations and root dependency callbacks proved by lane 5"
+      ],
+      "evidence": [
+        "0a0543b",
+        "6ca579b",
+        "ab78b4f"
+      ],
+      "open": [
+        "original generic arbitrary named table builder/null-assignment and inline exception-flag optimization not reproduced as generic feature; broader JNI/ART scope remains lane 4/5"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_function_table.h",
+      "original_blob": "66c70927197811b49e59067199376e8678ff01c0",
+      "status": "partial",
+      "paths": [
+        "crates/armr-jni/src/table.rs",
+        "crates/armr-native-activity/src/jni.rs"
+      ],
+      "verified": [
+        "actual guest JavaVM/JNIEnv table ABI via specialized typed JNI objects and exact SVC/owner dispatch; guest class/string/ref operations and root dependency callbacks proved by lane 5"
+      ],
+      "evidence": [
+        "0a0543b",
+        "6ca579b",
+        "ab78b4f"
+      ],
+      "open": [
+        "original generic arbitrary named table builder/null-assignment and inline exception-flag optimization not reproduced as generic feature; broader JNI/ART scope remains lane 4/5"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_heap.cpp",
+      "original_blob": "b3591ba99bb42ae93a1b7212ef7480101e678c71",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/heap.rs"
+      ],
+      "verified": [
+        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership"
+      ],
+      "evidence": [
+        "ddec960",
+        "0895230"
+      ],
+      "open": [
+        "legacy direct page table, committed-memory fast path, detailed telemetry/dispatch sampling and real performance measurements deferred; exact full allocator behavior not claimed"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_heap.h",
+      "original_blob": "ca8cee007287636b4c93a32bbb8542272b05b30d",
+      "status": "partial",
+      "paths": [
+        "crates/armr-memory/src/heap.rs"
+      ],
+      "verified": [
+        "bounded guest allocation and checked generation/origin, aligned blocks, zeroed allocation, realloc and pinned ownership"
+      ],
+      "evidence": [
+        "ddec960",
+        "0895230"
+      ],
+      "open": [
+        "legacy direct page table, committed-memory fast path, detailed telemetry/dispatch sampling and real performance measurements deferred; exact full allocator behavior not claimed"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/guest_thread_stack.h",
+      "original_blob": "8c32420ef0ba9ae9f222b7e2eca39d4bac5b0ae6",
+      "status": "implemented-scoped",
+      "paths": [
+        "crates/armr-memory/src/stack.rs",
+        "crates/armr-cpu/src/owned.rs"
+      ],
+      "verified": [
+        "guarded exact-map owner stack, atomic complete publication and release, paused SP range/alignment/ownership, real integer/float/vector spills"
+      ],
+      "evidence": [
+        "5f1f8d9",
+        "d64435c",
+        "0895230"
+      ],
+      "open": [
+        "native Windows end-to-end, nested ABI beyond validated guest callbacks/spill types and comprehensive parity not asserted"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/import_registry.cpp",
+      "original_blob": "db35f9b3fa89bdf2b9de8374064da0b94a57d62e",
+      "status": "partial",
+      "paths": [
+        "crates/armr-bionic/src/imports.rs",
+        "crates/armr-cpu/src/lib.rs",
+        "crates/armr-elf/src/modules/libdl.rs"
+      ],
+      "verified": [
+        "explicit sealed native import slots, actual checked SVC PC/opcode, address-space mapping receipt and owner checks (lane 3)",
+        "scalar/vector marshalling and typed JNI/libdl service adapters"
+      ],
+      "evidence": [
+        "77eefee",
+        "d98168a",
+        "a2058fe",
+        "a2f1931"
+      ],
+      "open": [
+        "full arbitrary legacy registration, data symbols/import callback journal, legacy full vector/transfer control dispatch and original tool UI; named capabilities not faked"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/import_registry.h",
+      "original_blob": "bc30bd623025c2245a1cc6ca0efca81e633335c1",
+      "status": "partial",
+      "paths": [
+        "crates/armr-bionic/src/imports.rs",
+        "crates/armr-cpu/src/lib.rs",
+        "crates/armr-elf/src/modules/libdl.rs"
+      ],
+      "verified": [
+        "explicit sealed native import slots, actual checked SVC PC/opcode, address-space mapping receipt and owner checks (lane 3)",
+        "scalar/vector marshalling and typed JNI/libdl service adapters"
+      ],
+      "evidence": [
+        "77eefee",
+        "d98168a",
+        "a2058fe",
+        "a2f1931"
+      ],
+      "open": [
+        "full arbitrary legacy registration, data symbols/import callback journal, legacy full vector/transfer control dispatch and original tool UI; named capabilities not faked"
+      ]
+    },
+    {
+      "original_path": "native-runtime/win/aarch64/worker_execution_telemetry.h",
+      "original_blob": "9b6917f9e12881ed009b07e8a18358a5c18b7875",
+      "status": "unported",
+      "paths": [
+        "crates/armr-cpu/src/owned.rs",
+        "crates/armr-cpu/src/owned/shared.rs"
+      ],
+      "verified": [
+        "native bounded exit reason/ticks only, useful for narrow controls but not full telemetry"
+      ],
+      "evidence": [
+        "3c2d33b"
+      ],
+      "open": [
+        "original phase+PC coherent worker observation and telemetry viewer; detailed profiling only after parity gate"
+      ]
+    }
+  ],
+  "overall": "partial: real Linux synthetic native controls and MSVC target checking only. Native Windows execution, broad Android application compatibility, physical performance and Google services remain unverified. No Stage B gate promoted."
+}

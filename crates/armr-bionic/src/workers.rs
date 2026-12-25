@@ -838,7 +838,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         }
         let _lease = Lease(&self.services.threads, tid);
         let valid = |m: &armr_memory::AddressSpace| {
-            m.allocation_id(storage, 64) == Ok(id) && m.check_write(storage, 64).is_ok()
+            id.matches(m, storage, 64) && m.check_write(storage, 64).is_ok()
         };
         if !self.machine.inspect(valid).map_err(Error::Cpu)? {
             return Err(Error::Memory);

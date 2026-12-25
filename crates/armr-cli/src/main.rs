@@ -5,7 +5,7 @@ use armr_package::{inspect, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
-const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr list-profiles <games-directory>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
+const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |i: usize| {
         args.get(i)
@@ -23,8 +23,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("Owned staged NativeActivity (headless fixture): armr run-owned-activity --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned staged asset canary: armr run-owned-assets --trusted-owned-fixture <fresh-staged-dir>");
+            #[cfg(feature = "native-activity-fixture")]
+            println!("Owned staged two-module canary: armr run-owned-graph --trusted-owned-fixture <fresh-staged-dir>");
             #[cfg(feature = "supervised-activity")]
-            println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned assets: armr launch-owned-assets --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
+            println!("Supervised owned activity: armr launch-owned-activity --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned assets: armr launch-owned-assets --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]\nSupervised owned graph: armr launch-owned-graph --trusted-owned-fixture <fresh-staged-dir> [timeout-ms]");
             #[cfg(feature = "native-fixture")]
             println!("Optional trusted fixture: armr fixture-run --trusted-owned-fixture <local-elf> <entry-export> <decimal-u64> [decimal-u64...]");
         }
@@ -52,10 +54,21 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned assets: {e}")))?;
             println!("ARMR_OWNED_STAGED_ASSETS PASS files={} bytes={} guest_save={:02x?} signature=unverified general_apk=unsupported", receipt.assets, receipt.bytes, receipt.guest_save);
         }
+        #[cfg(feature = "native-activity-fixture")]
+        (Some("run-owned-graph"), 3) if args[1] == "--trusted-owned-fixture" => {
+            let receipt = armr_native_activity::owned_graph::run_staged(path(2)?)
+                .map_err(|e| ArmrError::new(ErrorKind::Protocol, format!("owned graph: {e}")))?;
+            println!("ARMR_OWNED_STAGED_GRAPH PASS libraries={} assets={} asset_bytes={} saved={:02x?} constructors={} jni_on_unload={} finalizers={} cancellation_verified={} signature=unverified general_apk=unsupported", receipt.libraries, receipt.files_read_by_guest, receipt.asset_bytes, receipt.saved, receipt.normal_exit.initializers, receipt.normal_exit.jni_on_unload, receipt.normal_exit.finalizers, receipt.cancellation_verified);
+        }
         #[cfg(feature = "supervised-activity")]
-        (Some(subcommand @ ("launch-owned-activity" | "launch-owned-assets")), 3 | 4)
-            if args[1] == "--trusted-owned-fixture" =>
-        {
+        (
+            Some(
+                subcommand @ ("launch-owned-activity"
+                | "launch-owned-assets"
+                | "launch-owned-graph"),
+            ),
+            3 | 4,
+        ) if args[1] == "--trusted-owned-fixture" => {
             use armr_launcher::{Limits, Reason, Stop, Worker};
             use std::{process::Command, time::Duration};
             let timeout = if let Some(value) = args.get(3) {
@@ -72,10 +85,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             let mut child = Command::new(std::env::current_exe()?);
             child
                 .args([
-                    if subcommand == "launch-owned-assets" {
-                        "run-owned-assets"
-                    } else {
-                        "run-owned-activity"
+                    match subcommand {
+                        "launch-owned-assets" => "run-owned-assets",
+                        "launch-owned-graph" => "run-owned-graph",
+                        _ => "run-owned-activity",
                     },
                     "--trusted-owned-fixture",
                 ])
@@ -98,10 +111,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     ),
                 ));
             }
-            let kind = if subcommand == "launch-owned-assets" {
-                "ASSETS"
-            } else {
-                "ACTIVITY"
+            let kind = match subcommand {
+                "launch-owned-assets" => "ASSETS",
+                "launch-owned-graph" => "GRAPH",
+                _ => "ACTIVITY",
             };
             println!(
                 "ARMR_SUPERVISED_OWNED_{kind} PASS worker=direct_child scope=owned_fixture_only"
@@ -140,6 +153,18 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("profile"), 2) => {
             let p = load_profile(path(1)?)?;
             println!("id={:?} name={:?} driver={:?} package={:?} profile_version={:?} timeout_s={} extra_fields={} execution=not_attempted",p.id,p.name,p.driver,p.package_name,p.package_version,p.render_timeout,p.additional.len());
+        }
+        (Some("profile-copy-edit"), 5) => {
+            let text = |i: usize| {
+                args.get(i).and_then(|v| v.to_str()).ok_or_else(|| {
+                    ArmrError::new(
+                        ErrorKind::InvalidInput,
+                        "profile edit requires UTF-8 field/value",
+                    )
+                })
+            };
+            let profile = armr_package::copy_edit_profile(path(1)?, path(2)?, text(3)?, text(4)?)?;
+            println!("profile_copy_created id={:?} name={:?} timeout_s={} host_inflate={} original_unchanged=true execution=not_attempted",profile.id,profile.name,profile.render_timeout,profile.host_inflate);
         }
         (Some("list-profiles"), 2) => {
             let mut paths = Vec::new();

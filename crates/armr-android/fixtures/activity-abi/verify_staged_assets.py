@@ -14,19 +14,25 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runner",type=Path,required=True)
     ap.add_argument("--owned-stage",type=Path,required=True)
+    ap.add_argument("--graph", action="store_true", help="check the exact two-DSO TLS/asset runner and manifest pins")
     ap.add_argument("--engine-cli",action="store_true",help="Call the actual root CLI instead of the fixture runner")
     a=ap.parse_args()
     runner=a.runner.resolve()
+    kind = "graph" if a.graph else "assets"
     def run(stage):
-        args=[runner,"run-owned-assets","--trusted-owned-fixture",stage] if a.engine_cli else [runner,stage]
+        args=[runner,"run-owned-"+kind,"--trusted-owned-fixture",stage] if a.engine_cli else [runner,stage]
         return subprocess.run(args,capture_output=True,text=True,timeout=8)
     base=run(a.owned_stage)
-    if base.returncode or "files=2 bytes=77 guest_save=[ff, b1, 4d]" not in base.stdout:
+    expected = "libraries=2 assets=2 asset_bytes=77 saved=[04, ff, b1, 4d]" if a.graph else "files=2 bytes=77 guest_save=[ff, b1, 4d]"
+    refused = "owned graph stage:" if a.graph else "owned stage validation:"
+    if base.returncode or expected not in base.stdout:
         raise SystemExit("baseline did not pass: "+base.stderr)
     done=0
     with tempfile.TemporaryDirectory() as td:
         home=Path(td)
-        for sub in ["assets/marker.bin","assets/notes/scene.txt","lib/arm64-v8a/libarmrfixture.so"]:
+        entries=["assets/marker.bin","assets/notes/scene.txt","lib/arm64-v8a/libarmrfixture.so"]
+        if a.graph: entries.extend(["AndroidManifest.xml","lib/arm64-v8a/libarmrprocess.so"])
+        for sub in entries:
             for case in ["missing","modified-same-length","oversized","linked-file"]:
                 stage=home/f"case-{done}";shutil.copytree(a.owned_stage,stage)
                 path=stage/"payload"/sub
@@ -37,18 +43,33 @@ def main():
                 else:
                     new=home/f"original-{done}";path.rename(new);path.symlink_to(new)
                 p=run(stage)
-                if p.returncode==0 or "owned stage validation:" not in p.stderr: raise SystemExit((case,sub,p.stdout,p.stderr))
+                if p.returncode==0 or refused not in p.stderr: raise SystemExit((case,sub,p.stdout,p.stderr))
                 done+=1
         for sub in ["assets","assets/notes","lib","lib/arm64-v8a"]:
             stage=home/f"case-{done}";shutil.copytree(a.owned_stage,stage)
             path=stage/"payload"/sub;new=home/f"dir-{done}";path.rename(new);path.symlink_to(new,target_is_directory=True)
             p=run(stage)
-            if p.returncode==0 or "owned stage validation:" not in p.stderr: raise SystemExit((sub,p.stdout,p.stderr))
+            if p.returncode==0 or refused not in p.stderr: raise SystemExit((sub,p.stdout,p.stderr))
             done+=1
+        if a.graph:
+            for case in ["incomplete","missing-receipt","wrong-generation-receipt","swapped-dsos","manifest-extraneous-byte"]:
+                stage=home/f"case-{done}";shutil.copytree(a.owned_stage,stage)
+                if case=="incomplete": (stage/"INCOMPLETE").write_bytes(b"")
+                elif case=="missing-receipt": (stage/"COMPLETE").unlink()
+                elif case=="wrong-generation-receipt":
+                    f=stage/"COMPLETE";f.write_bytes(f.read_bytes().replace(b"verified=5",b"verified=4"))
+                elif case=="manifest-extraneous-byte":
+                    f=stage/"payload/AndroidManifest.xml";f.write_bytes(f.read_bytes()+b"x")
+                else:
+                    lib=stage/"payload/lib/arm64-v8a";root=lib/"libarmrfixture.so";dep=lib/"libarmrprocess.so"
+                    x=root.read_bytes();root.write_bytes(dep.read_bytes());dep.write_bytes(x)
+                p=run(stage)
+                if p.returncode==0 or refused not in p.stderr: raise SystemExit((case,p.stdout,p.stderr))
+                done+=1
     if a.engine_cli:
-        refused=subprocess.run([runner,"run-owned-assets",a.owned_stage],capture_output=True,timeout=8)
-        supervised=subprocess.run([runner,"launch-owned-assets","--trusted-owned-fixture",a.owned_stage],capture_output=True,text=True,timeout=8)
-        if refused.returncode==0 or supervised.returncode or "ARMR_SUPERVISED_OWNED_ASSETS PASS" not in supervised.stdout:
+        rejected=subprocess.run([runner,"run-owned-"+kind,a.owned_stage],capture_output=True,timeout=8)
+        supervised=subprocess.run([runner,"launch-owned-"+kind,"--trusted-owned-fixture",a.owned_stage],capture_output=True,text=True,timeout=8)
+        if rejected.returncode==0 or supervised.returncode or "ARMR_SUPERVISED_OWNED_"+kind.upper()+" PASS" not in supervised.stdout:
             raise SystemExit("root trust/supervision controls failed")
     print("ARMR_STAGED_ASSET_CONTROLS PASS genuine=1 pre_entry_refusals="+str(done)+f" root_cli_controls={2 if a.engine_cli else 0}")
 if __name__=="__main__": main()

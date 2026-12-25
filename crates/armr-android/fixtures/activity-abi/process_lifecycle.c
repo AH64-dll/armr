@@ -19,6 +19,10 @@ static int tls_check(void){return private_start==13&&private_zero==22&&armr_help
 #else
 static int tls_start(void){return 1;}static int tls_check(void){return 1;}
 #endif
+#ifdef ARMR_PACKAGE_ASSETS
+extern void armr_package_assets(ANativeActivity*,void*,size_t);
+static void *(*read_asset_result)(ANativeActivity*,size_t*);
+#endif
 static int step;
 static uint8_t *owned;
 static void first(int argc,char **argv,char **envp){
@@ -44,8 +48,19 @@ __attribute__((visibility("default"))) void JNI_OnUnload(void *vm,void *reserved
 }
 static void destroy(ANativeActivity *a){(void)a;if(step==4)step=5;}
 static void *save(ANativeActivity *a,size_t *n){
-    (void)a;*n=0;if(!tls_check()||step!=4)return 0;uint8_t *p=malloc(1);if(!p)return 0;*p=4;*n=1;return p;
+    (void)a;*n=0;if(!tls_check()||step!=4)return 0;
+#ifdef ARMR_PACKAGE_ASSETS
+    size_t len=0;uint8_t *assets=read_asset_result(a,&len);if(!assets||len!=3){if(assets)free(assets);return 0;}
+    uint8_t *p=malloc(4);if(!p){free(assets);return 0;}p[0]=4;for(size_t i=0;i<3;i++)p[1+i]=assets[i];free(assets);*n=4;return p;
+#else
+    uint8_t *p=malloc(1);if(!p)return 0;*p=4;*n=1;return p;
+#endif
 }
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *a,void *s,size_t n){
-    (void)s;(void)n;if(!tls_check()||step!=3)return;step=4;a->callbacks->onSaveInstanceState=save;a->callbacks->onDestroy=destroy;
+    (void)s;(void)n;if(!tls_check()||step!=3)return;
+#ifdef ARMR_PACKAGE_ASSETS
+    armr_package_assets(a,s,n);if(!a->callbacks->onSaveInstanceState)return;
+    read_asset_result=a->callbacks->onSaveInstanceState;
+#endif
+    step=4;a->callbacks->onSaveInstanceState=save;a->callbacks->onDestroy=destroy;
 }

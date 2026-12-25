@@ -1,0 +1,1076 @@
+{
+  "schema": 1,
+  "baseline": "04f69c4",
+  "baseline_source_sha256": {
+    "guest_jni.h": "74f48cf940eee9842ab6ce44cb9e32772a244e4159c8c3461e1650c013e0be3e",
+    "guest_jni.cpp": "2b6886902b825fd3d9e1c21834cba0b52b5c515b3109eec14cc463f303cf0b78"
+  },
+  "basis": "C++ IsImplementedEnvironmentSlot and slot names; Rust serial native Driver plus optional fixed Probe; absence of an actual_guest_fixtures entry means this inventory does not claim an individually verified guest call. Count is not game or JNI conformance.",
+  "cpp_declared_JNIEnv": 121,
+  "rust_JNIEnv_status_counts": {
+    "implemented-scoped": 34,
+    "not-dispatched": 76,
+    "partial": 11
+  },
+  "individually_exercised_via_original_guest": 40,
+  "JNIEnv": [
+    {
+      "slot": 4,
+      "cpp_name": "GetVersion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle"
+      ]
+    },
+    {
+      "slot": 6,
+      "cpp_name": "FindClass",
+      "rust": "partial",
+      "scope": "Only explicitly modeled classes, no general class loader.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle",
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 7,
+      "cpp_name": "FromReflectedMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 9,
+      "cpp_name": "ToReflectedMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 13,
+      "cpp_name": "Throw",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 14,
+      "cpp_name": "ThrowNew",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 15,
+      "cpp_name": "ExceptionOccurred",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 17,
+      "cpp_name": "ExceptionClear",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle",
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 18,
+      "cpp_name": "FatalError",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 19,
+      "cpp_name": "PushLocalFrame",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 20,
+      "cpp_name": "PopLocalFrame",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 21,
+      "cpp_name": "NewGlobalRef",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "shutdown-lifecycle"
+      ]
+    },
+    {
+      "slot": 22,
+      "cpp_name": "DeleteGlobalRef",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 23,
+      "cpp_name": "DeleteLocalRef",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jit-table"
+      ]
+    },
+    {
+      "slot": 24,
+      "cpp_name": "IsSameObject",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle",
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 25,
+      "cpp_name": "NewLocalRef",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle",
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 28,
+      "cpp_name": "NewObject",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 29,
+      "cpp_name": "NewObjectV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 30,
+      "cpp_name": "NewObjectA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 31,
+      "cpp_name": "GetObjectClass",
+      "rust": "partial",
+      "scope": "Only backed objects/classes, including byte/int/long array descriptors.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle",
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 32,
+      "cpp_name": "IsInstanceOf",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 33,
+      "cpp_name": "GetMethodId",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 34,
+      "cpp_name": "CallObjectMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 35,
+      "cpp_name": "CallObjectMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 36,
+      "cpp_name": "CallObjectMethodA",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 37,
+      "cpp_name": "CallBooleanMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 38,
+      "cpp_name": "CallBooleanMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 39,
+      "cpp_name": "CallBooleanMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 40,
+      "cpp_name": "CallByteMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 41,
+      "cpp_name": "CallByteMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 42,
+      "cpp_name": "CallByteMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 43,
+      "cpp_name": "CallCharMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 44,
+      "cpp_name": "CallCharMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 45,
+      "cpp_name": "CallCharMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 46,
+      "cpp_name": "CallShortMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 47,
+      "cpp_name": "CallShortMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 48,
+      "cpp_name": "CallShortMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 49,
+      "cpp_name": "CallIntMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 50,
+      "cpp_name": "CallIntMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 51,
+      "cpp_name": "CallIntMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 52,
+      "cpp_name": "CallLongMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 53,
+      "cpp_name": "CallLongMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 54,
+      "cpp_name": "CallLongMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 55,
+      "cpp_name": "CallFloatMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 56,
+      "cpp_name": "CallFloatMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 57,
+      "cpp_name": "CallFloatMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 58,
+      "cpp_name": "CallDoubleMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 59,
+      "cpp_name": "CallDoubleMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 60,
+      "cpp_name": "CallDoubleMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 61,
+      "cpp_name": "CallVoidMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 62,
+      "cpp_name": "CallVoidMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 63,
+      "cpp_name": "CallVoidMethodA",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 94,
+      "cpp_name": "GetFieldId",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 95,
+      "cpp_name": "GetObjectField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 100,
+      "cpp_name": "GetIntField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 101,
+      "cpp_name": "GetLongField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 102,
+      "cpp_name": "GetFloatField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 103,
+      "cpp_name": "GetDoubleField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 113,
+      "cpp_name": "GetStaticMethodId",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 114,
+      "cpp_name": "CallStaticObjectMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 115,
+      "cpp_name": "CallStaticObjectMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 116,
+      "cpp_name": "CallStaticObjectMethodA",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 117,
+      "cpp_name": "CallStaticBooleanMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 118,
+      "cpp_name": "CallStaticBooleanMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 119,
+      "cpp_name": "CallStaticBooleanMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 120,
+      "cpp_name": "CallStaticByteMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 121,
+      "cpp_name": "CallStaticByteMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 122,
+      "cpp_name": "CallStaticByteMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 123,
+      "cpp_name": "CallStaticCharMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 124,
+      "cpp_name": "CallStaticCharMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 125,
+      "cpp_name": "CallStaticCharMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 126,
+      "cpp_name": "CallStaticShortMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 127,
+      "cpp_name": "CallStaticShortMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 128,
+      "cpp_name": "CallStaticShortMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 129,
+      "cpp_name": "CallStaticIntMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 130,
+      "cpp_name": "CallStaticIntMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 131,
+      "cpp_name": "CallStaticIntMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 132,
+      "cpp_name": "CallStaticLongMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 133,
+      "cpp_name": "CallStaticLongMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 134,
+      "cpp_name": "CallStaticLongMethodA",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 141,
+      "cpp_name": "CallStaticVoidMethod",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 142,
+      "cpp_name": "CallStaticVoidMethodV",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 143,
+      "cpp_name": "CallStaticVoidMethodA",
+      "rust": "partial",
+      "scope": "Five fixed original Probe methods only; opt-in Linux OpenJDK subprocess, not general Java invocation.",
+      "actual_guest_fixtures": [
+        "desktop-lifecycle (opt-in Linux OpenJDK)"
+      ]
+    },
+    {
+      "slot": 144,
+      "cpp_name": "GetStaticFieldId",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 145,
+      "cpp_name": "GetStaticObjectField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 150,
+      "cpp_name": "GetStaticIntField",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 163,
+      "cpp_name": "NewString",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle"
+      ]
+    },
+    {
+      "slot": 164,
+      "cpp_name": "GetStringLength",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle",
+        "jit-table"
+      ]
+    },
+    {
+      "slot": 165,
+      "cpp_name": "GetStringChars",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle"
+      ]
+    },
+    {
+      "slot": 166,
+      "cpp_name": "ReleaseStringChars",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle"
+      ]
+    },
+    {
+      "slot": 167,
+      "cpp_name": "NewStringUtf",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jni-lifecycle",
+        "jit-table"
+      ]
+    },
+    {
+      "slot": 168,
+      "cpp_name": "GetStringUtfLength",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "jit-table"
+      ]
+    },
+    {
+      "slot": 169,
+      "cpp_name": "GetStringUtfChars",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle"
+      ]
+    },
+    {
+      "slot": 170,
+      "cpp_name": "ReleaseStringUtfChars",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle"
+      ]
+    },
+    {
+      "slot": 171,
+      "cpp_name": "GetArrayLength",
+      "rust": "partial",
+      "scope": "Byte, int and long arrays only; no object/other primitive arrays.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 172,
+      "cpp_name": "NewObjectArray",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 173,
+      "cpp_name": "GetObjectArrayElement",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 174,
+      "cpp_name": "SetObjectArrayElement",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 176,
+      "cpp_name": "NewByteArray",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 179,
+      "cpp_name": "NewIntArray",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 180,
+      "cpp_name": "NewLongArray",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 184,
+      "cpp_name": "GetByteArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 187,
+      "cpp_name": "GetIntArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 188,
+      "cpp_name": "GetLongArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 192,
+      "cpp_name": "ReleaseByteArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 195,
+      "cpp_name": "ReleaseIntArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 196,
+      "cpp_name": "ReleaseLongArrayElements",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 200,
+      "cpp_name": "GetByteArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 203,
+      "cpp_name": "GetIntArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 204,
+      "cpp_name": "GetLongArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 208,
+      "cpp_name": "SetByteArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 211,
+      "cpp_name": "SetIntArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 212,
+      "cpp_name": "SetLongArrayRegion",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "array-lifecycle"
+      ]
+    },
+    {
+      "slot": 215,
+      "cpp_name": "RegisterNatives",
+      "rust": "partial",
+      "scope": "Checked native registration; corresponding host-to-guest invocation currently only active Activity integer signatures.",
+      "actual_guest_fixtures": [
+        "registered-lifecycle"
+      ]
+    },
+    {
+      "slot": 216,
+      "cpp_name": "UnregisterNatives",
+      "rust": "partial",
+      "scope": "Tracked guest registry only; no arbitrary desktop JVM registration.",
+      "actual_guest_fixtures": [
+        "registered-lifecycle"
+      ]
+    },
+    {
+      "slot": 219,
+      "cpp_name": "GetJavaVm",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 222,
+      "cpp_name": "GetPrimitiveArrayCritical",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 223,
+      "cpp_name": "ReleasePrimitiveArrayCritical",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 226,
+      "cpp_name": "NewWeakGlobalRef",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 227,
+      "cpp_name": "DeleteWeakGlobalRef",
+      "rust": "not-dispatched",
+      "scope": "No matching guest entry on serial Rust NativeActivity path.",
+      "actual_guest_fixtures": []
+    },
+    {
+      "slot": 228,
+      "cpp_name": "ExceptionCheck",
+      "rust": "implemented-scoped",
+      "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
+      "actual_guest_fixtures": [
+        "string-lifecycle",
+        "array-lifecycle"
+      ]
+    }
+  ],
+  "JavaVM": [
+    {
+      "slot": 4,
+      "cpp_name": "AttachCurrentThread",
+      "rust": "not-dispatched",
+      "detail": "Trusted portable VM attach exists; guest worker must not supply its own logical identity."
+    },
+    {
+      "slot": 5,
+      "cpp_name": "DetachCurrentThread",
+      "rust": "not-dispatched",
+      "detail": "Portable detach tested; no integrated real guest worker detach yet."
+    },
+    {
+      "slot": 6,
+      "cpp_name": "GetEnv",
+      "rust": "implemented-scoped",
+      "detail": "Actual original ARM64 attached and detached cases, current-owner JNIEnv; unsupported versions and stale pointers refuse."
+    }
+  ],
+  "NativeActivity_callbacks": [
+    {
+      "slot": 0,
+      "name": "onStart",
+      "status": "dispatched",
+      "scope": "portable callback host test; controlled native scene has no registered start callback"
+    },
+    {
+      "slot": 1,
+      "name": "onResume",
+      "status": "dispatched",
+      "scope": "original CPU/EGL activity"
+    },
+    {
+      "slot": 2,
+      "name": "onSaveInstanceState",
+      "status": "dispatched",
+      "scope": "actual guest data copied from checked malloc storage"
+    },
+    {
+      "slot": 3,
+      "name": "onPause",
+      "status": "dispatched",
+      "scope": "original CPU/EGL activity and native registered-method case"
+    },
+    {
+      "slot": 4,
+      "name": "onStop",
+      "status": "dispatched",
+      "scope": "state transition; original CPU fixture has no registered stop callback"
+    },
+    {
+      "slot": 5,
+      "name": "onDestroy",
+      "status": "dispatched",
+      "scope": "actual CPU/EGL and two-DSO process closure"
+    },
+    {
+      "slot": 6,
+      "name": "onWindowFocusChanged",
+      "status": "dispatched",
+      "scope": "controlled host input focus gate; original native CPU fixture has no registered focus callback"
+    },
+    {
+      "slot": 7,
+      "name": "onNativeWindowCreated",
+      "status": "dispatched",
+      "scope": "original CPU/EGL activity"
+    },
+    {
+      "slot": 8,
+      "name": "onNativeWindowResized",
+      "status": "dispatched",
+      "scope": "original native registers handler; physical window resize not established"
+    },
+    {
+      "slot": 9,
+      "name": "onNativeWindowRedrawNeeded",
+      "status": "dispatched",
+      "scope": "original CPU/EGL activity; no new output during pause"
+    },
+    {
+      "slot": 10,
+      "name": "onNativeWindowDestroyed",
+      "status": "dispatched",
+      "scope": "original CPU/EGL activity"
+    },
+    {
+      "slot": 11,
+      "name": "onInputQueueCreated",
+      "status": "dispatched",
+      "scope": "genuine native queue registration"
+    },
+    {
+      "slot": 12,
+      "name": "onInputQueueDestroyed",
+      "status": "dispatched",
+      "scope": "genuine guest callback + host queue lifetime retirement"
+    },
+    {
+      "slot": 13,
+      "name": "onContentRectChanged",
+      "status": "not-dispatched",
+      "scope": "callback slot validated but no Rust Event/guest delivery"
+    },
+    {
+      "slot": 14,
+      "name": "onConfigurationChanged",
+      "status": "dispatched",
+      "scope": "dispatch path; no Android resource reconfiguration claim"
+    },
+    {
+      "slot": 15,
+      "name": "onLowMemory",
+      "status": "dispatched",
+      "scope": "dispatch path; no Android low-memory policy claim"
+    }
+  ],
+  "other_lifecycle": [
+    "ANativeActivity_onCreate: real export and session on AArch64, not one of the 16 callback table entries.",
+    "Optional JNI_OnLoad before activity and JNI_OnUnload only on healthy explicit finish after destroy; genuine original ELF constructors/finalizers and serial static startup TLS on two-DSO fixture.",
+    "ANativeActivity_finish is currently a terminal unsupported/requested-finish fault, not an asynchronous graceful finish implementation."
+  ]
+}

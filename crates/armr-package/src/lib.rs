@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 mod archive;
 mod profile;
+mod profile_edit;
 pub use archive::{inspect, Abi, ArchiveInfo, ArchiveKind, InspectionLimits};
 pub use profile::{load_profile, relative_path_safe, resolve_inside, GameDriver, GameProfile};
+pub use profile_edit::copy_edit_profile;
 
 #[cfg(feature = "import-apk")]
 mod stage;

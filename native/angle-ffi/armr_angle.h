@@ -10,7 +10,7 @@ extern "C" {
 enum armr_angle_status {
     ARMR_GFX_OK=0, ARMR_GFX_BAD_ARGUMENT=1, ARMR_GFX_NOT_CURRENT=2,
     ARMR_GFX_EGL_ERROR=3, ARMR_GFX_GL_ERROR=4, ARMR_GFX_PACK_STATE=5,
-    ARMR_GFX_BOUND=6, ARMR_GFX_NOT_FRAMEBUFFER_ZERO=7
+    ARMR_GFX_BOUND=6, ARMR_GFX_NOT_FRAMEBUFFER_ZERO=7, ARMR_GFX_INCOMPLETE_FBO=8
 };
 // Host-only borrowed identifiers; never transmit these to a guest. Only use on
 // the thread with this exact current EGL context and draw/read surface pair.
@@ -33,6 +33,10 @@ typedef struct armr_pixel_api_v1 {
   int32_t (*copy)(const armr_angle_view_v1*,const uint32_t rect[4],uint8_t*,size_t);
 } armr_pixel_api_v1;
 const armr_pixel_api_v1 *armr_gl_get_pixel_api_v1(void);
+/* v2 uses the same function layout with a SEVEN-word request: x,y,w,h,
+   expected native FBO, owned attachment width,height. FBO zero queries EGL
+   dimensions directly. v1 still consumes four words only. */
+const armr_pixel_api_v1 *armr_gl_get_pixel_api_v2(void);
 int32_t armr_angle_swap(const armr_angle_view_v1 *view);
 // Host can give this table to Rust; no global symbol lookup or implicit search paths.
 typedef struct armr_angle_api_v1 {

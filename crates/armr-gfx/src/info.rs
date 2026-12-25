@@ -83,7 +83,7 @@ pub(crate) fn query(
         let binding = objects.query_binding(key);
         let ceiling = match key {
             0x8869 | 0x8872 | 0x8b4d => Some(8),
-            0xd33 => Some(2048),
+            0xd33 | 0x84e8 => Some(2048),
             _ => None,
         };
         if binding.is_some() || ceiling.is_some() {

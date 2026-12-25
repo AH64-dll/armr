@@ -1,4 +1,4 @@
-//! Explicit default-framebuffer RGBA8 subrectangle readback. The private
+//! Explicit, bounds-checked RGBA8 subrectangle readback. The private
 //! host staging is tight; guest row padding is never overwritten.
 use crate::{
     draw::{DrawError, ObjectIo, R},
@@ -16,16 +16,21 @@ pub(crate) fn read(
     api: &PixelApi,
     s: &CurrentSurface<'_>,
     x: [u64; 7],
+    target: (u32, u32, u32),
     io: &mut impl ObjectIo,
 ) -> R<()> {
-    if api.version != 1 || api.size as usize != std::mem::size_of::<PixelApi>() {
+    if !matches!(api.version, 1 | 2) || api.size as usize != std::mem::size_of::<PixelApi>() {
         return Err(DrawError::Backend(GfxError::Abi));
     }
     if x[4] as u32 != 0x1908 || x[5] as u32 != 0x1401 {
         return Err(DrawError::Guest(crate::draw::ENUM));
     }
-    let mut rect = [0u32; 4];
-    for (i, v) in rect.iter_mut().enumerate() {
+    if api.version == 1 && target.0 != 0 {
+        return Err(DrawError::Unsupported);
+    }
+    let mut rect = [0u32; 7];
+    rect[4..].copy_from_slice(&[target.0, target.1, target.2]);
+    for (i, v) in rect[..4].iter_mut().enumerate() {
         let n = x[i] as u32;
         if (n as i32) < 0 {
             return Err(DrawError::Guest(crate::draw::VALUE));
@@ -33,10 +38,13 @@ pub(crate) fn read(
         *v = n;
     }
     let mut align = 0;
-    // SAFETY: only checked coords and one out integer to linked adapter. It rejects non-default framebuffer/PBO/skip state.
+    // SAFETY: only checked coords and one out integer to linked adapter. It rejects foreign framebuffer/PBO/skip state.
     let described = status(unsafe { (api.layout)(&s.view, rect.as_ptr(), &mut align) });
     if described == Err(GfxError::Bound) {
         return Err(DrawError::Guest(crate::draw::VALUE));
+    }
+    if described == Err(GfxError::FramebufferIncomplete) {
+        return Err(DrawError::Guest(0x0506));
     }
     described.map_err(DrawError::Backend)?;
     if !matches!(align, 1 | 2 | 4 | 8) {

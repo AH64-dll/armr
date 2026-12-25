@@ -189,6 +189,62 @@ impl OpenFile {
         }
         Ok(n)
     }
+    /// Snapshot only the requested page-rounded window of an admitted regular
+    /// file with positional reads. Never change its shared file cursor. External
+    /// file changes are not a coherent shared map; truncation during the read
+    /// fails rather than manufacturing additional zero pages.
+    pub(crate) fn snapshot(
+        &self,
+        offset: u64,
+        rounded: u64,
+        stop: &armr_platform::StopGate,
+    ) -> Result<Vec<u8>, Errno> {
+        if self.access == Access::Write {
+            return Err(Errno::ACCES);
+        }
+        let file = self.file.as_ref().ok_or(Errno::NOTSUP)?;
+        let remaining = file
+            .metadata()
+            .map_err(map_io)?
+            .len()
+            .checked_sub(offset)
+            .ok_or(Errno::INVAL)?;
+        if remaining == 0 || rounded > (remaining.saturating_add(4095) & !4095) {
+            // No implementation for wholly beyond-EOF pages (Linux SIGBUS).
+            return Err(Errno::INVAL);
+        }
+        let len = usize::try_from(remaining.min(rounded)).map_err(|_| Errno::OVERFLOW)?;
+        check_span(offset, len)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(len).map_err(|_| Errno(12))?;
+        data.resize(len, 0);
+        let mut done = 0;
+        while done < len {
+            if matches!(
+                stop.wait(std::time::Duration::ZERO).map_err(map_io)?,
+                armr_platform::Wait::Interrupted(_)
+            ) {
+                return Err(Errno::INTR);
+            }
+            let end = (done + 64 * 1024).min(len);
+            match armr_platform::positioned::read_at(
+                file,
+                &mut data[done..end],
+                offset + done as u64,
+            ) {
+                Ok(0) => return Err(Errno::IO),
+                Ok(n) => done += n,
+                Err(e) => return Err(map_io(e)),
+            }
+        }
+        if matches!(
+            stop.wait(std::time::Duration::ZERO).map_err(map_io)?,
+            armr_platform::Wait::Interrupted(_)
+        ) {
+            return Err(Errno::INTR);
+        }
+        Ok(data)
+    }
     pub(crate) fn write(&mut self, bytes: &[u8], at: Option<u64>) -> Result<usize, Errno> {
         if self.access == Access::Read {
             return Err(Errno::BADF);

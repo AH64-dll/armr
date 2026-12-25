@@ -1,6 +1,11 @@
 //! Transactional guest module registry. Module and host library names are
 //! matched only against the owning session's explicit in-memory catalog.
-use super::{filename, ModuleError, PreparedModules, MAX_MODULES, STRIDE};
+use super::{
+    filename,
+    static_tls::{StaticTls, TlsTarget},
+    ModuleError, ModuleSet, PreparedModules, MAX_MODULES, STRIDE,
+};
+use crate::VersionRequirement;
 use armr_memory::{batch::Batch, AddressSpace, Fault};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "introspection.rs"]
@@ -33,10 +38,16 @@ pub enum Open {
     Existing,
     Staged(u64),
 }
+pub(super) enum GuestSymbol {
+    Address(u64),
+    Tls(TlsTarget),
+}
 struct Record {
     name: String,
     exports: BTreeMap<Vec<u8>, u64>,
     versions: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+    tls: BTreeMap<Vec<u8>, u64>,
+    tls_versions: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
     finalizers: Vec<u64>,
     info: inspect::ModuleInfo,
 }
@@ -47,6 +58,7 @@ struct Pending {
     next: u64,
     init: Vec<u64>,
     cursor: usize,
+    tls: Option<StaticTls>,
 }
 pub struct Registry {
     records: Vec<Record>,
@@ -56,6 +68,7 @@ pub struct Registry {
     next: u64,
     serial: u64,
     pending: Option<Pending>,
+    tls: Option<StaticTls>,
 }
 impl Registry {
     pub fn new(first_base: u64) -> Result<Self, OpenError> {
@@ -70,6 +83,7 @@ impl Registry {
             next: first_base,
             serial: 0,
             pending: None,
+            tls: None,
         })
     }
     pub fn has_pending(&self) -> bool {
@@ -145,23 +159,81 @@ impl Registry {
             .filter_map(|(&name, &bytes)| (!self.failed.contains(name)).then_some((name, bytes)))
             .collect();
         let plans = PreparedModules::prepare(root, &filtered, self.next, &already)?;
-        let set = plans.link_with_prior(
-            |sym, version| match version {
-                Some(r) => self
-                    .records
-                    .iter()
-                    .find(|m| m.name.as_bytes() == r.library)?
-                    .versions
-                    .get(sym)?
-                    .get(r.version)
-                    .copied(),
-                None => self
-                    .records
-                    .iter()
-                    .find_map(|m| m.exports.get(sym).copied()),
-            },
-            host,
-        )?;
+        let prior = |sym: &[u8], version: Option<VersionRequirement<'_>>| match version {
+            Some(r) => self
+                .records
+                .iter()
+                .find(|m| m.name.as_bytes() == r.library)?
+                .versions
+                .get(sym)?
+                .get(r.version)
+                .copied(),
+            None => self
+                .records
+                .iter()
+                .find_map(|m| m.exports.get(sym).copied()),
+        };
+        let set = if let Some(tls) = &self.tls {
+            plans.link_with_prior_tls(
+                prior,
+                |sym, version| match version {
+                    Some(r) => {
+                        let m = self
+                            .records
+                            .iter()
+                            .find(|m| m.name.as_bytes() == r.library)?;
+                        tls.target(&m.name, *m.tls_versions.get(sym)?.get(r.version)?)
+                    }
+                    None => self
+                        .records
+                        .iter()
+                        .find_map(|m| tls.target(&m.name, *m.tls.get(sym)?)),
+                },
+                host,
+            )?
+        } else {
+            plans.link_with_prior(prior, host)?
+        };
+        self.publish(set, None, mem)
+    }
+    /// Prepare one complete startup graph including an immutable initial-exec
+    /// TLS template. No later transaction may add TLS template storage.
+    pub fn stage_static_tls(
+        &mut self,
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        host_deps: &BTreeSet<&str>,
+        host: impl FnMut(&[u8]) -> Option<u64>,
+        mem: &mut AddressSpace,
+    ) -> Result<(u64, StaticTls), OpenError> {
+        if self.pending.is_some()
+            || !self.records.is_empty()
+            || !self.failed.is_empty()
+            || self.tls.is_some()
+        {
+            return Err(OpenError::Busy);
+        }
+        let plans = PreparedModules::prepare(root, catalog, self.next, host_deps)?;
+        let (set, tls) = plans.link_static_tls(host)?;
+        let Open::Staged(token) = self.publish(set, Some(tls.clone()), mem)? else {
+            return Err(OpenError::Busy);
+        };
+        Ok((token, tls))
+    }
+    pub fn static_tls(&self) -> Option<&StaticTls> {
+        self.tls.as_ref()
+    }
+    pub(super) fn tls_for(&self, token: Option<u64>) -> Option<&StaticTls> {
+        self.tls
+            .as_ref()
+            .or_else(|| token.and_then(|t| self.pending(t).ok()?.tls.as_ref()))
+    }
+    fn publish(
+        &mut self,
+        set: ModuleSet<'_>,
+        tls: Option<StaticTls>,
+        mem: &mut AddressSpace,
+    ) -> Result<Open, OpenError> {
         if set.modules().len() + self.records.len() + self.failed.len() > MAX_MODULES {
             return Err(OpenError::Limit);
         }
@@ -176,7 +248,9 @@ impl Registry {
         for m in &self.records {
             syms += m.exports.len();
             name_bytes += m.exports.keys().map(Vec::len).sum::<usize>();
-            for (name, vs) in &m.versions {
+            syms += m.tls.len();
+            name_bytes += m.tls.keys().map(Vec::len).sum::<usize>();
+            for (name, vs) in m.versions.iter().chain(&m.tls_versions) {
                 syms += vs.len();
                 name_bytes += name.len() + vs.keys().map(Vec::len).sum::<usize>();
             }
@@ -206,8 +280,31 @@ impl Registry {
                     .or_default()
                     .insert(version.to_vec(), address);
             }
+            let mut thread_symbols = BTreeMap::new();
+            let mut tls_versions: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>> = BTreeMap::new();
+            for (n, off) in m.metadata.tls_exports() {
+                syms += 1;
+                name_bytes += n.len();
+                if syms > SYMBOLS_MAX || name_bytes > NAME_BYTES_MAX {
+                    return Err(OpenError::Limit);
+                }
+                thread_symbols.insert(n.to_vec(), off);
+            }
+            for (n, v, off) in m.metadata.tls_versioned_exports() {
+                syms += 1;
+                name_bytes += n.len() + v.len();
+                if syms > SYMBOLS_MAX || name_bytes > NAME_BYTES_MAX {
+                    return Err(OpenError::Limit);
+                }
+                tls_versions
+                    .entry(n.to_vec())
+                    .or_default()
+                    .insert(v.to_vec(), off);
+            }
             records.push(Record {
                 versions,
+                tls: thread_symbols,
+                tls_versions,
                 name: m.name.to_owned(),
                 info: inspect::ModuleInfo::stage(
                     m.name,
@@ -229,6 +326,7 @@ impl Registry {
             next,
             init,
             cursor: 0,
+            tls,
         });
         Ok(Open::Staged(token))
     }
@@ -242,18 +340,52 @@ impl Registry {
         self.pending(token)
             .is_ok_and(|p| p.records.iter().any(|m| m.name == name))
     }
-    pub(super) fn pending_export(
+    pub(super) fn resolve_symbol(
         &self,
-        token: u64,
-        name: Option<&str>,
+        token: Option<u64>,
+        scope: Option<&str>,
         symbol: &[u8],
-    ) -> Option<u64> {
+    ) -> Option<GuestSymbol> {
+        let pending = token.and_then(|t| self.pending(t).ok());
+        let all = || {
+            self.records
+                .iter()
+                .chain(pending.into_iter().flat_map(|p| p.records.iter()))
+        };
+        let value = |m: &Record| {
+            m.exports
+                .get(symbol)
+                .copied()
+                .map(GuestSymbol::Address)
+                .or_else(|| {
+                    self.tls_for(token)?
+                        .target(&m.name, *m.tls.get(symbol)?)
+                        .map(GuestSymbol::Tls)
+                })
+        };
+        if let Some(name) = scope {
+            return all().find(|m| m.name == name).and_then(value);
+        }
+        let root = self
+            .root
+            .as_deref()
+            .or_else(|| token.and_then(|t| self.startup_root(t)));
+        if let Some(root) = root {
+            if let Some(a) = all().find(|m| m.name == root).and_then(value) {
+                return Some(a);
+            }
+        }
+        all().find_map(value)
+    }
+    pub(super) fn startup_root(&self, token: u64) -> Option<&str> {
+        if self.root.is_some() {
+            return None;
+        }
         self.pending(token)
             .ok()?
             .records
-            .iter()
-            .filter(|m| name.is_none_or(|n| n == m.name))
-            .find_map(|m| m.exports.get(symbol).copied())
+            .last()
+            .map(|m| m.name.as_str())
     }
     pub(super) fn validate_pending(&self, token: u64, mem: &AddressSpace) -> Result<(), OpenError> {
         mem.validate_batch(&self.pending(token)?.batch)
@@ -280,6 +412,9 @@ impl Registry {
         self.next = p.next;
         if self.root.is_none() {
             self.root = p.records.last().map(|m| m.name.clone());
+        }
+        if p.tls.is_some() {
+            self.tls = p.tls
         }
         self.records.extend(p.records);
         self.batches.push(p.batch);

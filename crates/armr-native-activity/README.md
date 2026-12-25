@@ -100,3 +100,32 @@ alive. Both explicit normal process close and cancellation dispose of these
 host-owned leases without calling guest code to do so. Ordinary Activity
 destruction alone does not invalidate process-wide Java objects. Shutdown
 rejects all later native events and normal-close attempts.
+
+### End-to-end staged two-library TLS and asset package
+
+`owned_graph::run_staged(dir)` admits *only* the fixed first-party fixture graph.
+Five staged payloads are pinned **before constructors**: the exact original
+UTF-8 or UTF-16 binary-XML manifest, `libarmrfixture.so` (SHA
+`5c5b2ac2e947df7b4a59231f4445a9de268e030d13cb8d52ecdb4efad77c8316`),
+its actual DT_NEEDED `libarmrprocess.so` (SHA
+`d2d24670944af758d6b895bf92b2c60aeba9ac0ef2708125420b912e4e17385c`),
+and two named immutable assets. A five-file complete CRC receipt without an
+incomplete marker is also required. These direct allowlists are for fixture
+reproducibility; they are not an app signature check or an OS sandbox.
+
+Build with the preceding `--process-probe --process-tls --process-helper-out
+libarmrprocess.so --out libarmrfixture.so` instructions and add
+`--process-package`. QA's `build_unsigned_fixture.py --trusted-owned-elf
+libarmrfixture.so --trusted-owned-helper libarmrprocess.so --out pack.apk` fixes
+the entry names, then `armr stage-apk --authorized-local-apk pack.apk DIR`.
+Run the fixture crate's `--bin staged-graph -- DIR`, or call that same Rust
+API. Two isolated guest instances check normal vs cancelled teardown. All
+77 asset bytes are read by *guest code in that package*; the JNI/process
+ordering and live TLS markers must be correct for the guest to produce
+`04 ff b1 4d`. The normal route calls three initializers, JNI_OnLoad, Activity,
+JNI_OnUnload and three reverse finalizers, leaving zero guest allocations; the
+cancelled route never executes guest cleanup. Run first-party
+`verify_staged_assets.py --graph --runner <staged-graph-binary> --owned-stage DIR`
+for modified/missing/linked/oversized files, swapped DSOs, wrong receipt or
+manifest, and incomplete stage negative controls. Unknown additional stage
+files are never loaded, mounted or considered part of the admitted graph.

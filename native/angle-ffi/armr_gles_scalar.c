@@ -52,6 +52,16 @@ static int32_t execute(const armr_angle_view_v1 *view,const armr_gl_scalar_v1 *c
     case 30: glSampleCoverage(f32bits(a[0]),(GLboolean)a[1]); break;
     case 31: glFlush(); break;
     case 32: glFinish(); break;
+    case 0x1003:{GLint draw=-1;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&draw);
+        if(glGetError()!=GL_NO_ERROR||(GLuint)draw!=a[0])return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+        const char *ver=(const char*)glGetString(GL_VERSION),*ext=(const char*)glGetString(GL_EXTENSIONS);
+        if(!ver||!ext)return ARMR_GFX_GL_ERROR;
+        if(strncmp(ver,"OpenGL ES 3.",12)==0||strstr(ext,"GL_ANGLE_framebuffer_blit")||strstr(ext,"GL_NV_framebuffer_blit")){
+            GLint read=-1;glGetIntegerv(0x8caa,&read);
+            if(glGetError()!=GL_NO_ERROR||(GLuint)read!=a[0])return ARMR_GFX_NOT_FRAMEBUFFER_ZERO;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,a[1]);break;
+    }
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

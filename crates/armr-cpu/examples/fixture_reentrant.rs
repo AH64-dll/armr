@@ -136,7 +136,11 @@ impl Run<'_> {
     }
 }
 fn main() -> Result<(), String> {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let startup = args.first().is_some_and(|s| s == "--startup");
+    if startup {
+        args.remove(0);
+    }
     if args.len() != 3 {
         return Err("fixture_reentrant <owned root.so> <plugin.so> <dep.so>".into());
     }
@@ -181,17 +185,13 @@ fn main() -> Result<(), String> {
     else {
         return Err("new root expected".into());
     };
-    reg.commit(t, &mem).map_err(err)?;
-    let entry = reg
-        .export("root.so", b"fixture_reentrant")
-        .ok_or("missing entry")?;
-    let h = Handles::new(
-        reg,
-        BTreeMap::from([("libdl.so".to_owned(), host)]),
-        AREA + 0x10000,
-        128,
-        4096,
-    )
+    let host = BTreeMap::from([("libdl.so".to_owned(), host)]);
+    let h = if startup {
+        Handles::new_startup(reg, t, TID, host, AREA + 0x10000, 128, 4096)
+    } else {
+        reg.commit(t, &mem).map_err(err)?;
+        Handles::new(reg, host, AREA + 0x10000, 128, 4096)
+    }
     .map_err(err)?;
     let mut dl = GuestLibDl::new(h);
     dl.attach_thread(TID, AREA, &mem).map_err(err)?;
@@ -204,8 +204,23 @@ fn main() -> Result<(), String> {
         ctors: 0,
         callbacks: 0,
     };
+    if startup {
+        let r = run
+            .dl
+            .start_initializers(TID, t, run.cpu.memory())
+            .map_err(err)?;
+        if run.reply(0, r)? != 0 {
+            return Err("startup completion did not balance".into());
+        }
+    }
+    let entry = run
+        .dl
+        .handles()
+        .registry()
+        .export("root.so", b"fixture_reentrant")
+        .ok_or("missing root entry")?;
     let v = run.call(0, entry, &[])?;
-    if (v, run.ctors, run.callbacks) != (79, 1, 3) {
+    if (v, run.ctors, run.callbacks) != (79, if startup { 2 } else { 1 }, 3) {
         return Err(format!(
             "guest result {v}, ctors {}, callbacks {}",
             run.ctors, run.callbacks
@@ -215,6 +230,10 @@ fn main() -> Result<(), String> {
     if run.dl.discard_for_exit(run.cpu.memory_mut()).map_err(err)? != 1 {
         return Err("incorrect retained ref cleanup".into());
     }
-    println!("ARMR_OWNED_REENTRANT result=79 constructors=1 callbacks=3 discarded_handles=1 reentrant=true synthetic=true");
+    if startup {
+        println!("ARMR_OWNED_STARTUP result=79 constructors=2 callbacks=3 discarded_handles=1 root_and_dependency_reentrant=true synthetic=true")
+    } else {
+        println!("ARMR_OWNED_REENTRANT result=79 constructors=1 callbacks=3 discarded_handles=1 reentrant=true synthetic=true")
+    }
     Ok(())
 }

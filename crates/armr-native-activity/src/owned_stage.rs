@@ -58,24 +58,42 @@ pub fn read(root: &Path, variant: Variant) -> io::Result<(Vec<u8>, String)> {
         Variant::Cpu => CPU_HASH,
         Variant::Egl => EGL_HASH,
     };
-    read_elf(root, hash)
+    read_elf(root, hash, Layout::Single)
 }
 
-fn read_elf(root: &Path, hash: &str) -> io::Result<(Vec<u8>, String)> {
+#[derive(Clone, Copy)]
+enum Layout {
+    Single,
+    Graph,
+}
+fn read_elf(root: &Path, hash: &str, layout: Layout) -> io::Result<(Vec<u8>, String)> {
     dir(root)?;
     match fs::symlink_metadata(root.join("INCOMPLETE")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return Err(bad("INCOMPLETE or unreadable stage")),
     }
     let receipt = read_file(&root.join("COMPLETE"), 512)?;
-    if receipt!=b"files_crc_verified=4\nforeign_abi_skipped=0\napk_signature=unverified\ncode_execution=not_attempted\n"{return Err(bad("unexpected or incomplete first-party fixture receipt"))}
+    let files = match layout {
+        Layout::Single => 4,
+        Layout::Graph => 5,
+    };
+    if receipt != format!("files_crc_verified={files}\nforeign_abi_skipped=0\napk_signature=unverified\ncode_execution=not_attempted\n").as_bytes() {
+        return Err(bad("unexpected or incomplete first-party fixture receipt"));
+    }
     let payload = root.join("payload");
     dir(&payload)?;
-    let m = armr_package::parse_binary_manifest(&read_file(
-        &payload.join("AndroidManifest.xml"),
-        1024 * 1024,
-    )?)
-    .map_err(|_| bad("invalid binary Android manifest"))?;
+    let manifest = read_file(&payload.join("AndroidManifest.xml"), 1024 * 1024)?;
+    if matches!(layout, Layout::Graph)
+        && ![
+            "bc2a3450e54d1e9fd2567c5b8d5bf616ccf6d023d021d2f31a2f4f1964b2e74d",
+            "9e3a5496a3cbec110d693a8722864893ae37f362c3aa77482c659bc7f71a35d4",
+        ]
+        .contains(&format!("{:x}", Sha256::digest(&manifest)).as_str())
+    {
+        return Err(bad("not an exact original graph manifest"));
+    }
+    let m = armr_package::parse_binary_manifest(&manifest)
+        .map_err(|_| bad("invalid binary Android manifest"))?;
     if m.package != "org.armr.fixture.nativeactivity"
         || m.has_code
         || m.native_activities.len() != 1
@@ -93,23 +111,23 @@ fn read_elf(root: &Path, hash: &str) -> io::Result<(Vec<u8>, String)> {
     if entry != "ANativeActivity_onCreate" {
         return Err(bad("unexpected native activity entry"));
     }
-    let mut path = PathBuf::from(&payload);
-    for part in ["lib", "arm64-v8a"] {
-        path.push(part);
-        dir(&path)?
-    }
-    path.push(format!("lib{}.so", act.lib_name.as_deref().unwrap()));
-    let elf = read_file(&path, 1024 * 1024)?;
-    // Hash the same capped bytes supplied to the loader using the pinned
-    // platform-independent RustCrypto implementation; no subprocess or
-    // mutable-path reopen between the digest check and native entry.
-    if format!("{:x}", Sha256::digest(&elf)) != hash {
-        return Err(bad("ELF digest differs from original built fixture"));
-    }
-
+    let elf = read_module(root, "libarmrfixture.so", hash)?;
     Ok((elf, entry.to_string()))
 }
 
+// Both file names below are fixed by host code. No guest-supplied paths.
+fn read_module(root: &Path, name: &str, hash: &str) -> io::Result<Vec<u8>> {
+    let mut p = PathBuf::from(root);
+    for part in ["payload", "lib", "arm64-v8a"] {
+        p.push(part);
+        dir(&p)?;
+    }
+    let bytes = read_file(&p.join(name), 1024 * 1024)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != hash {
+        return Err(bad("ELF digest differs from original built fixture"));
+    }
+    Ok(bytes)
+}
 const ASSET_ELF_HASH: &str = "85cdef414e7ff5112c7998471f298d20682c7045566a3dd6192e30fa3bfaa450";
 struct AssetSpec {
     name: &'static str,
@@ -136,7 +154,12 @@ pub(crate) struct AssetFixture {
 /// Load only the pinned, source-owned canary and its two immutable allowed
 /// asset files. Never discover other names, expose a directory or chase links.
 pub(crate) fn read_assets(root: &Path) -> io::Result<AssetFixture> {
-    let (elf, entry) = read_elf(root, ASSET_ELF_HASH)?;
+    let (elf, entry) = read_elf(root, ASSET_ELF_HASH, Layout::Single)?;
+    let grants = read_grants(root)?;
+    Ok(AssetFixture { elf, entry, grants })
+}
+type Grant = (&'static str, Vec<u8>);
+fn read_grants(root: &Path) -> io::Result<Vec<Grant>> {
     let base = root.join("payload").join("assets");
     dir(&base)?;
     let mut grants = Vec::with_capacity(ASSET_SPECS.len());
@@ -155,5 +178,26 @@ pub(crate) fn read_assets(root: &Path) -> io::Result<AssetFixture> {
         }
         grants.push((spec.name, bytes))
     }
-    Ok(AssetFixture { elf, entry, grants })
+    Ok(grants)
+}
+
+const GRAPH_ROOT: &str = "5c5b2ac2e947df7b4a59231f4445a9de268e030d13cb8d52ecdb4efad77c8316";
+const GRAPH_HELPER: &str = "d2d24670944af758d6b895bf92b2c60aeba9ac0ef2708125420b912e4e17385c";
+pub(crate) struct GraphFixture {
+    pub root: Vec<u8>,
+    pub helper: Vec<u8>,
+    pub entry: String,
+    pub grants: Vec<Grant>,
+}
+pub(crate) fn read_graph(path: &Path) -> io::Result<GraphFixture> {
+    // All five payloads authenticated in memory BEFORE a single native ctor.
+    let (root, entry) = read_elf(path, GRAPH_ROOT, Layout::Graph)?;
+    let helper = read_module(path, "libarmrprocess.so", GRAPH_HELPER)?;
+    let grants = read_grants(path)?;
+    Ok(GraphFixture {
+        root,
+        entry,
+        helper,
+        grants,
+    })
 }

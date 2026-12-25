@@ -1,6 +1,7 @@
 //! Android LP64 pthread keys are 32 bits. Guest values and destructor addresses
 //! remain opaque 64-bit quantities, never cast into host pointers/functions.
-use super::Errno;
+use super::{Errno, GuestMemory};
+use armr_memory::{AddressSpace, MappingKey};
 use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Destructor {
@@ -11,7 +12,7 @@ pub struct Destructor {
 struct Thread {
     values: BTreeMap<u32, u64>,
     pending: VecDeque<Destructor>,
-    storage: Option<(u64, u64)>,
+    storage: Option<(u64, MappingKey)>,
     in_call: bool,
 }
 pub struct Threads {
@@ -19,6 +20,7 @@ pub struct Threads {
     threads: BTreeMap<u32, Thread>,
     next: Option<u32>,
     stack_guard: Option<u64>,
+    owner: Option<MappingKey>,
 }
 impl Threads {
     /// Bound both guest keys and concurrent threads; resist allocation driven by a guest.
@@ -28,6 +30,7 @@ impl Threads {
             threads: BTreeMap::new(),
             next: Some(1),
             stack_guard: None,
+            owner: None,
         }
     }
     pub fn attach(&mut self) -> Result<u32, Errno> {
@@ -39,62 +42,72 @@ impl Threads {
         self.threads.insert(id, Thread::default());
         Ok(id)
     }
+    /// Initialize the one session stack guard outside any process-wide
+    /// memory broker lock, before publishing per-thread storage.
+    pub(crate) fn prepare_guard(&mut self) -> Result<(), Errno> {
+        if self.stack_guard.is_some() {
+            return Ok(());
+        }
+        for _ in 0..4 {
+            let mut bits = [0; 8];
+            armr_platform::entropy::fill(&mut bits).map_err(crate::fd::map_io)?;
+            let v = u64::from_le_bytes(bits) & !0xff;
+            if v != 0 {
+                self.stack_guard = Some(v);
+                return Ok(());
+            }
+        }
+        Err(Errno::IO)
+    }
     /// Attach a caller-owned, pinned 64-byte guest allocation. Session must keep
     /// this range mapped RW and prohibit rebinding until thread detach.
-    pub(crate) fn attach_at(
-        &mut self,
-        addr: u64,
-        allocation: u64,
-        mem: &mut impl crate::GuestMemory,
-    ) -> Result<u32, Errno> {
+    pub(crate) fn attach_at(&mut self, addr: u64, mem: &mut AddressSpace) -> Result<u32, Errno> {
         if addr == 0 || addr % 8 != 0 {
             return Err(Errno::INVAL);
         }
         let end = addr.checked_add(64).ok_or(Errno::FAULT)?;
         if self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| !owner.belongs_to(mem))
+        {
+            return Err(Errno::FAULT);
+        }
+        let allocation = mem.mapping_key(addr, 64).map_err(|_| Errno::FAULT)?;
+        if self
             .threads
             .values()
-            .filter_map(|t| t.storage)
-            .any(|(s, _)| s < end && addr < s + 64)
+            .filter_map(|t| t.storage.as_ref())
+            .any(|(s, _)| *s < end && addr < s + 64)
         {
             return Err(Errno::BUSY);
         }
         let mut block = [0; 64];
-        mem.read(addr, &mut block)?;
-        mem.check_write(addr, 64)?;
-        let guard = match self.stack_guard {
-            Some(v) => v,
-            None => {
-                let mut v = 0;
-                for _ in 0..4 {
-                    let mut bits = [0; 8];
-                    armr_platform::entropy::fill(&mut bits).map_err(crate::fd::map_io)?;
-                    v = u64::from_le_bytes(bits) & !0xff;
-                    if v != 0 {
-                        break;
-                    }
-                }
-                if v == 0 {
-                    return Err(Errno::IO);
-                }
-                self.stack_guard = Some(v);
-                v
-            }
-        };
+        GuestMemory::read(mem, addr, &mut block)?;
+        GuestMemory::check_write(mem, addr, 64)?;
+        let guard = self.stack_guard.ok_or(Errno::IO)?;
         let id = self.attach()?;
         block[..4].fill(0);
         block[40..48].copy_from_slice(&guard.to_le_bytes());
-        if let Err(e) = mem.write(addr, &block) {
+        if let Err(e) = GuestMemory::write(mem, addr, &block) {
             self.threads.remove(&id);
             return Err(e);
+        }
+        if self.owner.is_none() {
+            self.owner = Some(allocation.clone());
         }
         self.threads.get_mut(&id).unwrap().storage = Some((addr, allocation));
         Ok(id)
     }
     pub fn storage(&self, id: u32) -> Option<u64> {
-        self.threads.get(&id).and_then(|t| t.storage.map(|s| s.0))
+        self.threads
+            .get(&id)
+            .and_then(|t| t.storage.as_ref().map(|s| s.0))
     }
-    pub(crate) fn begin_call(&mut self, id: u32) -> Result<(u64, u64), crate::DispatchError> {
+    pub(crate) fn begin_call(
+        &mut self,
+        id: u32,
+    ) -> Result<(u64, MappingKey), crate::DispatchError> {
         let t = self
             .threads
             .get_mut(&id)
@@ -104,6 +117,7 @@ impl Threads {
         }
         let s = t
             .storage
+            .clone()
             .ok_or(crate::DispatchError::InvalidThreadStorage)?;
         t.in_call = true;
         Ok(s)

@@ -16,7 +16,7 @@ extern "C" {
     fn armr_angle_get_api_v1() -> *const AngleApi;
     fn armr_egl_get_session_api_v1() -> *const SessionApi;
     fn armr_egl_get_query_api_v1() -> *const QueryApi;
-    fn armr_gl_get_pixel_api_v1() -> *const PixelApi;
+    fn armr_gl_get_pixel_api_v2() -> *const PixelApi;
     fn armr_gl_get_info_api_v1() -> *const InfoApi;
     fn armr_gl_get_draw_api_v1() -> *const DrawApi;
     fn armr_gl_get_scalar_api_v1() -> *const ScalarApi;
@@ -56,7 +56,7 @@ impl GuestIo for Io<'_> {
         })
     }
 }
-struct Capture(Vec<u8>);
+struct Capture(Vec<u8>, Vec<u8>);
 impl Blit for Capture {
     fn bottom_up_bgra(&mut self, e: Extent, p: &[u8]) -> Result<(), GfxError> {
         assert_eq!(
@@ -66,7 +66,7 @@ impl Blit for Capture {
                 height: 16
             }
         );
-        self.0 = p.to_vec();
+        self.1 = std::mem::replace(&mut self.0, p.to_vec());
         Ok(())
     }
 }
@@ -125,18 +125,20 @@ fn main() {
         )
     }
     .unwrap();
-    let pixels = unsafe { armr_gl_get_pixel_api_v1().as_ref() }.unwrap();
+    let pixels = unsafe { armr_gl_get_pixel_api_v2().as_ref() }.unwrap();
     let info = unsafe { armr_gl_get_info_api_v1().as_ref() }.unwrap();
     let draw = unsafe { armr_gl_get_draw_api_v1().as_ref() }.unwrap();
     let textures = std::env::args().nth(2).as_deref() == Some("texture");
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
-    let mut cap = Capture(Vec::new());
+    let fbo = std::env::args().nth(2).as_deref() == Some("framebuffer");
+    let mut cap = Capture(Vec::new(), Vec::new());
     let mut old = 0;
     for (phase, token) in [(0, win), (1, win), (0, win + 1)] {
         let before = guest.successful_swaps();
         let mut surface_ids = Vec::new();
+        let mut denial_checked = false;
         let ok = image.call([phase, token, 0], |name, r, mem| {
             if PIXELS.contains(&name) {
                 unsafe { guest.read_pixels(pixels, r.x[..7].try_into().unwrap(), &mut Io(mem)) }
@@ -203,6 +205,22 @@ fn main() {
                     .unwrap(),
                 );
             }
+            if fbo && name == "eglSwapBuffers" && !denial_checked {
+                // The presenter's missing blit destination must still restore
+                // the guest FBO, making the subsequent retry safe.
+                assert_eq!(
+                    guest.dispatch(
+                        name,
+                        r.x[..5].try_into().unwrap(),
+                        &mut Io(mem),
+                        PresentPath::ReadbackBlit,
+                        None
+                    ),
+                    Err(Error::Backend(GfxError::Blit))
+                );
+                assert_eq!(guest.successful_swaps(), before);
+                denial_checked = true;
+            }
             let v = guest
                 .dispatch(
                     name,
@@ -222,8 +240,27 @@ fn main() {
             assert_eq!(surface_ids.len(), 1);
             assert_ne!(old, surface_ids[0]);
             old = surface_ids[0];
-            assert_eq!(guest.successful_swaps(), before + 1);
-            if uniforms {
+            assert_eq!(guest.successful_swaps(), before + if fbo { 2 } else { 1 });
+            if fbo {
+                assert_eq!(cap.1.len(), 16 * 16 * 4);
+                assert!(cap.1.chunks_exact(4).all(|q| q == [255, 0, 0, 255]));
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let color = if x >= 8 && y >= 8 {
+                            [255, 255, 255, 255]
+                        } else if phase == 0 {
+                            [0, 0, 255, 255]
+                        } else {
+                            [0, 255, 0, 255]
+                        };
+                        assert_eq!(
+                            &cap.0[(y * 16 + x) * 4..][..4],
+                            &color,
+                            "sampled FBO at {x},{y}"
+                        );
+                    }
+                }
+            } else if uniforms {
                 for y in 0..16 {
                     for x in 0..16 {
                         let expected = if phase == 0 && x < 8 {
@@ -311,6 +348,10 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if fbo {
+        println!("PASS: AArch64 offscreen colour attachment rendered and sampled; 1024 exact window pixels across four swaps, incomplete/retired resources, crop bounds, deferred deletion and swap binding restoration verified on Mesa.");
+        return;
+    }
     if textures {
         println!("PASS: actual ARM64 ES2 texture upload (ninth stack argument), padded RGBA rows, sampler on unit 1, subrectangle update and two textured quad renders matched all 512 Mesa pixels. Invalid update/stale texture refused. Offscreen only.");
         return;

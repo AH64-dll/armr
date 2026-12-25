@@ -62,7 +62,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
         let valid = self
             .machine
             .inspect(|m| {
-                m.allocation_id(lease.0, 64) == Ok(lease.1)
+                lease.1.matches(m, lease.0, 64)
                     && m.check_write(lease.0, 64).is_ok()
                     && paused.thread_pointer == lease.0
                     && stack.validate_sp(m, paused.sp).is_ok()

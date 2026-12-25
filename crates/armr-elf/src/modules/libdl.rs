@@ -29,9 +29,18 @@ pub enum Reply {
         snapshot: PhdrSnapshot,
     },
 }
+struct ThreadTls {
+    tp: u64,
+    len: usize,
+    key: MappingKey,
+}
 struct ErrorArea {
     address: u64,
     key: MappingKey,
+    tls: Option<ThreadTls>,
+}
+fn overlaps(a: u64, n: usize, b: u64, m: usize) -> bool {
+    a < b + m as u64 && b < a + n as u64
 }
 pub struct GuestLibDl {
     handles: Handles,
@@ -55,24 +64,77 @@ impl GuestLibDl {
         address: u64,
         mem: &AddressSpace,
     ) -> Result<(), DlError> {
-        let end = address
+        self.attach(tid, address, None, mem)
+    }
+    /// The embedding owns the actual TP and mapping for the whole thread.
+    /// Alias with any error buffer or another attached TLS block is refused.
+    pub fn attach_thread_with_tls(
+        &mut self,
+        tid: u32,
+        address: u64,
+        tp: u64,
+        mem: &AddressSpace,
+    ) -> Result<(), DlError> {
+        self.attach(tid, address, Some(tp), mem)
+    }
+    fn attach(
+        &mut self,
+        tid: u32,
+        address: u64,
+        tp: Option<u64>,
+        mem: &AddressSpace,
+    ) -> Result<(), DlError> {
+        address
             .checked_add(ERROR_BYTES as u64)
             .ok_or(DlError::Storage)?;
         if address == 0
             || self.error_area.contains_key(&tid)
-            || self
-                .error_area
-                .values()
-                .any(|a| a.address < end && address < a.address + ERROR_BYTES as u64)
             || mem.check_write(address, ERROR_BYTES).is_err()
         {
             return Err(DlError::Storage);
+        }
+        let tls = match (self.handles.tls_template_for(tid), tp) {
+            (Some(layout), Some(tp)) => {
+                let len = layout.bytes().len();
+                tp.checked_add(len as u64).ok_or(DlError::Storage)?;
+                if tp == 0
+                    || tp % layout.alignment() != 0
+                    || mem.check_read(tp, len).is_err()
+                    || mem.check_write(tp, len).is_err()
+                    || overlaps(address, ERROR_BYTES, tp, len)
+                {
+                    return Err(DlError::Storage);
+                }
+                Some(ThreadTls {
+                    tp,
+                    len,
+                    key: mem.mapping_key(tp, len).map_err(|_| DlError::Storage)?,
+                })
+            }
+            (Some(layout), None) if layout.requires_copy() => return Err(DlError::Storage),
+            (None, Some(_)) => return Err(DlError::Storage),
+            _ => None,
+        };
+        for a in self.error_area.values() {
+            if overlaps(address, ERROR_BYTES, a.address, ERROR_BYTES)
+                || tls
+                    .as_ref()
+                    .is_some_and(|t| overlaps(t.tp, t.len, a.address, ERROR_BYTES))
+                || a.tls.as_ref().is_some_and(|t| {
+                    overlaps(address, ERROR_BYTES, t.tp, t.len)
+                        || tls
+                            .as_ref()
+                            .is_some_and(|u| overlaps(u.tp, u.len, t.tp, t.len))
+                })
+            {
+                return Err(DlError::Storage);
+            }
         }
         let key = mem
             .mapping_key(address, ERROR_BYTES)
             .map_err(|_| DlError::Storage)?;
         self.handles.attach_thread(tid)?;
-        self.error_area.insert(tid, ErrorArea { address, key });
+        self.error_area.insert(tid, ErrorArea { address, key, tls });
         Ok(())
     }
     pub fn detach_thread(&mut self, tid: u32) -> Result<(), DlError> {
@@ -80,14 +142,22 @@ impl GuestLibDl {
         self.error_area.remove(&tid).ok_or(DlError::NoThread)?;
         Ok(())
     }
-    fn area(&self, tid: u32, mem: &AddressSpace) -> Result<u64, DlError> {
+    fn area(&self, tid: u32, mem: &AddressSpace) -> Result<(u64, Option<u64>), DlError> {
         let a = self.error_area.get(&tid).ok_or(DlError::NoThread)?;
         if !a.key.matches(mem, a.address, ERROR_BYTES)
             || mem.check_write(a.address, ERROR_BYTES).is_err()
         {
             return Err(DlError::Storage);
         }
-        Ok(a.address)
+        if let Some(t) = &a.tls {
+            if !t.key.matches(mem, t.tp, t.len)
+                || mem.check_read(t.tp, t.len).is_err()
+                || mem.check_write(t.tp, t.len).is_err()
+            {
+                return Err(DlError::Storage);
+            }
+        }
+        Ok((a.address, a.tls.as_ref().map(|t| t.tp)))
     }
     pub fn dispatch(
         &mut self,
@@ -97,7 +167,7 @@ impl GuestLibDl {
         catalog: &BTreeMap<&str, &[u8]>,
         mem: &mut AddressSpace,
     ) -> Result<Reply, DlError> {
-        let area = self.area(tid, mem)?;
+        let (area, tp) = self.area(tid, mem)?;
         match call {
             Import::Open => {
                 let name = if args[0] == 0 {
@@ -118,7 +188,7 @@ impl GuestLibDl {
             }
             Import::Symbol => {
                 let r = guest_string(mem, args[1])
-                    .and_then(|name| self.handles.symbol(tid, args[0], &name, mem));
+                    .and_then(|name| self.handles.symbol_for(tid, args[0], &name, tp, mem));
                 self.value(tid, r, 0)
             }
             Import::Close => {
@@ -149,12 +219,27 @@ impl GuestLibDl {
                 if !self.handles.callback_allowed(tid, mem, args[0])? {
                     return Err(DlError::Guest);
                 }
-                let snapshot = self.handles.phdr_snapshot(tid, mem)?;
+                let snapshot = self.handles.snapshot_for(tid, tp, mem)?;
                 Ok(Reply::Iterate {
                     callback: args[0],
                     data: args[1],
                     snapshot,
                 })
+            }
+        }
+    }
+    pub fn start_initializers(
+        &mut self,
+        tid: u32,
+        token: u64,
+        mem: &AddressSpace,
+    ) -> Result<Reply, DlError> {
+        self.area(tid, mem)?;
+        match self.handles.start_initializers(tid, token, mem)? {
+            OpenReply::Handle(0) => Ok(Reply::Return(0)),
+            OpenReply::Handle(_) => Err(DlError::Guest),
+            OpenReply::CallInitializer { token, address } => {
+                Ok(Reply::Initializer { token, pc: address })
             }
         }
     }

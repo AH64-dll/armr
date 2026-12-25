@@ -18,3 +18,6 @@ mod desktop;
 
 #[cfg(feature = "native-jit")]
 pub mod owned_assets;
+
+#[cfg(feature = "native-jit")]
+pub mod owned_graph;

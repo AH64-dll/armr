@@ -326,9 +326,13 @@ pub struct MappingKey {
     id: u64,
 }
 impl MappingKey {
-    pub fn matches(&self, mem: &AddressSpace, addr: u64, len: usize) -> bool {
+    /// Identify the owning address space, even after this particular mapping
+    /// is released. This does not grant access to any live allocation.
+    pub fn belongs_to(&self, mem: &AddressSpace) -> bool {
         std::sync::Arc::ptr_eq(&self.owner, &mem.identity)
-            && mem.allocation_id(addr, len) == Ok(self.id)
+    }
+    pub fn matches(&self, mem: &AddressSpace, addr: u64, len: usize) -> bool {
+        self.belongs_to(mem) && mem.allocation_id(addr, len) == Ok(self.id)
     }
 }
 impl AddressSpace {

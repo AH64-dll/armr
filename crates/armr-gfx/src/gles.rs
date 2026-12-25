@@ -51,6 +51,26 @@ pub enum DispatchError {
     Unsupported,
     Backend(GfxError),
 }
+// Temporarily read the default surface for the host presenter without changing
+// the guest-visible FBO. An unexpected native binding is a host error.
+pub(crate) fn switch_framebuffer(
+    api: &ScalarApi,
+    s: &CurrentSurface<'_>,
+    expected: u32,
+    new: u32,
+) -> Result<(), GfxError> {
+    let call = ScalarCall {
+        opcode: 0x1003,
+        args: [expected, new, 0, 0],
+    };
+    let mut error = 0;
+    // SAFETY: the authenticated scalar table and checked current surface belong to this session.
+    status(unsafe { (api.execute)(&s.view, &call, &mut error) })?;
+    if error != 0 {
+        return Err(GfxError::DriverGl);
+    }
+    Ok(())
+}
 pub struct ScalarGles<'a> {
     api: &'a ScalarApi,
     surface: CurrentSurface<'a>,

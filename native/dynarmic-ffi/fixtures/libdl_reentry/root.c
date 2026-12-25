@@ -1,6 +1,21 @@
 /* Original root uses actual guest libdl PLT calls. */
 #include "abi.h"
+#ifdef ARMR_STARTUP
+extern u64 plugin_status(void);
+u64 root_marker(void){return 83;}
+static u64 root_started=0;
+__attribute__((constructor)) static void root_init(void){
+    if(plugin_status()!=1)return;
+    void*h=dlopen("root.so",2);if(!h)return;
+    value_fn value=(value_fn)dlsym(h,"root_marker");
+    if(!value||value()!=83||dlclose(h))return;
+    root_started=1;
+}
+#endif
 u64 fixture_reentrant(void){
+#ifdef ARMR_STARTUP
+    if(root_started!=1)return 9;
+#endif
     if(dlopen("unapproved.so",2)||!dlerror()||dlerror())return 1;
     void *one=dlopen("plugin.so",2);if(!one)return 2;
     value_fn status=(value_fn)dlsym(one,"plugin_status"), count=(value_fn)dlsym(one,"plugin_count"),

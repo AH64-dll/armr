@@ -329,6 +329,7 @@ pub struct Services<C> {
     environment: Mutex<environment::Environment>,
     assets: Mutex<assets::Assets>,
     mappings: Mutex<Option<armr_memory::pages::AnonymousMappings>>,
+    snapshot_gate: Mutex<()>,
     random: Mutex<random::Random>,
     pub grants: Mutex<grants::Grants>,
     pub threads: Mutex<Threads>,
@@ -347,6 +348,7 @@ impl<C: ClockSource> Services<C> {
             environment: Mutex::default(),
             assets: Mutex::default(),
             mappings: Mutex::default(),
+            snapshot_gate: Mutex::default(),
             random: Mutex::default(),
             grants: Mutex::default(),
             threads: Mutex::default(),
@@ -385,6 +387,10 @@ impl<C: ClockSource> Services<C> {
         };
         Ok(Return::from_libc(result))
     }
+    /// Low-level ABI routine for trusted fixture/dispatcher memory only. It
+    /// does not establish a process ownership receipt or publish errno itself.
+    /// Actual guest CPU execution must go through invoke/invoke_serial (or the
+    /// runtime's checked scheduler dispatch) with a live attached thread lease.
     pub fn call(
         &self,
         tid: u32,

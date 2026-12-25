@@ -27,6 +27,12 @@ C3 adds a narrowly allowlisted native lifecycle canary: after the original synth
 
 Windows native linking/runtime, visible window and physical GPU/audio are independent gates; a Rust Windows target type-check does not prove native Windows playback. No official Game/Google integration is claimed.
 
+## Legacy profile copy editor
+
+`armr profile-copy-edit games/ctr.profile /path/to/new.profile name "My copy"` edits one allowed metadata setting (name, desc, render_timeout 1–86400, host_inflate true/false) in a fresh copy, retaining existing comments, unknown fields and original CRLF/LF where possible. It never executes profile command fields or replaces the source/another destination. Publication uses a same-directory no-clobber hard link, so a filesystem without hard-link support refuses. On Unix, new copies are private by default (0600 or stricter umask); Windows uses the trusted parent ACL. Use a trusted ordinary parent and keep the working legacy profiles untouched.
+
+The optional `run-owned-graph --trusted-owned-fixture <stage>` and `launch-owned-graph` require the exact source-owned five-entry package from the documented fixture recipe. They verify both admitted ELF digests, exact manifest/receipt and two assets, and exercise the true dependency TLS/constructors/JNI lifecycle, normal and canceled teardown. No general APK execution or APK signer proof is implied.
+
 ## Optional offline local test bundle (Linux x86-64)
 
 If you have already built the pinned trusted native translator and original CPU fixture using the instructions above, you can make a separate new local canary folder without changing an installation:

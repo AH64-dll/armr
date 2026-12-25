@@ -123,6 +123,12 @@ class PackageTest(unittest.TestCase):
             with self.subTest(utf8=utf8,bytes=len(version.encode())):
                 self.assertEqual(canonical(decode(make_manifest(utf8,ref))),canonical(ref))
 
+    def test_unknown_process_helper_refused_before_zip(self):
+        dst=io.BytesIO()
+        with self.assertRaises(ValueError):
+            write_package(dst,build_elf(),process_helper=build_elf())
+        self.assertEqual(dst.getvalue(),b"")
+
     def test_owned_roundtrip(self):
         reference=ET.parse(ROOT/"fixtures/migration/native-activity/AndroidManifest.xml").getroot()
         elf=build_elf()

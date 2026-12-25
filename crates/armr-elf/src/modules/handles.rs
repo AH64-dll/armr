@@ -2,7 +2,8 @@
 //! the embedding session; guest path strings never access the host filesystem.
 use super::{
     filename,
-    runtime::{Open, Registry},
+    runtime::{GuestSymbol, Open, Registry},
+    static_tls::StaticTls,
 };
 use armr_memory::{batch::Batch, AddressSpace, Permissions};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +57,7 @@ struct Slot {
 struct Work {
     tid: u32,
     token: u64,
-    handle: u64,
+    handle: Option<u64>,
 }
 pub struct Handles {
     registry: Registry,
@@ -90,9 +91,50 @@ impl Handles {
         capacity: usize,
         span: u64,
     ) -> Result<Self, DlError> {
-        if registry.has_pending()
-            || registry.committed_names().next().is_none()
-            || base == 0
+        if registry.has_pending() || registry.committed_names().next().is_none() {
+            return Err(DlError::Capacity);
+        }
+        Self::configured(registry, host, base, capacity, span, None)
+    }
+    /// Construct an initial graph loader with one trusted owner. The root and
+    /// dependencies have been mapped but their constructors have not run.
+    pub fn new_startup(
+        registry: Registry,
+        token: u64,
+        tid: u32,
+        host: HostLibraries,
+        base: u64,
+        capacity: usize,
+        span: u64,
+    ) -> Result<Self, DlError> {
+        if tid == 0
+            || registry.committed_names().next().is_some()
+            || registry.startup_root(token).is_none()
+        {
+            return Err(DlError::Guest);
+        }
+        Self::configured(
+            registry,
+            host,
+            base,
+            capacity,
+            span,
+            Some(Work {
+                tid,
+                token,
+                handle: None,
+            }),
+        )
+    }
+    fn configured(
+        registry: Registry,
+        host: HostLibraries,
+        base: u64,
+        capacity: usize,
+        span: u64,
+        work: Option<Work>,
+    ) -> Result<Self, DlError> {
+        if base == 0
             || base % 16 != 0
             || capacity == 0
             || capacity > 4096
@@ -116,7 +158,7 @@ impl Handles {
             slots: BTreeMap::new(),
             ids: BTreeMap::new(),
             errors: BTreeMap::new(),
-            work: None,
+            work,
             next: base,
             limit: capacity,
             end,
@@ -136,8 +178,16 @@ impl Handles {
         tid: u32,
         mem: &AddressSpace,
     ) -> Result<super::runtime::inspect::PhdrSnapshot, DlError> {
+        self.snapshot_for(tid, None, mem)
+    }
+    pub(super) fn snapshot_for(
+        &self,
+        tid: u32,
+        tp: Option<u64>,
+        mem: &AddressSpace,
+    ) -> Result<super::runtime::inspect::PhdrSnapshot, DlError> {
         self.registry
-            .phdr_snapshot_for(self.owner_token(tid)?, mem)
+            .phdr_snapshot_for(self.owner_token(tid)?, tp, mem)
             .map_err(|_| DlError::Storage)
     }
     pub fn dladdr(
@@ -156,7 +206,18 @@ impl Handles {
             .callback_for(self.owner_token(tid)?, mem, pc)
             .map_err(|_| DlError::Storage)
     }
+    pub(super) fn tls_template_for(&self, tid: u32) -> Option<&StaticTls> {
+        let token = self.work.as_ref().filter(|w| w.tid == tid).map(|w| w.token);
+        self.registry.tls_for(token)
+    }
     pub fn attach_thread(&mut self, tid: u32) -> Result<(), DlError> {
+        if self
+            .work
+            .as_ref()
+            .is_some_and(|w| w.handle.is_none() && w.tid != tid)
+        {
+            return Err(DlError::Busy);
+        }
         if tid == 0 || self.errors.contains_key(&tid) {
             return Err(DlError::NoThread);
         }
@@ -314,7 +375,7 @@ impl Handles {
             d.work = Some(Work {
                 tid,
                 token,
-                handle: h,
+                handle: Some(h),
             });
             // Hold one unpublished outer-call reference. Same-owner constructor
             // re-entry may obtain this handle and increment its own reference;
@@ -351,7 +412,7 @@ impl Handles {
         {
             s.provisional = None;
         }
-        Ok(OpenReply::Handle(w.handle))
+        Ok(OpenReply::Handle(w.handle.unwrap_or(0)))
     }
     fn owner(&self, tid: u32, t: u64) -> Result<(), DlError> {
         let w = self
@@ -363,6 +424,22 @@ impl Handles {
             return Err(DlError::WrongOwner);
         }
         Ok(())
+    }
+    /// Begin/finish initial graph startup. Return Handle(0) is a trusted
+    /// startup completion sentinel, never an issued guest dlopen handle.
+    pub fn start_initializers(
+        &mut self,
+        tid: u32,
+        token: u64,
+        mem: &AddressSpace,
+    ) -> Result<OpenReply, DlError> {
+        self.checked(tid, |d| {
+            d.owner(tid, token)?;
+            if d.work.as_ref().is_none_or(|w| w.handle.is_some()) {
+                return Err(DlError::Stale);
+            }
+            d.advance(token, mem)
+        })
     }
     /// The trusted processor owner supplies the address only after a real balanced return.
     pub fn initializer_returned(
@@ -441,6 +518,16 @@ impl Handles {
         symbol: &[u8],
         mem: &AddressSpace,
     ) -> Result<u64, DlError> {
+        self.symbol_for(tid, h, symbol, None, mem)
+    }
+    pub(super) fn symbol_for(
+        &mut self,
+        tid: u32,
+        h: u64,
+        symbol: &[u8],
+        tp: Option<u64>,
+        mem: &AddressSpace,
+    ) -> Result<u64, DlError> {
         self.checked(tid, |d| {
             if symbol.is_empty() || symbol.len() > 65535 || symbol.contains(&0) {
                 return Err(DlError::Name);
@@ -451,7 +538,7 @@ impl Handles {
             }
             if d.work
                 .as_ref()
-                .is_some_and(|w| w.handle == h && s.references == 1)
+                .is_some_and(|w| w.handle == Some(h) && s.references == 1)
             {
                 return Err(DlError::Stale);
             }
@@ -463,17 +550,23 @@ impl Handles {
                     .validate_pending(token, mem)
                     .map_err(|_| DlError::Stale)?;
             }
+            let guest_value = |sym: GuestSymbol| match sym {
+                GuestSymbol::Address(a) => Some(a),
+                GuestSymbol::Tls(t) => {
+                    let addr = tp?.checked_add(t.addr)?;
+                    (mem.check_read(addr, 1).is_ok() && mem.check_write(addr, 1).is_ok())
+                        .then_some(addr)
+                }
+            };
             let found = match &s.scope {
-                Scope::Global => d
+                Scope::Global => match d.registry.resolve_symbol(owner_token, None, symbol) {
+                    Some(v) => guest_value(v),
+                    None => d.host.values().find_map(|lib| lib.get(symbol).copied()),
+                },
+                Scope::Guest(n) => d
                     .registry
-                    .global_export(symbol)
-                    .or_else(|| {
-                        owner_token.and_then(|token| d.registry.pending_export(token, None, symbol))
-                    })
-                    .or_else(|| d.host.values().find_map(|lib| lib.get(symbol).copied())),
-                Scope::Guest(n) => d.registry.export(n, symbol).or_else(|| {
-                    owner_token.and_then(|t| d.registry.pending_export(t, Some(n), symbol))
-                }),
+                    .resolve_symbol(owner_token, Some(n), symbol)
+                    .and_then(guest_value),
                 Scope::Host(n) => d.host[n].get(symbol).copied(),
             };
             found.ok_or(DlError::Missing)
@@ -489,7 +582,7 @@ impl Handles {
             }
             if d.work
                 .as_ref()
-                .is_some_and(|w| w.handle == h && slot.references == 1)
+                .is_some_and(|w| w.handle == Some(h) && slot.references == 1)
             {
                 return Err(DlError::Stale);
             }

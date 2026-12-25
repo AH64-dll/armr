@@ -67,13 +67,17 @@ impl ModuleInfo {
             size,
         })
     }
-    fn row(&self, adds: u64) -> [u8; PHDR_INFO_SIZE] {
+    fn row(&self, adds: u64, tls: Option<(u64, u64)>) -> [u8; PHDR_INFO_SIZE] {
         let mut a = [0; PHDR_INFO_SIZE];
         a[..8].copy_from_slice(&self.bias.to_le_bytes());
         a[8..16].copy_from_slice(&self.name.to_le_bytes());
         a[16..24].copy_from_slice(&self.phdr.to_le_bytes());
         a[24..26].copy_from_slice(&self.count.to_le_bytes());
         a[32..40].copy_from_slice(&adds.to_le_bytes());
+        if let Some((id, addr)) = tls {
+            a[48..56].copy_from_slice(&id.to_le_bytes());
+            a[56..64].copy_from_slice(&addr.to_le_bytes());
+        }
         a
     }
 }
@@ -85,6 +89,7 @@ struct Row {
 }
 pub struct PhdrSnapshot {
     rows: Vec<Row>,
+    tls: Option<(u64, usize, MappingKey)>,
 }
 impl PhdrSnapshot {
     pub fn len(&self) -> usize {
@@ -106,7 +111,13 @@ impl PhdrSnapshot {
         let Some(row) = self.rows.get(index) else {
             return Ok(None);
         };
-        if out == 0 || out & 7 != 0 || !row.metadata.matches(mem, row.at, row.size) {
+        if out == 0
+            || out & 7 != 0
+            || !row.metadata.matches(mem, row.at, row.size)
+            || self.tls.as_ref().is_some_and(|(tp, len, key)| {
+                !key.matches(mem, *tp, *len) || mem.check_read(*tp, *len).is_err()
+            })
+        {
             return Err(OpenError::Stale);
         }
         mem.write(out, &row.bytes)?;
@@ -120,7 +131,7 @@ impl PhdrSnapshot {
 }
 impl Registry {
     pub fn phdr_snapshot(&self, mem: &AddressSpace) -> Result<PhdrSnapshot, OpenError> {
-        self.phdr_snapshot_for(None, mem)
+        self.phdr_snapshot_for(None, None, mem)
     }
     fn verify_scope(&self, mem: &AddressSpace, pending: Option<u64>) -> Result<(), OpenError> {
         self.validate(mem)?;
@@ -140,10 +151,26 @@ impl Registry {
     pub(in crate::modules) fn phdr_snapshot_for(
         &self,
         pending: Option<u64>,
+        tp: Option<u64>,
         mem: &AddressSpace,
     ) -> Result<PhdrSnapshot, OpenError> {
         self.verify_scope(mem, pending)?;
-        let root = self.root.as_deref().ok_or(OpenError::NotInitialized)?;
+        let root = self
+            .root
+            .as_deref()
+            .or_else(|| pending.and_then(|t| self.startup_root(t)))
+            .ok_or(OpenError::NotInitialized)?;
+        let tls = if let Some(tp) = tp {
+            let len = self
+                .tls_for(pending)
+                .ok_or(OpenError::NotInitialized)?
+                .bytes()
+                .len();
+            mem.check_read(tp, len)?;
+            Some((tp, len, mem.mapping_key(tp, len)?))
+        } else {
+            None
+        };
         let mut rows = Vec::new();
         let adds = self.all_visible(pending).count() as u64;
         for r in self
@@ -152,14 +179,18 @@ impl Registry {
             .chain(self.all_visible(pending).filter(|r| r.name != root))
         {
             let info = &r.info;
+            let tls = tp.and_then(|base| {
+                let (id, offset) = self.tls_for(pending)?.module_info(&r.name)?;
+                Some((id, base.checked_add(offset)?))
+            });
             rows.push(Row {
-                bytes: info.row(adds),
+                bytes: info.row(adds, tls),
                 metadata: mem.mapping_key(info.name, info.size)?,
                 at: info.name,
                 size: info.size,
             });
         }
-        Ok(PhdrSnapshot { rows })
+        Ok(PhdrSnapshot { rows, tls })
     }
     /// Android LP64 four-pointer Dl_info. The baseline does not return the
     /// nearest symbol. An unknown image returns zero and clears all four words.
