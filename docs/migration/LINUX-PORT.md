@@ -68,25 +68,42 @@ Done and tested on Ubuntu 24.04 (x86-64, GCC 13):
 | `ArmrBionicFilesSmoke` (new) | 37 checks: open/read/write/pread/pwrite/truncate/stat, read-only mount, mkdir/readdir/rename/unlink/rmdir, `..` and link escapes, locks between two open files, `/dev/urandom`, `/proc/cpuinfo`, pipes, `statvfs` | pass | added to the gate |
 | `ArmrBionicWaitableTimerSmoke` | guest `nanosleep` timer, failures and overflow | pass | existing gate |
 | `ArmrHostPlatformSmoke` (new) | the host layer itself | pass | added to the gate |
+| `ArmrNativeGlesSmoke` | the whole guest GLES layer: strings, state, textures, renderbuffers, framebuffers, shaders, programs, uniforms, draws, pointer input, close, present, shutdown | pass (Mesa, Xvfb) | existing gate |
 
 The two new tests also pass under AddressSanitizer and
 UndefinedBehaviorSanitizer on Linux.
 
-49 of the 65 original translation units now compile on Linux. The 16 that do
-not are the graphics and window code and the programs that need them:
+* **P4 graphics and P5 window (standalone window)**: `native_gles.cpp`
+  keeps its ANGLE/Win32 code and gains a POSIX side
+  (`native_gles_posix_helpers.inc`, `native_gles_posix.inc`): the system
+  EGL and OpenGL ES (Mesa or the GPU vendor's driver) render into an SDL2
+  window, and `eglSwapBuffers` shows the frame, so Linux needs no CPU
+  readback. Mouse, keyboard and text input come from SDL and enter the same
+  queues as the Win32 messages. `host_window_sdl.cpp` is the only file that
+  sees X11 (through SDL), so X11 macros never reach the runtime. X11 is the
+  default; Wayland sessions run it through XWayland, and
+  `SDL_VIDEODRIVER=wayland` selects native Wayland (not tested yet). EXT entry
+  points the system driver does not export are looked up with
+  `eglGetProcAddress`.
 
-* `native_gles.cpp`, `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (P4, P5)
+50 of the 65 original translation units now compile on Linux. The 15 that do
+not are the game-window shell and the programs that need Win32:
+
+* `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (the ARMR shell with
+  title bar, toolbar and overlay; the plain SDL window replaces it on Linux
+  for now)
 * the probes and tools: `ctr_entry_probe.cpp`, `candy_entry_probe.cpp`,
   `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp` (P6)
-* smokes that need a window or Win32 events: `native_gles_smoke.cpp`,
-  `chat_head_smoke.cpp`, `elf64_smoke.cpp`, `bionic_jumps_smoke.cpp`,
+* smokes that need Win32: `chat_head_smoke.cpp`, `elf64_smoke.cpp`, `bionic_jumps_smoke.cpp`,
   `candy_entry_smoke.cpp`, `thread_smoke.cpp`, `guest_jni_desktop_smoke.cpp`
   (P6, P7)
 * `candy_webp_103_shim.cpp` (needs the pinned libwebp 1.0.3 source; builds
   once the Linux script fetches it)
 
-Next: P4 and P5 together (system EGL/GLES and an SDL2 window), then the
-game probe on Linux, which is the first point where a game can start.
+Next: the game host `ctr_entry_probe.cpp` on Linux (P6), which is the
+first point where a game can start. Unity games draw on a render thread into
+pbuffers that the Windows path composites with GDI; Linux still needs a GL
+blit for that path.
 
 ## Port order
 

@@ -20,9 +20,12 @@ Branch `linux-runtime-port` from `rust-plan-v2-sound-linux`.
   checks), `ArmrBionicWaitableTimerSmoke`, `ArmrHostPlatformSmoke` (new) all
   pass; the two new ones are clean under ASan and UBSan. Both new tests are
   also built and run by the Windows gate.
-- **Compile coverage:** 49 of the 65 original translation units compile on
-  Linux (22 before). Remaining: graphics, window, probes and the smokes that
-  need them (P4 to P6).
+- **Graphics:** `native_gles.cpp` runs on the system EGL/GLES in an SDL2
+  window (`native_gles_posix*.inc`, `host_window_sdl.cpp`);
+  `ArmrNativeGlesSmoke` passes on Linux with Mesa under Xvfb.
+- **Compile coverage:** 50 of the 65 original translation units compile on
+  Linux (22 before). Remaining: the game-window shell, the probes and the
+  smokes that need Win32 (P6).
 - **Owner to verify on Linux:** `xtask/linux_core.sh --provision` ends with
   `100% tests passed`.
 

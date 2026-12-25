@@ -384,6 +384,8 @@ private:
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
     std::unique_ptr<NativeWindowState> window_state_;
+    // Windows: the Win32 window. Linux: the SDL_Window, stored as this
+    // opaque pointer type so the members and checks stay shared.
     HWND__* window_ = nullptr;
     // Hosted mode: the EGL render target lives on this separate fixed-size
     // window so the guest logical size stays constant while the display
@@ -606,6 +608,11 @@ private:
     // True when window_ is a child of an external host shell (the ARMR game
     // window) and surface_window_ carries the fixed-size EGL render target.
     bool hosted_ = false;
+#ifndef _WIN32
+    // Linux: the host_window::NativeWindow (SDL window and the native
+    // handles EGL renders into) that window_ belongs to; owned.
+    void* native_window_ = nullptr;
+#endif
 };
 
 }  // namespace isomr

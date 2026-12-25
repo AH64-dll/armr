@@ -10,16 +10,21 @@
 #   ArmrBionicFilesSmoke    guest file system on the real host file system
 #   ArmrBionicWaitableTimerSmoke  guest nanosleep timer
 #   ArmrHostPlatformSmoke   the host layer (time, memory, threads, env)
+#   ArmrNativeGlesSmoke     guest GLES on the system EGL/GLES in an SDL2
+#                           window (runs under xvfb-run when no display)
 #
-# Not yet on Linux (Windows-only for now): native_gles.cpp (graphics),
-# ui/game_window.cpp and ui/chat_head_overlay.cpp (window), the game probes
-# and the smokes that need a window.
+# Graphics use the system EGL and OpenGL ES (Mesa or the GPU vendor's
+# driver) and an SDL2 window instead of ANGLE and Win32. Not yet on Linux:
+# the ARMR game-window shell (ui/game_window.cpp, ui/chat_head_overlay.cpp)
+# and the game probes.
 #
 # Inputs:
 #   ISOMR_DYNARMIC_SOURCE       Dynarmic checkout at the pinned commit
 #   ISOMR_RAPIDJSON110_INCLUDE_DIR  optional; system RapidJSON otherwise
 # System packages (Debian/Ubuntu names): libluajit-5.1-dev libvorbis-dev
-# rapidjson-dev libboost-dev default-jdk-headless (for jni.h) pkg-config.
+# rapidjson-dev libboost-dev default-jdk-headless (for jni.h) pkg-config
+# libsdl2-dev libegl-dev libgles-dev; xvfb and Mesa (libegl-mesa0
+# libgl1-mesa-dri) to run the graphics test without a desktop.
 
 if(NOT DEFINED ISOMR_DYNARMIC_SOURCE)
     message(FATAL_ERROR "ISOMR_DYNARMIC_SOURCE is required")
@@ -28,6 +33,9 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ISOMR_LUAJIT REQUIRED IMPORTED_TARGET luajit)
 pkg_check_modules(ISOMR_VORBISFILE REQUIRED IMPORTED_TARGET vorbisfile)
+pkg_check_modules(ISOMR_EGL REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(ISOMR_GLES REQUIRED IMPORTED_TARGET glesv2)
+pkg_check_modules(ISOMR_SDL2 REQUIRED IMPORTED_TARGET sdl2)
 find_package(Threads REQUIRED)
 find_package(JNI REQUIRED COMPONENTS JVM)
 
@@ -95,6 +103,8 @@ add_library(ArmrRuntimeCore STATIC
     host_audio.cpp
     host_platform.cpp
     import_registry.cpp
+    host_window_sdl.cpp
+    native_gles.cpp
     native_opensles.cpp)
 target_compile_features(ArmrRuntimeCore PUBLIC cxx_std_20)
 target_include_directories(ArmrRuntimeCore PUBLIC
@@ -104,8 +114,12 @@ target_include_directories(ArmrRuntimeCore SYSTEM PUBLIC
     ${JNI_INCLUDE_DIRS})
 target_include_directories(ArmrRuntimeCore SYSTEM PRIVATE
     "${isomr_rapidjson_include}")
+# EGL without the X11 types: only host_window_sdl.cpp talks to X11, through
+# SDL, so the X11 macros never reach the runtime's other sources.
+target_compile_definitions(ArmrRuntimeCore PUBLIC EGL_NO_X11)
 target_link_libraries(ArmrRuntimeCore PUBLIC
     dynarmic PkgConfig::ISOMR_LUAJIT PkgConfig::ISOMR_VORBISFILE
+    PkgConfig::ISOMR_EGL PkgConfig::ISOMR_GLES PkgConfig::ISOMR_SDL2
     Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(ArmrBionicFilesSmoke bionic_files_smoke.cpp)
@@ -117,8 +131,12 @@ target_link_libraries(ArmrBionicWaitableTimerSmoke PRIVATE ArmrRuntimeCore)
 add_executable(ArmrHostPlatformSmoke host_platform_smoke.cpp)
 target_link_libraries(ArmrHostPlatformSmoke PRIVATE ArmrRuntimeCore)
 
+add_executable(ArmrNativeGlesSmoke native_gles_smoke.cpp)
+target_link_libraries(ArmrNativeGlesSmoke PRIVATE ArmrRuntimeCore)
+
 foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
-        ArmrBionicWaitableTimerSmoke ArmrHostPlatformSmoke)
+        ArmrBionicWaitableTimerSmoke ArmrHostPlatformSmoke
+        ArmrNativeGlesSmoke)
     target_compile_options(${isomr_target} PRIVATE -Wall)
 endforeach()
 
@@ -127,7 +145,14 @@ add_test(NAME aarch64 COMMAND ArmrAarch64Smoke)
 add_test(NAME bionic-files COMMAND ArmrBionicFilesSmoke)
 add_test(NAME bionic-waitable-timer COMMAND ArmrBionicWaitableTimerSmoke)
 add_test(NAME host-platform COMMAND ArmrHostPlatformSmoke)
+# Uses the desktop when there is one, otherwise a virtual X server.
+add_test(NAME native-gles COMMAND sh -c
+    "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$0\"; else exec xvfb-run -a \"$0\"; fi"
+    $<TARGET_FILE:ArmrNativeGlesSmoke>)
 set_tests_properties(aarch64 PROPERTIES
     PASS_REGULAR_EXPRESSION "ISOMR_AARCH64_EXECUTION=pass")
 set_tests_properties(bionic-waitable-timer PROPERTIES
     PASS_REGULAR_EXPRESSION "ISOMR_BIONIC_WAITABLE_TIMER_SMOKE=pass")
+set_tests_properties(native-gles PROPERTIES
+    PASS_REGULAR_EXPRESSION "ISOMR_NATIVE_GLES=pass"
+    ENVIRONMENT "ISOMR_ALLOW_SOFTWARE_GLES=1")

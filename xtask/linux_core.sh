@@ -27,7 +27,8 @@ if [[ $provision -eq 1 ]]; then
     sudo apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build pkg-config git \
         libluajit-5.1-dev libvorbis-dev rapidjson-dev libboost-dev \
-        default-jdk-headless
+        default-jdk-headless libsdl2-dev libegl-dev libgles-dev \
+        libegl-mesa0 libgl1-mesa-dri xvfb xauth
 fi
 
 if [[ ! -f "$dynarmic_dir/CMakeLists.txt" ]]; then

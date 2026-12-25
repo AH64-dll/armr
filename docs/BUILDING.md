@@ -104,8 +104,9 @@ Rebuild without `-CoreOnly` afterwards to get the game host back.
 
 The Linux port is in progress (see
 [migration/LINUX-PORT.md](migration/LINUX-PORT.md)). Today Linux builds the
-runtime core and its host tests; games do not start on Linux yet because the
-graphics and window code is still Windows-only.
+runtime core, including graphics through the system EGL/OpenGL ES driver in
+an SDL2 window, and runs its host tests. Games do not start on Linux yet
+because the game host program (`ArmrCtrEntryProbe`) is not ported.
 
 On Debian or Ubuntu (x86-64):
 
@@ -115,11 +116,14 @@ xtask/linux_core.sh --provision
 
 `--provision` installs the packages with `apt` (`build-essential cmake
 ninja-build pkg-config git libluajit-5.1-dev libvorbis-dev rapidjson-dev
-libboost-dev default-jdk-headless`); leave it out once they are installed.
+libboost-dev default-jdk-headless libsdl2-dev libegl-dev libgles-dev`, plus
+Mesa and `xvfb` so the graphics test also runs without a desktop); leave it
+out once they are installed.
 The script fetches Dynarmic at the pinned revision into `.armr-work/`,
 applies the runtime's Dynarmic patch, builds into
-`native-runtime/linux/build/` and runs the four host tests with `ctest`. It
-needs no game files.
+`native-runtime/linux/build/` and runs the five host tests with `ctest`. It
+needs no game files. The graphics test opens a hidden window on your
+desktop, or on a virtual X server when there is no desktop.
 
 For the sound library on Linux, `cargo build --release -p armr-audio-host`
 also needs `libasound2-dev`.
