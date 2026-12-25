@@ -13,6 +13,7 @@ step anywhere in the build.
 | PowerShell 7 (`pwsh`) | Windows PowerShell 5.1 also works for the build itself |
 | Git | Used to verify pinned dependency revisions |
 | JDK 17+ | Only `javac` is used, to compile one small JNI test class |
+| [Rust](https://rustup.rs) (rustup) | Builds the sound library `armr_audio_host.dll`. The pinned toolchain (1.85.1) installs itself from `rust-toolchain.toml`. Optional: without Rust, games run silently |
 | [vcpkg](https://github.com/microsoft/vcpkg) | Supplies ANGLE, LuaJIT, Boost headers and Dear ImGui |
 
 Install the vcpkg packages (x64-windows triplet):

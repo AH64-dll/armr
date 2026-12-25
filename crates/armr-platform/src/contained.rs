@@ -452,6 +452,13 @@ mod backend {
             ea_size: u32,
         ) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
+        fn NtSetInformationFile(
+            handle: Handle,
+            status: *mut StatusBlock,
+            info: *mut c_void,
+            len: u32,
+            class: u32,
+        ) -> i32;
     }
     pub(super) fn open_child(dir: &File, component: &[u8], opt: Option<Open>) -> io::Result<File> {
         let (access, disposition, kind) = if let Some(o) = opt {
@@ -622,19 +629,29 @@ mod backend {
             name: [0; 256],
         };
         info.name[..chars.len()].copy_from_slice(&chars);
-        // FILE_RENAME_INFO class 3, relative single name with retained target
-        // directory handle. No ambient current-directory or absolute fallback.
-        // https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
-        if unsafe {
-            SetFileInformationByHandle(
+        // FILE_RENAME_INFORMATION (FileRenameInformation = 10) relative to the
+        // retained target directory handle. No ambient current-directory or
+        // absolute fallback. The Win32 SetFileInformationByHandle wrapper
+        // rejects a non-null RootDirectory with ERROR_INVALID_PARAMETER, so
+        // this goes to the NT call that defines the relative form.
+        // https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+        let mut status = StatusBlock::default();
+        // SAFETY: live source handle opened with DELETE access; info is an
+        // owned, correctly laid out FILE_RENAME_INFORMATION; status is valid.
+        let rc = unsafe {
+            NtSetInformationFile(
                 source.as_raw_handle(),
-                3,
+                &mut status,
                 (&mut info as *mut RenameInfo).cast(),
                 std::mem::size_of::<RenameInfo>() as u32,
+                10,
             )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        };
+        if rc < 0 {
+            return Err(io::Error::from_raw_os_error(
+                // SAFETY: pure status-code translation.
+                unsafe { RtlNtStatusToDosError(rc) } as i32,
+            ));
         }
         Ok(())
     }

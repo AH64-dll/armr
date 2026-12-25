@@ -1,207 +1,286 @@
-# ARMR — Rust migration and compatibility engineering plan
-**Revision:** 1.1 (2026-12-25; owner approved reviewed main updates)
-**Baseline:** [AH64-dll/armr @ 04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5](https://github.com/AH64-dll/armr/commit/04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5)
-**Status:** Implementation underway; see the exact progress ledger for evidence. The original plan gates and unresolved checks still apply.
-**Integration branch:** `rust-migration`; publish reviewed additive quality-gated checkpoints to `main` by ordinary non-destructive fast-forward after verifying current head.
-**Owner:** Astra 1 (integration lead); six parallel lanes; peer review is mandatory.
+# ARMR: Rust migration and limits plan
 
-## 1. Product contract
+**Revision:** 2.0 (2026-12-25). Replaces revision 1.1, which stays readable in
+git history (`git show 7cbc53f:docs/migration/RUST-MIGRATION-PLAN.md`).
+**Starting point:** `main` at `7cbc53f` (C14R), identical to `rust-migration`.
+**Changes land by pull request into `main`; the owner merges.**
 
-ARMR becomes a Rust-owned Android application compatibility runtime for x86-64 Windows and Linux, without booting a complete Android guest OS, hardware VM, or emulator image. ARM machine-code translation remains necessary for ARM-only native binaries. Prefer reusable runtime behavior over fragile per-title logic. Preserve supported features, add real sound, improve speed, and expand Android application coverage. The User must supply lawful APKs; ARMR never distributes commercial game files, extracted assets, or proprietary service credentials. The app must be usable through a straightforward launcher with import, compatibility report, launch, Stop, settings and uninstall.
+## 0. Where things stand
 
-The migration changes ownership of ARMR's *first-party implementation*, not the languages of every third-party dependency. The Rust executable owns lifecycle, loading, memory, Android APIs, platform backends, errors, configuration, and tests. Keep Dynarmic and ANGLE as pinned native dependencies accessed through small C ABI wrappers first; preserve any externally owned third-party code and notices. Do not simultaneously rewrite the JIT, graphics driver, or a production Java VM. External JNI/Java/native dependencies are scoped, versioned modules, not a hidden requirement for a full Android image.
+| Goal | Before this revision | After this revision's first pull request |
+| --- | --- | --- |
+| Sound | Silent. OpenSL buffers were timed and thrown away. | Real output through a Rust library (WASAPI on Windows, ALSA/PulseAudio/PipeWire on Linux). Falls back to the old silent pacing when the library or a device is missing. **Needs a Windows test with a real game.** |
+| Speed | PvZ about 8 fps, 5 to 6 min first load. | Frame loop no longer adds a fixed 16 ms after slow frames. A log line (`ISOMR_PRESENT_COST`) now measures the GDI present fallback so the next speed step is chosen from numbers. Bigger wins are milestone M3. |
+| Google Play services | Unknown GMS calls fail closed. | Shared, truthful "Play services not installed" answers (`games/lib/play-services-absent.compat`). Sign-in, billing and Play Integrity stay unavailable; section 7 says why. |
+| Linux | Rust crates build and test; the game runtime is Windows-only. | Measured port inventory ([LINUX-PORT.md](LINUX-PORT.md)); the sound library and its runtime glue already build on Linux. The runtime port is milestone M2. |
+| Rust ownership | 48k lines of Rust that run only self-written test fixtures. | First Rust component inside the real runtime (sound). Section 3 sets the order for the rest. |
 
-This is a target and evidence-based graduation process, not a promise that every APK or Google-protected app will work. Tier claims must identify APK version, Android ABI, platform, hardware, provider, driver, test duration and commit.
+## 1. Review of revision 1.1
 
-### 1.1 Evidence as of the baseline
+Revision 1.1 was careful about legality, safety and evidence, and the Rust
+crates it produced are solid, well-tested building blocks. As a plan to reach
+the owner's goals it had six problems.
 
-* The [README](https://github.com/AH64-dll/armr/blob/04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5/README.md) reports Plants vs Zombies FREE 3.18.0 roughly 8 FPS after 5–6 minutes' first load, Candy Crush Saga 1.333.2.1 playable with stalls, and Cut the Rope 4.0.2 boot-only; all silent. These are maintainer observations, not independently rerun here.
-* The [build instructions](https://github.com/AH64-dll/armr/blob/04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5/docs/BUILDING.md) require native Windows x64/MSVC, CMake/Ninja, JDK, PowerShell and pinned Dynarmic/ANGLE/LuaJIT/Boost/ImGui/WebP/RapidJSON. The build is already Release; the core-only test gate does not establish a complete launcher-to-APK flow. No Actions run or release artifacts were found for baseline main.
-* `aarch64_guest_session.cpp:538–568` attempts direct guest-heap page-table access when eligible despite older README wording. `guest_heap.cpp:853–980` has page construction/commit behavior that requires memory and thread conformance tests before optimization.
-* `native_gles.cpp:1122–1130,8053–8195` defaults to a CPU framebuffer readback/GDI blit fallback plus EGL swap because direct composition was not visible. `games/lib/frame.lua:26–40` sleeps 16 ms after work; `bionic_sync.cpp:59–93` has compatibility wait polling. These are real candidates, not proven attribution of each game's slowness.
-* PenguDroid demonstrates a useful module split and host audio/graphics backends, but its independent Rust interpreter + DexVM only reported the first BBR2 frame, not sustained gameplay; the older Genshin/BBR2 gameplay used hosted ART plus Digitalis. Its interpreter improvement came from page/cache/dispatch work, not the language. The external bridge and own interpreter remain Linux-dependent. [Pinned source](https://github.com/denizomer10/PenguDroid/tree/34b8ff5b4913182d02cd7a87e2a332b50638d906), [ported infrastructure](https://github.com/denizomer10/PenguDroid/blob/34b8ff5b4913182d02cd7a87e2a332b50638d906/docs/PORTED_INFRASTRUCTURE.md).
-* apklayer demonstrates the compatibility advantage of reusing AOSP framework and native services via DEX-to-JVM/HotSpot, Robolectric, bionic_translation and Berberis on Linux. Its corpus has varied launch/draw/interaction tests, not universal gameplay. Its own code is AGPL-3+; study architecture independently, do not incorporate that code into MIT ARMR without an explicit compatible license decision. [Pinned source](https://github.com/erfanoabdi/apklayer/tree/a3e974660e2f78f00ff9f502c2362f0fafa346dc), [architecture](https://github.com/erfanoabdi/apklayer/blob/a3e974660e2f78f00ff9f502c2362f0fafa346dc/docs/ARCHITECTURE.md).
-* Rattle is not the migration target. Its research compiler supports Linux, not native Windows; build-speed goals do not establish gameplay speed.
+1. **No path from the work to a running game.** It described a parallel
+   rewrite (stages A0 to A6, then B1 to B7) and fourteen checkpoints were
+   spent on it. The Rust runtime that resulted admits only self-written
+   fixture ELFs whose SHA-256 is on an allowlist; by design it refuses every
+   real APK. Nothing in the plan said when or how PvZ, Candy Crush or Cut the
+   Rope would run from Rust.
+2. **The owner's three problems were scheduled last.** Sound, speed and Play
+   services were Stage B, which could start only after full parity of about
+   100,000 lines of C++. Sound and the largest speed costs can be fixed in
+   the working runtime now, and this revision does that.
+3. **Linux had no plan for the code that runs games.** "Linux backend
+   explicitly unavailable until implemented" was the whole Linux story for
+   the runtime. Measured, the runtime is far more portable than assumed: 22
+   of 65 files already compile on Linux and the Win32 use is concentrated in
+   a handful of files ([LINUX-PORT.md](LINUX-PORT.md)).
+4. **Process instead of engineering.** Most of the document governed six
+   agent "lanes", ledger fields and hash bookkeeping. It had no ordering by
+   value, no sizes and no definition of done the owner could check by
+   playing a game.
+5. **It misread how Play services reach ARMR.** ARMR runs no Java or DEX
+   code; a game's Java side, including the Play services client library, is
+   never executed. GMS only shows up as JNI calls from native code, which the
+   `.compat` policy answers. The practical first step is therefore a truthful
+   "not installed" answer, and real Play features need a Java runtime first
+   (milestone M7).
+6. **It allowed pushing to `main` directly.** This revision uses pull
+   requests so the owner reviews before anything reaches `main`.
 
-## 2. Architectural decisions and boundaries
+What it got right and this revision keeps: never ship game files or Google
+components, never fake Play Integrity or purchases, keep Dynarmic and ANGLE
+as pinned native dependencies, keep the C++ runtime working until a
+replacement is proven, label what was tested where, and keep the Rust
+crates' safety style (checked guest memory, no panics across FFI).
 
-### 2.1 Proposed Cargo workspace (names can evolve by an approved ADR)
+## 2. Goals and limits
 
-| Crate / path | Owns | Guarantees / boundaries |
-|---|---|---|
-| `crates/armr-types` | GuestAddress, ABI values, fixed-size types, errors, capability and session IDs | Checked conversions; no host pointers in untrusted guest-visible handles |
-| `crates/armr-elf` | ELF reader, load plan, symbol/version and relocation resolution, module lookup | Bounds-checked input; reject unsupported relocation explicitly; preserve ELF/AArch64 semantics |
-| `crates/armr-memory` | Address maps, heap, stack, permission model, mmap, TLS allocations, sharing | Distinguish guest and host address; map generation; guard pages; consistent checked/fast behavior |
-| `crates/armr-cpu` | Register state, JIT sessions, callbacks, budget, cancellation, trace and profiling | `CpuBackend` trait; Dynarmic first; CPU fixture parity before switching |
-| `native/dynarmic-ffi` | C++/C ABI adaptation to pinned Dynarmic | Opaque handles plus ABI version, no C++ exceptions/unwinding across Rust; stable callback lifetime; same-process only initially |
-| `crates/armr-bionic` | libc/imports, file/service/clock/threads/IPC/system call adaptation | Guest ABI is LP64 Android; host ABI never assumed identical. Return precise errno and diagnostics |
-| `crates/armr-jni` | JNI table, JavaVM/JNIEnv state, descriptors and marshalling, references/classes/methods and exception handling | Correct attachment/thread ownership, object identity, ref lifetimes, typed calls; distinguish actual implementation from unsupported APIs |
-| `crates/armr-android` | Runtime capabilities, NativeActivity, lifecycle, app context, resources/services, permissions, optional Java backend | Trait-based service registry. Android contracts shared across platforms. No fake security successes |
-| `crates/armr-package` | Parse APK/splits, manifest/resources, ABI selection, local extraction, profile/session storage | Never launch code on import; path normalization, no archive traversal, scoped app data and reversible persist |
-| `crates/armr-session` | Session orchestration, guest calls, profile and Lua scheduling, worker lifecycle, stop/start | Worker process per app/session. Versioned bounded IPC. No reentrant input on guest stack |
-| `crates/armr-platform` | Common host interfaces and Windows/Linux implementations | Virtual memory, monotonic time, wait, file, threads, dynamic lib, native window/event loop, capability discovery |
-| `crates/armr-gfx` + `native/angle-ffi` | GLES/EGL bridge, buffer ownership, host presentation, eventually Vulkan WSI | Retain ANGLE/D3D11 on Windows. Linux uses supported host EGL/GLES + Wayland/X11. Preserve output and fallback until direct path valid |
-| `crates/armr-audio` | OpenSL ES / AAudio / AudioTrack semantic adapters and PCM sink | Initially preserve timed-discard for parity, then real WASAPI/PipeWire/ALSA. Audio callbacks not on UI thread |
-| `crates/armr-input` | Mouse, keyboard, touch and IME coordinates/events, controller abstraction | Ordered monotonic timestamps, pointer identities, focus loss handling, window aspect transforms |
-| `crates/armr-services` | Optional provider contracts: Android OS services, network/access permissions, developer-authorized Google APIs | Off by default; per-app grants and service capabilities; no keys/credentials in logs or Git |
-| `crates/armr-cli`, `crates/armr-launcher` | Diagnostics, install/import, run/stop, profile editor, settings and release packaging | Same existing scripts and profiles accepted through compatibility aliases; new UI does not drive runtime semantics |
-| `fixtures/`, `tests/`, `xtask/`, `docs/migration/` | Owned synthetic scenarios, test harness, release tools, coverage manifests, ADRs, benchmark evidence | Real tests on Windows and Linux, reproducible provenance; no third-party game payloads |
+* Run the supported games on **Windows 10/11 x64 and Linux x86-64** with
+  **sound**, faster than today, from one codebase.
+* Move first-party code to **Rust step by step, inside the working
+  runtime**, where Rust gives safety or portability. Third-party code
+  (Dynarmic, ANGLE, LuaJIT, libvorbis) stays as pinned native dependencies.
+* Every milestone ends with something the owner can run. A milestone is
+  done when its acceptance check passes on the named platform, not when code
+  exists.
+* Not goals: emulating a whole Android OS, running arbitrary APKs, bypassing
+  anti-cheat, DRM, licensing or Play Integrity.
 
-Native wrappers use a versioned C header and `#[repr(C)]` with fixed widths, explicit pointer/length pairs and destructor ownership. Keep JIT and graphics hot loops on the native side rather than crossing FFI per instruction. Bound callbacks; validate handles; use RAII and explicit cancellation. Never allow Rust panics or C++ exceptions to cross FFI, or permit callbacks after userdata free. Document safety invariants for every unsafe block. Distinguish Android calling convention, guest register/stack ABI, host C ABI (Windows x64 versus System V), JNI descriptors, and native translator callbacks. New C wrappers only contain the unavoidable external library binding, no hidden business logic.
+## 3. Strategy: replace the runtime from the inside
 
-### 2.2 Dependency strategy
+The C++ runtime is the product until a Rust part replaces a C++ part inside
+it. Each replacement goes through a small C ABI seam (as `armr_audio_host`
+does), ships behind a fallback, and is verified with a real game before the
+C++ path is deleted.
 
-Targets: stable Rust via a checked-in `rust-toolchain.toml`, `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`. MSVC linker and Windows SDK remain required; GNU/Clang or GCC and graphics/audio development packages are Linux prerequisites. Use Cargo lockfile and CMake integration for native dependencies, record commit IDs and checksums, dependency source/license notices and feature sets. Pin compiler and packager versions when selected. Candidate, not automatically approved dependencies:
+The Rust crates from checkpoints C1 to C14 are reused this way:
 
-* Platform: `windows` / `windows-sys`, `libc` and/or `rustix`; use only needed APIs.
-* Binary/package parsing: `object`/ `goblin`, `zip`, `quick-xml`; assess Android binary XML and resource table requirements separately. Do not assume a generic ELF crate handles Android packed relocations or the entire loader.
-* FFI/build: `cc`, `cmake`, `bindgen` selectively; audit ABI changes and avoid broad generated unsafe surface. `libloading` only for explicit safe paths and version checks.
-* Scripting: `mlua` with the same LuaJIT behavior for profile compatibility where licensing/platform permit.
-* Diagnostics and infrastructure: `tracing`, `serde`, `thiserror`, `crossbeam` after measuring overhead; deterministic structured state, not chatty per-instruction logging.
-* Window/graphics: platform-native Win32/EGL first; evaluate `winit`, `raw-window-handle`, `ash` for Vulkan if they preserve the existing lifecycle. Do not substitute wgpu for precise Android GLES/Vulkan semantics.
-* Sound: WASAPI via windows bindings, PipeWire/ALSA Linux; `cpal` may be evaluated for simple PCM if device latency, timing and channel format meet contract.
-* Compression/media: existing signature-validated host paths initially; evaluate maintained streaming zlib/zlib-ng, `flate2`, `libdeflater` (whole-buffer only where correct), maintained audio/image decoders. Test exact behavior before replacement; audit legacy WebP pin and all third-party advisories.
-* Development tooling: Cargo fmt/Clippy, cargo-nextest where useful, cargo-deny/audit, Miri only for portable Rust tests, sanitizers/fuzzers for parsing/memory, WPR/WPA/PresentMon and Linux perf/native GPU tools for performance. No tool gets adopted just for recency.
+| Existing crate | Becomes |
+| --- | --- |
+| `armr-package` (APK/ZIP inspection, staging) | The importer behind the Rust `armr` CLI on both OSes (M4), replacing `Import-ArmrGame.ps1` |
+| `armr-elf`, `armr-memory` (checked loader and memory) | Candidate replacement for `elf64_loader`/`elf64_modules`, checked by differential tests against the C++ loader on real game libraries (M5) |
+| `armr-bionic` (format, numbers, math, time, files, futex) | Leaf functions move into the runtime one family at a time, starting with pure ones (`printf` family, `strtod`, math) (M5) |
+| `armr-jni`, `armr-android`, `armr-native-activity` | Reference implementations and tests for the C++ JNI model; migration after M5's leaf work |
+| `armr-gfx`, `armr-input`, `armr-audio` | Contracts and tests; `armr-audio-host` (new) is the real audio output |
+| `armr-cli`, `armr-launcher`, `armr-session` | The cross-platform `armr` command and launcher (M4) |
 
-Validate actual license, latest supported releases, security, performance, target availability and maintenance; lock versions in an ADR before adding. No automatic downloading of optional runtime images, service packages or drivers. All packaged external dependencies require correct redistribution rights.
+The fixture SHA allowlists stay for the fixture tests. A module that enters
+the real runtime gets real-game acceptance checks instead.
 
-### 2.3 Safety and portability
+## 4. Milestones
 
-Default per-app data roots; clear permission prompts; worker process independently stoppable and quarantined on faults. Explicit filesystem allowlists, no silent arbitrary access to user's home or credentials; optional isolated scratch test profiles separate from live accounts. Host path translation and archive extraction must reject traversal, symlink/reparse-point escape, unsafe zip expansion and invalid lengths. Ensure network is opt-in per profile where practical; untrusted APK code is not automatically safe because it uses Rust. Treat the JIT as a compatibility layer, not a certified sandbox. Harden worker isolation with platform primitives, resource budgets and least privilege; document what the OS actually enforces. Windows uses constrained process launch/ACLs and job objects where practical; Linux uses process-level sandbox options when available, without assuming host supports user namespaces. Never weaken an OS/security restriction merely to make a test pass.
+Sizes: S is a few focused days of work, M one to two weeks, L several weeks.
+They are relative sizes for planning, not promises.
 
-Windows differences: native PE/MSVC ABI, VirtualAlloc/protection, Win32/COM, WASAPI, D3D11/EGL, NTFS path semantics; Linux differences: ELF/glibc, mmap/mprotect, posix/pthread/futex, Linux FD semantics, Wayland/X11 with real GPU/driver, PipeWire/ALSA. Interfaces isolate those decisions; no Linux-only FD/SCM_RIGHTS or Windows HANDLE leaks into portable code. On Linux, do not copy Win32 APIs into dummy stubs. Start x86-64 only; Linux native ARM64 host or Android x86_64 direct native libraries/ARMv7 are later explicit ABI projects with their own tests, not automatic support.
+### M0. Sound, pacing, Play services answers, CI (this pull request): done, owner test pending
 
-## 3. Stage A — Rust migration with parity (no feature creep)
+* `crates/armr-audio-host`: PCM decoding (8/16/24/32-bit integer, float,
+  either byte order), per-player rings, linear resampling to the device
+  rate, channel mapping, mixing, device-clock pacing and device-loss
+  fallback; C ABI in `include/armr_audio_host.h`; `tone` example.
+* `native_opensles.cpp`: copies each enqueued buffer, hands it to the
+  library, and fires the buffer callback once the device has room, so the
+  game is paced by the sound card. Play/Pause/Stop/Clear map to the
+  library. Without the library or a device it keeps the old timed discard.
+  `ARMR_AUDIO=0` forces silence; `ARMR_AUDIO_HOST_LIBRARY` picks another
+  library file.
+* `Build-ArmrAarch64.ps1` builds the library with Cargo and copies
+  `armr_audio_host.dll` next to the runtime.
+* `games/lib/frame.lua`: frame slots instead of a fixed sleep
+  (`ARMR_FRAME_PACING_FIXED=1` restores the old behavior).
+* `games/lib/play-services-absent.compat`, loaded after the per-game file.
+* `ISOMR_PRESENT_COST` log line every 120 presents.
+* `guest_address_space.cpp`: missing `<cstring>` include (a Linux build fix).
+* `.github/workflows/armr-pr-checks.yml`: Rust workspace and audio library on
+  Linux and Windows runners, plus the full Windows runtime build and its
+  zero-payload test gate, on every pull request.
 
-| ID / milestone | Implementation work | Acceptance, before proceeding |
-|---|---|---|
-| A0 Freeze and measure | Establish exact baseline; add inventory and fixture manifest; native Windows CI builds core **and game hosts/launcher** and runs source's zero-payload suite. Record baseline logs, artifact hashes, CPU/driver, build flags; introduce synthetic APK(s) and input/render traces. Record missing actual Windows/GPU as BLOCKED. | Immutable baseline ref, all existing fixture coverage mapped; public data only. Any observed pre-existing failing case logged, not silently fixed or marked pass. |
-| A1 Workspace/seams | Root Cargo workspace+locked dependencies, common types/errors, target-specific build scripts, versioned Dynarmic and ANGLE C headers, FFI test stubs. Establish Rust CLI that reports capabilities, existing executable adapters for incremental migration. | Clean Windows and Linux compile for shared crates, native Windows binding smoke, deterministic error and cancellation semantics. Linux backend explicitly unavailable until implemented. |
-| A2 Loader + memory | Port ELF parser/relocations/module table, heap, guest stack, import table and ABI marshalling. Keep old code reference for differential tests. Preserve actual emitted ARM64 fixture bytes and guest register/state results. | Good/malformed ELF, alignment/overflow, relocations incl RELR/APS2, constructors/dtors, module dependencies/dynamic symbols, mappings/permissions, allocation/free, atomic/exclusive/TLS and multithreaded callback fixtures. No map or permission weakening. |
-| A3 Android native substrate | Port guest-session orchestration and bionic facilities one isofunctional cluster at a time. Host traits for process/memory/io/thread/waits/timing and FFI register marshalling. | Existing AArch64, ELF, bionic, thread, timers and exception fixtures run with parity; no stale pointers, leaks, unbounded waits, wrong errno or silent success. Stop cancels guest calls at safe points. |
-| A4 JNI + app host | Port guest JNI model, desktop JVM fixture adapter, generic profile/lifecycle, Lua host, import and launcher configuration. Preserve .profile/.compat/.lua behavior and catch unsupported contracts explicitly. | Java synthetic Probe + JNI call/reference/UTF/exception/attach fixtures; profile load/persist; deterministic startup, lifecycle, input queue & shutdown on synthetic apps. Older launcher aliases verified. |
-| A5 Graphics/audio/input | Port host-independent graphics service and existing Win32 window/input; keep ANGLE native wrapper and current fallback; implement shared timing. Port audio contract with silent sink as known limitation. Bring Linux platform shell/display/worker/audio null path to known contract. | Windows color/orientation/draw/presentation and existing native GLES tests; Linux matching synthetic headless/actual display when available; timing/pointer/focus/Stop. Null audio sink parity labelled SILENT, not audible. |
-| A6 Parity and packaging | Rust-first entrypoint loads approved synthetic APK on both OS targets. Maintain predecessor as opt-in fallback and comparison oracle, not default. Verify clean package, install, launch, stop, reopen, remove. | All in-scope test cases pass or existing failures documented with trace and owner. Win/Linux runtime evidence separate. All first-party inventory items dispositioned. An independent reviewer rebuilds and verifies before Stage B changes are promoted. |
+Verified here: 20 new unit tests (formats, mixer, resampling, blocking
+writes, device loss, C ABI) on Linux; Clippy clean for Linux and the Windows
+MSVC target; real cpal/ALSA output captured to a WAV file and checked (440 Hz
+and 660 Hz at the expected level); the C++ changes compile on Linux with GCC
+and Clang (`host_audio.cpp`, `native_opensles.cpp`); the new frame pacing
+checked with a scripted clock. The full MSVC build runs in CI on the pull
+request.
 
-Stage A's goal is functional parity with known baseline; if a known title is only documented and not available for authorized testing, record **not verified, user retest required**. Prior screenshots do not count as Rust parity. A platform build alone does not prove gameplay. Do not delete C++ baseline until the Rust default passes its parity gate; preserve it in Git history and a reference build path with expiry.
+### M1. Owner check on Windows (S, owner)
 
-### A migration ownership inventory
+Acceptance, on the owner's PC:
 
-Existing paths are relative to `native-runtime/win/aarch64/` unless noted. A pair means both .cpp and .h if present. The lead keeps a machine-readable row for *each tracked first-party implementation and fixture file* (baseline SHA; old path; new path; lane; status; semantic contracts; tests; evidence commit; known gaps). Patterns below enumerate planned ownership, and the actual inventory at A0 must be generated from Git rather than guessed by filenames.
+1. Install Rust (`rustup`), build with `Build-ArmrAarch64.ps1`, confirm
+   `armr_audio_host.dll` is in `native-runtime\win\build\aarch64\`.
+2. `cargo run --release -p armr-audio-host --example tone` plays two seconds
+   of tone and reports about 2.0 s.
+3. Start PvZ. The log shows `ISOMR_OPENSL_SINK output=host`; music and
+   effects are audible; pause/resume keeps working; no new stalls.
+4. Report the `ISOMR_PRESENT_COST` lines from a minute of PvZ, once with the
+   defaults and once with `ISOMR_GDI_PRESENT=0` (and whether the window still
+   shows the game).
 
-| Lane | Existing units to disposition | Destination |
-|---|---|---|
-| 1 Lead/session | aarch64_profile_runtime, game_profile, game_script, ctr_entry_bridge, ctr_entry_probe, candy_entry_bridge, candy_entry_probe, profile_probe; games/*.profile, *.compat, *.lua and games/lib/*.lua; windows/Start-ArmrGame.ps1, windows/Invoke-CandyNativeEntryProbe.ps1, windows/CandyEntryProbeProvenance.ps1 | session/profile crates, thin runners; preserve old launch routes through adapters and document exact-version concerns |
-| 2 CPU/ELF/memory | aarch64_guest_session, guest_address_space, guest_heap, guest_thread_stack.h, guest_function_table, armr_call_view.cpp, import_registry, elf64_loader, elf64_modules, elf64_probe, worker_execution_telemetry.h; bionic_dynamic_loader, bionic_memory, bionic_mappings, bionic_memory_ops | cpu/elf/memory/ffi/bionic shared; Dynarmic kept external |
-| 3 OS/ABI | bionic_assets, bionic_atexit, bionic_files, bionic_format, bionic_jumps, bionic_locales, bionic_log, bionic_math, bionic_numbers, bionic_process, bionic_properties, bionic_random, bionic_runtime, bionic_signals, bionic_stdio, bionic_sync, bionic_thread_state, bionic_threads, bionic_time, bionic_tls; host_inflate.h, pvz_inflate_host, candy_rapidjson_host, candy_vorbis_host, candy_webp_host, candy_webp_103_shim.cpp | platform/bionic/package and testable native-library fast paths; preserve exact ABI and error behavior |
-| 4 Graphics/media/input | native_gles, native_opensles; native-runtime/win/ui/{chat_head_overlay,game_window,game_window_messages.h}; launcher/main.cpp (coordinate lane 1) | gfx/audio/input/platform/launcher; ANGLE retained external |
-| 5 Android JVM/API | guest_jni, guest_jni_backend.h, desktop_jvm; java-stubs/isomr/Probe.java; guest side context and lifecycle contracts shared with 1/3 | jni/android/services; keep Java fixture for parity |
-| 6 Verification/release | aarch64_smoke, bionic_jumps_fixture, bionic_jumps_smoke, bionic_waitable_timer_smoke, candy_entry_fixture, candy_entry_smoke, chat_head_smoke, elf64_fixture, elf64_smoke, guest_jni_desktop_smoke, native_gles_smoke, thread_smoke; CMakeLists.txt, native-runtime/win/third_party/, windows/Build-ArmrAarch64.ps1, windows/Resolve-NativeJdk.ps1, windows/Import-ArmrGame.ps1 (with 1/3), windows/Test-CandyEntryProbeProvenance.ps1, windows/Test-NativeAarch64.ps1, Armr.cmd; README, docs and notices | fixtures/tests/xtask/CI + retained launcher aliases and verification manifests |
+If sound misbehaves, `ARMR_AUDIO=0` returns to the previous behavior.
 
-There are nearly 100k lines of C++ in the AArch64 directory including large smoke programs. No mechanical line-for-line translation is assumed correct. Preserve behavioral contracts, replace redundant unsafe code only with demonstrable equivalent behavior. While old and new implementations coexist, label the backend used in every result. No broad "port complete" claim from a file count alone.
+### M2. Linux runtime (L)
 
-## 4. Stage B — Six-lane improvement program after parity
+Port the C++ runtime in the order in [LINUX-PORT.md](LINUX-PORT.md): P1
+portable helpers, P2 files, P3 threads/time/process, P4 system EGL/GLES with
+direct `eglSwapBuffers` present, P5 SDL2 window and input, P6 executables,
+CMake and launch scripts, P7 smoke tests in Linux CI.
 
-Begin only after Stage A release gate. Design/research during A allowed; no unreviewed feature in A parity path. Develop B branches against A6 pinned tag/commit. Feature flags/optional services preserve the baseline.
+Rules: Windows behavior unchanged (the Windows CI job is the guard); one
+subsystem per pull request; no Win32 stubs on Linux.
 
-| ID | Priority and deliverable | Evidence gate |
-|---|---|---|
-| B1 Performance | Measure instrumentation-off baseline first. Solve per-frame GPU readback, damage/presentation synchronization, fixed sleep + event-loop pacing and input backlog. Profile guest callbacks/JIT warmup, heap metadata/locks, imports/JNI, loader I/O and compression. Compare default fast page table against checked reference. Improve at the largest *measured* bottleneck; test alternate newer Dynarmic pins or PGO/LTO only if benchmark proves useful. Cache safe host-produced derived resources keyed by ABI/build/content/version with corruption handling; no shared untrusted JIT caches. | Correct pixels, no blank direct output, no changed game logic, checked-vs-fast semantic equality and no invalid memory access; cold/warm timings, p50/p95/p99, input latency, memory and CPU/GPU measured on same hardware/workload. Revert regressions. |
-| B2 Real audio | OpenSL ES buffer queue and timestamp semantics, format conversion, bounded lock-free callback-safe ring, real WASAPI Windows and PipeWire/ALSA Linux output. Implement pause/flush/resume/device changes, then AAudio and AudioTrack as tested additions, decoder-service integration and video sync if needed. | Generate owned tone and impulse stream, independently capture audible output, verify channels/rate/latency, pause stops sound, no stale buffers after restart, 30 min playback without hangs/dropouts on documented device. Null sink remains explicit fallback only. |
-| B3 Android API and ABI coverage | Inventory every observed import/JNI/service call against documented AOSP/NDK contract. Prioritize NativeActivity, resources/lifecycle, permissions, filesystem/assets, libc/pthread/TLS, GLES extensions, JNI OnLoad and Java callback completeness, media/time/input sensors. Add typed service boundaries and genuine implementation; capture unknowns as reproducible fixtures. Detect APK split/ABI/SDK requirements before launch. | Valid and invalid inputs match independent AOSP/NDK behavior on a trusted Android reference for defined scenarios. Export machine-readable coverage and failing API names. No blanket fake return values. |
-| B4 Java/framework expansion | Compare narrow builtins, reuse of an appropriately licensed JVM/OpenJDK with documented DEX conversion or a legal hosted Android framework/runtime component, and independent VM approaches. Choose one proof-of-concept by activity/resource/JNI/concurrency coverage, startup and maintenance burden. Prefer maintained software over writing a production-quality VM from scratch. Keep it optional and isolated, with exact component versions. | Pure Java/DEX activity fixture, classes and exceptions, native JNI mixed-ABI bridge, worker synchronization, basic UI and files/storage. Legal/packaging review completed. Unsupported Android framework APIs fail explicitly. |
-| B5 Graphics breadth and usability | Maintain Windows and Linux host-display paths. Add GL extensions only from testable contracts and Vulkan WSI with correct surface ownership/synchronization if justified. Normalize keyboard/gamepad/multitouch/text input; simple launcher profile capability indicator, contextual error and Stop, per-app settings, scale and resource usage. | Both OS targets native execution (actual physical or suitable GPU context), pixel readback tolerance/orientation, device-loss/recreate, input mapping, 30 min interactive demo, usable installer and graphical user test. Do not substitute generated frames for measured app FPS. |
-| B6 Optional Google integrations | See section 5. Implement service detection/provider contracts, secure storage, consent and approved official/open-source integrations only for supported apps/scopes. Distinguish Android GMS SDK expectations from desktop OAuth. | Offline and mock protocol fixtures, opt-in consent, token isolation/revocation, real service integration only with documented legitimate credentials and user authorization. Unavailable Google/account/DRM/integrity operations report unsupported truthfully. |
-| B7 Release and verification | Expand legal reproducible corpus, compare compatibility tiers, compile/runtime/reproducibility audits, package Windows+Linux separately, independent final gate. | No regressions, security/privacy review, dependency licenses, artifact hashes, public compatibility matrix with limitations and exact builds; publish candidate for user review, not main automatically. |
+Acceptance: the zero-payload smoke tests pass on Linux CI; on the owner's
+Linux PC, PvZ reaches its menu with sound and input.
 
-### 4.1 Performance acceptance and measurement
+### M3. Speed (M, measured first)
 
-A baseline at ~8 FPS implies ~125 ms/frame; 30 FPS needs ~33 ms/frame (3.75x improvement end-to-end), 60 FPS ~16.7 ms (7.5x). Those are engineering targets, not observed results or estimates. Target at least smooth 30 FPS on a defined representative workload on the user's x86-64 laptop where possible; target 60 FPS after measurement. Do not promise a number for every APK.
+Order by expected gain, each step measured with the same scene before and
+after (`ISOMR_PRESENT_COST`, `ISOMR_CTR_FRAMES`, first-frame time):
 
-Each benchmark must store scenario hash, commit and dependency pins, CPU/GPU/driver/OS/refresh/resolution, power mode, warm/cold state, configuration and number of runs. Use a fresh cache for cold; same assets, scene, frame cap, driver and build/profile settings. Run >=5 repetitions per group or explain practical limit; give raw timings and median/spread. Measure process start→first *visible* frame, playable state, frame times p50/p95/p99, stalls >50/>100 ms, game FPS separate from generated/displayed frames, sustained CPU cores/thread waits, GPU timing/utilization, peak RSS, translated-code memory, active imports/allocations, repeated input→visible result. Avoid counting startup black frames as gameplay.
+1. **Present path.** Every frame currently does a synchronous full-frame
+   `glReadPixels` and a GDI blit because ANGLE's D3D11 swap did not show on
+   the hosted window. Fix direct presentation (DXGI flip-model swap chain,
+   correct child-window or DirectComposition surface), keep GDI as a
+   fallback only when direct present is not visible. If a readback is still
+   needed, use two pixel-pack buffers so the read never stalls the GPU.
+   Linux presents directly from the start.
+2. **Guest memory.** The README used to say every guest memory access goes
+   through a checked callback, while `aarch64_guest_session.cpp` already
+   tries a page table and the Candy Crush probe has an opt-in
+   `direct-heap-page-table` option. Measure which path the games take;
+   enable Dynarmic's page table (and fastmem where the address space allows)
+   for heap and stack ranges, keeping the checked path for unmapped and
+   special ranges.
+3. **Instrumentation in hot paths.** Per-call `fprintf`, journals and
+   breakpoint dispatch should cost nothing when logging is off.
+4. **First load (5 to 6 minutes in PvZ).** Profile loader I/O, inflate and
+   JIT warm-up; cache safe derived data keyed by file hash.
+5. **Thread waits.** `ISOMR_SYNC_POLL_MS` and polling waits in
+   `bionic_sync.cpp`: replace polling with real wakeups.
 
-Baseline parity gate: no >10% median regression in named synthetic compute/load/render/IO workloads unless explicitly accepted with cause; no new crashes, incorrect output, deadlocks, data loss or unbounded memory growth. In B, require predeclared metrics and improvements beyond repeat-run noise, verify other paths unaffected; otherwise retain old path. Compare reference checked CPU mode, fast mode, debug/trace off; use WPR/WPA/PresentMon, Linux perf and lightweight in-app envelope timings, not full callbacks/logging during final benchmark. No speed claim from Linux cloud compile, synthetic FPS or one screenshot. Report real Windows/Linux results separately on a comparable hardware setup.
+Acceptance: PvZ menu to level at a steady 30 fps or better on the owner's
+PC, first load under one minute, no change in game behavior.
 
-## 5. Google services and identity (legitimate integration only)
+### M4. Rust `armr` command and launcher on both OSes (M)
 
-Google Play Services (GMS) is not a single generic API and may include proprietary client/service components, authentication, Play Store licensing/billing, Firebase messaging, maps, location APIs and integrity checks. Their availability depends on official API access, supported app environment, app signing, service and user permissions, lawful distribution and server policy.
+`armr import <game> <package>`, `armr list`, `armr run <game>`, `armr stop`,
+built from `armr-cli`, `armr-package` and `armr-launcher`. It replaces the
+PowerShell import/start scripts and works the same on Linux. The ImGui
+launcher can stay until the Rust launcher has the same features.
 
-1. **Start with detection:** installed manifest/service requirements, documented API and result contracts. Map each API to offline/local, supported provider, unsupported, or licensed component required. Return meaningful Android-compatible errors for unavailable services.
-2. **Use documented integration:** for ARMR-owned desktop integrations, use official documented OAuth native-app flow with system browser, registered desktop app credentials, PKCE and revocation where permitted. This authorizes specified ARMR API scopes, not arbitrary Android game's identity. Secrets and account tokens stay local and per user/app; Windows Credential Manager/DPAPI or Linux Secret Service where available; explicit account removal. No embedded credentials or passwords; no impersonating another app's OAuth client.
-3. **Official components:** assess whether developer/user is entitled to run provisioned components in the intended environment. Only lawful and expressly supported/licensed installation from an authorized source with opt-in/version checks; no copying GMS from devices, redistributing it without rights, or automatic sign-in.
-4. **Open-source alternatives:** independently assess microG's applicable component license, service terms and actual supported API subset. Integrate only compatible, lawful functions if approved. No privileged identity misrepresentation, security check circumvention, spoofed Play Integrity results, fake purchases, DRM or anti-cheat bypass. Do not try to make unsupported apps believe they are certified devices.
-5. **Test:** local synthetic account/service flows with fake isolated test accounts and legitimate owned clients, API success/failure, consent denial, cancellation, revocation and permission separation. Billing/purchase tests only legitimate official sandbox where permitted. Live account checks require user's explicit consent. List unsupported service/provider/version reason.
-6. **Certification-dependent apps:** genuine Play Integrity and device/app/account attestation are controlled by Google and app servers. ARMR must accurately report failures/unsupported and respect their decisions. Such apps are outside guaranteed tiers.
+Acceptance: import, run, stop and remove for all three games on Windows and
+Linux with the same commands.
 
-See [official Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app), [Play Integrity overview](https://developer.android.com/google/play/integrity), [microG project](https://microg.org/). Re-evaluate licenses and policies when implementing. Security/privacy design review is a blocking milestone. Do not publish sensitive service traces.
+### M5. Rust takes over runtime modules (L, ongoing)
 
-## 6. Compatibility tiers, lawful corpus and acceptance
+One family per pull request, each with a differential test against the C++
+code it replaces and a game run: (1) pure libc leaf functions from
+`armr-bionic`; (2) the ELF loader and relocation from `armr-elf`, checked on
+the real game libraries; (3) file and path emulation; (4) threads and
+synchronization; (5) the JNI model. Delete the C++ version only after a
+release with the Rust one as default.
 
-| Tier | What "supported" means | Minimum evidence |
-|---|---|---|
-| T0 Inspect | Package manifest/splits/ABIs/requirements parsed safely, incompatibility explained | Valid and malformed owned packages; no guest execution |
-| T1 Native core | ARM64 ELF load/relocate, execute known routines, bionic and JNI contract | Sequential/multithreaded ELF/JNI fixtures, expected state checks |
-| T2 Boot | Normal launch path, valid window and first meaningful frame | Known synthetic APK, screenshot/pixel check and no host fault |
-| T3 Interactive | Continuous native app input, focus/pause/resume, data reopening, stable render | Deterministic interaction script, 30 min session, save/restart; explicit audio capability |
-| T4 Playable | Declared app/game version completes representative scenario, audible sound, acceptable frame pacing | Recorded legit functional run on specified machine/driver and duration plus performance metrics; optional accounts/services explicitly listed |
-| T5 Broader app support | Versioned Java/Android framework and service contracts across representative test corpus | Multiple independent app categories and runtime modes, real OS/GPU evidence; publish coverage and failures, no universal percentage |
+### M6. Audio breadth (M)
 
-Use self-authored original fixtures: ARM64 NativeActivity shared library for return values, ELF relocations and constructors, libc/futex/TLS/clock/errno test, JNI Java Probe with strings/ref/arrays/errors/threads, APK splits with lawful original textures/sounds, EGL/GLES simple triangle + animation and input, Vulkan triangle later, PCM tone and timing, lightweight open-source native game where redistribution/attribution are confirmed, Java activity/resources and app directory permissions. Include malformed files, unsupported ABI, missing libraries, invalid signatures/paths and failure/cleanup cases. Synthetic fixtures must use their own assets and generated non-sensitive data. Official test libraries or open-source apps must retain licenses. Local commercial titles are opt-in and are used only when lawfully provided, no downloads/payloads/logs/screenshots distributed without authorization.
+OpenSL volume and mute interfaces, URI and Android-file data sources
+(decoding through libvorbis and a maintained MP3/AAC decoder), AAudio
+(`libaaudio.so`) for newer native games, device changes and default-device
+switching, latency tuning (`ring_frames_hint` from the game's buffer size).
 
-CI matrix:
-* Windows x64 real Windows runner, MSVC+SDK, full native dependency build, fixtures/headless tests and packaging. Real Direct3D/presentation, audio device and interactive desktop evidence from user or suitable dedicated Windows machine, not asserted from cross-compilation.
-* Linux x64 real Linux runner, pinned common deps, portable Rust and C-ABI fixtures, backend unit/integration tests and packaging. Real Wayland/X11/GPU/audio session tests separate where CI lacks hardware. Verify distribution baseline and tested versions; CachyOS user run useful.
-* fmt, Clippy (review any legacy exceptions), dependency/license audit, tests with locked dependencies and strict release artifact manifests. Differential/fuzz parser and memory suite with controlled owned inputs. Retain baseline C++ fixtures while migrating. Report every skipped test and why; no previous pass inherited after modifications.
-* Generate signed/checksummed release candidate artifacts with source commit and manifest; never upload private caches or protected media. Verify archive contents, fresh installation, launcher and cleanup. One independent reviewer reproduces archive/build/test evidence for exact submitted SHA. Publish draft only after owner authorizes release.
+### M7. Google Play services (see section 7)
 
-## 7. Six Astros: responsibility and workflow
+Tier 1 is done in M0. Tier 2, per-game offline answers, goes into each
+game's `.compat` file as games are added. Tier 3 needs a Java/DEX runtime
+first, which is a separate project decision.
 
-Exactly six agent lanes operate on isolated worktrees or equivalent independent branches, with the lead owning integration and the living plan. Everyone reads this plan, baseline, relevant source and dependencies before editing; each owns listed paths. Changes affecting shared contracts start with a short ADR/small PR to lead. No parallel edits to the same file without lead agreement.
+### M8. Packaging (S)
 
-| Astra | Stage A | Stage B | Independent check |
-|---|---|---|---|
-| 1 Lead + sessions | A0/1/4/6 architecture, worktree coordination, loader/launcher integration, living plan | B7 integration, packaging, compatibility manifest, UI shell with 4 | Verify dependencies/claims, never approve own change alone |
-| 2 Core/JIT/memory | A1–3 ELF/address/CPU/FFI | B1 CPU profiling, JIT, memory and safe caching | Lane 3 ABI review; 6 differential traces |
-| 3 Host/platform/libc | A3 Windows/Linux host abstractions, imports/libc | B3 bionic/FD/TLS/thread/asset/network correctness | Lane 2 memory/ABI review; 6 malformed cases |
-| 4 Graphics/audio/input | A5 window and media parity | B2/B5 real audio, direct rendering/input, GPU timing | Lane 6 independent GPU/audio/cancel verification; 1 usability |
-| 5 JNI/framework/services | A4 JNI/desktop Java parity | B4/B6 lifecycle/Java/provider and legitimate service coverage | Lane 3 platform/permission review; 6 service failure tests |
-| 6 QA/release/security | A0/1/6 fixture coverage, build matrix, merge gate | B7 performance/compatibility evidence, security/license, real OS check | Runs independent builds/tests on exact integrated SHA; peers review 6's harness |
+Windows zip with the runtime, `armr_audio_host.dll`, ANGLE, LuaJIT and
+Vorbis DLLs; Linux tarball or AppImage. Checksums and a compatibility table
+per release. Releases are published only on the owner's word.
 
-Coordination: each lane reports what changed, evidence/limits and next smallest milestone. Review neighbouring lane's changes, not merely own code. Lead only accepts changes with task IDs, small commits and required gate evidence. When tests uncover cross-lane error, open/record owner immediately; continue independent work. Prefer active work on unmet tasks rather than repeated idle polling or generating redundant reports.
+## 5. Architecture after migration
 
-## 8. Git operations, progress ledger and recovery
+The game runtime keeps today's shape (ELF loader, Dynarmic JIT, bionic, JNI,
+GLES, OpenSL) and gains a portable host layer:
 
-User now authorizes regular checkpoints on `rust-migration` and publication of reviewed VERIFIED additive checkpoints to their existing `main` branch. Intermediate WIP, broken defaults, and unverified claims stay isolated. Use ordinary fast-forward or reviewed non-destructive merge only after checking exact current main head; if unexpected changes exist, stop and reconcile without force. Preserve the original C++ default launcher/build until Stage A real native parity. Do not publish releases, force-push, rewrite shared history or delete other branches. Never save credentials or payloads. Initial plan-only commit and previous checkpoint history remain intact.
+```text
+armr (Rust CLI / launcher) ── import, list, run, stop
+   └─ runtime process (C++ today, Rust module by module)
+        ├─ platform/host.h        Windows | Linux
+        ├─ bionic, JNI, loader    ──► Rust crates over time (M5)
+        ├─ GLES/EGL               ANGLE + D3D11 on Windows, system EGL on Linux
+        ├─ window + input         Win32 on Windows, SDL2 on Linux
+        └─ OpenSL ES ──► armr_audio_host (Rust) ──► WASAPI | ALSA/Pulse/PipeWire
+```
 
-1. Check remote head. Create `rust-migration` from the baseline if absent; if present, inspect and preserve existing work. If other unexpected commits exist, stop integration on that branch until reconciled. Record baseline and exact resulting SHA. Six isolated local lane branches (e.g. `astra/armr-1-session` etc.) are not shared remote branches unless separately authorized.
-2. Lead maintains `docs/migration/RUST-MIGRATION-PLAN.md`, `docs/migration/PROGRESS.md`, future `coverage.json`, `decisions/*.md`, and evidence manifests. Only lead updates shared ledger entries; other lanes supply factual updates. Every entry: UTC, task ID, lane, parent/base SHA, change commit SHA, files/coverage delta, command and outputs (sanitized), tests by platform, reviewer, status DONE/IN_PROGRESS/BLOCKED/NOT_VERIFIED, next action and blocker owner.
-3. Before checkpoint, ensure the worktree is coherent, secrets/protected assets excluded, diff scoped, review and checks recorded, then make a local commit (small independently recoverable units); never claim tests not executed. Integrate reviewed commits into `rust-migration` by normal fast-forward commits or reviewed merge/cherry-pick, with no unrelated revert.
-4. Push after each completed gate and at most every 30 min *of active development* if real meaningful changes exist. If interim work cannot build, mark checkpoint explicitly WIP and keep last green commit noted; do not disguise it as release-ready. Preserve last-known-good SHA and test evidence. At every push, verify remote ref and expected files/commit; if rejected, fetch/inspect and reconcile without force. If environment resets, remote branch recovers latest checkpoint. No game files, extracted binaries, account data, private notes, proprietary service artifacts or credentials in public commits.
-5. Every gate: log exact SHA and evidence plus remaining queue. The lead checks coverage, assigns next work, reconciles dependencies. A usage/compute/network/Windows-hardware blocker gets a concrete entry and recoverable checkpoint rather than a silent stop. Resume from last verified remote SHA: read living plan+progress, inspect clean/dirty worktrees, replay only unfinished unmerged work, rerun affected tests after integration. Alert user only on genuine blockers or handoff.
-6. At A6 and B7, generate PR-ready summary with exact commits, evidence, compatibility table, license review, Linux/Windows package hashes and known issues. Opening a draft PR or publishing a release requires a separately confirmed destination/action if not already authorized. Main may be advanced to reviewed additive checkpoints after exact tree and gate evidence verification, per owner approval. Never advance main with uncertified runtime defaults; note the published main SHA in the ledger.
+C ABI rules for every seam: versioned entry point, fixed-width types,
+explicit lengths, opaque handles, no exceptions or panics across the
+boundary, a fallback when the library is missing.
 
-### Stop conditions
+## 6. Testing and evidence
 
-Stop each lane only when its assigned quality gate is complete or a concrete blocker is documented and no independent task remains. Reallocate idle lanes to peer review or the next eligible task. "Perfect" and "works with every APK" cannot be proved, so use defined gates and transparent exclusions. Do not run endless background processes or promise unlimited effort; if quota/environment prevents progress, preserve state and truthfully report it. If user changes scope (pause, handoff, no tests, or no new work), the latest direction supersedes the plan for that milestone.
+* Every pull request: Rust format, Clippy and tests on Linux and Windows
+  runners; the full Windows runtime build and zero-payload gate; Linux
+  runtime smoke tests once M2 lands.
+* Things CI cannot show (audible sound, a visible window, frame rate, a real
+  game) are checked by the owner with the steps in each milestone and
+  [USER-SMOKE.md](USER-SMOKE.md). Results name the game version, OS and
+  machine.
+* Game files, saves and logs from real games stay on the owner's machine.
 
-## 9. First work order once authorized
+## 7. Google Play services
 
-1. Lead checks this document into rust-migration plus progress log; no source implementation yet. (Plan delivery.)
-2. Freeze baseline and record existing test fixture inventory and runnable build path (A0). Assign all six lanes the same base SHA and exact contracts. No dependency install on user's machine without appropriate consent.
-3. Establish shared Cargo workspace and FFI seams, finish A1 before simultaneous code ownership expands. Lane 6 sets parity matrix.
-4. Work A2–A5 in parallel behind stable interfaces. Close each fixture gate; integrate small commits. Run exact A6 parity candidate on both OS targets, or state any blocking platform absence.
-5. Begin B only after A6 independent signoff; prioritize measured bottlenecks and real sound, then gated JNI/framework and lawful service functionality.
-6. Return latest integrated branch, readable status and deliverable artifacts. Owner performs actual target-hardware confirmation when required. Never describe Linux-only verification as Windows runtime evidence.
+What ARMR can and cannot do:
 
-## 10. References
+* **Can:** answer the official availability checks truthfully ("not
+  installed", done in M0), so games that treat Play services as optional run
+  offline; answer per-game wrapper methods for sign-in, achievements and ads
+  as "not signed in" or "unavailable" in their `.compat` files.
+* **Can later, with a Java runtime (a separate decision):** run the open
+  source microG implementation (Apache-2.0) for the subset it covers, or a
+  game's own Java code. This needs DEX execution, which ARMR does not have
+  and the plan does not assume.
+* **Cannot:** Google sign-in on behalf of a game, Play Billing, Play
+  licensing, or Play Integrity. Google and the game's servers decide those;
+  faking them would be deceptive and is out of scope. Games that require them
+  will not run.
 
-* [ARMR baseline source](https://github.com/AH64-dll/armr/tree/04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5)
-* [ARMR runtime architecture](https://github.com/AH64-dll/armr/blob/04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5/docs/ARCHITECTURE.md)
-* [Dynarmic pin and potential newer changes](https://github.com/azahar-emu/dynarmic/compare/9d4582339990d4eae53f1dc7160686920fc2075c...a46601580d5512d324104f985b5f0209dc980ddc) — candidate, not proven uplift.
-* [AOSP Android NDK](https://developer.android.com/ndk) and [Android Open Source Project](https://source.android.com/)
-* [Rust MSVC target support](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html), [Rust platform support](https://doc.rust-lang.org/rustc/platform-support.html), [Microsoft windows-rs](https://github.com/microsoft/windows-rs), [Rust Nomicon FFI](https://doc.rust-lang.org/nomicon/ffi.html)
-* [PenguDroid latest audited infrastructure](https://github.com/denizomer10/PenguDroid/blob/34b8ff5b4913182d02cd7a87e2a332b50638d906/docs/PORTED_INFRASTRUCTURE.md) — independent BBR2 first frame only, Windows module compilation not app runtime.
-* [apklayer audited compatibility results](https://github.com/erfanoabdi/apklayer/blob/a3e974660e2f78f00ff9f502c2362f0fafa346dc/tests/corpus/results.md), [licensing](https://github.com/erfanoabdi/apklayer/blob/a3e974660e2f78f00ff9f502c2362f0fafa346dc/COMMERCIAL.md).
-* Google documentation and microG references in section 5.
+## 8. Risks
 
-**End of plan.** The progress ledger is authoritative for completed work; all implementation gates remain unstarted until evidence is entered.
+| Risk | Mitigation |
+| --- | --- |
+| Real audio exposes timing bugs the silent path hid | Fallback stays (`ARMR_AUDIO=0`); device loss returns to timed discard automatically |
+| Linux port changes Windows behavior | One subsystem per pull request; Windows CI job must stay green |
+| Direct present shows a black window on some GPUs | GDI fallback kept, chosen at startup by a visibility check |
+| Exact-version game scripts break with game updates | Unchanged from today; profiles name exact versions |
+| Rust module replacement changes guest-visible behavior | Differential tests against the C++ code plus a game run before switching |
+
+## 9. Workflow
+
+Branch from `main`, keep each pull request to one milestone step, describe
+what was tested where, and let the owner merge. No force pushes, no direct
+pushes to `main`, no releases without the owner's word. Record each merged
+step in [PROGRESS.md](PROGRESS.md).

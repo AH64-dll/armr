@@ -23,8 +23,14 @@ OpenGL ES, audio, files, and input.
 | Candy Crush Saga 1.333.2.1 | **Playable, with hitches.** Fully lit frames within seconds; menu, Play, and legal swaps with cascades. Multi-second stalls during play. |
 | Cut the Rope 4.0.2 | **Boots only.** Unity starts and loads its content catalog and bundles, but loading is extremely slow: a 15-minute single-core run had not shown a visible frame yet. Multi-hour runs have reached the publisher splash, the loading screen, and the main-menu assets. |
 
-All games run **without sound** and need their `arm64-v8a` build. A game
-uses several CPU cores while it runs; run one at a time.
+Games need their `arm64-v8a` build. A game uses several CPU cores while it
+runs; run one at a time.
+
+**Sound (new, being tested):** games that use OpenSL ES (PvZ and Cut the
+Rope) now play sound through `armr_audio_host.dll`, a small Rust library the
+build script makes when Rust is installed. Without it, or without an audio
+device, they run silently as before. Candy Crush still runs with OpenSL
+turned off in its profile.
 
 <p align="center">
   <img src="docs/media/pvz.png" alt="Plants vs. Zombies FREE running in ARMR on Windows" width="49%">
@@ -84,11 +90,19 @@ script that drives its lifecycle. Details: [docs/ARCHITECTURE.md](docs/ARCHITECT
   and its scripts reference offsets in that exact version. Updates break
   profiles.
 - **No Google Play Services.** No sign-in, billing, or attestation, so online
-  games and anything with anti-cheat or anti-tamper will not run.
-- **No sound.** Audio callbacks run at the right pace but output is
-  discarded.
-- **Slow.** Every guest memory access goes through a checked callback.
-  Startup takes minutes and some games hitch during play.
+  games and anything with anti-cheat or anti-tamper will not run. Games are
+  told truthfully that Play services is not installed
+  (`games/lib/play-services-absent.compat`), so ones that treat it as
+  optional can continue offline.
+- **Sound is new.** OpenSL ES buffer-queue audio plays through the Rust
+  audio library; other Android audio APIs (AAudio, URI players) are not
+  done yet. Set `ARMR_AUDIO=0` to turn it off.
+- **Slow.** Startup takes minutes and some games hitch during play. The plan
+  for speed is milestone M3 in the
+  [migration plan](docs/migration/RUST-MIGRATION-PLAN.md).
+- **Windows only, for now.** The Rust parts build on Linux; the game runtime
+  port to Linux is planned and measured in
+  [docs/migration/LINUX-PORT.md](docs/migration/LINUX-PORT.md).
 
 ## Repository layout
 

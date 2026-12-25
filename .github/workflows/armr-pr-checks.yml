@@ -1,0 +1,70 @@
+name: ARMR pull request checks
+# Runs on pull requests and by hand. Builds and tests on real Linux and real
+# Windows runners; never publishes anything and needs no game files.
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    name: Rust workspace and audio library (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Linux audio development headers (ALSA)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Pinned toolchain
+        shell: bash
+        run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+      - name: Format, lint and test the whole workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.85.1 fmt --all -- --check
+          cargo +1.85.1 clippy --locked --workspace --all-targets -- -D warnings
+          cargo +1.85.1 test --locked --workspace --all-targets
+      - name: Build the audio library
+        shell: bash
+        run: cargo +1.85.1 build --locked --release -p armr-audio-host --example tone
+      - name: Upload the audio library
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-audio-host-${{ runner.os }}
+          path: |
+            target/release/armr_audio_host.dll
+            target/release/libarmr_audio_host.so
+            target/release/examples/tone
+            target/release/examples/tone.exe
+            crates/armr-audio-host/include/armr_audio_host.h
+          if-no-files-found: warn
+
+  native-windows:
+    name: Full Windows runtime build and core test gate
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision pinned dependencies, build everything, run the zero-payload gate
+        shell: pwsh
+        run: ./xtask/windows_baseline.ps1 -Provision
+      - name: Upload the Windows runtime build
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-windows-runtime
+          path: |
+            native-runtime/win/build/aarch64/*.exe
+            native-runtime/win/build/aarch64/*.dll
+          if-no-files-found: warn

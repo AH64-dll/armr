@@ -1,0 +1,30 @@
+# Shared answers for Google Play services (GMS). Lowest priority: loaded after
+# data-root/compat-overrides.txt and games/<id>.compat, so a game file can
+# always override a line here. Format: kind|class|method|signature|value
+#
+# ARMR does not ship, emulate or fake Google Play services. These lines tell
+# the truth, "Play services is not installed", through the official
+# availability checks, so apps that treat Play services as optional take
+# their own offline path (skip sign-in, cloud save, achievements, ads)
+# instead of stopping at an unknown JNI method.
+#
+# This cannot make Play sign-in, billing, licensing or Play Integrity work.
+# Apps that require them will still refuse to run; see
+# docs/migration/RUST-MIGRATION-PLAN.md, "Google Play services".
+
+# GoogleApiAvailability.getInstance() returns a typed compat object, so the
+# availability call below can be reached.
+object|com/google/android/gms/common/GoogleApiAvailability|getInstance|*|
+object|com/google/android/gms/common/GoogleApiAvailabilityLight|getInstance|*|
+# ConnectionResult.SERVICE_MISSING = 1
+int|com/google/android/gms/common/GoogleApiAvailability|isGooglePlayServicesAvailable|*|1
+int|com/google/android/gms/common/GoogleApiAvailabilityLight|isGooglePlayServicesAvailable|*|1
+int|com/google/android/gms/common/GooglePlayServicesUtil|isGooglePlayServicesAvailable|*|1
+int|com/google/android/gms/common/GooglePlayServicesUtilLight|isGooglePlayServicesAvailable|*|1
+# There is nothing the user could install inside ARMR to fix it.
+boolean|com/google/android/gms/common/GoogleApiAvailability|isUserResolvableError|*|false
+boolean|com/google/android/gms/common/GoogleApiAvailabilityLight|isUserResolvableError|*|false
+boolean|com/google/android/gms/common/GooglePlayServicesUtil|isUserResolvableError|*|false
+# Showing the "update Play services" dialog does nothing and reports no dialog.
+boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|*|false
+void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|*|

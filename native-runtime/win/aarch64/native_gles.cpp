@@ -8090,6 +8090,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
     // GDI present path: read the backbuffer in BGRA when the driver offers
     // it (ANGLE's D3D11 backbuffer is natively BGRA) so the blit needs no
     // per-pixel swizzle. Falls back to RGBA + an in-place host swizzle.
+    const auto gdi_started = std::chrono::steady_clock::now();
     if (gdi_present_ && bound_framebuffer_ == 0) {
         try {
             present_bgra_.resize(width * height * kChannels);
@@ -8137,6 +8138,26 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                                static_cast<std::int32_t>(width),
                                static_cast<std::int32_t>(height));
             if (hosted_) ReleaseDC(window_, blit_dc);
+        }
+    }
+    {
+        // Measure what the GDI fallback costs per frame so a speed change can
+        // be judged from a normal run's log.
+        const auto now = std::chrono::steady_clock::now();
+        if (present_cost_frames_ == 0) present_cost_window_start_ = now;
+        present_cost_gdi_ += now - gdi_started;
+        if (++present_cost_frames_ == 120) {
+            using ms = std::chrono::duration<double, std::milli>;
+            const double frames = static_cast<double>(present_cost_frames_);
+            const double interval =
+                ms(now - present_cost_window_start_).count() / (frames - 1.0);
+            std::printf("ISOMR_PRESENT_COST frames=%zu gdi=%d "
+                        "gdi_ms_per_frame=%.2f frame_interval_ms=%.2f\n",
+                        present_cost_frames_, gdi_present_ ? 1 : 0,
+                        ms(present_cost_gdi_).count() / frames, interval);
+            std::fflush(stdout);
+            present_cost_frames_ = 0;
+            present_cost_gdi_ = std::chrono::nanoseconds::zero();
         }
     }
     // Sample/capture path (rare): a separate RGBA readback so the lit/white

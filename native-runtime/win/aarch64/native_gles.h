@@ -594,6 +594,11 @@ private:
     // direct GL_BGRA read is unavailable.
     std::vector<std::uint8_t> present_pixels_;
     std::vector<std::uint8_t> present_bgra_;
+    // Present cost telemetry (ISOMR_PRESENT_COST, every 120 presents): time
+    // spent in the GDI readback+blit fallback versus the whole frame interval.
+    std::chrono::steady_clock::time_point present_cost_window_start_{};
+    std::chrono::nanoseconds present_cost_gdi_{};
+    std::size_t present_cost_frames_ = 0;
     // Set false once a GL_BGRA readback reports an error so the present path
     // stops retrying it and falls back to RGBA + host swizzle.
     bool bgra_read_supported_ = true;

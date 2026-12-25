@@ -169,8 +169,14 @@ add_library(ArmrElf64Loader STATIC
     guest_function_table.cpp
     guest_heap.cpp
     guest_jni.cpp
+    host_audio.cpp
     worker_execution_telemetry.h
     import_registry.cpp)
+# host_audio.cpp loads the Rust audio library (crates/armr-audio-host) at run
+# time; nothing links against it. dlopen needs libdl outside Windows.
+if(NOT WIN32)
+    target_link_libraries(ArmrElf64Loader PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_sources(ArmrElf64Loader PRIVATE native_gles.cpp native_opensles.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../ui/game_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../ui/chat_head_overlay.cpp")

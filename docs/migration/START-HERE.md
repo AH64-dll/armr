@@ -1,5 +1,11 @@
 # ARMR migration branch — first use
 
+> **Plan revision 2.0 (2026-12-25).** Read [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
+> first: it reviews the earlier plan, sets the milestones, and explains the
+> new real sound output (`crates/armr-audio-host`) and the Linux port
+> ([LINUX-PORT.md](LINUX-PORT.md)). The fixture-only commands below are still
+> valid as tests, but they are not how games run.
+
 **This branch is a Rust migration work in progress, not a general-purpose Android player.** The original Windows C++ build remains available unchanged through the existing instructions. Do not overwrite a working installation or its user data.
 
 ## Source/build
