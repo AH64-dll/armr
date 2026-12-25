@@ -4,6 +4,9 @@
 #include <stddef.h>
 typedef struct ANativeWindow ANativeWindow;
 extern int ANativeWindow_getWidth(ANativeWindow*);
+extern void ANativeWindow_acquire(ANativeWindow*);
+extern void ANativeWindow_release(ANativeWindow*);
+extern int ANativeWindow_query(ANativeWindow*,int,int*);
 static EGLConfig stale;
 static int eq(const char *a,const char *b){if(!a||!b)return 0;while(*a&&*a==*b){a++;b++;}return *a==*b;}
 int armr_fixture_cycle(unsigned phase,ANativeWindow *window){
@@ -60,6 +63,11 @@ int armr_fixture_cycle(unsigned phase,ANativeWindow *window){
     if(!single)goto done;
     surf=eglCreateWindowSurface(d,single,(EGLNativeWindowType)window,0);ctx=eglCreateContext(d,single,EGL_NO_CONTEXT,context);
     if(!surf||!ctx||!eglMakeCurrent(d,surf,surf,ctx))goto done;
+    ANativeWindow_acquire(window);
+    if(ANativeWindow_query(window,0,&val)||val!=16||ANativeWindow_query(window,1,&val)||val!=16||
+       ANativeWindow_query(window,3,&val)||val!=1)goto done;
+    val=0x321;if(ANativeWindow_query(window,999,&val)!=-95||val!=0x321)goto done;
+    ANativeWindow_release(window);
     glGetIntegerv(GL_SAMPLES,&val);if(val!=0)goto done;
     glDisable(GL_DITHER);glClearColor(phase?0:1,0,phase?1:0,1);glClear(GL_COLOR_BUFFER_BIT);
     if(glGetError()||!eglSwapBuffers(d,surf))goto done;

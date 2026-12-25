@@ -35,7 +35,7 @@ def report():
         refs={n for n in registered if n.startswith(prefix)}
         if refs:
             lines.append(f'| {prefix} | {len(refs)} | {len((refs & current)-deferred)} | {len(refs & deferred)} | {len(refs-current)} |')
-    lines.extend(['','## Exact names','','`routed` means named entry exists, **not** complete semantics; EGL is the documented single-window ES2 subset. CPU native-window locks reject, and unsupported names must never return fake success.','',
+    lines.extend(['','## Exact names','','`routed` means named entry exists, **not** complete semantics; EGL is the documented single-window ES2 subset. CPU native-window locks reject, sensor registrations expose a truthful no-sensor device only, ALooper exposes scoped logical readiness without native fds, and the base ETC1 compressed-subimage route explicitly rejects updates. Unsupported names must never return fake success.','',
         '| Baseline symbol | Status |','|---|---|'])
     for n in sorted(registered):
         lines.append(f'| `{n}` | '+('explicit -ENOSYS' if n in deferred else 'routed (scoped)' if n in current else 'not routed')+' |')

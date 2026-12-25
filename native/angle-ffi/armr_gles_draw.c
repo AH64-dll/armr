@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "armr_gles_draw.h"
 #include <GLES2/gl2.h>
+#include <EGL/egl.h>
 #include <limits.h>
 #include <string.h>
 
@@ -41,6 +42,25 @@ static int uniform_vector(uint32_t op,const uint32_t a[6],const uint8_t *p,size_
         case 43:glUniformMatrix2fv(location,count,GL_FALSE,v);break;case 44:glUniformMatrix3fv(location,count,GL_FALSE,v);break;case 45:glUniformMatrix4fv(location,count,GL_FALSE,v);break;}
     }return 1;
 }
+/* Host proc addresses remain private; the guest sees only registered virtual
+   names/immutable guest import thunks. Query either actual ES3 or OES support. */
+typedef void (GL_APIENTRYP gen_array)(GLsizei,GLuint*);
+typedef void (GL_APIENTRYP bind_array)(GLuint);
+typedef void (GL_APIENTRYP delete_array)(GLsizei,const GLuint*);
+typedef GLboolean (GL_APIENTRYP is_array)(GLuint);
+struct vao_api{gen_array gen;bind_array bind;delete_array drop;is_array exists;};
+static int vao_functions(struct vao_api *a){
+ const char *v=(const char*)glGetString(GL_VERSION),*ex=(const char*)glGetString(GL_EXTENSIONS);
+ if(!v||!ex)return 0;
+ int core=strncmp(v,"OpenGL ES 3.",12)==0;
+ if(!core&&!has_ext(ex,"GL_OES_vertex_array_object"))return 0;
+ a->gen=(gen_array)eglGetProcAddress(core?"glGenVertexArrays":"glGenVertexArraysOES");
+ a->bind=(bind_array)eglGetProcAddress(core?"glBindVertexArray":"glBindVertexArrayOES");
+ a->drop=(delete_array)eglGetProcAddress(core?"glDeleteVertexArrays":"glDeleteVertexArraysOES");
+ a->exists=(is_array)eglGetProcAddress(core?"glIsVertexArray":"glIsVertexArrayOES");
+ return a->gen&&a->bind&&a->drop&&a->exists;
+}
+int armr_gl_vao_supported(void){struct vao_api a;return vao_functions(&a);}
 static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[6],
                        const uint8_t *bytes,size_t n,uint32_t *value,uint32_t *err) {
     armr_angle_view_v1 actual; GLint i=0;
@@ -152,6 +172,35 @@ static int32_t execute(const armr_angle_view_v1 *v,uint32_t op,const uint32_t a[
     case 82:case 86:glVertexAttrib2f(a[0],float32(a[1]),float32(a[2]));break;
     case 83:case 87:glVertexAttrib3f(a[0],float32(a[1]),float32(a[2]),float32(a[3]));break;
     case 84:case 88:glVertexAttrib4f(a[0],float32(a[1]),float32(a[2]),float32(a[3]),float32(a[4]));break;
+    case 90:case 91:{
+        GLint samples=0;glGetIntegerv(GL_SAMPLE_BUFFERS,&samples);*err=glGetError();if(*err)return ARMR_GFX_OK;
+        if(samples){*err=GL_INVALID_OPERATION;return ARMR_GFX_OK;}
+        if(op==90){
+            if(n||a[0]>11||a[4]>(2048u>>a[0])||a[5]>(2048u>>a[0]))return ARMR_GFX_BAD_ARGUMENT;
+            glCopyTexImage2D(GL_TEXTURE_2D,(GLint)a[0],a[1],(GLint)a[2],(GLint)a[3],(GLsizei)a[4],(GLsizei)a[5],0);
+        }else{
+            if(n!=4||a[0]>11||a[5]>(2048u>>a[0])||le32(bytes)>(2048u>>a[0]))return ARMR_GFX_BAD_ARGUMENT;
+            glCopyTexSubImage2D(GL_TEXTURE_2D,(GLint)a[0],(GLint)a[1],(GLint)a[2],(GLint)a[3],(GLint)a[4],(GLsizei)a[5],(GLsizei)le32(bytes));
+        }break;
+    }
+    case 92:{
+        const char *ext=(const char*)glGetString(GL_EXTENSIONS),*version=(const char*)glGetString(GL_VERSION);
+        if(!ext||!version||!has_ext(ext,"GL_OES_compressed_ETC1_RGB8_texture")){*err=GL_INVALID_ENUM;return ARMR_GFX_OK;}
+        if(a[0]>11||a[1]>(2048u>>a[0])||a[2]>(2048u>>a[0])||a[3]!=0x8d64||
+           n!=((a[1]+3u)/4u)*((a[2]+3u)/4u)*8u)return ARMR_GFX_BAD_ARGUMENT;
+        int es3=strncmp(version,"OpenGL ES 3.",12)==0;
+        if((es3||has_ext(ext,"GL_NV_pixel_buffer_object")||has_ext(ext,"GL_EXT_pixel_buffer_object"))&&!eq(0x88ef,0))return ARMR_GFX_PACK_STATE;
+        glCompressedTexImage2D(GL_TEXTURE_2D,(GLint)a[0],a[3],(GLsizei)a[1],(GLsizei)a[2],0,(GLsizei)n,bytes);break;
+    }
+    case 94:case 95:case 96:case 97:{
+        struct vao_api vao;
+        if(!vao_functions(&vao)){*err=GL_INVALID_OPERATION;return ARMR_GFX_OK;}
+        if(op==94){GLuint h=0;vao.gen(1,&h);*value=h;}
+        else if(op==95)vao.bind(a[0]);
+        else if(op==96)vao.drop(1,&a[0]);
+        else *value=vao.exists(a[0])?1u:0u;
+        break;
+    }
     default:return ARMR_GFX_BAD_ARGUMENT;
     }
     *err=glGetError();return ARMR_GFX_OK;

@@ -39,6 +39,9 @@ impl Cache {
             _ => return Err(DrawError::Guest(crate::draw::ENUM)),
         };
         if let Some((pin, bytes)) = &self.0[slot] {
+            if slot == 4 && extensions(api, s)? != *bytes {
+                return Err(DrawError::Backend(GfxError::Abi));
+            }
             return if io.unchanged(*pin, bytes) {
                 Ok(pin.address)
             } else {
@@ -56,7 +59,7 @@ impl Cache {
             }
             2 => b"OpenGL ES 2.0 ARMR (partial guest implementation)\0".to_vec(),
             3 => b"OpenGL ES GLSL ES 1.00 (ARMR)\0".to_vec(),
-            _ => vec![0],
+            _ => extensions(api, s)?,
         };
         let pin = io.insert(slot, &bytes).ok_or(DrawError::Memory)?;
         if pin.address == 0 || !io.unchanged(pin, &bytes) {
@@ -65,4 +68,19 @@ impl Cache {
         self.0[slot] = Some((pin, bytes));
         Ok(pin.address)
     }
+}
+
+fn extensions(api: &InfoApi, s: &CurrentSurface<'_>) -> Result<Vec<u8>, DrawError> {
+    let mut list = Vec::new();
+    if info::etc1(api, s)? {
+        list.extend_from_slice(b"GL_OES_compressed_ETC1_RGB8_texture");
+    }
+    if info::vao(api, s)? {
+        if !list.is_empty() {
+            list.push(b' ');
+        }
+        list.extend_from_slice(b"GL_OES_vertex_array_object");
+    }
+    list.push(0);
+    Ok(list)
 }

@@ -9,10 +9,10 @@
   "cpp_declared_JNIEnv": 121,
   "rust_JNIEnv_status_counts": {
     "implemented-scoped": 36,
-    "not-dispatched": 72,
-    "partial": 13
+    "not-dispatched": 69,
+    "partial": 16
   },
-  "individually_exercised_via_original_guest": 45,
+  "individually_exercised_via_original_guest": 50,
   "JNIEnv": [
     {
       "slot": 4,
@@ -31,7 +31,8 @@
       "actual_guest_fixtures": [
         "jni-lifecycle",
         "throwable-lifecycle",
-        "array-lifecycle"
+        "array-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -72,7 +73,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "throwable-lifecycle"
+        "throwable-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -83,7 +85,8 @@
       "actual_guest_fixtures": [
         "throwable-lifecycle",
         "string-lifecycle",
-        "array-lifecycle"
+        "array-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -113,7 +116,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "shutdown-lifecycle"
+        "shutdown-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -121,7 +125,9 @@
       "cpp_name": "DeleteGlobalRef",
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
-      "actual_guest_fixtures": []
+      "actual_guest_fixtures": [
+        "reference-arrays (serial + guest pthread)"
+      ]
     },
     {
       "slot": 23,
@@ -129,7 +135,8 @@
       "rust": "implemented-scoped",
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
-        "jit-table"
+        "jit-table",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -140,7 +147,8 @@
       "actual_guest_fixtures": [
         "jni-lifecycle",
         "throwable-lifecycle",
-        "array-lifecycle"
+        "array-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -178,19 +186,21 @@
       "slot": 31,
       "cpp_name": "GetObjectClass",
       "rust": "partial",
-      "scope": "Only backed objects/classes, including byte/int/long array descriptors.",
+      "scope": "Only backed objects/classes, including backed primitive and flat reference arrays.",
       "actual_guest_fixtures": [
         "jni-lifecycle",
-        "array-lifecycle"
+        "array-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
       "slot": 32,
       "cpp_name": "IsInstanceOf",
       "rust": "partial",
-      "scope": "Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or array covariance.",
+      "scope": "Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or general nested array covariance.",
       "actual_guest_fixtures": [
-        "throwable-lifecycle"
+        "throwable-lifecycle",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -676,7 +686,8 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "jni-lifecycle",
-        "jit-table"
+        "jit-table",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -704,7 +715,8 @@
       "scope": "Capped serial JNI object/reference/array contract; not device conformance.",
       "actual_guest_fixtures": [
         "jni-lifecycle",
-        "jit-table"
+        "jit-table",
+        "reference-arrays (serial + guest pthread)"
       ]
     },
     {
@@ -738,29 +750,37 @@
       "slot": 171,
       "cpp_name": "GetArrayLength",
       "rust": "partial",
-      "scope": "Byte, int and long arrays only; no object/other primitive arrays.",
-      "actual_guest_fixtures": []
+      "scope": "Byte/int/long primitive and bounded leaf reference arrays; no other primitive arrays.",
+      "actual_guest_fixtures": [
+        "reference-arrays (serial + guest pthread)"
+      ]
     },
     {
       "slot": 172,
       "cpp_name": "NewObjectArray",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Bounded object arrays of modeled leaf identities and primitive arrays; nested reference arrays unsupported.",
+      "actual_guest_fixtures": [
+        "reference-arrays (serial + guest pthread)"
+      ]
     },
     {
       "slot": 173,
       "cpp_name": "GetObjectArrayElement",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Read a local alias or null from a supported object array.",
+      "actual_guest_fixtures": [
+        "reference-arrays (serial + guest pthread)"
+      ]
     },
     {
       "slot": 174,
       "cpp_name": "SetObjectArrayElement",
-      "rust": "not-dispatched",
-      "scope": "No matching guest entry on serial Rust NativeActivity path.",
-      "actual_guest_fixtures": []
+      "rust": "partial",
+      "scope": "Store backed leaf identities with checked type/index; unsupported nested reference bodies refuse.",
+      "actual_guest_fixtures": [
+        "reference-arrays (serial + guest pthread)"
+      ]
     },
     {
       "slot": 176,

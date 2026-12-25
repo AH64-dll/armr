@@ -20,6 +20,9 @@ impl Framebuffers {
     pub(crate) fn bound(&self) -> u32 {
         self.bound
     }
+    pub(crate) fn color_attachment(&self) -> u32 {
+        self.map.get(&self.bound).map_or(0, |f| f.attachment)
+    }
     pub(crate) fn renderbuffer_binding(&self) -> u32 {
         self.rb.bound()
     }

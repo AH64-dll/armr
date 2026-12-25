@@ -57,6 +57,9 @@ impl JavaString {
         Ok(Self(units))
     }
 
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<u16>()
+    }
     pub fn units(&self) -> &[u16] {
         &self.0
     }

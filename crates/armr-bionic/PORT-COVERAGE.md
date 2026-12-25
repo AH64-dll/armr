@@ -18,7 +18,7 @@ only or pending prerequisite, not a successful Rust substitution.
 | bionic_locales | strings.rs ASCII C-locale strcasecmp subset | locale objects, conversion and classification, C locale tables, wide/UTF multibyte, per-thread locale |
 | bionic_log | open | Android/systems logging through bounded/redacted diagnostics, typed formatting |
 | bionic_mappings | mappings.rs, core bounded guest pages; actual anonymous and granted-file MAP_PRIVATE snapshot, aligned offsets/partial EOF, bounded staging, discard and descriptor/cursor ownership | original MAP_SHARED writeback/coherence, stack and fixed flags, raw mapping syscall routing, beyond-EOF SIGBUS, native Windows |
-| bionic_math | open | result vector regs and IEEE special cases, rounding, FPCR, exception semantics |
+| bionic_math | partial | 52 scoped numerical imports with actual paused typed GPR/vector semantics (includes difftime and drand48); default FPCR only, FPSR unchanged, full fenv/rounding/exception parity open |
 | bionic_memory | core checked GuestHeap + alloc.rs, actual bounded heap and pinned objects; same-owned allocation take for lifecycle saved state | remaining legacy allocation/address policy, full runtime parity and Windows |
 | bionic_memory_ops | memops.rs, strings.rs; checked byte copies/set/compare/search | remaining libc/fortify paths, wider coverage and performance equivalence |
 | bionic_numbers | numbers.rs; checked C-locale LP64 narrow/wide integer parsing/endptr/errno/range/ASCII, independent 2,286 libc comparisons | floating-point conversion/returns, locale-specific parsing and div aggregate ABI |

@@ -4,7 +4,7 @@
 //! *outside* the window procedure, enters the guest PC on its normal executor,
 //! and supplies the result to `complete_callback`. No guest pointer is a host
 //! pointer. This slice is single-touch; it does not fabricate text/IME,
-//! sensor, native fd reads, `pollOnce`, or Android system predispatch events.
+//! physical sensors, native fd reads or Android system predispatch events.
 use crate::{KeyAction, PointerAction, PointerEvent, WindowInput, LIMIT};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -13,6 +13,26 @@ use std::{
 
 pub const IMPORTS: &[&str] = &[
     "ALooper_forThread",
+    "ALooper_prepare",
+    "ALooper_acquire",
+    "ALooper_release",
+    "ALooper_wake",
+    "ALooper_pollOnce",
+    "ASensorManager_getInstance",
+    "ASensorManager_getSensorList",
+    "ASensorManager_getDefaultSensor",
+    "ASensorManager_createEventQueue",
+    "ASensorManager_destroyEventQueue",
+    "ASensorEventQueue_enableSensor",
+    "ASensorEventQueue_disableSensor",
+    "ASensorEventQueue_setEventRate",
+    "ASensorEventQueue_hasEvents",
+    "ASensorEventQueue_getEvents",
+    "ASensor_getMinDelay",
+    "ASensor_getName",
+    "ASensor_getResolution",
+    "ASensor_getType",
+    "ASensor_getVendor",
     "AInputQueue_attachLooper",
     "AInputQueue_detachLooper",
     "AInputQueue_hasEvents",
@@ -45,6 +65,16 @@ pub trait GuestIo {
     fn executable(&self, pc: u64) -> bool;
     /// Must fail without a partial write if the whole 8-byte LP64 result is not writable.
     fn write_handle(&mut self, addr: u64, value: u64) -> bool;
+    /// Optional LP64 looper outputs. Preflight all 4/4/8-byte guest ranges
+    /// before writing any; omitted pointers are never touched.
+    fn poll_outputs(
+        &mut self,
+        fd: Option<(u64, i32)>,
+        events: Option<(u64, i32)>,
+        data: Option<(u64, u64)>,
+    ) -> bool {
+        fd.is_none() && events.is_none() && data.is_none()
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -78,6 +108,7 @@ struct Attach {
     generation: u64,
     code: u64,
     data: u64,
+    ident: i32,
 }
 #[derive(Debug, Clone, Copy)]
 struct Motion {
@@ -115,6 +146,10 @@ pub struct GuestInput {
     window: WindowInput,
     queue: u64,
     looper: u64,
+    looper_refs: u16,
+    allow_noncallback: bool,
+    wake: bool,
+    sensor_manager: u64,
     attach: Option<Attach>,
     active: Option<(u64, u64)>,
     handed_out: BTreeMap<u64, Issued>,
@@ -134,6 +169,10 @@ impl GuestInput {
             window: WindowInput::default(),
             queue: token()?,
             looper: if thread_has_looper { token()? } else { 0 },
+            looper_refs: 0,
+            allow_noncallback: false,
+            wake: false,
+            sensor_manager: token()?,
             attach: None,
             active: None,
             handed_out: BTreeMap::new(),
@@ -246,6 +285,8 @@ impl GuestInput {
     }
     pub fn shutdown(&mut self) {
         self.stopped = true;
+        self.looper_refs = 0;
+        self.wake = false;
         self.attach = None;
         self.active = None;
         self.handed_out.clear();
@@ -268,7 +309,8 @@ impl GuestInput {
         let Some(a) = self.attach else {
             return Ok(None);
         };
-        if self.active.is_some() || !self.pending() || self.handed_out.len() >= LIMIT {
+        if a.code == 0 || self.active.is_some() || !self.pending() || self.handed_out.len() >= LIMIT
+        {
             return Ok(None);
         }
         let receipt = token()?;
@@ -308,23 +350,114 @@ impl GuestInput {
         }
         match name {
             "ALooper_forThread" => Ok(X0(self.looper)),
+            "ALooper_prepare" => {
+                if x[0] as u32 & !1 != 0 {
+                    return Err(Error::Protocol);
+                }
+                if self.looper == 0 {
+                    self.looper = token()?;
+                }
+                if x[0] as u32 & 1 != 0 {
+                    self.allow_noncallback = true;
+                }
+                Ok(X0(self.looper))
+            }
+            "ALooper_acquire" | "ALooper_release" | "ALooper_wake" => {
+                self.check_looper(x[0])?;
+                match name {
+                    "ALooper_acquire" => {
+                        self.looper_refs = self.looper_refs.checked_add(1).ok_or(Error::Full)?
+                    }
+                    "ALooper_release" => {
+                        self.looper_refs = self.looper_refs.checked_sub(1).ok_or(Error::Protocol)?
+                    }
+                    _ => self.wake = true,
+                }
+                Ok(Void)
+            }
+            "ALooper_pollOnce" => {
+                if self.looper == 0 {
+                    return Ok(X0((-4i32) as u32 as u64));
+                }
+                if self.wake {
+                    self.wake = false;
+                    return Ok(X0((-1i32) as u32 as u64));
+                }
+                if let Some(a) = self
+                    .attach
+                    .filter(|_| self.pending() && self.handed_out.len() < LIMIT)
+                {
+                    if a.code != 0 {
+                        // Actual guest callbacks execute only from the outer
+                        // owner pump. A recursive poll cannot secretly run one.
+                        return Ok(X0((-4i32) as u32 as u64));
+                    }
+                    if !io.poll_outputs(
+                        (x[1] != 0).then_some((x[1], -1)),
+                        (x[2] != 0).then_some((x[2], 1)),
+                        (x[3] != 0).then_some((x[3], a.data)),
+                    ) {
+                        return Err(Error::Memory);
+                    }
+                    return Ok(X0(a.ident as u64));
+                }
+                // Match the reference's bounded owner-thread timeout. There
+                // is no background Android fd poller or unbounded guest wait.
+                let timeout = x[0] as u32 as i32;
+                let wait = if timeout < 0 { 4 } else { timeout.min(4) };
+                if wait > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(wait as u64));
+                }
+                Ok(X0((-3i32) as u32 as u64))
+            }
+            "ASensorManager_getInstance" => Ok(X0(self.sensor_manager)),
+            "ASensorManager_getSensorList" => {
+                self.check_sensor_manager(x[0])?;
+                if x[1] == 0 || !io.write_handle(x[1], 0) {
+                    return Err(Error::Memory);
+                }
+                Ok(X0(0))
+            }
+            "ASensorManager_getDefaultSensor" => {
+                self.check_sensor_manager(x[0])?;
+                Ok(X0(0))
+            }
+            "ASensorManager_createEventQueue" => {
+                self.check_sensor_manager(x[0])?;
+                self.check_looper(x[1])?;
+                // Explicitly zero sensors exposed on this owned virtual device.
+                // No fabricated hardware identity, queue, orientation or readings.
+                Ok(X0(0))
+            }
+            "ASensorManager_destroyEventQueue" => {
+                self.check_sensor_manager(x[0])?;
+                Ok(X0((-22i32) as u32 as u64))
+            }
+            "ASensorEventQueue_getEvents" => Ok(X0((-22i64) as u64)),
+            _ if name.starts_with("ASensorEventQueue_") && IMPORTS.contains(&name) => {
+                Ok(X0((-22i32) as u32 as u64))
+            }
+            _ if name.starts_with("ASensor_") && IMPORTS.contains(&name) => {
+                Err(Error::InvalidHandle)
+            }
             "AInputQueue_attachLooper" => {
                 self.check_queue(x[0])?;
                 if self.looper == 0 || x[1] != self.looper {
                     return Err(Error::InvalidHandle);
                 }
-                // ident is ignored when a callback is provided. Noncallback
-                // polling needs an fd table / poll implementation; don't fake it.
+                let ident = x[2] as u32 as i32;
                 if x[3] == 0 {
-                    return Err(Error::CallbackMode);
-                }
-                if x[3] & 3 != 0 || !io.executable(x[3]) {
+                    if !self.allow_noncallback || ident < 0 {
+                        return Err(Error::CallbackMode);
+                    }
+                } else if x[3] & 3 != 0 || !io.executable(x[3]) {
                     return Err(Error::InvalidCallback);
                 }
                 self.attach = Some(Attach {
                     generation: token()?,
                     code: x[3],
                     data: x[4],
+                    ident,
                 });
                 Ok(Void)
             }
@@ -453,6 +586,20 @@ impl GuestInput {
                 }
             }
             _ => Err(Error::Unsupported),
+        }
+    }
+    fn check_looper(&self, l: u64) -> Result<(), Error> {
+        if self.looper != 0 && l == self.looper {
+            Ok(())
+        } else {
+            Err(Error::InvalidHandle)
+        }
+    }
+    fn check_sensor_manager(&self, l: u64) -> Result<(), Error> {
+        if l == self.sensor_manager {
+            Ok(())
+        } else {
+            Err(Error::InvalidHandle)
         }
     }
     fn check_queue(&self, q: u64) -> Result<(), Error> {
@@ -722,5 +869,75 @@ mod key_capacity {
             Err(Error::Unsupported)
         );
         assert_eq!(q.submit_key(KeyAction::Down(29), 2), Err(Error::Protocol));
+    }
+}
+
+#[cfg(test)]
+mod looper_controls {
+    use super::*;
+    struct Sink {
+        ok: bool,
+        seen: Option<(i32, i32, u64)>,
+    }
+    impl GuestIo for Sink {
+        fn executable(&self, p: u64) -> bool {
+            p == 0x2000
+        }
+        fn write_handle(&mut self, _: u64, _: u64) -> bool {
+            self.ok
+        }
+        fn poll_outputs(
+            &mut self,
+            fd: Option<(u64, i32)>,
+            events: Option<(u64, i32)>,
+            data: Option<(u64, u64)>,
+        ) -> bool {
+            if !self.ok {
+                return false;
+            }
+            self.seen = Some((fd.unwrap().1, events.unwrap().1, data.unwrap().1));
+            true
+        }
+    }
+    #[test]
+    fn readiness_survives_refused_outputs_without_zero_pc_callback() {
+        let mut q = GuestInput::new(false).unwrap();
+        let mut sink = Sink {
+            ok: false,
+            seen: None,
+        };
+        let Value::X0(l) = q
+            .dispatch("ALooper_prepare", [1, 0, 0, 0, 0], &mut sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            q.dispatch("ALooper_release", [l, 0, 0, 0, 0], &mut sink),
+            Err(Error::Protocol)
+        );
+        q.dispatch(
+            "AInputQueue_attachLooper",
+            [q.queue(), l, 7, 0, 0x1234],
+            &mut sink,
+        )
+        .unwrap();
+        q.submit_key(KeyAction::Down(29), 1).unwrap();
+        assert_eq!(q.begin_callback(7), Ok(None));
+        assert_eq!(
+            q.dispatch("ALooper_pollOnce", [0, 4, 8, 16, 0], &mut sink),
+            Err(Error::Memory)
+        );
+        sink.ok = true;
+        assert_eq!(
+            q.dispatch("ALooper_pollOnce", [0, 4, 8, 16, 0], &mut sink),
+            Ok(Value::X0(7))
+        );
+        assert_eq!(sink.seen, Some((-1, 1, 0x1234)));
+        q.shutdown();
+        assert_eq!(
+            q.dispatch("ALooper_wake", [l, 0, 0, 0, 0], &mut sink),
+            Err(Error::Closed)
+        );
     }
 }

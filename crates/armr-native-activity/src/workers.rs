@@ -86,6 +86,9 @@ impl WorkerVm {
         }
         let mut vm = Vm::new();
         for c in [
+            "[B",
+            "[I",
+            "[J",
             "java/lang/Class",
             "java/lang/Object",
             "java/lang/String",
@@ -446,7 +449,7 @@ impl WorkerVm {
             // Do not advertise the serial driver's loans, desktop Probe,
             // native registration or VM-borrowed global Activity on this separate route.
             match slot {
-                4 | 6 | 13..=15 | 17 | 19..=25 | 31 | 32 | 163 | 164 | 167 | 168 | 228 => call(
+                4 | 6 | 13..=15 | 17 | 19..=25 | 31 | 32 | 163 | 164 | 167 | 168 | 171..=174 | 228 => call(
                     &mut s.vm,
                     t,
                     b.e,

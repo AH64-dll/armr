@@ -95,6 +95,51 @@ impl GuestIo for Io<'_> {
     fn write_handle(&mut self, at: u64, v: u64) -> bool {
         self.0.write(at, &v.to_le_bytes()).is_ok()
     }
+    fn poll_outputs(
+        &mut self,
+        fd: Option<(u64, i32)>,
+        events: Option<(u64, i32)>,
+        data: Option<(u64, u64)>,
+    ) -> bool {
+        write_poll_outputs(self.0, fd, events, data)
+    }
+}
+fn write_poll_outputs(
+    mem: &mut AddressSpace,
+    fd: Option<(u64, i32)>,
+    events: Option<(u64, i32)>,
+    data: Option<(u64, u64)>,
+) -> bool {
+    let f = fd.map(|(a, v)| (a, v.to_le_bytes()));
+    let e = events.map(|(a, v)| (a, v.to_le_bytes()));
+    let d = data.map(|(a, v)| (a, v.to_le_bytes()));
+    let outputs = [
+        f.as_ref().map(|(a, b)| (*a, b.as_slice())),
+        e.as_ref().map(|(a, b)| (*a, b.as_slice())),
+        d.as_ref().map(|(a, b)| (*a, b.as_slice())),
+    ];
+    for (i, (a, b)) in outputs.iter().flatten().enumerate() {
+        let Some(end) = a.checked_add(b.len() as u64) else {
+            return false;
+        };
+        if *a == 0 || *a % (b.len() as u64) != 0 || mem.check_write(*a, b.len()).is_err() {
+            return false;
+        }
+        for (oa, ob) in outputs.iter().flatten().take(i) {
+            let Some(oend) = oa.checked_add(ob.len() as u64) else {
+                return false;
+            };
+            if *a < oend && *oa < end {
+                return false;
+            }
+        }
+    }
+    // Exclusive address-space ownership: no mutation/mapping change can
+    // occur between preflight and commit of these disjoint output ranges.
+    outputs
+        .iter()
+        .flatten()
+        .all(|(a, b)| mem.write(*a, b).is_ok())
 }
 /// Single owner, immutable guest ELF code, supported first-party freestanding workload.
 /// This is **not** a sandbox boundary for untrusted applications. Use an isolated process.
@@ -1012,5 +1057,41 @@ impl<M: Media> Driver<M> {
             }
         }
         Err(AbiError::GuestFault)
+    }
+}
+
+#[cfg(test)]
+mod poll_output_tests {
+    use super::*;
+    #[test]
+    fn exact_outputs_are_atomic_under_preflight() {
+        let mut m = AddressSpace::new(128, 4);
+        m.map(0x1000, 64, Permissions::RW, &[0xa5; 64]).unwrap();
+        m.map(0x2000, 8, Permissions::R, &[]).unwrap();
+        for bad in [
+            (Some((0x1000, -1)), Some((0x1000, 1)), None),
+            (Some((0x1002, -1)), None, None),
+            (Some((0x1000, -1)), Some((0x1004, 1)), Some((0x1000, 17))),
+            (Some((0x1000, -1)), Some((0x2000, 1)), None),
+            (Some((0x1000, -1)), None, Some((u64::MAX - 7, 7))),
+            (Some((0x1000, -1)), None, Some((0x1040, 4))),
+        ] {
+            assert!(!write_poll_outputs(&mut m, bad.0, bad.1, bad.2));
+            let mut b = [0; 64];
+            m.read(0x1000, &mut b).unwrap();
+            assert_eq!(b, [0xa5; 64]);
+        }
+        assert!(write_poll_outputs(&mut m, None, None, None));
+        assert!(write_poll_outputs(
+            &mut m,
+            Some((0x1000, -1)),
+            Some((0x1004, 1)),
+            Some((0x1008, 0x1234))
+        ));
+        let mut b = [0; 16];
+        m.read(0x1000, &mut b).unwrap();
+        assert_eq!(&b[..4], &(-1i32).to_le_bytes());
+        assert_eq!(&b[4..8], &1i32.to_le_bytes());
+        assert_eq!(&b[8..16], &0x1234u64.to_le_bytes());
     }
 }

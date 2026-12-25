@@ -34,6 +34,8 @@ def main():
     p.add_argument("--throwable-probe", action="store_true", help="original typed JNI exception identity and JavaVM round-trip")
     p.add_argument("--worker-jni", action="store_true", help="original genuine guest pthread / JavaVM attachment diagnostic")
     p.add_argument("--worker-activity", action="store_true", help="real NativeActivity lifecycle with pthread attach, save and cancelled active work")
+    p.add_argument("--object-array-probe",action="store_true",help="original fixed JNI reference-array fixture")
+    p.add_argument("--object-array-worker",action="store_true",help="same reference array with genuine guest pthread")
     a = p.parse_args()
     if a.process_package and not a.process_tls: p.error("--process-package requires --process-tls")
 
@@ -42,8 +44,8 @@ def main():
     if a.process_helper_out and (not a.process_probe or a.process_helper_out.exists() or a.process_helper_out.absolute()==a.out.absolute()):
         p.error("--process-helper-out requires distinct fresh output and --process-probe")
 
-    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe,a.strings_probe,a.staged_asset_probe,a.array_probe,a.process_probe,a.shutdown_probe,a.callbacks_probe,a.finish_probe,a.throwable_probe,a.worker_jni,a.worker_activity)))>1: p.error("incompatible fixture variants")
-    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (HERE/"strings_lifecycle.c") if a.strings_probe else (HERE/"staged_asset_canary.c") if a.staged_asset_probe else (HERE/"array_lifecycle.c") if a.array_probe else (HERE/"process_lifecycle.c") if a.process_probe else (HERE/"shutdown_lifecycle.c") if a.shutdown_probe else (HERE/"callbacks_lifecycle.c") if a.callbacks_probe else (HERE/"finish_lifecycle.c") if a.finish_probe else (HERE/"throwable_lifecycle.c") if a.throwable_probe else (HERE/"worker_jni.c") if a.worker_jni else (HERE/"worker_activity.c") if a.worker_activity else (a.source_dir/"activity.c")
+    if a.negative_jni_version and not a.jni_probe or sum(map(bool,(a.egl_headers,a.jni_probe,a.asset_probe,a.desktop_probe,a.registered_probe,a.strings_probe,a.staged_asset_probe,a.array_probe,a.process_probe,a.shutdown_probe,a.callbacks_probe,a.finish_probe,a.throwable_probe,a.worker_jni,a.worker_activity,a.object_array_probe,a.object_array_worker)))>1: p.error("incompatible fixture variants")
+    source = (HERE/"jni_lifecycle.c") if a.jni_probe else (HERE/"asset_lifecycle.c") if a.asset_probe else (HERE/"desktop_lifecycle.c") if a.desktop_probe else (HERE/"registered_lifecycle.c") if a.registered_probe else (HERE/"strings_lifecycle.c") if a.strings_probe else (HERE/"staged_asset_canary.c") if a.staged_asset_probe else (HERE/"array_lifecycle.c") if a.array_probe else (HERE/"process_lifecycle.c") if a.process_probe else (HERE/"shutdown_lifecycle.c") if a.shutdown_probe else (HERE/"callbacks_lifecycle.c") if a.callbacks_probe else (HERE/"finish_lifecycle.c") if a.finish_probe else (HERE/"throwable_lifecycle.c") if a.throwable_probe else (HERE/"worker_jni.c") if a.worker_jni else (HERE/"worker_activity.c") if a.worker_activity else (HERE/"object_arrays.c") if a.object_array_probe or a.object_array_worker else (a.source_dir/"activity.c")
     if a.out.exists():
         p.error("destination exists")
     if hashlib.sha256(a.native_header.read_bytes()).hexdigest() != HEADER:
@@ -73,6 +75,7 @@ OFF(ANativeActivityCallbacks,onConfigurationChanged,112);OFF(ANativeActivityCall
 """,encoding="ascii")
         o=d/"guest.o"; image=d/"activity.so"
         variant = ["-DARMR_EGL_VARIANT","-DEGL_NO_PLATFORM_SPECIFIC_TYPES","-I",a.egl_headers] if a.egl_headers else []
+        if a.object_array_worker: variant.append("-DARMR_OBJECT_ARRAY_WORKER")
         if a.negative_jni_version: variant.append("-DARMR_NEGATIVE_JNI_VERSION")
         if a.process_package: variant.append("-DARMR_PACKAGE_ASSETS")
         if a.process_helper_out: variant.append("-DARMR_HELPER")

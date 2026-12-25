@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "armr_gles_info.h"
+#include "armr_gles_draw.h"
 #include <GLES2/gl2.h>
 #include <string.h>
 #include <stdio.h>
+static int etc1_present(void){
+ const char *name="GL_OES_compressed_ETC1_RGB8_texture",*list=(const char*)glGetString(GL_EXTENSIONS);
+ if(!list)return -1;
+ const char *start=list;size_t n=strlen(name);
+ while((list=strstr(list,name))!=NULL){if((list==start||list[-1]==' ')&&(list[n]==0||list[n]==' '))return 1;list+=n;}
+ return 0;
+}
 static unsigned components(GLenum p){
  switch(p){
  case GL_VIEWPORT:case GL_SCISSOR_BOX:case GL_COLOR_WRITEMASK:case GL_COLOR_CLEAR_VALUE: case GL_BLEND_COLOR:return 4;
@@ -10,7 +18,7 @@ static unsigned components(GLenum p){
  case GL_DITHER:case GL_BLEND:case GL_CULL_FACE:case GL_DEPTH_TEST:case GL_STENCIL_TEST:case GL_SCISSOR_TEST:
  case GL_DEPTH_WRITEMASK:case GL_DEPTH_CLEAR_VALUE:case GL_DEPTH_FUNC:case GL_LINE_WIDTH: case GL_PACK_ALIGNMENT:
  case GL_UNPACK_ALIGNMENT:case GL_CURRENT_PROGRAM:case GL_ARRAY_BUFFER_BINDING:case GL_ELEMENT_ARRAY_BUFFER_BINDING:
- case GL_MAX_RENDERBUFFER_SIZE:case GL_RENDERBUFFER_BINDING:case GL_FRAMEBUFFER_BINDING:case GL_TEXTURE_BINDING_2D:case GL_ACTIVE_TEXTURE:case GL_MAX_VERTEX_ATTRIBS:case GL_MAX_TEXTURE_SIZE:
+ case 0x85b5:case GL_MAX_RENDERBUFFER_SIZE:case GL_RENDERBUFFER_BINDING:case GL_FRAMEBUFFER_BINDING:case GL_TEXTURE_BINDING_2D:case GL_ACTIVE_TEXTURE:case GL_MAX_VERTEX_ATTRIBS:case GL_MAX_TEXTURE_SIZE:
  case GL_MAX_TEXTURE_IMAGE_UNITS: case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:case GL_RED_BITS:case GL_GREEN_BITS:case GL_BLUE_BITS:
  case GL_ALPHA_BITS:case GL_DEPTH_BITS:case GL_STENCIL_BITS:
  case GL_BLEND_SRC_RGB:case GL_BLEND_DST_RGB:case GL_BLEND_SRC_ALPHA:case GL_BLEND_DST_ALPHA:
@@ -147,6 +155,18 @@ static int32_t info(const armr_angle_view_v1 *v,uint32_t op,uint32_t key,uint32_
     if(op==13){GLfloat words[16]={0};glGetUniformfv(object,location,words);for(unsigned i=0;i<count;i++){uint32_t b;memcpy(&b,&words[i],4);emit(dst+4*i,b);}}
     else{GLint words[16]={0};glGetUniformiv(object,location,words);for(unsigned i=0;i<count;i++)emit(dst+4*i,(uint32_t)words[i]);}
     *err=glGetError();if(*err)return ARMR_GFX_OK;*written=count*4u;return ARMR_GFX_OK;
+ }
+ if(op==15){
+    if(cap!=4)return ARMR_GFX_BAD_ARGUMENT;
+    int enabled=etc1_present();*err=glGetError();
+    if(*err)return ARMR_GFX_OK;
+    if(enabled<0)return ARMR_GFX_GL_ERROR;
+    emit(dst,(uint32_t)enabled);*written=4;return ARMR_GFX_OK;
+ }
+ if(op==16){
+    if(cap!=4)return ARMR_GFX_BAD_ARGUMENT;
+    int enabled=armr_gl_vao_supported();*err=glGetError();if(*err)return ARMR_GFX_OK;
+    emit(dst,(uint32_t)(enabled!=0));*written=4;return ARMR_GFX_OK;
  }
  return ARMR_GFX_BAD_ARGUMENT;
 }

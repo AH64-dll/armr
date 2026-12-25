@@ -69,6 +69,28 @@ pub(crate) fn call(
     }
     Ok(n)
 }
+pub(crate) fn etc1(api: &InfoApi, s: &CurrentSurface<'_>) -> R<bool> {
+    let mut b = [0; 4];
+    if call(api, s, 15, 0, 0, &mut b)? != 4 {
+        return Err(DrawError::Backend(crate::GfxError::Abi));
+    }
+    match u32::from_le_bytes(b) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(DrawError::Backend(crate::GfxError::Abi)),
+    }
+}
+pub(crate) fn vao(api: &InfoApi, s: &CurrentSurface<'_>) -> R<bool> {
+    let mut b = [0; 4];
+    if call(api, s, 16, 0, 0, &mut b)? != 4 {
+        return Err(DrawError::Backend(crate::GfxError::Abi));
+    }
+    match u32::from_le_bytes(b) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(DrawError::Backend(crate::GfxError::Abi)),
+    }
+}
 pub(crate) fn query(
     api: &InfoApi,
     s: &CurrentSurface<'_>,
@@ -186,6 +208,29 @@ pub(crate) fn query(
     }
     if op <= 3 {
         let key = x[0] as u32;
+        if matches!(key, 0x86a2 | 0x86a3) {
+            let supports = etc1(api, s)?;
+            if key == 0x86a3 && !supports {
+                return Ok(());
+            }
+            let n = if key == 0x86a2 {
+                u32::from(supports)
+            } else {
+                crate::texture::ETC1
+            };
+            let b = if op == 1 {
+                n.to_le_bytes()
+            } else if op == 2 {
+                (n as f32).to_le_bytes()
+            } else {
+                [u8::from(n != 0), 0, 0, 0]
+            };
+            let width = if op == 3 { 1 } else { 4 };
+            if x[1] == 0 || !io.writable(x[1], width) || !io.write(x[1], &b[..width]) {
+                return Err(DrawError::Memory);
+            }
+            return Ok(());
+        }
         let mut buf = [0u8; 16];
         let mut n = call(api, s, op, key, 0, &mut buf)?;
         // Ensure bindings return the virtual names even if host names happen to differ.

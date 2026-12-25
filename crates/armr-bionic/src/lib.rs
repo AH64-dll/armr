@@ -12,6 +12,7 @@ pub mod futex;
 pub mod grants;
 pub mod imports;
 mod mappings;
+mod math;
 mod memops;
 mod memory;
 mod numbers;
@@ -131,6 +132,8 @@ impl Return {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum DispatchError {
     UnknownImport,
+    FrameRequired,
+    UnsupportedFpMode,
     UnattachedThread,
     InvalidThreadStorage,
     ThreadBusy,
@@ -145,7 +148,62 @@ pub enum DispatchError {
     SharedMemoryRequired,
     HeapFault(armr_memory::Fault),
 }
+pub(crate) fn frame_required(name: &str) -> bool {
+    math::NAMES.contains(&name)
+}
 pub const IMPORTS: &[&str] = &[
+    "acos",
+    "asin",
+    "atan",
+    "cos",
+    "cosh",
+    "exp",
+    "exp2",
+    "log",
+    "log10",
+    "log2",
+    "logb",
+    "sin",
+    "sinh",
+    "tan",
+    "tanh",
+    "acosf",
+    "asinf",
+    "atanf",
+    "cbrtf",
+    "cosf",
+    "exp2f",
+    "expf",
+    "log10f",
+    "log2f",
+    "logf",
+    "nearbyintf",
+    "sinf",
+    "sqrtf",
+    "tanf",
+    "atan2",
+    "fmod",
+    "hypot",
+    "pow",
+    "atan2f",
+    "fmodf",
+    "hypotf",
+    "powf",
+    "sincosf",
+    "sincos",
+    "frexp",
+    "ldexp",
+    "ldexpf",
+    "scalbn",
+    "scalbnf",
+    "scalbln",
+    "scalblnf",
+    "modf",
+    "modff",
+    "nan",
+    "nanf",
+    "difftime",
+    "drand48",
     "mkdir",
     "unlink",
     "rmdir",
@@ -440,6 +498,9 @@ impl<C: ClockSource> Services<C> {
         let mut ts = self.threads.lock().unwrap_or_else(|p| p.into_inner());
         if !ts.attached(tid) {
             return Err(DispatchError::UnattachedThread);
+        }
+        if frame_required(name) {
+            return Err(DispatchError::FrameRequired);
         }
         if signals::NAMES.contains(&name) {
             return Ok(self

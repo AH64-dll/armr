@@ -134,6 +134,8 @@ fn main() {
     let uniforms = std::env::args().nth(2).as_deref() == Some("uniforms");
     let indices = std::env::args().nth(2).as_deref() == Some("indices");
     let triangles = indices || std::env::args().nth(2).as_deref() == Some("triangle");
+    let vao = std::env::args().nth(2).as_deref() == Some("vao");
+    let copy = std::env::args().nth(2).as_deref() == Some("copy");
     let eglcontrol = std::env::args().nth(2).as_deref() == Some("eglcontrol");
     let reflect = std::env::args().nth(2).as_deref() == Some("reflect");
     let state = std::env::args().nth(2).as_deref() == Some("state");
@@ -257,9 +259,56 @@ fn main() {
             old = surface_ids[0];
             assert_eq!(
                 guest.successful_swaps(),
-                before + if fbo || mips { 2 } else { 1 }
+                before + if fbo || mips || copy { 2 } else { 1 }
             );
-            if eglcontrol || reflect || state {
+            if vao {
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let color = if x < 8 {
+                            if phase == 0 {
+                                [0, 0, 255, 255]
+                            } else {
+                                [255, 0, 0, 255]
+                            }
+                        } else if phase == 0 {
+                            [0, 255, 0, 255]
+                        } else {
+                            [0, 255, 255, 255]
+                        };
+                        assert_eq!(&cap.0[(y * 16 + x) * 4..][..4], &color, "VAO pixel {x},{y}");
+                    }
+                }
+            } else if copy {
+                assert_eq!(cap.1.len(), 16 * 16 * 4);
+                assert_eq!(cap.0.len(), 16 * 16 * 4);
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let before = if x >= 8 {
+                            [0, 255, 0, 255]
+                        } else if y < 8 {
+                            [0, 0, 255, 255]
+                        } else if phase == 0 {
+                            [255, 0, 0, 255]
+                        } else {
+                            [0, 255, 255, 255]
+                        };
+                        let after = if phase == 0 {
+                            if x < 8 {
+                                [2, 2, 255, 255]
+                            } else {
+                                [2, 255, 2, 255]
+                            }
+                        } else if x < 8 {
+                            [255, 2, 2, 255]
+                        } else {
+                            [2, 255, 255, 255]
+                        };
+                        let at = (y * 16 + x) * 4;
+                        assert_eq!(&cap.1[at..at + 4], &before, "copy pixel {x},{y}");
+                        assert_eq!(&cap.0[at..at + 4], &after, "ETC1 pixel {x},{y}");
+                    }
+                }
+            } else if eglcontrol || reflect || state {
                 let color = if phase == 0 {
                     [0, 0, 255, 255]
                 } else {
@@ -383,6 +432,14 @@ fn main() {
         guest.dispatch("unimplemented", [0; 5], &mut io, PresentPath::Direct, None),
         Err(Error::Unsupported)
     );
+    if vao {
+        println!("PASS: AArch64 core/OES/EXT guest VAO spellings, real separate VBO/element geometry, retained inactive deleted buffers and virtual names, 512 Mesa pixels.");
+        return;
+    }
+    if copy {
+        println!("PASS: AArch64 genuine default/FBO copy and subcopy, self-copy/out-of-range/length controls, real ETC1 blocks decoded by Mesa, 1024 exact pixels in four swaps.");
+        return;
+    }
     if eglcontrol {
         println!("PASS: AArch64 real EGL config enumeration and 4x native count, explicit MSAA readback/swap refusal without downgrade, scoped strings/waits, release/rebind, explicit 3x2 pbuffer and separately selected 0-sample 512 exact window-backbuffer Mesa pixels. Not MSAA pixel parity.");
         return;

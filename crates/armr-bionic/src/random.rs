@@ -14,6 +14,11 @@ impl Default for Random {
     }
 }
 impl Random {
+    #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+    pub(crate) fn drand48(&mut self) -> f64 {
+        self.state48 = self.state48.wrapping_mul(0x5deece66d).wrapping_add(0xb) & 0xffff_ffff_ffff;
+        self.state48 as f64 / 281474976710656.0
+    }
     pub(crate) fn next(&mut self, name: &str, seed: u64) -> u64 {
         match name {
             "srand" => {

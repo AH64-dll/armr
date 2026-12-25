@@ -366,6 +366,84 @@ impl<C: armr_platform::ClockSource> crate::Services<C> {
         }
         Ok(result.x0)
     }
+    /// Typed host import for a genuinely stopped serial CPU. Scalar imports
+    /// retain their established return and errno conventions.
+    #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+    pub(crate) fn invoke_registers_serial(
+        &self,
+        tid: u32,
+        name: &str,
+        r: &mut armr_cpu::owned::Registers,
+        map: &mut AddressSpace,
+    ) -> Result<(), crate::DispatchError> {
+        if !crate::frame_required(name) {
+            r.x[0] = self.invoke_serial(tid, name, r.x[..6].try_into().unwrap(), map)?;
+            return Ok(());
+        }
+        let (storage, allocation) = self
+            .threads
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+            .begin_call(tid)?;
+        let _lease = Lease(&self.threads, tid);
+        validate_thread(map, storage, &allocation)?;
+        if r.thread_pointer != storage {
+            return Err(crate::DispatchError::InvalidThreadStorage);
+        }
+        let prepared = crate::math::compute(name, r, || {
+            Ok(self
+                .random
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+                .drand48())
+        })?;
+        prepared.publish(r, map)
+    }
+    /// Shared owner: all map views are short and exclusive only during publish.
+    /// Conservative generation check prevents stale output writes after remap.
+    #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+    pub(crate) fn invoke_registers(
+        &self,
+        tid: u32,
+        name: &str,
+        r: &mut armr_cpu::owned::Registers,
+        map: &impl GuestMemoryBroker,
+    ) -> Result<(), crate::DispatchError> {
+        if !crate::frame_required(name) {
+            r.x[0] = self.invoke(tid, name, r.x[..6].try_into().unwrap(), map)?;
+            return Ok(());
+        }
+        let (storage, allocation) = self
+            .threads
+            .lock()
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+            .begin_call(tid)?;
+        let _lease = Lease(&self.threads, tid);
+        let generation = map
+            .with_read(|m| {
+                validate_thread(m, storage, &allocation)?;
+                if r.thread_pointer != storage {
+                    return Err(crate::DispatchError::InvalidThreadStorage);
+                }
+                Ok(m.generation())
+            })
+            .map_err(|_| crate::DispatchError::MemoryUnavailable)??;
+        let prepared = crate::math::compute(name, r, || {
+            Ok(self
+                .random
+                .lock()
+                .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+                .drand48())
+        })?;
+        map.with_write(|m| {
+            validate_thread(m, storage, &allocation)?;
+            if generation != m.generation() {
+                return Err(crate::DispatchError::GuestMemory(Errno::FAULT));
+            }
+            prepared.publish(r, m)
+        })
+        .map_err(|_| crate::DispatchError::MemoryUnavailable)?
+    }
     fn commit_calendar(
         &self,
         tid: u32,

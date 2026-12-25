@@ -300,3 +300,72 @@ fn native_elf_calls_real_mkdir_opendir_readdir_and_closedir() {
         .read(word(&cpu, DATA + 16), &mut [0; 1])
         .is_err());
 }
+
+#[test]
+fn native_elf_calls_typed_pow_sqrtf_and_frexp() {
+    let names = ["pow", "sqrtf", "frexp"];
+    let mut builder = ImportBuilder::new(IMPORT).unwrap();
+    for name in names {
+        builder.register(name).unwrap();
+    }
+    let imports = builder.seal().unwrap();
+    // Original AArch64 instructions use actual low FP lanes, preserve x19+,
+    // persist double/float results, and invoke frexp with a guest pointer.
+    let code = [
+        0xf940026a, 0xd63f0140, 0xfd000280, // pow(d0,d1); str d0,[x20]
+        0x1e204140, // fmov s0,s10, fixture f32 input
+        0xf940066a, 0xd63f0140, 0xbd000a80, // sqrtf; str s0,[x20,#8]
+        0x1e604160, // fmov d0,d11
+        0x91006280, 0xf9400a6a, 0xd63f0140, 0xfd000a80, // frexp(d0,x20+24); str d0,[x20,#16]
+        0xd61f02c0,
+    ];
+    let elf = fixture_with(&names, &code);
+    let plan = LoadPlan::parse(&elf, ELF_BASE).unwrap();
+    let relocated = plan
+        .dynamic()
+        .unwrap()
+        .relocate(|s| imports.resolve(s))
+        .unwrap();
+    let mut mem = relocated.address_space(1024 * 1024, 16).unwrap();
+    imports.map(&mut mem).unwrap();
+    mem.map(STACK, 65536, Permissions::RW, &[]).unwrap();
+    mem.map(THREAD, 64, Permissions::RW, &[]).unwrap();
+    mem.map(STOP, 4, Permissions::RX, &0xd4000001u32.to_le_bytes())
+        .unwrap();
+    let s = Services::new(SystemClocks);
+    let tid = s.attach_serial(THREAD, &mut mem).unwrap();
+    let mut cpu = OwnedCpu::new(mem).unwrap();
+    let mut r = Registers::at(plan.entry().unwrap(), STACK + 65536);
+    r.x[19] = ELF_BASE + 0x1000;
+    r.x[20] = DATA;
+    r.x[22] = STOP;
+    r.thread_pointer = THREAD;
+    r.v[0] = [2f64.to_bits(), 0];
+    r.v[1] = [10f64.to_bits(), 0];
+    r.v[10] = [u64::from(9f32.to_bits()), 0];
+    r.v[11] = [(-12f64).to_bits(), 0];
+    let mut count = 0;
+    for _ in 0..10 {
+        match cpu.run(&mut r, 4096).unwrap().exit {
+            Exit::Svc(0) => break,
+            Exit::Svc(imm) => {
+                imports
+                    .dispatch_registers(imm, &mut r, tid, &s, cpu.memory_mut())
+                    .unwrap();
+                count += 1;
+            }
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+    assert_eq!(count, 3);
+    assert_eq!(r.pc, STOP + 4);
+    assert_eq!(r.sp, STACK + 65536);
+    assert_eq!(r.x[19], ELF_BASE + 0x1000);
+    assert_eq!(word(&cpu, DATA), 1024f64.to_bits());
+    assert_eq!(
+        word(&cpu, DATA + 8) & 0xffff_ffff,
+        u64::from(3f32.to_bits())
+    );
+    assert_eq!(word(&cpu, DATA + 16), (-0.75f64).to_bits());
+    assert_eq!(word(&cpu, DATA + 24) & 0xffff_ffff, 4);
+}

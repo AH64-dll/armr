@@ -4,13 +4,28 @@
 typedef struct ANativeWindow ANativeWindow;
 extern int ANativeWindow_setBuffersGeometry(ANativeWindow*,int,int,int);
 #include "egl_scene.h"
+static int curated(const GLubyte *p){
+    const char *etc="GL_OES_compressed_ETC1_RGB8_texture",*vao="GL_OES_vertex_array_object";
+    GLint count=0,formats[2]={0,123};glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS,&count);glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS,formats);
+    if(!p||count<0||count>1||formats[1]!=123)return 0;
+    if(count){
+       if(formats[0]!=0x8d64)return 0;
+       while(*etc&&*p==(GLubyte)*etc){p++;etc++;}
+       if(*etc||(*p&&*p!=' '))return 0;
+       if(*p==' ')p++;else return 1;
+    }else if(formats[0]!=0)return 0;
+    if(!*p)return 1;
+    while(*vao&&*p==(GLubyte)*vao){p++;vao++;}
+    if(*p||*vao)return 0;
+    GLint binding=-1;glGetIntegerv(0x85b5,&binding);return binding==0&&glGetError()==GL_NO_ERROR;
+}
 static GLuint compile(GLenum ty,const char *src){
     GLint ok=0;GLuint h=glCreateShader(ty);glShaderSource(h,1,&src,NULL);glCompileShader(h);glGetShaderiv(h,GL_COMPILE_STATUS,&ok);return ok?h:0;
 }
 int armr_fixture_cycle(unsigned phase,ANativeWindow *w){
     struct gl_scene g;if(!open_egl(&g,w))return 0;
     const GLubyte *vendor=glGetString(GL_VENDOR),*renderer=glGetString(GL_RENDERER),*version=glGetString(GL_VERSION),*ext=glGetString(GL_EXTENSIONS);
-    if(!vendor||!vendor[0]||!renderer||!renderer[0]||!version||version[10]!='2'||!ext||ext[0]||glGetString(GL_RENDERER)!=renderer)goto early;
+    if(!vendor||!vendor[0]||!renderer||!renderer[0]||!version||version[10]!='2'||!curated(ext)||glGetString(GL_RENDERER)!=renderer)goto early;
     if(glGetString(0xdeadbeef)!=NULL||glGetError()!=GL_INVALID_ENUM)goto early;
     const GLfloat xy[]={-1,-1,1,-1,-1,1,1,1};
     GLfloat matrix[]={.5f,0,0,0, 0,1,0,0, 0,0,1,0, phase?.5f:-.5f,0,0,1};

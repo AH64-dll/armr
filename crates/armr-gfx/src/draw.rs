@@ -1,7 +1,7 @@
 //! Bounded ES2 shader/program and VBO draw path. Guest strings/arrays are
 //! copied; an attrib pointer is a checked VBO byte offset, never a host address.
 //! New contexts acquire a fresh object namespace. This is not general GLES2.
-use crate::{status, CurrentSurface, CurrentView, GfxError};
+use crate::{status, CurrentSurface, CurrentView, GfxError, Surface};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicU32, Ordering},
@@ -96,6 +96,22 @@ pub const IMPORTS: &[&str] = &[
     "glVertexAttrib3fv",
     "glVertexAttrib4fv",
     "glGetVertexAttribPointerv",
+    "glCopyTexImage2D",
+    "glCopyTexSubImage2D",
+    "glCompressedTexImage2D",
+    "glCompressedTexSubImage2D",
+    "glGenVertexArrays",
+    "glBindVertexArray",
+    "glDeleteVertexArrays",
+    "glIsVertexArray",
+    "glGenVertexArraysOES",
+    "glBindVertexArrayOES",
+    "glDeleteVertexArraysOES",
+    "glIsVertexArrayOES",
+    "glGenVertexArraysEXT",
+    "glBindVertexArrayEXT",
+    "glDeleteVertexArraysEXT",
+    "glIsVertexArrayEXT",
 ];
 pub(crate) const ENUM: u32 = 0x0500;
 pub(crate) const VALUE: u32 = 0x0501;
@@ -148,6 +164,7 @@ struct Program {
 }
 struct Buffer {
     name: u32,
+    deleted: bool,
     data: Vec<u8>,
     index_cache: Option<IndexWindow>,
 }
@@ -195,6 +212,21 @@ struct Attrib {
     w: usize,
     stride: usize,
 }
+#[derive(Default, Clone, Copy)]
+struct VertexState {
+    elements: u32,
+    attr: [Attrib; 8],
+}
+impl VertexState {
+    fn refers(&self, id: u32) -> bool {
+        self.elements == id || self.attr.iter().any(|a| a.buffer == id)
+    }
+}
+#[derive(Default)]
+struct Vao {
+    name: u32,
+    state: VertexState,
+}
 #[derive(Default)]
 pub(crate) struct Objects {
     tex: crate::texture::Textures,
@@ -206,6 +238,9 @@ pub(crate) struct Objects {
     elements: u32,
     program: u32,
     attr: [Attrib; 8],
+    current_vao: u32,
+    default_vao: VertexState,
+    vaos: BTreeMap<u32, Vao>,
 }
 pub(crate) fn id() -> R<u32> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -299,6 +334,7 @@ impl Objects {
             0x8b8d => Some(self.program),
             0x8894 => Some(self.array),
             0x8895 => Some(self.elements),
+            0x85b5 => Some(self.current_vao),
             0x8ca7 => Some(self.fb.renderbuffer_binding()),
             0x8ca6 => Some(self.fb.bound()),
             0x8069 => Some(self.tex.binding()),
@@ -318,12 +354,155 @@ impl Objects {
         self.fb.target(&self.tex)
     }
     fn room(&self, n: usize) -> R<()> {
-        if self.fb.count() + self.tex.count() + self.bf.len() + self.sh.len() + self.pg.len() + n
+        if self.fb.count()
+            + self.tex.count()
+            + self.bf.len()
+            + self.sh.len()
+            + self.pg.len()
+            + self.vaos.len()
+            + n
             > MAX_OBJS
         {
             Err(DrawError::Guest(OOM))
         } else {
             Ok(())
+        }
+    }
+    fn state(&self) -> VertexState {
+        VertexState {
+            elements: self.elements,
+            attr: self.attr,
+        }
+    }
+    fn restore_vao(&mut self, next: u32) {
+        let old = self.state();
+        if self.current_vao == 0 {
+            self.default_vao = old;
+        } else if let Some(v) = self.vaos.get_mut(&self.current_vao) {
+            v.state = old;
+        }
+        let state = if next == 0 {
+            self.default_vao
+        } else {
+            self.vaos[&next].state
+        };
+        self.elements = state.elements;
+        self.attr = state.attr;
+        self.current_vao = next;
+    }
+    fn sweep_buffers(&mut self) {
+        let active = self.state();
+        let vao = self.current_vao;
+        let array = self.array;
+        let default = self.default_vao;
+        let vaos = &self.vaos;
+        self.bf.retain(|id, b| {
+            !b.deleted
+                || array == *id
+                || active.refers(*id)
+                || (vao != 0 && default.refers(*id))
+                || vaos
+                    .iter()
+                    .any(|(v, state)| *v != vao && state.state.refers(*id))
+        });
+    }
+    fn vao_call(
+        &mut self,
+        opcode: u32,
+        x: [u64; 9],
+        io: &mut impl ObjectIo,
+        call: impl Fn(u32, [u32; 6], &[u8]) -> R<u32>,
+    ) -> R<u32> {
+        // All admitted spellings are identical native operations in the same
+        // owned context. The driver independently refuses unavailable VAOs.
+        let op = 94 + (opcode - 94) % 4;
+        let a = x.map(|v| v as u32);
+        match op {
+            94 => {
+                let n = nonneg(x[0])?;
+                self.room(n)?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                if x[1] == 0 || !io.writable(x[1], n * 4) {
+                    return Err(DrawError::Memory);
+                }
+                let mut pending = Vec::new();
+                let result = (|| {
+                    for _ in 0..n {
+                        let id = id()?;
+                        let h = call(94, [0; 6], &[])?;
+                        if h == 0 {
+                            return Err(DrawError::Guest(OOM));
+                        }
+                        pending.push((id, h));
+                    }
+                    let bytes = pending
+                        .iter()
+                        .flat_map(|(i, _)| i.to_le_bytes())
+                        .collect::<Vec<_>>();
+                    if io.write(x[1], &bytes) {
+                        Ok(())
+                    } else {
+                        Err(DrawError::Memory)
+                    }
+                })();
+                if let Err(e) = result {
+                    for (_, h) in pending {
+                        call(96, [h, 0, 0, 0, 0, 0], &[])?;
+                    }
+                    return Err(e);
+                }
+                for (id, name) in pending {
+                    self.vaos.insert(
+                        id,
+                        Vao {
+                            name,
+                            ..Default::default()
+                        },
+                    );
+                }
+                Ok(0)
+            }
+            95 => {
+                let native = if a[0] == 0 {
+                    0
+                } else {
+                    self.vaos.get(&a[0]).ok_or(DrawError::Guest(OP))?.name
+                };
+                call(op, [native, 0, 0, 0, 0, 0], &[])?;
+                self.restore_vao(a[0]);
+                self.sweep_buffers();
+                Ok(0)
+            }
+            96 => {
+                let n = nonneg(x[0])?;
+                if n > MAX_OBJS {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                let ids = (0..n)
+                    .map(|i| get(io, x[1], i).map(u32::from_le_bytes))
+                    .collect::<R<Vec<_>>>()?;
+                for id in ids {
+                    if let Some(v) = self.vaos.get(&id) {
+                        call(op, [v.name, 0, 0, 0, 0, 0], &[])?;
+                        if self.current_vao == id {
+                            self.restore_vao(0);
+                        }
+                        self.vaos.remove(&id);
+                        self.sweep_buffers();
+                    }
+                }
+                Ok(0)
+            }
+            97 => {
+                if let Some(v) = self.vaos.get(&a[0]) {
+                    call(op, [v.name, 0, 0, 0, 0, 0], &[])
+                } else {
+                    Ok(0)
+                }
+            }
+            _ => Err(DrawError::Unsupported),
         }
     }
     fn sweep(&mut self) {
@@ -406,6 +585,33 @@ impl Objects {
             }
             return self.tex.call(opcode, x, io, invoke);
         }
+        if (94..=105).contains(&opcode) {
+            return self.vao_call(opcode, x, io, invoke);
+        }
+        if matches!(opcode, 90 | 91) {
+            let (fb, w, h) = self.target();
+            let extent = if fb == 0 {
+                surface.extent().map_err(DrawError::Backend)?
+            } else {
+                crate::Extent {
+                    width: w,
+                    height: h,
+                }
+            };
+            if fb != 0 {
+                let attached = self.fb.color_attachment();
+                if attached == 0 {
+                    return Err(DrawError::Guest(0x0506));
+                }
+                if attached == self.tex.binding() {
+                    return Err(DrawError::Guest(OP));
+                }
+            }
+            return self.tex.copy(opcode, x, extent, invoke);
+        }
+        if (92..=93).contains(&opcode) {
+            return self.tex.call(opcode, x, io, invoke);
+        }
         if (67..=73).contains(&opcode) {
             return self.tex.call(opcode, x, io, invoke);
         }
@@ -418,7 +624,7 @@ impl Objects {
         match name {
             "glIsBuffer" | "glIsShader" | "glIsProgram" => {
                 let native = match opcode {
-                    74 => self.bf.get(&a[0]).map(|b| b.name),
+                    74 => self.bf.get(&a[0]).filter(|b| !b.deleted).map(|b| b.name),
                     75 => self.sh.get(&a[0]).map(|s| s.name),
                     _ => self.pg.get(&a[0]).map(|p| p.name),
                 };
@@ -600,6 +806,7 @@ impl Objects {
                         i,
                         Buffer {
                             name: h,
+                            deleted: false,
                             data: Vec::new(),
                             index_cache: None,
                         },
@@ -612,7 +819,11 @@ impl Objects {
                 let h = if a[1] == 0 {
                     0
                 } else {
-                    self.bf.get(&a[1]).ok_or(DrawError::Guest(OP))?.name
+                    self.bf
+                        .get(&a[1])
+                        .filter(|b| !b.deleted)
+                        .ok_or(DrawError::Guest(OP))?
+                        .name
                 };
                 // Keep the original v1 ARRAY calls compatible with previously built adapters.
                 let native_op = if a[0] == ARRAY { opcode } else { 0x1000 };
@@ -622,6 +833,7 @@ impl Objects {
                 } else {
                     self.elements = a[1]
                 }
+                self.sweep_buffers();
                 Ok(0)
             }
             "glBufferData" => {
@@ -698,6 +910,7 @@ impl Objects {
                 att.offset = x[5] as usize;
                 att.w = (a[1] * element_width) as usize;
                 att.stride = if a[4] == 0 { att.w } else { a[4] as usize };
+                self.sweep_buffers();
                 Ok(0)
             }
             "glDrawArrays" => {
@@ -750,9 +963,9 @@ impl Objects {
                     .map(|i| get(io, x[1], i).map(u32::from_le_bytes))
                     .collect::<R<Vec<_>>>()?;
                 for i in ids {
-                    if let Some(b) = self.bf.get(&i) {
+                    if let Some(b) = self.bf.get(&i).filter(|b| !b.deleted) {
                         invoke(opcode, [b.name, 0, 0, 0, 0, 0], &[])?;
-                        self.bf.remove(&i);
+                        self.bf.get_mut(&i).unwrap().deleted = true;
                         if self.elements == i {
                             self.elements = 0;
                         }
@@ -764,6 +977,7 @@ impl Objects {
                                 att.buffer = 0
                             }
                         }
+                        self.sweep_buffers();
                     }
                 }
                 Ok(0)
@@ -824,5 +1038,39 @@ impl Objects {
             }
             _ => Err(DrawError::Unsupported),
         }
+    }
+}
+
+#[cfg(test)]
+mod vao_lifetimes {
+    use super::*;
+    #[test]
+    fn retired_buffer_charge_survives_inactive_and_active_array_refs() {
+        let mut o = Objects::default();
+        o.bf.insert(
+            41,
+            Buffer {
+                name: 1,
+                deleted: true,
+                data: vec![0; 128],
+                index_cache: None,
+            },
+        );
+        let mut v = Vao {
+            name: 2,
+            ..Default::default()
+        };
+        v.state.elements = 41;
+        v.state.attr[0].buffer = 41;
+        o.vaos.insert(17, v);
+        o.sweep_buffers();
+        assert_eq!(o.bf[&41].data.len(), 128);
+        o.restore_vao(17);
+        o.sweep_buffers();
+        assert!(o.bf.contains_key(&41));
+        o.elements = 0;
+        o.attr[0].buffer = 0;
+        o.sweep_buffers();
+        assert!(!o.bf.contains_key(&41));
     }
 }

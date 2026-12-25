@@ -209,7 +209,7 @@ The original ARM64 `mips.c` fixture minifies a guest texture to its explicit
 green/yellow RGB565 level, then generates red mips from its real base level.
 Two contexts produce four swaps with 1024 exact software-Mesa pixels. It
 additionally verifies one-pixel alpha/luminance/LA/4444/5551 uploads and
-stale/invalid-level/extent refusals. Cubemaps, compressed formats, arbitrary
+stale/invalid-level/extent refusals. Cubemaps, other compressed formats, arbitrary
 ES3 formats, immutable storage and native PBO paths remain unsupported.
 
 ### ES2 render-to-texture (bounded)
@@ -315,3 +315,83 @@ requests a zero-sample config and verifies 512 exact pixels, plus an actual
 pixel acceptance on Mesa or a physical Windows/ANGLE/Linux test. Shared
 contexts, multiple concurrent surfaces, arbitrary Vulkan, ES3 contexts and
 physical display are still not established.
+
+### Owned looper, window metadata and sensor-less device
+
+The NDK input adapter now has a real per-session looper token, checked
+prepare/acquire/release and coalesced wake state. An identifier-style input
+queue registration offers its actual pending logical motion/key readiness
+through pollOnce and the registered guest data, returning fd=-1 because no
+native fd is exposed. Optional outputs require complete aligned disjoint
+4/4/8-byte guest destinations; invalid output cannot consume readiness.
+Callback registrations remain outer owner-pump-only: pollOnce explicitly
+rejects callback reentry rather than calling a guest PC recursively. Idle
+polls wait up to the reference's 4 ms finite slice, not an indefinite native
+Android fd select. No global OS input hook, arbitrary fd I/O, or sensor data
+is supplied.
+
+The scoped virtual device intentionally exposes no sensors: a distinct
+manager token and zero enumeration with a null out list, no default sensor,
+no created queue, invalid queue errors. Invalid sensor handles do not
+return fabricated resolutions or readings. Window acquire/release track only
+borrowed references and do not close host windows; native window query
+reports real backing-surface width/height and declared RGBA8 format for the
+owned window, explicitly refuses unknown metadata. JNI Surface translation
+and CPU window lock are not implemented.
+
+The actual AArch64 input guest now exercises nine delivered key/motion
+events, noncallback poll ident/data, wake consumption, real bounded wait and
+sensor absence. The eglcontrol guest checks actual 16×16 window metadata
+and unknown-query canary, preserving C10's explicit MSAA readback blocker.
+These are owned synthetic logical services, not proof of Android sensor
+hardware, physical input, or a fully general event multiplexer.
+
+### Framebuffer copies and actual ETC1
+
+Bounded CopyTexImage2D/CopyTexSubImage2D use the driver's real current
+read source: default drawable or owned single-sample color FBO. Source and
+destination rectangles, mip storage charges and attached-texture feedback
+are checked; the C10 multisample readback blocker is not circumvented.
+No client pixel pointer or host texture identity crosses to the guest.
+
+CompressedTexImage2D admits exactly ETC1 RGB blocks when the real native
+driver exposes the OES ETC1 extension, with exact ceil(width/4)×ceil(height/4)
+×8 byte length and conservative storage budget. The curated GLES extension
+string and compressed-format query advertise ETC1 only when supported by
+the native context; no other advertised extension, no ASTC/ETC2/S3TC
+claim. Compressed subimage is explicitly refused as in the base OES ETC1
+extension (not the optional separate sub-texture extension). See the
+[Khronos ETC1 extension](https://registry.khronos.org/OpenGL/extensions/OES/OES_compressed_ETC1_RGB8_texture.txt).
+
+The real AArch64 copy.c guest copies a default-framebuffer rectangle, changes
+it with both default and owned-FBO subcopies, then uploads original synthetic
+ETC1 blocks in individual mode with known base colors and table modifier.
+Actual driver sampling of both copied and compressed textures matches 1,024
+window-backbuffer Mesa pixels across four swaps; out-of-bounds/self-copy,
+incorrect compressed length and unsupported compressed subimage controls
+fail explicitly. This is software Mesa and not a physical GPU decoder or
+game benchmark.
+
+### Owned vertex arrays
+
+Guest core/OES/EXT VAO spellings share the actual native vertex-array
+implementation when the effective driver provides all four required
+operations (ES3 core or real OES function table). Only validated OES
+capability is offered in the curated extension string, not a general ES3 or
+EXT claim. Array-buffer binding remains context-wide; element buffer,
+attribute enable, checked offsets and formats belong to each VAO. Deleted
+buffer names cannot resolve again, but byte mirrors/storage stay charged
+while inactive VAOs retain them; the final reference release removes the
+retired allocation. Binding/deletion restores the actual default object
+state. Client-side pointers and ES3 integer/divisor/instancing remain outside
+this route.
+
+The original AArch64 vao.c selects two native array objects through the
+three registered guest spellings, retires the first inactive object's
+vertex/index-buffer names and then actually draws both objects. Driver
+bindings return virtual guest IDs, not reusable GLuints; default restore
+and stale-handle controls are verified. Two frames, 512 exact software-Mesa
+pixels; the effective native backend in this test is ES3.2 core, not a
+physical OES-only or EXT-only driver. A separate Rust control verifies that
+retired byte charges survive inactive/active references until their final
+release. This is not an ES3 compatibility or game performance claim.

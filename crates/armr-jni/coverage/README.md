@@ -1,13 +1,13 @@
 # Stage A4: which baseline JNI operations are actually routed?
 
-As of the C9 typed-throwable checkpoint, the preserved C++ source lists
+As of the restored C11 reference-array source checkpoint, the preserved C++ source lists
 **121 named JNIEnv slots** in `IsImplementedEnvironmentSlot`. On the Rust
-NativeActivity path **36 are implemented within stated bounds**, **13 are
+NativeActivity path **36 are implemented within stated bounds**, **16 are
 partial** (including six optional fixed desktop-Probe lookup/call slots), and
-**72 have no callable implementation**. Forty-five distinct named slots have an
+**69 have no callable implementation**. Fifty distinct named slots have an
 identified real ARM64 guest fixture in this inventory. Others have source,
 portable-state or ABI tests, but those tests are not native parity evidence.
-Neither 49/121 nor a populated 233-entry trampoline table is a game
+Neither 52/121 nor a populated 233-entry trampoline table is a game
 compatibility score. The C++ baseline also has scoped behavior and profiles;
 a named C++ entry alone is not proof of real Android conformance.
 
@@ -20,7 +20,7 @@ their hashes. Rust/evidence labels are a reviewed manifest, not inferred from a
 pointer or automatically guaranteed to stay true after code edits.
 
 **Platform/lifecycle split.** JNI GetEnv is dispatched on the serial guest
-thread. The optional shared-pthread JNI route now runs actual guest AttachCurrentThread/DetachCurrentThread/GetEnv in a fixed JNI_OnLoad, with unique per-attachment environments, shared globals and automatic cleanup recorded when a worker omits detach. **It is a separate execution mode, not yet joined with the serial NativeActivity/media driver or a full desktop JVM.**
+thread. The optional shared-pthread JNI route now runs actual guest AttachCurrentThread/DetachCurrentThread/GetEnv in a fixed JNI_OnLoad, with unique per-attachment environments, shared globals and automatic cleanup recorded when a worker omits detach. **Shared worker+headless NativeActivity is a separate execution mode from the serial media driver; no full desktop JVM.**
 All 16 NativeActivity callback slots were actually called in the dedicated
 original ARM64 `callbacks-lifecycle` fixture, including exact signed ARect
 coordinates from a temporarily read-only guest mapping. An inverted rectangle
@@ -32,7 +32,7 @@ bounded static startup TLS and two genuine guest asset reads; it is unsigned
 and limited to exact source-known payloads.
 
 **What still blocks parity:** no general method/field dispatch or Android
-class loader, no instance creation/reflection/object arrays/weak refs end to
+class loader, no general instance creation/reflection, nested reference-array bodies or weak refs end to
 end, no unified graphics/NativeActivity/worker Java session, no broad ART/DEX or Android
 framework. Registered Java-native calls currently expose only the checked
 Activity integer-signature path for host-to-guest use. The fixed desktop Probe
@@ -48,3 +48,9 @@ cross an actual guest pthread; cancellation drains it before the Activity
 reference is released. It adds no blanket JNI slot, ART, graphics or generic
 Android application parity; see the shared-activity fixture for the exact
 scope and the automatically checked normal/stop controls.
+
+Restored C11 adds slots 172–174 and GetArrayLength for bounded flat reference arrays. Object identity is retained by the backing body rather than a guest reference integer, and typed errors are raised for invalid length, index, type and resource exhaustion. Reference-array bodies cannot themselves be stored as elements: without tracing collection, nested graphs could form untracked cycles. Primitive array bodies are supported as leaves. The VM-wide charge counts actual backing slots, 65,536 per array and 262,144 total.
+
+Strings and Throwable messages now use an aggregate 8 MiB cap per VM covering actual UTF-16 backing capacity retained by references, arrays, loans or pending exceptions. All aliases share one allocation charge. NewString returns null on exhaustion with OutOfMemoryError; ThrowNew returns JNI_ERR with the same pending error. This is not a whole-process memory bound.
+
+Recovery evidence: exact reconstructed source passed all 30 portable JNI tests and strict Linux/MSVC cross-Clippy; then actual source-owned AArch64 serial and guest pthread variants produced OA5/OA7, with typed exceptions, nested graph refused and no owners/references remaining. Reconstructed source SHA-256 22b3d2a557cffaacc84c405f2ff0716eb76356f5a73f21b3220c0153df12986d; independently pinned serial ELF c76d6fe6d0900c870a9f692c8f455cc31af1450f61bb36b81af29754458674b1 and worker 9649a3119837fa389a3d65f6a66d479ad3ef1d626b275c8ab8e4d78bf297af6f. This run was Linux only. Independent review of recovered native snapshot is separate.

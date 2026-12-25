@@ -135,6 +135,39 @@ impl Imports {
             .invoke_serial(tid, name, args, memory)
             .map_err(Error::Dispatch)
     }
+    /// The mutable paused register frame is authoritative for both scalar
+    /// and vector results. The exact installed call cell and live TLS still
+    /// gate dispatch; no guest argument can select an arbitrary host function.
+    #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+    pub fn dispatch_registers<C: ClockSource>(
+        &self,
+        imm: u32,
+        r: &mut armr_cpu::owned::Registers,
+        tid: u32,
+        services: &Services<C>,
+        memory: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        let name = self.name(imm, r.pc, memory)?;
+        services
+            .invoke_registers_serial(tid, name, r, memory)
+            .map_err(Error::Dispatch)
+    }
+    #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+    pub fn dispatch_registers_shared<C: ClockSource>(
+        &self,
+        imm: u32,
+        r: &mut armr_cpu::owned::Registers,
+        tid: u32,
+        services: &Services<C>,
+        map: &impl armr_memory::broker::GuestMemoryBroker,
+    ) -> Result<(), Error> {
+        let name = map
+            .with_read(|m| self.name(imm, r.pc, m))
+            .map_err(|_| Error::Dispatch(DispatchError::MemoryUnavailable))??;
+        services
+            .invoke_registers(tid, name, r, map)
+            .map_err(Error::Dispatch)
+    }
     /// Stage A multi-worker host-call path. Validate executable import bytes
     /// under a short read view, then release it before executing any service.
     pub fn dispatch_shared<C: ClockSource>(

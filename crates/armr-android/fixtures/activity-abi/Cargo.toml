@@ -37,3 +37,8 @@ required-features=["worker-jni"]
 name="shared-activity"
 path="src/bin/shared-activity.rs"
 required-features=["worker-jni"]
+
+[[bin]]
+name="reference-arrays"
+path="src/bin/reference-arrays.rs"
+required-features=["worker-jni"]

@@ -1044,7 +1044,7 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                     };
                 }
                 Exit::Svc(imm) => {
-                    match self.dispatch_frame(res.tid, imm, cpu, &regs, &res.stack)? {
+                    match self.dispatch_register_frame(res.tid, imm, cpu, &mut regs, &res.stack)? {
                         Action::Return(x) => regs.x[0] = x,
                         Action::Exit(x) => return Ok(Action::Exit(x)),
                     }

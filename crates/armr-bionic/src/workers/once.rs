@@ -96,6 +96,48 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
     ) -> Result<Action, Error> {
         self.dispatch_depth(tid, imm, cpu, paused, stack, 0)
     }
+    /// Actual guest worker and nested callback route, preserving the typed
+    /// vector lane in the paused frame. Old scalar-only entry remains valid
+    /// but cannot report success for a typed import.
+    pub fn dispatch_register_frame(
+        self: &Arc<Self>,
+        tid: u32,
+        imm: u32,
+        cpu: &mut Processor,
+        paused: &mut Registers,
+        stack: &GuestStack,
+    ) -> Result<Action, Error> {
+        self.dispatch_register_depth(tid, imm, cpu, paused, stack, 0)
+    }
+    fn dispatch_register_depth(
+        self: &Arc<Self>,
+        tid: u32,
+        imm: u32,
+        cpu: &mut Processor,
+        paused: &mut Registers,
+        stack: &GuestStack,
+        depth: usize,
+    ) -> Result<Action, Error> {
+        let name = self
+            .machine
+            .inspect(|m| self.imports.name(imm, paused.pc, m))
+            .map_err(Error::Cpu)?;
+        if matches!(name,Ok(n) if crate::frame_required(n)) {
+            let _active = self.begin_dispatch()?;
+            let valid = self
+                .machine
+                .inspect(|m| stack.validate_sp(m, paused.sp).is_ok())
+                .map_err(Error::Cpu)?;
+            if !valid {
+                return Err(Error::InvalidStart);
+            }
+            self.imports
+                .dispatch_registers_shared(imm, paused, tid, &self.services, &self.machine)
+                .map_err(Error::Import)?;
+            return Ok(Action::Return(paused.x[0]));
+        }
+        self.dispatch_depth(tid, imm, cpu, paused, stack, depth)
+    }
     fn dispatch_depth(
         self: &Arc<Self>,
         tid: u32,
@@ -277,10 +319,12 @@ impl<C: ClockSource + Send + Sync + 'static> ThreadRuntime<C> {
                         Err(Error::UnexpectedExit)
                     };
                 }
-                Exit::Svc(imm) => match self.dispatch_depth(tid, imm, cpu, &r, stack, depth)? {
-                    Action::Return(x) => r.x[0] = x,
-                    Action::Exit(x) => return Ok(Action::Exit(x)),
-                },
+                Exit::Svc(imm) => {
+                    match self.dispatch_register_depth(tid, imm, cpu, &mut r, stack, depth)? {
+                        Action::Return(x) => r.x[0] = x,
+                        Action::Exit(x) => return Ok(Action::Exit(x)),
+                    }
+                }
                 Exit::Cancelled => return Err(Error::Cancelled),
                 _ => return Err(Error::GuestFault),
             }

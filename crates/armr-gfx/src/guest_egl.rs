@@ -92,6 +92,9 @@ pub const IMPORTS: &[&str] = &[
     "eglWaitGL",
     "eglWaitNative",
     "ANativeWindow_setBuffersGeometry",
+    "ANativeWindow_acquire",
+    "ANativeWindow_release",
+    "ANativeWindow_query",
     "ANativeWindow_getFormat",
     "ANativeWindow_getWidth",
     "ANativeWindow_getHeight",
@@ -110,6 +113,7 @@ pub struct GuestEgl<'a> {
     gl: &'a ScalarApi,
     target: Target,
     win: u64,
+    window_refs: u16,
     d: u64,
     configs: Vec<(u64, usize)>,
     control: Option<&'a ControlApi>,
@@ -162,6 +166,7 @@ impl<'a> GuestEgl<'a> {
             gl,
             target,
             win: window,
+            window_refs: 0,
             d: 0,
             configs: Vec::new(),
             control: None,
@@ -457,6 +462,33 @@ impl<'a> GuestEgl<'a> {
                     (unsafe { (control.wait)(mode, k0 as i32) }) != 0
                 };
                 return if ok { Ok(1) } else { Err(Error::Egl(ACCESS)) };
+            }
+            "ANativeWindow_acquire" | "ANativeWindow_release" => {
+                if k0 != self.win {
+                    return Err(Error::Unsupported);
+                }
+                self.window_refs = if name == "ANativeWindow_acquire" {
+                    self.window_refs.checked_add(1)
+                } else {
+                    self.window_refs.checked_sub(1)
+                }
+                .ok_or(Error::HandleSpace)?;
+                // The guest reference never closes the borrowed native host window.
+                return Ok(0);
+            }
+            "ANativeWindow_query" => {
+                if k0 != self.win || k2 == 0 {
+                    return Ok((-22i32) as u32 as u64);
+                }
+                let val = match k1 as u32 {
+                    3 => 1,
+                    key @ 0..=1 if self.s != 0 && !self.explicit_pbuffer => {
+                        self.extent(if key == 0 { WIDTH } else { HEIGHT })?
+                    }
+                    _ => return Ok((-95i32) as u32 as u64),
+                };
+                Self::int_output(io, k2, val)?;
+                return Ok(0);
             }
             "ANativeWindow_lock" | "ANativeWindow_unlockAndPost" => {
                 return Ok((-38i32) as u32 as u64)

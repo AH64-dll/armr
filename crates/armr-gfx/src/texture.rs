@@ -1,9 +1,10 @@
 //! ES2 2D texture levels and generated mips. Native GL sees owned, checked bytes.
-//! Non-2D targets, compressed textures, sized ES3 storage and PBOs are excluded.
+//! Non-2D targets, sized ES3 storage and PBOs are excluded; only actual ETC1 compression is admitted.
 use crate::draw::{get, id, nonneg, DrawError, ObjectIo, ENUM, MAX_OBJS, OOM, OP, R, VALUE};
 use std::collections::BTreeMap;
 const TARGET: u32 = 0x0de1;
 const UBYTE: u32 = 0x1401;
+pub(crate) const ETC1: u32 = 0x8d64;
 const LEVELS: usize = 12;
 const BUDGET: usize = 32 << 20;
 #[derive(Default, Clone, Copy)]
@@ -14,7 +15,12 @@ struct Level {
 }
 impl Level {
     fn bytes(self) -> usize {
-        self.w as usize * self.h as usize * 4
+        let uncompressed = self.w as usize * self.h as usize * 4;
+        if self.format == ETC1 {
+            uncompressed.max(self.w.div_ceil(4) as usize * self.h.div_ceil(4) as usize * 8)
+        } else {
+            uncompressed
+        }
     }
 }
 fn pixel_size(format: u32, ty: u32) -> R<usize> {
@@ -93,6 +99,92 @@ impl Textures {
     }
     pub(crate) fn count(&self) -> usize {
         self.map.len()
+    }
+    pub(crate) fn copy(
+        &mut self,
+        op: u32,
+        x: [u64; 9],
+        source: crate::Extent,
+        invoke: impl Fn(u32, [u32; 6], &[u8]) -> R<u32>,
+    ) -> R<u32> {
+        let a = x.map(|v| v as u32);
+        if a[0] != TARGET {
+            return Err(DrawError::Guest(ENUM));
+        }
+        let level = nonneg(x[1])?;
+        if level >= LEVELS {
+            return Err(DrawError::Guest(VALUE));
+        }
+        let id = self.binding();
+        let old = self.map.get(&id).ok_or(DrawError::Guest(OP))?.levels[level];
+        let (sx, sy, w, h, dx, dy) = if op == 90 {
+            if !matches!(a[2], 0x1906..=0x190a) {
+                return Err(DrawError::Guest(ENUM));
+            }
+            if a[7] != 0 {
+                return Err(DrawError::Guest(VALUE));
+            }
+            (
+                nonneg(x[3])?,
+                nonneg(x[4])?,
+                nonneg(x[5])?,
+                nonneg(x[6])?,
+                0,
+                0,
+            )
+        } else {
+            (
+                nonneg(x[4])?,
+                nonneg(x[5])?,
+                nonneg(x[6])?,
+                nonneg(x[7])?,
+                nonneg(x[2])?,
+                nonneg(x[3])?,
+            )
+        };
+        if w > (2048 >> level)
+            || h > (2048 >> level)
+            || sx + w > source.width as usize
+            || sy + h > source.height as usize
+        {
+            return Err(DrawError::Guest(VALUE));
+        }
+        if op == 90 {
+            let next = Level {
+                w: w as u32,
+                h: h as u32,
+                format: a[2],
+            };
+            if self.charge() - old.bytes() + next.bytes() > BUDGET {
+                return Err(DrawError::Guest(OOM));
+            }
+            invoke(
+                op,
+                [level as u32, a[2], sx as u32, sy as u32, w as u32, h as u32],
+                &[],
+            )?;
+            self.map.get_mut(&id).unwrap().levels[level] = next;
+        } else {
+            if old.format == 0 || old.format == ETC1 {
+                return Err(DrawError::Guest(OP));
+            }
+            if dx + w > old.w as usize || dy + h > old.h as usize {
+                return Err(DrawError::Guest(VALUE));
+            }
+            invoke(
+                op,
+                [
+                    level as u32,
+                    dx as u32,
+                    dy as u32,
+                    sx as u32,
+                    sy as u32,
+                    w as u32,
+                ],
+                &(h as u32).to_le_bytes(),
+            )?;
+        }
+        Ok(0)
     }
     pub(crate) fn call(
         &mut self,
@@ -267,6 +359,45 @@ impl Textures {
                     self.map.get_mut(&id).unwrap().levels[level] = next;
                 }
                 Ok(0)
+            }
+            92 => {
+                if a[0] != TARGET || a[2] != ETC1 {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                let level = nonneg(x[1])?;
+                let (w, h) = (nonneg(x[3])?, nonneg(x[4])?);
+                if level >= LEVELS || w > (2048 >> level) || h > (2048 >> level) || a[5] != 0 {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                let n = w.div_ceil(4) * h.div_ceil(4) * 8;
+                if nonneg(x[6])? != n {
+                    return Err(DrawError::Guest(VALUE));
+                }
+                let id = self.binding();
+                let old = self.map.get(&id).ok_or(DrawError::Guest(OP))?.levels[level];
+                let next = Level {
+                    w: w as u32,
+                    h: h as u32,
+                    format: ETC1,
+                };
+                if self.charge() - old.bytes() + next.bytes() > BUDGET {
+                    return Err(DrawError::Guest(OOM));
+                }
+                let mut bytes = vec![0; n];
+                if n != 0 && (x[7] == 0 || !io.read(x[7], &mut bytes)) {
+                    return Err(DrawError::Memory);
+                }
+                invoke(op, [level as u32, w as u32, h as u32, ETC1, 0, 0], &bytes)?;
+                self.map.get_mut(&id).unwrap().levels[level] = next;
+                Ok(0)
+            }
+            93 => {
+                // The base OES ETC1 extension does not permit compressed
+                // subimage updates. Do not advertise the separate sub-texture extension.
+                if a[0] != TARGET || a[6] != ETC1 {
+                    return Err(DrawError::Guest(ENUM));
+                }
+                Err(DrawError::Guest(OP))
             }
             67 => {
                 if a[0] != TARGET {

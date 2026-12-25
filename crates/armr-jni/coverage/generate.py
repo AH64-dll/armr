@@ -18,7 +18,8 @@ FILES={"guest_jni.h":"74f48cf940eee9842ab6ce44cb9e32772a244e4159c8c3461e1650c013
 # path, not merely a decline/trampoline. "implemented" remains subject to the
 # supported JNI 1.6 subset, owned live VM, resource caps and per-call contract.
 IMPLEMENTED={4,13,219,15,17,19,20,21,22,23,24,25,163,164,165,166,167,168,169,170,176,179,180,184,187,188,192,195,196,200,203,204,208,211,212,228}
-PARTIAL={14:"Only explicitly modeled built-in Throwable classes and capped modified-UTF8 message, no guest constructors or stacktrace.",32:"Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or array covariance.",6:"Only explicitly modeled classes, no general class loader.",31:"Only backed objects/classes, including byte/int/long array descriptors.",171:"Byte, int and long arrays only; no object/other primitive arrays.",215:"Checked native registration; corresponding host-to-guest invocation currently only active Activity integer signatures.",216:"Tracked guest registry only; no arbitrary desktop JVM registration."}
+PARTIAL={14:"Only explicitly modeled built-in Throwable classes and capped modified-UTF8 message, no guest constructors or stacktrace.",32:"Exact modeled classes, universal Object and enumerated exception hierarchy; no arbitrary class loader, interfaces or general nested array covariance.",6:"Only explicitly modeled classes, no general class loader.",31:"Only backed objects/classes, including backed primitive and flat reference arrays.",171:"Byte/int/long primitive and bounded leaf reference arrays; no other primitive arrays.",215:"Checked native registration; corresponding host-to-guest invocation currently only active Activity integer signatures.",216:"Tracked guest registry only; no arbitrary desktop JVM registration."}
+PARTIAL.update({172:"Bounded object arrays of modeled leaf identities and primitive arrays; nested reference arrays unsupported.",173:"Read a local alias or null from a supported object array.",174:"Store backed leaf identities with checked type/index; unsupported nested reference bodies refuse."})
 PROBE={33,36,63,113,116,143}
 NATIVE={}
 def native(slots,evidence):
@@ -29,6 +30,7 @@ native([23,164,167,168],"jit-table")
 native([17,25,163,165,166,169,170,228],"string-lifecycle")
 native([6,17,24,25,31,176,179,180,184,187,188,192,195,196,200,203,204,208,211,212,228],"array-lifecycle")
 native([21],"shutdown-lifecycle")
+native([6,15,17,21,22,23,24,31,32,164,167,171,172,173,174],"reference-arrays (serial + guest pthread)")
 native([215,216],"registered-lifecycle")
 native(PROBE,"desktop-lifecycle (opt-in Linux OpenJDK)")
 def make():

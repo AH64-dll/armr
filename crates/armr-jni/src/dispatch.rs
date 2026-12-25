@@ -81,8 +81,15 @@ pub fn call(
                 let b = cstr(mem, args[1], MAX_NEW_STRING_UTF_BYTES)?;
                 Some(JavaString::from_modified_utf8(&b).map_err(Error::from)?)
             };
-            vm.throw_class(thread, env, r, msg)?;
-            0
+            match vm.throw_class(thread, env, r, msg) {
+                Ok(()) => 0,
+                Err(Error::Capacity)
+                    if vm.exception(thread, env)? == Some("java/lang/OutOfMemoryError") =>
+                {
+                    u64::from(u32::MAX)
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         32 => u64::from(vm.instance_of(thread, env, r, Ref::from_raw(args[1]))?),
         15 => vm.exception_occurred(thread, env)?.raw(),
@@ -146,7 +153,21 @@ pub fn call(
             .raw()
         }
         168 => vm.string(thread, env, r)?.modified_utf8_len() as u64,
-        171 => vm.array(thread, env, r)?.len() as u64,
+        171 => vm.array_length(thread, env, r)? as u64,
+        172 => vm
+            .new_object_array(
+                thread,
+                env,
+                args[0] as i32,
+                Ref::from_raw(args[1]),
+                Ref::from_raw(args[2]),
+            )?
+            .raw(),
+        173 => vm.get_object_element(thread, env, r, args[1] as i32)?.raw(),
+        174 => {
+            vm.set_object_element(thread, env, r, args[1] as i32, Ref::from_raw(args[2]))?;
+            0
+        }
         176 | 179 | 180 => vm
             .new_array(
                 thread,

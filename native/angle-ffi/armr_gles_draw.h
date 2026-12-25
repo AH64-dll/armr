@@ -13,6 +13,7 @@ typedef struct armr_gl_draw_api_v1 {
                        const uint8_t *bytes,size_t len,uint32_t *value,uint32_t *gl_error);
 } armr_gl_draw_api_v1;
 const armr_gl_draw_api_v1 *armr_gl_get_draw_api_v1(void);
+int armr_gl_vao_supported(void);
 #ifdef __cplusplus
 }
 #endif

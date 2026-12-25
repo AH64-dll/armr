@@ -1,8 +1,10 @@
 //! Session-local JNI object model. The runtime must identify an attached
 //! guest thread with a stable token and provide it for every dispatch. A
 //! guest cannot choose another thread's token. Handles are never pointers.
+mod object_array;
 use crate::array::{Array, Element};
 use crate::text::{JavaString, TextError};
+use object_array::{component_name, ObjectArray};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -12,6 +14,35 @@ const MAX_FRAMES: usize = 1024;
 const MAX_REFS: usize = 65536;
 const MAX_THREADS: usize = 1024;
 const MAX_CLASSES: usize = 4096;
+/// Actual backing capacity across strings and Throwable messages retained by any owner.
+pub const MAX_RETAINED_TEXT_BYTES: usize = 8 * 1024 * 1024;
+#[derive(Debug)]
+struct RetainedText {
+    value: JavaString,
+    charge: usize,
+    budget: Arc<AtomicUsize>,
+}
+impl RetainedText {
+    fn new(value: JavaString, budget: Arc<AtomicUsize>) -> Result<Self, Error> {
+        let charge = value.storage_bytes();
+        budget
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(charge)
+                    .filter(|v| *v <= MAX_RETAINED_TEXT_BYTES)
+            })
+            .map_err(|_| Error::Capacity)?;
+        Ok(Self {
+            value,
+            charge,
+            budget,
+        })
+    }
+}
+impl Drop for RetainedText {
+    fn drop(&mut self) {
+        self.budget.fetch_sub(self.charge, Ordering::Relaxed);
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ThreadKey(pub u64);
@@ -45,6 +76,7 @@ pub enum Error {
     WrongThread,
     WrongKind,
     PendingException,
+    UnsupportedReferenceGraph,
     Capacity,
     NoFrame,
     Text(TextError),
@@ -67,12 +99,24 @@ pub(crate) fn fresh() -> Result<u64, Error> {
 enum Object {
     Class(String),
     Instance(String),
-    Text(JavaString),
+    Text(RetainedText),
     Throwable {
         class: String,
-        message: Option<JavaString>,
+        message: Option<RetainedText>,
     },
     Array(Array),
+    Objects(ObjectArray),
+}
+impl Object {
+    fn java_type(&self) -> &str {
+        match self {
+            Self::Class(_) => "java/lang/Class",
+            Self::Instance(n) | Self::Throwable { class: n, .. } => n,
+            Self::Text(_) => "java/lang/String",
+            Self::Array(a) => a.descriptor(),
+            Self::Objects(a) => a.class(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +159,8 @@ pub struct Vm {
     classes: HashMap<String, Arc<Object>>,
     reserved: usize,
     array_bytes: Arc<AtomicUsize>,
+    object_slots: Arc<AtomicUsize>,
+    text_bytes: Arc<AtomicUsize>,
 }
 
 /// Core built-in Java exception families supported in this model. We do not
@@ -123,6 +169,12 @@ pub const THROWABLE_CLASSES: &[&str] = &[
     "java/lang/Throwable",
     "java/lang/Exception",
     "java/lang/RuntimeException",
+    "java/lang/ArrayStoreException",
+    "java/lang/NegativeArraySizeException",
+    "java/lang/IndexOutOfBoundsException",
+    "java/lang/ArrayIndexOutOfBoundsException",
+    "java/lang/VirtualMachineError",
+    "java/lang/OutOfMemoryError",
     "java/lang/IllegalStateException",
     "java/lang/IllegalArgumentException",
     "java/lang/NullPointerException",
@@ -136,13 +188,25 @@ fn modeled_assignable(actual: &str, want: &str) -> bool {
     if want == "java/lang/Object" {
         return true;
     }
+    if actual.starts_with('[') && want.starts_with('[') && actual != want {
+        return match (component_name(actual), component_name(want)) {
+            (Some(a), Some(w)) => modeled_assignable(a, w),
+            _ => false,
+        };
+    }
     let mut n = actual;
     loop {
         if n == want {
             return true;
         }
         n = match n {
-            "java/lang/IllegalStateException"
+            "java/lang/ArrayIndexOutOfBoundsException" => "java/lang/IndexOutOfBoundsException",
+            "java/lang/OutOfMemoryError" => "java/lang/VirtualMachineError",
+            "java/lang/VirtualMachineError" => "java/lang/Error",
+            "java/lang/ArrayStoreException"
+            | "java/lang/NegativeArraySizeException"
+            | "java/lang/IndexOutOfBoundsException"
+            | "java/lang/IllegalStateException"
             | "java/lang/IllegalArgumentException"
             | "java/lang/NullPointerException" => "java/lang/RuntimeException",
             "java/lang/RuntimeException" => "java/lang/Exception",
@@ -319,11 +383,13 @@ impl Vm {
     /// Host registers only explicitly implemented classes before lookup.
     /// Do not automatically create a class/service simply because the guest asked.
     pub fn register_class(&mut self, name: &str) -> Result<(), Error> {
+        let valid_array = component_name(name).is_some_and(|c| self.classes.contains_key(c));
         if name.len() > 1024
             || !matches!(name, "[B" | "[I" | "[J")
-                && name.split('/').any(|part| {
-                    part.is_empty() || part.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0))
-                })
+                && !valid_array
+                && name
+                    .split('/')
+                    .any(|p| p.is_empty() || p.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0)))
         {
             return Err(Error::InvalidClass);
         }
@@ -339,6 +405,11 @@ impl Vm {
     }
     pub fn find_class(&mut self, t: ThreadKey, e: Env, name: &str) -> Result<Ref, Error> {
         self.ready(t, e)?;
+        if component_name(name).is_some_and(|c| self.classes.contains_key(c))
+            && !self.classes.contains_key(name)
+        {
+            self.register_class(name)?;
+        }
         if let Some(class) = self.classes.get(name).cloned() {
             self.local(t, e, class)
         } else {
@@ -364,14 +435,11 @@ impl Vm {
     }
     pub fn object_type(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&str, Error> {
         self.ready(t, e)?;
-        Ok(
-            match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
-                Object::Class(_) => "java/lang/Class",
-                Object::Instance(n) | Object::Throwable { class: n, .. } => n,
-                Object::Text(_) => "java/lang/String",
-                Object::Array(a) => a.descriptor(),
-            },
-        )
+        Ok(self
+            .resolve(t, r)?
+            .ok_or(Error::InvalidRef)?
+            .value
+            .java_type())
     }
     /// Exact type, universal Object and the explicitly modeled exception
     /// superclass chain. No arbitrary application class loader/hierarchy.
@@ -398,12 +466,26 @@ impl Vm {
     }
     pub fn new_string(&mut self, t: ThreadKey, e: Env, value: JavaString) -> Result<Ref, Error> {
         self.ready(t, e)?;
-        self.local(t, e, Arc::new(Object::Text(value)))
+        let text = match RetainedText::new(value, self.text_bytes.clone()) {
+            Ok(v) => v,
+            Err(Error::Capacity) => {
+                self.throw_new(t, e, "java/lang/OutOfMemoryError")?;
+                return Ok(Ref::NULL);
+            }
+            Err(err) => return Err(err),
+        };
+        match self.local(t, e, Arc::new(Object::Text(text))) {
+            Err(Error::Capacity) => {
+                self.throw_new(t, e, "java/lang/OutOfMemoryError")?;
+                Ok(Ref::NULL)
+            }
+            out => out,
+        }
     }
     pub fn string(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&JavaString, Error> {
         self.ready(t, e)?;
         match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
-            Object::Text(v) => Ok(v),
+            Object::Text(v) => Ok(&v.value),
             _ => Err(Error::WrongKind),
         }
     }
@@ -514,8 +596,20 @@ impl Vm {
         if !THROWABLE_CLASSES.contains(&name) {
             return Err(Error::WrongKind);
         }
+        let name = name.to_owned();
+        let message = match message
+            .map(|v| RetainedText::new(v, self.text_bytes.clone()))
+            .transpose()
+        {
+            Ok(v) => v,
+            Err(Error::Capacity) => {
+                self.throw_new(t, e, "java/lang/OutOfMemoryError")?;
+                return Err(Error::Capacity);
+            }
+            Err(err) => return Err(err),
+        };
         let value = Arc::new(Object::Throwable {
-            class: name.to_owned(),
+            class: name,
             message,
         });
         self.threads.get_mut(&t).ok_or(Error::Detached)?.pending = Some(value);
@@ -539,7 +633,7 @@ impl Vm {
     ) -> Result<Option<&JavaString>, Error> {
         self.ready(t, e)?;
         match self.resolve(t, r)?.ok_or(Error::InvalidRef)?.value.as_ref() {
-            Object::Throwable { message, .. } => Ok(message.as_ref()),
+            Object::Throwable { message, .. } => Ok(message.as_ref().map(|v| &v.value)),
             _ => Err(Error::WrongKind),
         }
     }
@@ -610,6 +704,9 @@ impl Vm {
     }
     pub fn live_array_bytes(&self) -> usize {
         self.array_bytes.load(Ordering::Relaxed)
+    }
+    pub fn retained_text_bytes(&self) -> usize {
+        self.text_bytes.load(Ordering::Relaxed)
     }
     pub fn reference_count(&self) -> usize {
         self.refs.len()

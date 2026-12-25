@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 COVERAGE=ROOT/"docs/migration/coverage"
 BASELINE="04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5"
-REVIEW="557faa02b2307e4bd8f600b2e7684019bc5a7340"
+REVIEW="b0e05f10d726fdd9e469307f898ce950ba245850"
 PARTIAL="partial_scoped_counterpart"
 OPEN="retained_unported_or_unverified"
 REFERENCE="reference_or_oracle"
@@ -39,6 +39,7 @@ def row(path,lane,core):
             "bionic_atexit":"24 exact original finalizer traces and scoped teardown",
             "bionic_files":"private FD grants/mounts/stat/lock, MAP_PRIVATE and actual scoped directory operations",
             "bionic_locales":"ASCII C-locale string/number subset",
+            "bionic_math":"52 checked scoped numeric imports through genuine typed guest register frames; 2785 independent LP64 math cases",
             "bionic_numbers":"bounded narrow/wide integer and 2286 differential rows",
             "bionic_process":"guest env, pid, auxv/page, private futex",
             "bionic_properties":"truthful bounded ABI/product only",

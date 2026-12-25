@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseline": "04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5",
-  "code_scope_snapshot": "557faa02b2307e4bd8f600b2e7684019bc5a7340",
+  "code_scope_snapshot": "b0e05f10d726fdd9e469307f898ce950ba245850",
   "scope": "Each original blob dispositioned by responsibility; no complete-Rust-file or compatibility percentage; all actual checkpoints independently scoped and native devices external.",
   "statuses": {
     "partial_scoped_counterpart": "Some source counterpart exists with scoped evidence; NOT equivalent full file.",
@@ -10,10 +10,10 @@
     "retained_external_dependency": "External pinned dependency deliberately retained and reviewed separately."
   },
   "counts": {
-    "partial_scoped_counterpart": 81,
+    "partial_scoped_counterpart": 83,
     "reference_or_oracle": 34,
     "retained_external_dependency": 2,
-    "retained_unported_or_unverified": 41
+    "retained_unported_or_unverified": 39
   },
   "rows": [
     {
@@ -476,17 +476,17 @@
       "original_path": "native-runtime/win/aarch64/bionic_math.cpp",
       "original_blob": "d24cde92de02cff8b7b8e52817c823e4c815cc75",
       "lane": 3,
-      "status": "retained_unported_or_unverified",
-      "scope": "Retained legacy file; no equivalent general Rust contract verified",
-      "remaining": "Typed FP/varargs/nonlocal jumps/logging or host title-specific wrappers/inflate as appropriate; real source/ABI parity required."
+      "status": "partial_scoped_counterpart",
+      "scope": "52 checked scoped numeric imports through genuine typed guest register frames; 2785 independent LP64 math cases",
+      "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
       "original_path": "native-runtime/win/aarch64/bionic_math.h",
       "original_blob": "1bd480b7d5b4589fa5b4c7875aea9099f22b893b",
       "lane": 3,
-      "status": "retained_unported_or_unverified",
-      "scope": "Retained legacy file; no equivalent general Rust contract verified",
-      "remaining": "Typed FP/varargs/nonlocal jumps/logging or host title-specific wrappers/inflate as appropriate; real source/ABI parity required."
+      "status": "partial_scoped_counterpart",
+      "scope": "52 checked scoped numeric imports through genuine typed guest register frames; 2785 independent LP64 math cases",
+      "remaining": "See crates/armr-bionic/PORT-COVERAGE.md; original full behavior and native Windows/runtime remain open."
     },
     {
       "original_path": "native-runtime/win/aarch64/bionic_memory.cpp",
