@@ -1021,7 +1021,13 @@ int main() {
         return Fail("uniform-1-location", error);
     const std::int32_t uniform1_location =
         static_cast<std::int32_t>(program_registers[0]);
-    if (uniform1_location != 2)
+    // Uniform locations are the driver's choice (Mesa and older ANGLE give
+    // "intensity" 2; ANGLE chromium_7258 does not), so compare with the
+    // driver's own answer instead of a fixed number.
+    if (uniform1_location < 0 ||
+        uniform1_location != glGetUniformLocation(program_name, "intensity") ||
+        uniform1_location == uniform_location ||
+        uniform1_location == uniform2_location)
         return Fail("uniform-1-location", error);
     program_registers = {};
     program_registers[0] = program_name;
