@@ -54,10 +54,29 @@ struct Library {
     DeviceInfoFn device_info = nullptr;
 };
 
+#ifdef _WIN32
+// The variable's value as UTF-16, or empty when unset. (MSVC rejects getenv
+// under /W4 /WX.)
+std::wstring EnvironmentValue(const wchar_t* name) {
+    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed <= 1) return {};
+    std::wstring value(needed, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, value.data(), needed);
+    if (length == 0 || length >= needed) return {};
+    value.resize(length);
+    return value;
+}
+
+bool AudioDisabledByEnvironment() {
+    const std::wstring value = EnvironmentValue(L"ARMR_AUDIO");
+    return !value.empty() && value[0] == L'0';
+}
+#else
 bool AudioDisabledByEnvironment() {
     const char* value = std::getenv("ARMR_AUDIO");
     return value != nullptr && value[0] == '0';
 }
+#endif
 
 #ifdef _WIN32
 std::wstring DefaultLibraryPath() {
@@ -96,19 +115,8 @@ Library LoadLibraryOnce() {
         lib.failure = "disabled by ARMR_AUDIO=0";
         return lib;
     }
-    const char* override_path = std::getenv("ARMR_AUDIO_HOST_LIBRARY");
 #ifdef _WIN32
-    std::wstring path;
-    if (override_path != nullptr && override_path[0] != '\0') {
-        const int needed = MultiByteToWideChar(CP_UTF8, 0, override_path, -1,
-                                               nullptr, 0);
-        if (needed > 1) {
-            path.resize(static_cast<std::size_t>(needed));
-            MultiByteToWideChar(CP_UTF8, 0, override_path, -1, path.data(),
-                                needed);
-            path.pop_back();  // the converted terminating NUL
-        }
-    }
+    std::wstring path = EnvironmentValue(L"ARMR_AUDIO_HOST_LIBRARY");
     if (path.empty()) path = DefaultLibraryPath();
     HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
                                     LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -117,6 +125,7 @@ Library LoadLibraryOnce() {
         return lib;
     }
 #else
+    const char* override_path = std::getenv("ARMR_AUDIO_HOST_LIBRARY");
     const std::string path =
         (override_path != nullptr && override_path[0] != '\0')
             ? std::string(override_path)
