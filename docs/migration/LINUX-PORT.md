@@ -33,17 +33,72 @@ rough size of each file's porting work.
   files use one to eight Win32 calls (environment variables, tick counts,
   sleeps) that a small portable helper header replaces.
 
+## Status after the first port (branch `linux-runtime-port`)
+
+Done and tested on Ubuntu 24.04 (x86-64, GCC 13):
+
+* **P1 host layer**: `native-runtime/win/aarch64/host_platform.h/.cpp`
+  (environment, clocks, sleeps, thread ids, names, priority and affinity,
+  CPU time, memory status, random bytes, page reserve/commit/protect, paths,
+  dynamic libraries, UTF-8 path conversion). One Windows and one POSIX
+  implementation; the Windows one makes the same Win32 calls the files made
+  before.
+* **P2 file system**: `bionic_files.cpp` keeps its Windows code and gains a
+  POSIX side in `bionic_files_posix_helpers.inc` and `bionic_files_posix.inc`
+  (the LLVM `Unix/*.inc` pattern). Same guest-visible checks and errors as
+  Windows, including the containment rules: `..` is refused, files are created
+  relative to a parent directory checked to sit under the mount, and every
+  opened file is checked again by its final path, so a link that leads out
+  of a mount is refused. Byte-range locks use Linux open-file-description
+  locks, which have the per-open-file behaviour the Windows code emulates.
+* **P3 threads, time, process**: the waitable-timer `nanosleep` backend uses
+  `clock_nanosleep`; thread priority and affinity use `setpriority` and
+  `sched_setaffinity`; worker CPU sampling uses per-thread CPU clocks. Also
+  fixed an operator-precedence bug in the `clock_gettime` syscall handler
+  that affected both hosts.
+* **Build and tests**: `native-runtime/win/aarch64/linux.cmake` (used by
+  `CMakeLists.txt` on Linux) builds `ArmrRuntimeCore` and four host tests;
+  `xtask/linux_core.sh [--provision]` fetches Dynarmic at the pin, applies the
+  runtime's Dynarmic patch, builds and runs `ctest`. CI runs it on every pull
+  request (`native-linux` job).
+
+| Test | What it checks | Linux | Windows |
+| --- | --- | --- | --- |
+| `ArmrAarch64Smoke` | Dynarmic runs AArch64 code (add, memory, SVC) | pass | existing gate |
+| `ArmrBionicFilesSmoke` (new) | 37 checks: open/read/write/pread/pwrite/truncate/stat, read-only mount, mkdir/readdir/rename/unlink/rmdir, `..` and link escapes, locks between two open files, `/dev/urandom`, `/proc/cpuinfo`, pipes, `statvfs` | pass | added to the gate |
+| `ArmrBionicWaitableTimerSmoke` | guest `nanosleep` timer, failures and overflow | pass | existing gate |
+| `ArmrHostPlatformSmoke` (new) | the host layer itself | pass | added to the gate |
+
+The two new tests also pass under AddressSanitizer and
+UndefinedBehaviorSanitizer on Linux.
+
+49 of the 65 original translation units now compile on Linux. The 16 that do
+not are the graphics and window code and the programs that need them:
+
+* `native_gles.cpp`, `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (P4, P5)
+* the probes and tools: `ctr_entry_probe.cpp`, `candy_entry_probe.cpp`,
+  `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp` (P6)
+* smokes that need a window or Win32 events: `native_gles_smoke.cpp`,
+  `chat_head_smoke.cpp`, `elf64_smoke.cpp`, `bionic_jumps_smoke.cpp`,
+  `candy_entry_smoke.cpp`, `thread_smoke.cpp`, `guest_jni_desktop_smoke.cpp`
+  (P6, P7)
+* `candy_webp_103_shim.cpp` (needs the pinned libwebp 1.0.3 source; builds
+  once the Linux script fetches it)
+
+Next: P4 and P5 together (system EGL/GLES and an SDL2 window), then the
+game probe on Linux, which is the first point where a game can start.
+
 ## Port order
 
-1. **P1 portable helpers** (`platform/host.h`): environment variables, UTF-8
+1. **P1 portable helpers** (`host_platform.h`, done): environment variables, UTF-8
    paths, monotonic time, sleep, thread ids, page allocation and protection
    (`VirtualAlloc`/`mmap`), dynamic libraries. Replace the scattered one-line
    uses first; this unblocks about twenty files.
-2. **P2 file system** (`bionic_files.cpp`): replace `CreateFileW`/
+2. **P2 file system** (`bionic_files.cpp`, done): replace `CreateFileW`/
    `FindFirstFileW`/attributes with `std::filesystem` plus POSIX `open`/`stat`
    where Android semantics need file descriptors. Keep the guest path
    translation and sandbox root logic unchanged.
-3. **P3 threads, time, process** (`bionic_threads`, `bionic_time`,
+3. **P3 threads, time, process** (done for what the core uses) (`bionic_threads`, `bionic_time`,
    `bionic_process`, `bionic_thread_state`, `bionic_sync`): Win32 events and
    waitable timers become `std::condition_variable`/`futex` and
    `clock_nanosleep`; thread priority and affinity map to `pthread`.

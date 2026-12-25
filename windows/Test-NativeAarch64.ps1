@@ -1114,6 +1114,21 @@ if ($waitableTimerExitCode -ne 0 -or
         "ISOMR_BIONIC_WAITABLE_TIMER_SMOKE=pass") {
     throw "Bionic waitable timer smoke failed (exit $waitableTimerExitCode)."
 }
+# Host tests shared with the Linux build (native-runtime/win/aarch64/linux.cmake).
+foreach ($hostSmoke in @(
+        @{ Name = "ArmrBionicFilesSmoke"; Pass = "OK: 0 failure(s)" },
+        @{ Name = "ArmrHostPlatformSmoke";
+           Pass = "ISOMR_HOST_PLATFORM_SMOKE=pass (0 failure(s))" })) {
+    $hostSmokeOutput = Join-Path $repoRoot `
+        "native-runtime\win\build\aarch64\$($hostSmoke.Name).exe"
+    $hostSmokeResult = @(& $hostSmokeOutput 2>&1 | ForEach-Object { "$_" })
+    $hostSmokeExitCode = $LASTEXITCODE
+    $hostSmokeResult | Write-Output
+    if ($hostSmokeExitCode -ne 0 -or
+        $hostSmokeResult -notcontains $hostSmoke.Pass) {
+        throw "$($hostSmoke.Name) failed (exit $hostSmokeExitCode)."
+    }
+}
 $invalidTelemetryCases = @(
     @{ Arguments = @("call-envelope-telemetry", "call-envelope-telemetry") }
     @{ Arguments = @("call-telemetry", "call-envelope-telemetry") }

@@ -4,6 +4,28 @@
 **Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## M2 first step: Linux runtime core builds and its host tests pass (2026-12-25 UTC)
+
+**Status: in a second pull request, stacked on the M0 one; not merged.**
+Branch `linux-runtime-port` from `rust-plan-v2-sound-linux`.
+
+- **Host layer** `host_platform.h/.cpp` with Windows and POSIX sides; 27
+  runtime files moved onto it with their Windows code unchanged behind
+  `_WIN32`. Fixed an operator-precedence bug in the `clock_gettime` handler.
+- **File system** `bionic_files.cpp` gains a POSIX side
+  (`bionic_files_posix*.inc`) with the same containment checks and guest
+  errors.
+- **Build** `linux.cmake` and `xtask/linux_core.sh`; CI job `native-linux`.
+- **Tests on Linux:** `ArmrAarch64Smoke`, `ArmrBionicFilesSmoke` (new, 37
+  checks), `ArmrBionicWaitableTimerSmoke`, `ArmrHostPlatformSmoke` (new) all
+  pass; the two new ones are clean under ASan and UBSan. Both new tests are
+  also built and run by the Windows gate.
+- **Compile coverage:** 49 of the 65 original translation units compile on
+  Linux (22 before). Remaining: graphics, window, probes and the smokes that
+  need them (P4 to P6).
+- **Owner to verify on Linux:** `xtask/linux_core.sh --provision` ends with
+  `100% tests passed`.
+
 ## Plan revision 2.0 and M0: real sound, frame pacing, Play services answers (2026-12-25 UTC)
 
 **Status: in a pull request for the owner's review; not merged.** Branch

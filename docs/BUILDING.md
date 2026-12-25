@@ -1,7 +1,8 @@
 # Building ARMR
 
-ARMR builds natively on Windows with MSVC. There is no WSL, MinGW, or Linux
-step anywhere in the build.
+ARMR builds natively on Windows with MSVC. There is no WSL or MinGW step
+anywhere in the Windows build. The Linux build of the runtime core is
+separate and described at the end of this page.
 
 ## Requirements
 
@@ -98,3 +99,27 @@ Rebuild without `-CoreOnly` afterwards to get the game host back.
   pinned revision; the build applies the ARMR patch itself.
 - **Candy probe "provenance is not current"**: the Candy host refuses to run
   a binary built from different sources. Rebuild.
+
+## Linux: runtime core and host tests
+
+The Linux port is in progress (see
+[migration/LINUX-PORT.md](migration/LINUX-PORT.md)). Today Linux builds the
+runtime core and its host tests; games do not start on Linux yet because the
+graphics and window code is still Windows-only.
+
+On Debian or Ubuntu (x86-64):
+
+```bash
+xtask/linux_core.sh --provision
+```
+
+`--provision` installs the packages with `apt` (`build-essential cmake
+ninja-build pkg-config git libluajit-5.1-dev libvorbis-dev rapidjson-dev
+libboost-dev default-jdk-headless`); leave it out once they are installed.
+The script fetches Dynarmic at the pinned revision into `.armr-work/`,
+applies the runtime's Dynarmic patch, builds into
+`native-runtime/linux/build/` and runs the four host tests with `ctest`. It
+needs no game files.
+
+For the sound library on Linux, `cargo build --release -p armr-audio-host`
+also needs `libasound2-dev`.

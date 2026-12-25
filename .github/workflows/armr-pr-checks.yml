@@ -47,6 +47,25 @@ jobs:
             crates/armr-audio-host/include/armr_audio_host.h
           if-no-files-found: warn
 
+  native-linux:
+    name: Linux runtime core build and host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the runtime core, run the host tests
+        run: xtask/linux_core.sh --provision
+      - name: Upload the Linux runtime build
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-linux-runtime
+          path: |
+            native-runtime/linux/build/Armr*
+            native-runtime/linux/build/libArmrRuntimeCore.a
+          if-no-files-found: warn
   native-windows:
     name: Full Windows runtime build and core test gate
     runs-on: windows-2022

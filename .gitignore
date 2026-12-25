@@ -23,6 +23,8 @@ build/
 native-runtime/win/third_party/dynarmic/
 native-runtime/win/third_party/libwebp-1.0.3/
 native-runtime/win/third_party/rapidjson-1.1.0/
+# Linux build cache (xtask/linux_core.sh)
+.armr-work/
 
 # Editor and OS clutter
 .vs/
