@@ -1,0 +1,34 @@
+name: ARMR native Windows C9 clock fix verification
+on:
+  push:
+    branches: [rust-migration]
+    paths:
+      - '.github/armr-ci-once/c9-clock-fix-native-windows.txt'
+permissions:
+  contents: read
+jobs:
+  owned-native-windows:
+    if: "github.event.head_commit.message == 'CI-only run reviewed C9 precise clock native Windows fix'"
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact independently reviewed C9 source and temporary-only CI files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = 'af98be924e96cd9f05f92cdb90acfc74202e3e8a'
+          $parent = (git rev-parse HEAD~1).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -ne $expected) { throw 'unexpected reviewed source parent' }
+          $actual = @(git diff --name-only $expected HEAD | Sort-Object)
+          $wanted = @('.github/armr-ci-once/c9-clock-fix-native-windows.txt', '.github/workflows/armr-native-windows-fix-once.yml') | Sort-Object
+          if ($actual.Count -ne $wanted.Count -or (Compare-Object $actual $wanted)) { throw 'unexpected changes in CI-only commit' }
+          if ((Get-Content -LiteralPath '.github/armr-ci-once/c9-clock-fix-native-windows.txt' -Raw).Trim() -ne $expected) { throw 'unexpected marker' }
+          git rev-parse HEAD
+          git rev-parse $expected
+      - name: Native MSVC Rust owned fixtures (no physical device or game)
+        shell: pwsh
+        run: ./xtask/windows_rust_native.ps1 -Provision
