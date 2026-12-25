@@ -177,3 +177,49 @@ fn real_rwlock_allows_shared_reads_excludes_writer_and_checks_owner() {
     assert_eq!(c(a, "pthread_rwlock_destroy", args(lock, 0, 0)), 0);
     assert_eq!(c(a, "pthread_rwlock_tryrdlock", args(lock, 0, 0)), 22);
 }
+#[test]
+fn static_recursive_and_errorcheck_initializers_are_honored() {
+    // LP64 bionic keeps the type in bits 14-15 of the first word:
+    // PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP and its ERRORCHECK sibling.
+    let (s, m, a, b) = setup();
+    let c = |t, n, x| s.invoke(t, n, x, &m).unwrap();
+    let (recursive, errorcheck, unknown) = (OBJ, OBJ + 40, OBJ + 80);
+    for (at, word) in [(recursive, 1u32 << 14), (errorcheck, 2 << 14), (unknown, 7)] {
+        m.lock().unwrap().write(at, &word.to_le_bytes()).unwrap();
+    }
+    assert_eq!(c(a, "pthread_mutex_lock", args(recursive, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_lock", args(recursive, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_unlock", args(recursive, 0, 0)), 0);
+    assert_eq!(c(b, "pthread_mutex_trylock", args(recursive, 0, 0)), 16);
+    assert_eq!(c(a, "pthread_mutex_unlock", args(recursive, 0, 0)), 0);
+    assert_eq!(c(b, "pthread_mutex_trylock", args(recursive, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_lock", args(errorcheck, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_lock", args(errorcheck, 0, 0)), 35);
+    assert_eq!(c(a, "pthread_mutex_lock", args(unknown, 0, 0)), 22);
+}
+#[test]
+fn init_replaces_an_idle_object_left_in_reused_memory() {
+    // Bionic's *_init overwrites whatever is there; guests reuse memory (and
+    // object pools) without calling *_destroy first.
+    let (s, m, a, b) = setup();
+    let c = |t, n, x| s.invoke(t, n, x, &m).unwrap();
+    let attr = OBJ + 64;
+    assert_eq!(c(a, "pthread_mutex_init", args(OBJ, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutexattr_init", args(attr, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutexattr_init", args(attr, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutexattr_settype", args(attr, 1, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_init", args(OBJ, attr, 0)), 0);
+    // The new recursive type took effect.
+    assert_eq!(c(a, "pthread_mutex_lock", args(OBJ, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_lock", args(OBJ, 0, 0)), 0);
+    // A held object is not idle; state other threads rely on is not dropped.
+    assert_eq!(c(b, "pthread_mutex_init", args(OBJ, 0, 0)), 16);
+    assert_eq!(c(a, "pthread_mutex_unlock", args(OBJ, 0, 0)), 0);
+    assert_eq!(c(a, "pthread_mutex_unlock", args(OBJ, 0, 0)), 0);
+    // Same address, different kinds of object in turn.
+    for name in ["pthread_cond_init", "pthread_rwlock_init", "sem_init"] {
+        assert_eq!(c(a, name, args(OBJ, 0, 1)), 0, "{name}");
+        assert_eq!(c(a, name, args(OBJ, 0, 1)), 0, "{name} again");
+    }
+    assert_eq!(c(b, "sem_trywait", args(OBJ, 0, 0)), 0);
+}

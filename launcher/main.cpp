@@ -582,7 +582,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             }
             ImGui::PushID(i);
             if (ImGui::Selectable("##card", sel,
-                                  ImGuiSelectableFlags_AllowItemOverlap,
+                                  ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, 74))) {
                 selected = i;
                 std::snprintf(timeout_buf, sizeof(timeout_buf), "%llu",

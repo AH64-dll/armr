@@ -86,6 +86,8 @@ impl GameProfile {
         if text.len() as u64 > MAX_PROFILE {
             return Err(invalid("profile too large"));
         }
+        // Notepad and Windows PowerShell 5 can save UTF-8 with a leading BOM.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut m = BTreeMap::new();
         for (i, line) in text.lines().enumerate() {
             let content = line.split('#').next().unwrap_or("").trim();
@@ -229,5 +231,13 @@ mod tests {
         ] {
             assert!(GameProfile::parse(content).is_err());
         }
+    }
+    #[test]
+    fn utf8_bom_from_windows_editors_is_ignored() {
+        let body = "id=qa\npayload_dir=a\ndata_dir=b\nroot_lib=c\npackage_name=d\n";
+        let p = GameProfile::parse(&format!("\u{feff}{body}")).unwrap();
+        assert_eq!(p.id, "qa");
+        assert!(p.additional.is_empty());
+        assert!(GameProfile::parse(&format!("\u{feff}# note\n{body}")).is_ok());
     }
 }

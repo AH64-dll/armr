@@ -1,0 +1,5 @@
+# LLVM-MinGW Rust (rustup's gnullvm host): link the compiler runtime into the
+# binaries. Otherwise armr_audio_host.dll needs libunwind.dll, which is only on
+# PATH inside a toolchain setup, and games would silently run without sound.
+[target.x86_64-pc-windows-gnullvm]
+rustflags = ["-C", "target-feature=+crt-static"]

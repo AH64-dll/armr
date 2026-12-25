@@ -580,6 +580,24 @@ mod backend {
             (Remove::Directory, false) => return Err(io::ErrorKind::NotADirectory.into()),
             _ => {}
         }
+        // POSIX semantics free the name at once even while the guest still has
+        // the file open; plain disposition keeps it "delete pending" until the
+        // last close, so recreating the file fails. DELETE | POSIX_SEMANTICS.
+        let mut flags = 3u32;
+        // SAFETY: DELETE access requested on exact retained target; one u32
+        // matches the documented FileDispositionInfoEx class 21.
+        if unsafe {
+            SetFileInformationByHandle(file.as_raw_handle(), 21, (&mut flags as *mut u32).cast(), 4)
+        } != 0
+        {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER: FAT/exFAT or an
+        // older Windows without the extended class. Anything else is final.
+        if !matches!(err.raw_os_error(), Some(1 | 50 | 87)) {
+            return Err(err);
+        }
         // FILE_DISPOSITION_INFO = one BOOLEAN. Native filesystem handles
         // last-handle deletion and rejects a nonempty directory.
         let mut value = 1u8;
@@ -595,17 +613,21 @@ mod backend {
     }
     pub(super) fn rename(from: &File, leaf: &[u8], to: &File, target: &[u8]) -> io::Result<()> {
         let source = open_nt(from, leaf, 0x10000 | 0x80, 1, 0)?;
-        check_entry(&source)?;
+        let source_is_dir = check_entry(&source)?;
         match open_nt(to, target, 0x80, 1, 0) {
-            Ok(existing) => {
-                check_entry(&existing)?;
-            }
+            // rename(2) never replaces a file with a directory or vice versa.
+            Ok(existing) => match (source_is_dir, check_entry(&existing)?) {
+                (true, false) => return Err(io::ErrorKind::NotADirectory.into()),
+                (false, true) => return Err(io::ErrorKind::IsADirectory.into()),
+                _ => {}
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
         #[repr(C)]
         struct RenameInfo {
-            replace: u32,
+            // ReplaceIfExists (BOOLEAN) for class 10, Flags (ULONG) for 65.
+            flags: u32,
             root: Handle,
             name_len: u32,
             name: [u16; 256],
@@ -623,7 +645,7 @@ mod backend {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut info = RenameInfo {
-            replace: 1,
+            flags: 0,
             root: to.as_raw_handle(),
             name_len: (chars.len() * 2) as u32,
             name: [0; 256],
@@ -635,18 +657,32 @@ mod backend {
         // rejects a non-null RootDirectory with ERROR_INVALID_PARAMETER, so
         // this goes to the NT call that defines the relative form.
         // https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
-        let mut status = StatusBlock::default();
-        // SAFETY: live source handle opened with DELETE access; info is an
-        // owned, correctly laid out FILE_RENAME_INFORMATION; status is valid.
-        let rc = unsafe {
-            NtSetInformationFile(
-                source.as_raw_handle(),
-                &mut status,
-                (&mut info as *mut RenameInfo).cast(),
-                std::mem::size_of::<RenameInfo>() as u32,
-                10,
-            )
+        let mut set = |flags: u32, class: u32| {
+            info.flags = flags;
+            let mut status = StatusBlock::default();
+            // SAFETY: live source handle opened with DELETE access; info is an
+            // owned, correctly laid out FILE_RENAME_INFORMATION; status is valid.
+            unsafe {
+                NtSetInformationFile(
+                    source.as_raw_handle(),
+                    &mut status,
+                    (&mut info as *mut RenameInfo).cast(),
+                    std::mem::size_of::<RenameInfo>() as u32,
+                    class,
+                )
+            }
         };
+        // FileRenameInformationEx (65) with REPLACE_IF_EXISTS | POSIX_SEMANTICS
+        // replaces a target the guest still has open, like rename(2).
+        let mut rc = set(3, 65);
+        // INVALID_INFO_CLASS, INVALID_PARAMETER, INVALID_DEVICE_REQUEST,
+        // NOT_SUPPORTED: FAT/exFAT or an older Windows; use the plain form.
+        if matches!(
+            rc as u32,
+            0xC000_0003 | 0xC000_000D | 0xC000_0010 | 0xC000_00BB
+        ) {
+            rc = set(1, 10);
+        }
         if rc < 0 {
             return Err(io::Error::from_raw_os_error(
                 // SAFETY: pure status-code translation.

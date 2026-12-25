@@ -30,7 +30,7 @@ def main():
     def action(command, stage, expect=None, flag=True, extras=()):
         nonlocal positive, negative
         args = [str(exe), command] + (["--trusted-owned-fixture"] if flag else []) + [str(stage), *extras]
-        r = subprocess.run(args, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=30, stdin=subprocess.DEVNULL)
         if expect is None:
             assert r.returncode != 0 and " PASS " not in r.stdout, (args,r.stdout,r.stderr)
             negative += 1

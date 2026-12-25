@@ -23,7 +23,7 @@ def main(exe,engine_cli):
         def check_case(a,b,want,export):
             cmd=([argv0,"fixture-run","--trusted-owned-fixture",str(p),export,str(a),str(b)] if engine_cli
                  else [argv0,str(p),str(a),str(b)])
-            proc=subprocess.run(cmd,capture_output=True,text=True,timeout=10,check=True)
+            proc=subprocess.run(cmd,capture_output=True,text=True,encoding="utf-8",timeout=10,check=True)
             pat=(r"ARMR_NATIVE_FIXTURE_RETURN x0=(\d+) state=Stopped apps_playable=unverified\s*" if engine_cli
                  else r"ARMR_OWNED_RETURN x0=(\d+) ticks=(\d+)\s*")
             match=re.fullmatch(pat,proc.stdout)
@@ -39,7 +39,7 @@ def main(exe,engine_cli):
         if engine_cli:
             for args in (["fixture-run",str(p),"armr_qa_add7","1","2"],
                          ["fixture-run","--trusted-owned-fixture",str(p),"armr_qa_missing","1"]):
-                rejected=subprocess.run([argv0,*args],capture_output=True,text=True,timeout=10)
+                rejected=subprocess.run([argv0,*args],capture_output=True,text=True,encoding="utf-8",timeout=10)
                 if rejected.returncode==0 or "ARMR_NATIVE_FIXTURE_RETURN" in rejected.stdout:
                     raise RuntimeError("missing consent/unknown export reported as execution")
                 count+=1

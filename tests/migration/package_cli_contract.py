@@ -59,7 +59,7 @@ def run(exe,elf,adversarial_namespace=False):
             return dest
         def cli(*args,success=True):
             nonlocal checks
-            proc=subprocess.run([str(exe),*map(str,args)],capture_output=True,text=True,timeout=10)
+            proc=subprocess.run([str(exe),*map(str,args)],capture_output=True,text=True,encoding="utf-8",timeout=10)
             assert (proc.returncode==0)==success, (args,proc.returncode,proc.stdout,proc.stderr)
             checks+=1
             return proc.stdout
@@ -155,7 +155,7 @@ def run(exe,elf,adversarial_namespace=False):
             end_app=[i for i,k,h,s in chunks(manifest) if k==0x103][-2]
             foreign=mut32(foreign,end_app+16,attr_uri)
             p=package("foreign-application",foreign)
-            r=subprocess.run([str(exe),"manifest-apk",str(p)],capture_output=True,text=True,timeout=10)
+            r=subprocess.run([str(exe),"manifest-apk",str(p)],capture_output=True,text=True,encoding="utf-8",timeout=10)
             assert r.returncode!=0 or "native_activities=[]" in r.stdout,r.stdout
             checks+=1
             # Remove both namespace nodes, retaining URI-valued attributes.

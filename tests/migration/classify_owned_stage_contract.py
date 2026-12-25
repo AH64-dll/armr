@@ -50,7 +50,7 @@ def run(exe, stages):
             args = [str(exe), "classify-owned-stage"]
             if trust:
                 args.append("--trusted-private-stage")
-            p = subprocess.run([*args, str(path)], capture_output=True, text=True, timeout=10)
+            p = subprocess.run([*args, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=10)
             assert (p.returncode == 0) == (kind is not None), (args, path, p.stdout, p.stderr)
             if kind is not None:
                 expect = (f"owned_stage_kind={kind} admission_checked={EXPECTED[kind]} "

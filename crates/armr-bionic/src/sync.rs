@@ -156,15 +156,55 @@ impl State {
         }
         Ok(())
     }
+    /// `*_init` overwrites whatever the memory held before, as bionic does:
+    /// guests reuse memory without calling `*_destroy`. An object which is
+    /// held or waited on stays, because other guest threads still depend on it.
+    fn prepare_init(&mut self, k: Key) -> Result<(), Errno> {
+        let busy = self
+            .mutexes
+            .get(&k)
+            .is_some_and(|m| m.owner.is_some() || m.waiting != 0)
+            || self.rwlocks.get(&k).is_some_and(|r| {
+                r.writer.is_some()
+                    || r.total != 0
+                    || r.waiting_readers != 0
+                    || r.waiting_writers != 0
+            })
+            || self
+                .conditions
+                .get(&k)
+                .is_some_and(|c| !c.waiters.is_empty())
+            || self.sems.get(&k).is_some_and(|s| s.waiting != 0);
+        if busy {
+            return Err(Errno::BUSY);
+        }
+        self.mutexes.remove(&k);
+        self.rwlocks.remove(&k);
+        self.conditions.remove(&k);
+        self.sems.remove(&k);
+        self.mutexattrs.remove(&k);
+        self.condattrs.remove(&k);
+        self.available(k)
+    }
     fn ensure_mutex(&mut self, k: Key, marker: u32) -> Result<(), Errno> {
         if self.mutexes.contains_key(&k) {
             return Ok(());
         }
         self.available(k)?;
-        if marker != 0 {
-            return Err(Errno::INVAL);
-        }
-        self.mutexes.insert(k, GuestMutex::default());
+        // LP64 bionic static initializers: the type sits in bits 14-15.
+        let kind = match marker {
+            0 => 0,
+            0x4000 => 1, // PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
+            0x8000 => 2, // PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP
+            _ => return Err(Errno::INVAL),
+        };
+        self.mutexes.insert(
+            k,
+            GuestMutex {
+                kind,
+                ..Default::default()
+            },
+        );
         Ok(())
     }
     fn ensure_rw(&mut self, k: Key, marker: u32) -> Result<(), Errno> {
@@ -277,7 +317,7 @@ impl SyncObjects {
         }
         match name {
             "pthread_rwlock_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 if a[1] != 0 {
                     return Err(Errno::NOTSUP);
                 }
@@ -388,7 +428,7 @@ impl SyncObjects {
                 Ok(())
             }
             "sem_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 if a[1] as i32 != 0 {
                     return Err(Errno::NOTSUP);
                 }
@@ -454,7 +494,7 @@ impl SyncObjects {
                 Ok(())
             }
             "pthread_mutexattr_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 write(map, k, MUTEX_ATTR)?;
                 s.mutexattrs.insert(k, 0);
                 Ok(())
@@ -485,7 +525,7 @@ impl SyncObjects {
                 Ok(())
             }
             "pthread_mutex_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 let kind = if a[1] == 0 {
                     0
                 } else {
@@ -534,7 +574,7 @@ impl SyncObjects {
                 Ok(())
             }
             "pthread_condattr_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 write(map, k, COND_ATTR)?;
                 s.condattrs.insert(k, 0);
                 Ok(())
@@ -565,7 +605,7 @@ impl SyncObjects {
                 Ok(())
             }
             "pthread_cond_init" => {
-                s.available(k)?;
+                s.prepare_init(k)?;
                 let clock = if a[1] == 0 {
                     0
                 } else {

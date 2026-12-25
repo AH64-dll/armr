@@ -13,7 +13,7 @@ def run(exe,root):
     flags="activation=unsupported values=not_replayed runtime_api_coverage=unverified"
     def call(path,expected=None):
         nonlocal passed
-        p=subprocess.run([str(exe),"inspect-compat",str(path)],capture_output=True,text=True,timeout=10)
+        p=subprocess.run([str(exe),"inspect-compat",str(path)],capture_output=True,text=True,encoding="utf-8",timeout=10)
         if expected is None:
             assert p.returncode!=0 and flags not in p.stdout,(p.stdout,p.stderr)
         else:
