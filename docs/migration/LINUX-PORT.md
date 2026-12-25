@@ -86,24 +86,33 @@ UndefinedBehaviorSanitizer on Linux.
   points the system driver does not export are looked up with
   `eglGetProcAddress`.
 
-51 of the 65 original translation units now compile on Linux. The 14 that do
+* **P6 game host and scripts**: `ctr_entry_probe.cpp` (the
+  `--game <id>` host) builds on Linux; `main` converts UTF-8 arguments to the
+  wide strings the probe already uses, paths use the host separator, and the
+  library scan uses `std::filesystem`. `linux/import-game.py` and
+  `linux/start-game.sh` mirror `Import-ArmrGame.ps1` and `Start-ArmrGame.ps1`
+  (same profile keys, same import steps; checked with a synthetic package).
+  `xtask/linux_core.sh` also builds the Rust sound library next to the host
+  when Rust is installed.
+
+52 of the 65 original translation units now compile on Linux. The 13 that do
 not are the game-window shell and the programs that need Win32:
 
 * `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (the ARMR shell with
   title bar, toolbar and overlay; the plain SDL window replaces it on Linux
   for now)
-* the probes and tools: `ctr_entry_probe.cpp`, `candy_entry_probe.cpp`,
-  `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp` (P6)
+* the other probes and tools: `candy_entry_probe.cpp` (the dedicated Candy
+  Crush host), `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp`
 * smokes that need Win32: `chat_head_smoke.cpp`, `elf64_smoke.cpp`, `bionic_jumps_smoke.cpp`,
   `candy_entry_smoke.cpp`, `thread_smoke.cpp`, `guest_jni_desktop_smoke.cpp`
   (P6, P7)
 * `candy_webp_103_shim.cpp` (needs the pinned libwebp 1.0.3 source; builds
   once the Linux script fetches it)
 
-Next: the game host `ctr_entry_probe.cpp` on Linux (P6), which is the
-first point where a game can start. Unity games draw on a render thread into
+Next: run PvZ on a real Linux PC (only the owner has the game files), then
+fix what it finds. Known gap: Unity games draw on a render thread into
 pbuffers that the Windows path composites with GDI; Linux still needs a GL
-blit for that path.
+blit for that path. Then the game-window shell on SDL2 and the Candy host.
 
 ## Port order
 

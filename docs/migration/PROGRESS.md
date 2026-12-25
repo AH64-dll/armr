@@ -23,11 +23,14 @@ Branch `linux-runtime-port` from `rust-plan-v2-sound-linux`.
 - **Graphics:** `native_gles.cpp` runs on the system EGL/GLES in an SDL2
   window (`native_gles_posix*.inc`, `host_window_sdl.cpp`);
   `ArmrNativeGlesSmoke` passes on Linux with Mesa under Xvfb.
-- **Compile coverage:** 51 of the 65 original translation units compile on
-  Linux (22 before). Remaining: the game-window shell, the probes and the
-  smokes that need Win32 (P6).
+- **Game host and scripts:** `ArmrCtrEntryProbe` builds on Linux;
+  `linux/import-game.py` and `linux/start-game.sh`; the sound library is
+  built next to the host. No game run on Linux yet (needs the owner's files).
+- **Compile coverage:** 52 of the 65 original translation units compile on
+  Linux (22 before). Remaining: the game-window shell, the Candy host, debug
+  tools and the smokes that need Win32.
 - **Owner to verify on Linux:** `xtask/linux_core.sh --provision` ends with
-  `100% tests passed`.
+  `100% tests passed`; then import and start PvZ with the `linux/` scripts.
 
 ## Plan revision 2.0 and M0: real sound, frame pacing, Play services answers (2026-12-25 UTC)
 

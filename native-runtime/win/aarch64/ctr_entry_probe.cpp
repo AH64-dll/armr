@@ -1,6 +1,8 @@
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include "host_platform.h"
 #include "aarch64_profile_runtime.h"
@@ -10,7 +12,9 @@
 #include "game_script.h"
 #include "native_gles.h"
 #include "pvz_inflate_host.h"
+#ifdef _WIN32
 #include "ui/game_window.h"
+#endif
 
 #include <cerrno>
 #include <atomic>
@@ -19,6 +23,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -61,9 +67,22 @@ bool ParseAddressArgument(std::wstring_view text, std::uint64_t* value) {
     return true;
 }
 
+// Joins path parts with the host's separator.
+std::wstring JoinPath(std::wstring base, std::wstring_view part) {
+    base.push_back(isomr::host::kPathSeparatorW);
+    base.append(part);
+    return base;
+}
+
+bool HostPathExists(const std::wstring& path) {
+    return isomr::host::PathExists(isomr::host::PathToUtf8(path));
+}
+
 }  // namespace
 
-int wmain(int argc, wchar_t** argv) {
+// The probe works on wide strings on both hosts: wmain hands them over on
+// Windows, and main below converts the UTF-8 arguments on Linux.
+static int ProbeMain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     // Surface what threw when a worker's uncaught exception reaches
     // std::terminate; without this the process dies via fastfail with no
@@ -125,42 +144,32 @@ int wmain(int argc, wchar_t** argv) {
         // games/ sits at the repository root; payload/data dirs are relative
         // to it.
         const std::wstring repo_root = games_dir.substr(
-            0, games_dir.size() - std::wstring(L"\\games").size());
+            0, games_dir.size() - std::wstring_view(L"/games").size());
         const auto to_wide = [](const std::string& s) {
             std::wstring w;
             w.reserve(s.size());
             for (const char c : s) w.push_back(static_cast<wchar_t>(c));
             return w;
         };
-        resolved_payload = repo_root + L"\\" + to_wide(game_profile.payload_dir);
-        resolved_data = repo_root + L"\\" + to_wide(game_profile.data_dir);
-        resolved_lib =
-            resolved_payload + L"\\" + to_wide(game_profile.root_lib);
+        resolved_payload = JoinPath(repo_root, to_wide(game_profile.payload_dir));
+        resolved_data = JoinPath(repo_root, to_wide(game_profile.data_dir));
+        resolved_lib = JoinPath(resolved_payload, to_wide(game_profile.root_lib));
         // Lifecycle script: profile `script=` names a file under games/;
         // absent it, games/<id>.lua is tried so a script alone opts a game
         // into the scripted path. Missing file = legacy C++ driver path.
         const std::wstring script_name = to_wide(
             game_profile.script.empty() ? game_profile.id + ".lua"
                                         : game_profile.script);
-        const std::wstring script_path = games_dir + L"\\" + script_name;
-        wchar_t no_script_flag[4] = {};
-        const bool script_disabled =
-            GetEnvironmentVariableW(L"ARMR_NO_SCRIPT", no_script_flag, 4) >
-                0 &&
-            no_script_flag[0] != L'0';
-        if (!script_disabled &&
-            GetFileAttributesW(script_path.c_str()) !=
-                INVALID_FILE_ATTRIBUTES)
+        const std::wstring script_path = JoinPath(games_dir, script_name);
+        const bool script_disabled = isomr::host::EnvFlag("ARMR_NO_SCRIPT");
+        if (!script_disabled && HostPathExists(script_path))
             resolved_script = script_path;
         const std::wstring compat_path =
-            games_dir + L"\\" + to_wide(game_profile.id) + L".compat";
-        if (GetFileAttributesW(compat_path.c_str()) !=
-            INVALID_FILE_ATTRIBUTES)
-            game_compat_path = compat_path;
-        const std::wstring play_services_path =
-            games_dir + L"\\lib\\play-services-absent.compat";
-        if (GetFileAttributesW(play_services_path.c_str()) !=
-            INVALID_FILE_ATTRIBUTES)
+            JoinPath(games_dir, to_wide(game_profile.id) + L".compat");
+        if (HostPathExists(compat_path)) game_compat_path = compat_path;
+        const std::wstring play_services_path = JoinPath(
+            JoinPath(games_dir, L"lib"), L"play-services-absent.compat");
+        if (HostPathExists(play_services_path))
             shared_compat_path = play_services_path;
         arg_storage.push_back(argv[0]);
         arg_storage.push_back(resolved_lib.data());
@@ -213,11 +222,11 @@ int wmain(int argc, wchar_t** argv) {
     // into the low window the table covers (e.g. 0x40000000), letting the
     // JIT hit host memory directly for heap + stack accesses.
     {
-        wchar_t heap_base_text[32] = {};
-        if (GetEnvironmentVariableW(L"ARMR_GUEST_HEAP_BASE", heap_base_text,
-                                    32) > 0) {
+        const std::string heap_base_text =
+            isomr::host::Env("ARMR_GUEST_HEAP_BASE");
+        if (!heap_base_text.empty()) {
             config.heap_base =
-                std::wcstoull(heap_base_text, nullptr, 0);
+                std::strtoull(heap_base_text.c_str(), nullptr, 0);
             std::printf("ISOMR_DIRECT_HEAP base=0x%llx\n",
                         static_cast<unsigned long long>(config.heap_base));
         }
@@ -248,7 +257,7 @@ int wmain(int argc, wchar_t** argv) {
     // are longest-prefix matched, so /app and /data still win where they
     // overlap; a missing assets directory simply skips the mount.
     {
-        std::wstring assets_root = std::wstring(argv[2]) + L"\\assets";
+        std::wstring assets_root = JoinPath(argv[2], L"assets");
         config.file_mounts.push_back({"/assets", std::move(assets_root)});
     }
     config.guest_current_directory = "/data";
@@ -258,59 +267,38 @@ int wmain(int argc, wchar_t** argv) {
     {
         // Discover sibling libraries from the payload's own lib directory
         // so any game's dependency set loads without per-game probe changes.
-        const std::wstring pattern =
-            std::wstring(argv[2]) + L"\\lib\\arm64-v8a\\*.so";
-        WIN32_FIND_DATAW find_data{};
-        const HANDLE find = FindFirstFileW(pattern.c_str(), &find_data);
-        if (find != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    const std::wstring wide(find_data.cFileName);
-                    std::string narrow;
-                    narrow.reserve(wide.size());
-                    for (const wchar_t wc : wide)
-                        narrow.push_back(static_cast<char>(wc));
-                    // Skip analytics/crash-reporter plugins: they are not in
-                    // the root library's dependency chain and several ship
-                    // segment layouts the loader need not support.
-                    if (narrow.find("crashlytics") != std::string::npos ||
-                        narrow.find("applovin") != std::string::npos ||
-                        narrow.find("tapjoy") != std::string::npos ||
-                        narrow.find("gluads") != std::string::npos)
-                        continue;
-                    // Skip packed/encrypted payloads (a ".so" that is not a
-                    // valid little-endian ELF64). Protected games ship the
-                    // real code as an encrypted blob that their own loader
-                    // reads+decrypts through the file layer; it is never a
-                    // dlopen-able sibling, so registering it just trips the
-                    // ELF preflight. Read the magic and skip non-ELF files.
-                    {
-                        const std::wstring full =
-                            std::wstring(argv[2]) + L"\\lib\\arm64-v8a\\" +
-                            wide;
-                        const HANDLE fh =
-                            CreateFileW(full.c_str(), GENERIC_READ,
-                                        FILE_SHARE_READ, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                                        nullptr);
-                        bool is_elf = false;
-                        if (fh != INVALID_HANDLE_VALUE) {
-                            unsigned char magic[4] = {};
-                            DWORD got = 0;
-                            if (ReadFile(fh, magic, sizeof(magic), &got,
-                                         nullptr) &&
-                                got == sizeof(magic))
-                                is_elf = magic[0] == 0x7f &&
-                                         magic[1] == 'E' && magic[2] == 'L' &&
-                                         magic[3] == 'F';
-                            CloseHandle(fh);
-                        }
-                        if (!is_elf) continue;
-                    }
-                    config.dlopen_sibling_libraries.insert(narrow);
-                }
-            } while (FindNextFileW(find, &find_data));
-            FindClose(find);
+        const std::filesystem::path lib_directory =
+            std::filesystem::path(argv[2]) / "lib" / "arm64-v8a";
+        std::error_code list_error;
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(lib_directory, list_error)) {
+            std::error_code type_error;
+            if (entry.is_directory(type_error) ||
+                entry.path().extension() != ".so")
+                continue;
+            const std::string narrow = isomr::host::PathToUtf8(
+                entry.path().filename().wstring());
+            // Skip analytics/crash-reporter plugins: they are not in the
+            // root library's dependency chain and several ship segment
+            // layouts the loader need not support.
+            if (narrow.find("crashlytics") != std::string::npos ||
+                narrow.find("applovin") != std::string::npos ||
+                narrow.find("tapjoy") != std::string::npos ||
+                narrow.find("gluads") != std::string::npos)
+                continue;
+            // Skip packed/encrypted payloads (a ".so" that is not a valid
+            // little-endian ELF64). Protected games ship the real code as an
+            // encrypted blob that their own loader reads+decrypts through the
+            // file layer; it is never a dlopen-able sibling, so registering
+            // it just trips the ELF preflight.
+            unsigned char magic[4] = {};
+            std::ifstream library(entry.path(), std::ios::binary);
+            const bool is_elf =
+                library.read(reinterpret_cast<char*>(magic), sizeof(magic)) &&
+                magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' &&
+                magic[3] == 'F';
+            if (!is_elf) continue;
+            config.dlopen_sibling_libraries.insert(narrow);
         }
     }
     config.fail_closed_unimplemented_imports = true;
@@ -384,10 +372,10 @@ int wmain(int argc, wchar_t** argv) {
                 static_cast<unsigned long long>(
                     config.memory_capture.breakpoint_address));
         } else if (option == L"sync-trace") {
-            SetEnvironmentVariableW(L"ISOMR_SYNC_TRACE", L"1");
+            isomr::host::SetEnv("ISOMR_SYNC_TRACE", "1");
             std::puts("ISOMR_CTR_SYNC_TRACE config=enabled");
         } else if (option == L"lane-probe") {
-            SetEnvironmentVariableW(L"ISOMR_LANE_PROBE", L"1");
+            isomr::host::SetEnv("ISOMR_LANE_PROBE", "1");
             std::puts("ISOMR_CTR_LANE_PROBE config=enabled");
         } else {
             std::fputs("unrecognized option\n", stderr);
@@ -408,10 +396,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool host_inflate_enabled =
         has_game_profile ? game_profile.host_inflate : game_pvz1_early;
     if (host_inflate_enabled) {
-        wchar_t flag[4] = {};
-        const DWORD len =
-            GetEnvironmentVariableW(L"ARMR_HOST_INFLATE", flag, 4);
-        const bool enabled = !(len > 0 && flag[0] == L'0');
+        const std::string flag = isomr::host::Env("ARMR_HOST_INFLATE");
+        const bool enabled = flag.empty() || flag.front() != '0';
         if (enabled) {
             std::string inflate_error;
             if (!isomr::ConfigurePvzInflateHost(&config, &inflate_error)) {
@@ -430,6 +416,7 @@ int wmain(int argc, wchar_t** argv) {
     // guest logical surface stays fixed; the shell scales the presented
     // image and isolates chrome clicks from guest input. ARMR_GAME_WINDOW=0
     // keeps the legacy standalone window.
+#ifdef _WIN32
     isomr::GameWindow game_window;
     bool game_window_active = false;
     if (has_game_profile &&
@@ -461,6 +448,8 @@ int wmain(int argc, wchar_t** argv) {
                          window_error.c_str());
         }
     }
+#endif  // The game-window shell is Windows-only; Linux uses the plain
+        // game window that NativeGles opens.
     isomr::Aarch64ProfileRuntime runtime(std::move(config));
 
     std::string error;
@@ -472,6 +461,7 @@ int wmain(int argc, wchar_t** argv) {
         "ISOMR_CTR_ENTRY stage=load result=pass modules=%zu imports=%zu initializers=%zu\n",
         runtime.module_count(), runtime.import_count(),
         runtime.initializer_count());
+#ifdef _WIN32
     if (game_window_active) {
         // The display child now exists under the shell; hand it to the
         // shell so aspect-fit layout can position it.
@@ -481,6 +471,7 @@ int wmain(int argc, wchar_t** argv) {
                      static_cast<void*>(
                          runtime.bionic()->gles().window_handle()));
     }
+#endif
     {
         // Per-game compat policy: data-root/compat-overrides.txt turns
         // unsupported JNI methods into configured results without a
@@ -493,13 +484,8 @@ int wmain(int argc, wchar_t** argv) {
         // network socket touch, and texture upload. Opt-in via
         // ISOMR_EVENT_STREAM=1 — the per-call fprintf dominates the frame
         // budget on an instrumented run.
-        {
-            wchar_t ev_flag[8] = {0};
-            const DWORD ev_len =
-                GetEnvironmentVariableW(L"ISOMR_EVENT_STREAM", ev_flag, 8);
-            if (ev_len > 0 && ev_flag[0] == L'1')
-                runtime.bionic()->imports().EnableEventStream();
-        }
+        if (isomr::host::Env("ISOMR_EVENT_STREAM").starts_with('1'))
+            runtime.bionic()->imports().EnableEventStream();
         // Three layers, first match wins: an optional user-local
         // data-root/compat-overrides.txt, the tracked per-game defaults in
         // games/<id>.compat, then the shared games/lib/*.compat answers.
@@ -589,13 +575,8 @@ int wmain(int argc, wchar_t** argv) {
     // shutdown path.
     if (game_script.loaded()) {
         // Hand the configured frame budget to the script's main().
-        {
-            wchar_t timeout_text[24];
-            std::swprintf(timeout_text, 24, L"%llu",
-                          static_cast<unsigned long long>(
-                              native_render_timeout));
-            SetEnvironmentVariableW(L"ARMR_RENDER_TIMEOUT", timeout_text);
-        }
+        isomr::host::SetEnv("ARMR_RENDER_TIMEOUT",
+                            std::to_string(native_render_timeout).c_str());
         std::string script_error;
         const bool main_ok = game_script.CallHook("main", &script_error);
         // A close on the ARMR game window is a user quit. The running game's
@@ -604,6 +585,7 @@ int wmain(int argc, wchar_t** argv) {
         // would hang forever. Terminate the process and let the OS reap every
         // thread, handle, and the surface/shell window — the correct
         // close=quit path for a real game window.
+#ifdef _WIN32
         if (game_window_active &&
             runtime.bionic()->gles().window_close_requested()) {
             std::fflush(nullptr);
@@ -612,6 +594,7 @@ int wmain(int argc, wchar_t** argv) {
             game_window.Shutdown();
             TerminateProcess(GetCurrentProcess(), main_ok ? 0u : 8u);
         }
+#endif
         game_script.RequestStop();
         game_script.JoinThreads();
         if (!main_ok) {
@@ -805,3 +788,19 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("ISOMR_NATIVE_CTR_ENTRY=pass");
     return 0;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) { return ProbeMain(argc, argv); }
+#else
+int main(int argc, char** argv) {
+    std::vector<std::wstring> wide_arguments;
+    wide_arguments.reserve(static_cast<std::size_t>(argc));
+    for (int index = 0; index < argc; ++index)
+        wide_arguments.push_back(isomr::host::PathFromUtf8(argv[index]));
+    std::vector<wchar_t*> wide_argv;
+    for (std::wstring& argument : wide_arguments)
+        wide_argv.push_back(argument.data());
+    wide_argv.push_back(nullptr);
+    return ProbeMain(argc, wide_argv.data());
+}
+#endif

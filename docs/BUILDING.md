@@ -104,9 +104,10 @@ Rebuild without `-CoreOnly` afterwards to get the game host back.
 
 The Linux port is in progress (see
 [migration/LINUX-PORT.md](migration/LINUX-PORT.md)). Today Linux builds the
-runtime core, including graphics through the system EGL/OpenGL ES driver in
-an SDL2 window, and runs its host tests. Games do not start on Linux yet
-because the game host program (`ArmrCtrEntryProbe`) is not ported.
+runtime core, the game host `ArmrCtrEntryProbe` and the sound library, with
+graphics through the system EGL/OpenGL ES driver in an SDL2 window, and runs
+the host tests. No game has been run on Linux yet; the steps below are how
+to try one.
 
 On Debian or Ubuntu (x86-64):
 
@@ -127,3 +128,14 @@ desktop, or on a virtual X server when there is no desktop.
 
 For the sound library on Linux, `cargo build --release -p armr-audio-host`
 also needs `libasound2-dev`.
+
+To try a game on Linux after the build (PvZ is the profile-driven game; the
+Candy Crush host is not on Linux yet):
+
+```bash
+linux/import-game.py --game pvz1 --package ~/Downloads/<your pvz file>.xapk
+linux/start-game.sh pvz1 --foreground
+```
+
+The game window uses X11 (XWayland on Wayland desktops). Set
+`SDL_VIDEODRIVER=wayland` to try native Wayland.

@@ -28,7 +28,7 @@ if [[ $provision -eq 1 ]]; then
         build-essential cmake ninja-build pkg-config git \
         libluajit-5.1-dev libvorbis-dev rapidjson-dev libboost-dev \
         default-jdk-headless libsdl2-dev libegl-dev libgles-dev \
-        libegl-mesa0 libgl1-mesa-dri xvfb xauth
+        libegl-mesa0 libgl1-mesa-dri xvfb xauth libasound2-dev
 fi
 
 if [[ ! -f "$dynarmic_dir/CMakeLists.txt" ]]; then
@@ -65,3 +65,13 @@ cmake -S "$repo_root/native-runtime/win/aarch64" -B "$build_dir" -G Ninja \
     -DISOMR_DYNARMIC_SOURCE="$dynarmic_dir"
 cmake --build "$build_dir"
 ctest --test-dir "$build_dir" --output-on-failure
+
+# The sound library (crates/armr-audio-host) sits next to the game host,
+# where host_audio.cpp looks for it. Without Rust, games run silently.
+if command -v cargo >/dev/null 2>&1; then
+    (cd "$repo_root" && cargo build --locked --release -p armr-audio-host)
+    cp "$repo_root/target/release/libarmr_audio_host.so" "$build_dir/"
+    echo "Sound library: $build_dir/libarmr_audio_host.so"
+else
+    echo "Rust (cargo) not found: games will run without sound. Install it from https://rustup.rs and re-run." >&2
+fi

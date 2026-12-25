@@ -12,11 +12,13 @@
 #   ArmrHostPlatformSmoke   the host layer (time, memory, threads, env)
 #   ArmrNativeGlesSmoke     guest GLES on the system EGL/GLES in an SDL2
 #                           window (runs under xvfb-run when no display)
+#   ArmrCtrEntryProbe       the profile-driven game host (--game <id>);
+#                           linux/start-game.sh runs it
 #
 # Graphics use the system EGL and OpenGL ES (Mesa or the GPU vendor's
 # driver) and an SDL2 window instead of ANGLE and Win32. Not yet on Linux:
 # the ARMR game-window shell (ui/game_window.cpp, ui/chat_head_overlay.cpp)
-# and the game probes.
+# and the Candy Crush host (candy_entry_probe.cpp).
 #
 # Inputs:
 #   ISOMR_DYNARMIC_SOURCE       Dynarmic checkout at the pinned commit
@@ -133,6 +135,10 @@ target_link_libraries(ArmrHostPlatformSmoke PRIVATE ArmrRuntimeCore)
 
 add_executable(ArmrNativeGlesSmoke native_gles_smoke.cpp)
 target_link_libraries(ArmrNativeGlesSmoke PRIVATE ArmrRuntimeCore)
+
+# The profile-driven game host: ArmrCtrEntryProbe --game <id>.
+add_executable(ArmrCtrEntryProbe ctr_entry_probe.cpp ctr_entry_bridge.cpp)
+target_link_libraries(ArmrCtrEntryProbe PRIVATE ArmrRuntimeCore)
 
 foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
         ArmrBionicWaitableTimerSmoke ArmrHostPlatformSmoke
