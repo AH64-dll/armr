@@ -69,6 +69,7 @@ public:
     bool RegisterImports(Aarch64ImportRegistry* registry, std::string* error,
                          GuestJni* jni = nullptr, BionicSync* sync = nullptr,
                          BionicThreads* manager = nullptr);
+    const ArmrRtRuntime* get() const { return runtime_.get(); }
     int SetEnvironment(const char* key, const char* value) {
         return armr_rt_env_set(runtime_.get(), key, value);
     }

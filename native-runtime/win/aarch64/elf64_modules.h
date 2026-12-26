@@ -82,30 +82,18 @@ public:
     std::size_t size() const;
     std::size_t host_dependency_count() const;
 
+    const ArmrGraph* get() const { return graph_.get(); }
 private:
-    Elf64Image* LoadModule(const std::wstring& path, std::string* error);
-    std::optional<std::uint64_t> FindExportUnlocked(
-        std::string_view name) const;
-    const Elf64Image* FindModuleByBasenameUnlocked(
-        std::string_view name) const;
-
+    Elf64Image* View(std::optional<std::uint64_t> base) const;
+    friend class BionicDynamicLoader;
+    void AppendViews();
+    bool Finish(const std::vector<Elf64LoadedModule>& added, bool commit,
+                std::string* error);
     Elf64ImportResolver host_resolver_;
-    std::unordered_set<std::string> host_dependencies_;
-    std::unordered_set<std::string> used_host_dependencies_;
-    std::wstring allowed_directory_;
-    std::uint64_t next_guest_base_ = 0;
-    std::unordered_map<std::wstring, std::unique_ptr<Elf64Image>> modules_;
-    std::unordered_set<std::wstring> loading_;
-    std::vector<Elf64Image*> load_order_;
-    std::unordered_map<const Elf64Image*, std::string> module_names_;
-    Elf64Image* root_ = nullptr;
-    struct PendingDynamicLoad {
-        std::vector<const Elf64Image*> modules;
-        std::uint64_t previous_next_guest_base = 0;
-        std::unordered_set<std::string> previous_host_dependencies;
-    };
-    std::optional<PendingDynamicLoad> pending_dynamic_load_;
+    std::unique_ptr<ArmrGraph, decltype(&armr_graph_destroy)> graph_{
+        armr_graph_new(), armr_graph_destroy};
+    // Stable native metadata views in Rust's load order.
+    std::vector<std::unique_ptr<Elf64Image>> views_;
     mutable std::shared_mutex mutex_;
 };
-
 }  // namespace isomr

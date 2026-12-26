@@ -179,10 +179,12 @@ std::vector<std::uint8_t> MakeFixture(
         std::memcpy(bytes.data() + kHashAddress, hash, sizeof(hash));
     } else {
         const std::uint32_t gnu_header[] = {1, 1, 1, 0};
-        const std::uint64_t bloom = 0;
+        std::uint32_t hash = 5381;
+        for (const unsigned char byte : symbol_name) hash = hash * 33U + byte;
+        const std::uint64_t bloom = 1ULL << (hash % 64U);
         const std::uint32_t bucket =
             hash_style == HashStyle::kMalformedGnu ? 0xffffffffU : 1U;
-        const std::uint32_t chain = 1;
+        const std::uint32_t chain = hash | 1U;
         std::memcpy(bytes.data() + kHashAddress, gnu_header,
                     sizeof(gnu_header));
         Put(&bytes, kHashAddress + sizeof(gnu_header), bloom);

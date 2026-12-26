@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 7u
+#define ARMR_RT_VERSION 8u
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +34,40 @@ typedef struct ArmrFiles ArmrFiles;
 typedef struct ArmrThreads ArmrThreads;
 typedef struct ArmrTls ArmrTls;
 typedef struct ArmrTime ArmrTime;
+typedef struct ArmrGraph ArmrGraph;
+typedef struct ArmrImage ArmrImage;
+typedef struct ArmrElfView { const uint8_t* p; size_t n; } ArmrElfView;
+typedef struct ArmrImageInfo {
+    ArmrElfView name;
+    uint64_t base, bias, entry;
+    size_t size, stats[5];
+    const uint8_t* headers;
+    size_t header_bytes;
+    const uint64_t* init;
+    size_t init_count, segments, needed;
+} ArmrImageInfo;
+typedef uint64_t (*ArmrResolve)(void*, const uint8_t*, size_t);
+typedef int (*ArmrPrepare)(void*, const ArmrElfView*, size_t);
+ArmrGraph* armr_graph_new(void);
+void armr_graph_destroy(ArmrGraph*);
+int armr_graph_allow(const ArmrGraph*, ArmrElfView);
+int armr_graph_load(const ArmrGraph*, ArmrElfView, uint64_t, int, void*,
+                    ArmrResolve, uint64_t*, char*, size_t);
+int armr_graph_finish(const ArmrGraph*, const uint64_t*, size_t, int, char*, size_t);
+const ArmrImage* armr_graph_image(const ArmrGraph*, size_t);
+int armr_image_load(ArmrElfView, uint64_t, void*, ArmrResolve, ArmrPrepare,
+                    const ArmrImage**, char*, size_t);
+void armr_image_destroy(const ArmrImage*);
+void armr_image_info(const ArmrImage*, ArmrImageInfo*);
+void armr_image_segment(const ArmrImage*, size_t, uint64_t*);
+void armr_image_needed(const ArmrImage*, size_t, ArmrElfView*);
+int armr_elf_query(const ArmrGraph*, const ArmrImage*, uint32_t, ArmrElfView,
+                   uint64_t, uint64_t*);
+int armr_elf_access(const ArmrGraph*, const ArmrImage*, uint32_t, uint64_t,
+                    void*, size_t);
+int armr_image_substitute(const ArmrImage*, uint64_t, const uint32_t*,
+                          const uint32_t*, char*, size_t);
+
 typedef struct ArmrHeap ArmrHeap;
 typedef struct ArmrHeapCache { uint64_t fields[5]; } ArmrHeapCache;
 typedef struct ArmrHeapView { const uint8_t* data; size_t len; } ArmrHeapView;
@@ -122,6 +156,17 @@ uint64_t armr_files_call(const ArmrRtHost* host, const char* operation,
 uint64_t armr_files_info(const ArmrFiles* files, uint32_t which, size_t* cleanup);
 
 typedef struct ArmrRtRuntime ArmrRtRuntime;
+typedef struct ArmrDlServices {
+    const ArmrGraph* graph;
+    void* context;
+    ArmrResolve resolve;
+    int (*invoke)(void*, uint64_t, const uint64_t*, uint64_t*);
+    int (*sync)(void*);
+} ArmrDlServices;
+int armr_dl_attach(const ArmrRtRuntime*, ArmrDlServices, const ArmrElfView*,
+                   size_t, char*, size_t);
+/* 0 counts handles, 1 discards handles at exit, 2 shuts down. */
+int armr_dl_control(const ArmrRtRuntime*, uint32_t, size_t*, char*, size_t);
 
 /* Keep the handles alive until all calls return. Names and destructor
  * arrays are copied out, never borrowed across the boundary. */

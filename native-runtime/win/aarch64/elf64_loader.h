@@ -7,7 +7,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <memory>
+#include "armr_runtime.h"
 #include <vector>
 
 namespace isomr {
@@ -55,7 +56,7 @@ public:
     std::uint64_t guest_base() const { return guest_base_; }
     std::uint64_t lowest_virtual_address() const { return low_vaddr_; }
     std::uint64_t load_bias() const { return guest_base_ - low_vaddr_; }
-    std::size_t mapped_size() const { return memory_.size(); }
+    std::size_t mapped_size() const { return size_; }
     const std::vector<Elf64Segment>& segments() const { return segments_; }
     const std::vector<Elf64ProgramHeader>& program_headers() const {
         return program_headers_;
@@ -84,25 +85,21 @@ public:
                std::size_t size);
 
 private:
-    friend class Elf64LoaderImpl;
-    friend struct Elf64LoadResult;
+    friend class Elf64ModuleSet;
     friend Elf64LoadResult LoadElf64File(
         const std::wstring&, std::uint64_t, const Elf64ImportResolver&,
         const Elf64DependencyPreparer&);
-
-    bool RangeOffset(std::uint64_t guest_address, std::size_t size,
-                     std::uint32_t required_flags,
-                     std::size_t* offset) const;
-
+    explicit Elf64Image(const ArmrImage* image);
+    std::shared_ptr<const ArmrImage> image_;
+    std::string name_;
+    std::size_t size_ = 0;
     std::uint64_t guest_base_ = 0;
     std::uint64_t low_vaddr_ = 0;
     std::uint64_t entry_point_ = 0;
-    std::vector<std::uint8_t> memory_;
     std::vector<Elf64Segment> segments_;
     std::vector<Elf64ProgramHeader> program_headers_;
     std::vector<std::string> needed_;
     std::vector<std::uint64_t> initializers_;
-    std::unordered_map<std::string, std::uint64_t> exports_;
     Elf64RelocationStats relocations_;
 };
 

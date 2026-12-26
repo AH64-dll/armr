@@ -1,7 +1,7 @@
 //! Every import these modules implement, by its Android name.
 use crate::{
-    assets, atexit, files, format, heap, locales, log, mappings, math, memory, numbers, process,
-    properties, random, scan, signals, stdio, threads, time, tls, Import,
+    assets, atexit, dl, files, format, heap, locales, log, mappings, math, memory, numbers,
+    process, properties, random, scan, signals, stdio, threads, time, tls, Import,
 };
 
 macro_rules! imports {
@@ -85,6 +85,12 @@ pub static IMPORTS: &[Import] = imports! {
     "cosh" => |c| math::d1(c, f64::cosh),
     "difftime" => |c| time::dispatch(c, "difftime"),
     "div" => numbers::div,
+    "dl_iterate_phdr" => |c| dl::dispatch(c, "dl_iterate_phdr"),
+    "dladdr" => |c| dl::dispatch(c, "dladdr"),
+    "dlclose" => |c| dl::dispatch(c, "dlclose"),
+    "dlerror" => |c| dl::dispatch(c, "dlerror"),
+    "dlopen" => |c| dl::dispatch(c, "dlopen"),
+    "dlsym" => |c| dl::dispatch(c, "dlsym"),
     "dprintf" => stdio::dprintf,
     "drand48" => random::drand48,
     "dup" => |c| files::dispatch(c, "dup"),
