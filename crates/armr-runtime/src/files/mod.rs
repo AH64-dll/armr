@@ -90,7 +90,7 @@ struct Open {
     write: bool,
     append: bool,
     mount: Option<usize>,
-    name: String,
+    content: Option<(String, u64, u64)>,
     locks: Vec<locks::Range>,
 }
 type Record = Arc<Mutex<Open>>;
@@ -102,7 +102,7 @@ impl Open {
             write,
             append: false,
             mount: None,
-            name: String::new(),
+            content: None,
             locks: Vec::new(),
         }
     }
@@ -178,6 +178,12 @@ impl Open {
         }
         let n = result.map_err(errno)?;
         if !writing {
+            if let Some((_, count, hash)) = &mut self.content {
+                for &byte in &bytes[..n] {
+                    *hash = (*hash ^ u64::from(byte)).wrapping_mul(1099511628211);
+                }
+                *count = count.saturating_add(n as u64);
+            }
             write(host, at, &bytes[..n])?;
         }
         Ok(n as u64)
@@ -421,7 +427,9 @@ impl Files {
             file.append = append;
             file
         };
-        file.name = name;
+        if name.contains("catalog.json") || name.ends_with(".bundle") {
+            file.content = Some((name, 0, 1469598103934665603));
+        }
         lock(&self.table).add(file)
     }
     fn record(&self, fd: i32) -> Result<Record> {
@@ -667,7 +675,10 @@ impl Files {
             "close" => {
                 let record = lock(&self.table).fds.remove(&fd).ok_or(9)?;
                 let file = lock(&record);
-                if file.name.contains("catalog.json") || file.name.ends_with(".bundle") {
+                if let Some((name, count, hash)) = &file.content {
+                    crate::log(&format!(
+                        "ISOMR_CONTENT_SUM path={name} served={count} fnv={hash:016x}"
+                    ));
                     self.served.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -688,12 +699,46 @@ impl Files {
                 return Ok(dest as u64);
             }
             "read" | "__read" | "__read_chk" | "write" | "pread" | "pread64" | "pwrite" => {
-                if c > self.transfer || op == "__read_chk" && c > d {
+                let positional = op.starts_with('p');
+                let writing = op.ends_with("write");
+                if (op == "__read_chk" && c > d)
+                    || c > u32::MAX as u64
+                    || self.transfer == 0
+                    || (positional && d > i64::MAX as u64)
+                    || ((positional || writing) && c > self.transfer)
+                {
                     return Err(22);
                 }
-                let offset = op.starts_with('p').then_some(d as i64);
                 let file = self.record(fd)?;
-                return lock(&file).transfer(host, b, c as usize, op.ends_with("write"), offset);
+                let mut file = lock(&file);
+                if c <= self.transfer {
+                    return file.transfer(
+                        host,
+                        b,
+                        c as usize,
+                        writing,
+                        positional.then_some(d as i64),
+                    );
+                }
+                // One guest read may exceed the per-transfer allocation limit.
+                // Keep a single open description across chunks even if another
+                // thread closes the descriptor and reuses its number.
+                let mut done = 0;
+                while done < c {
+                    let piece = (c - done).min(self.transfer);
+                    let Some(at) = b.checked_add(done) else { break };
+                    match file.transfer(host, at, piece as usize, false, None) {
+                        Ok(n) => {
+                            done += n;
+                            if n < piece {
+                                break;
+                            }
+                        }
+                        Err(e) if done == 0 => return Err(e),
+                        Err(_) => break,
+                    }
+                }
+                return Ok(done);
             }
             "lseek" | "lseek64" => {
                 let file = self.record(fd)?;
@@ -873,6 +918,19 @@ mod tests {
             assert_eq!(g.call("close", &[fd]), 0);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sequential_reads_stream_to_eof_and_fortified_reads_check_the_bound() {
+        let g = Guest::with_transfer_limit(3);
+        g.write(g.data, b"/sys/devices/system/cpu/cpu0/cpu_capacity\0");
+        let fd = g.call("open", &[g.data, 0, 0]);
+        let out = g.data + 128;
+        assert_eq!(g.call("__read_chk", &[fd, out, 6, 3]), u64::MAX);
+        assert_eq!(g.call("read", &[fd, out, 8]), 5);
+        assert_eq!(g.bytes(out, 5), b"1024\n");
+        assert_eq!(g.call("read", &[fd, out, 8]), 0);
+        assert_eq!(g.call("close", &[fd]), 0);
     }
 
     #[test]

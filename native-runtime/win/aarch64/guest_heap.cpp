@@ -695,7 +695,7 @@ bool GuestHeap::MapPrivateFile(std::uint64_t address, std::uint64_t bytes,
         address - guest_base_ > capacity_ - bytes ||
         address % kHostPageSize != 0 || file_offset % kHostPageSize != 0 ||
         sysconf(_SC_PAGESIZE) != static_cast<long>(kHostPageSize) ||
-        (direct_page_table_ && direct_page_table_->ready))
+        direct_page_table_entries() != nullptr)
         return false;
     const std::size_t offset = address - guest_base_;
     const std::size_t size = (bytes + kHostPageSize - 1) & ~(kHostPageSize - 1);

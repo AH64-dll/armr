@@ -160,6 +160,9 @@ unsafe extern "C" fn jni_notes(
 
 impl Guest {
     pub fn new() -> Self {
+        Self::with_transfer_limit(16 << 20)
+    }
+    pub fn with_transfer_limit(limit: u64) -> Self {
         let context = Box::into_raw(Box::new(Mutex::new(State {
             memory: vec![0; DATA + 4096 + HEAP],
             heap_top: DATA + 4096,
@@ -167,7 +170,7 @@ impl Guest {
             errno: 0,
             mapped: 0,
         })));
-        let mut files = Box::new(crate::files::Files::new(16 << 20, 32767));
+        let mut files = Box::new(crate::files::Files::new(limit, 32767));
         let tmp = std::env::temp_dir();
         files.mount(tmp.to_str().unwrap(), &tmp, true);
         files.configure("");
