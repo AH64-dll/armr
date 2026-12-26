@@ -1,6 +1,6 @@
-//! `mmap` and its relatives. The guest heap provides the address space. A
-//! file mapping is a copy: the file is read when it is mapped, and a shared
-//! writable mapping is written back by `msync`, `munmap` and shutdown.
+//! Guest file mappings. Linux can privately map packaged assets on demand.
+//! Mutable sources use bounded transfers and shared writes are synchronized
+//! on msync, munmap and shutdown.
 use crate::call::{Call, Outcome};
 use crate::Host;
 use armr_bionic::Errno;
@@ -156,11 +156,7 @@ impl Mappings {
     }
     pub fn shutdown(&self, host: &Host) -> Result<(), String> {
         let mut table = self.lock();
-        let files: Vec<u64> = table
-            .values()
-            .filter_map(|m| m.file.as_ref().map(|f| f.handle))
-            .collect();
-        if !host.release_file_locks(&files) {
+        if !host.release_file_locks() {
             return Err("file locks were not released".into());
         }
         while let Some(entry) = table.first_entry() {
@@ -203,6 +199,9 @@ fn finish(c: &mut Call, name: &str, result: Result<u64, Errno>) -> Outcome {
 
 /// Fills a writable fresh range from the file; returns how much it had.
 fn fill(host: &Host, file: &File, address: u64, length: u64, offset: u64) -> Result<u64, Errno> {
+    if let Some(n) = host.immutable_view(file.handle, address, length, offset) {
+        return Ok(n);
+    }
     let mut done = 0;
     while done < length {
         let size = PIECE.min(length - done);
@@ -459,17 +458,12 @@ mod tests {
 
     #[test]
     fn files() {
-        use std::os::fd::AsRawFd;
         let path = std::env::temp_dir().join(format!("armr-map-{}", std::process::id()));
         let content: Vec<u8> = (0..6000).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &content).unwrap();
-        let open = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        let fd = open.as_raw_fd() as u64;
         let guest = Guest::new();
+        guest.write(guest.data, format!("{}\0", path.display()).as_bytes());
+        let fd = guest.call("open", &[guest.data, 2, 0]);
         let private = guest.call("mmap", &[0, 5000, 3, 2, fd, 0]);
         // The whole last page comes from the file, then zeros.
         assert_eq!(guest.bytes(private, 6000), content);
@@ -478,7 +472,7 @@ mod tests {
         let shared = guest.call("mmap64", &[0, 8192, 3, 1, fd, 0]);
         let tail = guest.call("mmap", &[0, 1, 1, 1, fd, PAGE]);
         assert_eq!(guest.bytes(tail, 4), content[4096..4100]);
-        drop(open);
+        assert_eq!(guest.call("close", &[fd]), 0);
         guest.write(shared + 10, b"shared");
         guest.write(shared + 5000, b"later");
         guest.write(shared + 7000, b"past the end");

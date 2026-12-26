@@ -1,12 +1,26 @@
 # ARMR Rust migration — living progress ledger
 
 **Baseline:** `04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5`
-**Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
+**Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
+
+## Files and Android assets (M5 step 2)
+
+The `rust-runtime-next` branch moves 73 file and offline socket imports
+and eight asset imports to `armr-runtime`. This brings Rust to 343 of
+999 imports without changing the guest symbol set. ABI version 5 shares
+one Rust file system with the remaining native callers. The C++ file and
+asset implementations and their POSIX includes have been removed.
+
+The test game checks NDK asset offsets, buffered reads, traversal rejection
+and the replacement of a packaged file mapping with anonymous pages.
+Linux can demand-page read-only package files. Windows and mutable files
+still use bounded transfers. See [the architecture](../ARCHITECTURE.md#guest-files-and-assets).
+This step awaits the Linux and Windows checks. No commercial game was tested.
 
 ## Rust inside the runtime, the `armr` command, a test game (2026-12-26 UTC)
 
-**Status: pull request #4, branch `rust-in-runtime`; not merged.** Plan
+**Merged in pull request #4.** All four checks passed. Plan
 revision 3.0.
 
 - **`crates/armr-runtime`** is linked into the game host and implements 262

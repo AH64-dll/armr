@@ -1,9 +1,12 @@
 #include "rust_modules.h"
 
-#include "bionic_files.h"
+#include "rust_files.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
+#include "guest_thread_stack.h"
+#include "host_platform.h"
+#include "guest_jni.h"
 #include "import_registry.h"
 
 #include <array>
@@ -49,12 +52,12 @@ public:
     std::size_t size() const { return text_.size(); }
     // Passes on the outcome of the call and, when it failed, its message.
     bool Finish(int outcome, std::string* error) const {
-        if (outcome == 0 && error != nullptr) *error = text_.data();
+        if (error != nullptr && (outcome == 0 || text_[0] != '\0')) *error = text_.data();
         return outcome != 0;
     }
 
 private:
-    std::array<char, 512> text_;
+    std::array<char, 512> text_{};
 };
 
 ArmrRtRegisters* Raw(Registers* registers) {
@@ -66,6 +69,12 @@ ArmrRtRegisters* Raw(Registers* registers) {
 struct RustHost::Access {
     static RustHost& Self(void* context) {
         return *static_cast<RustHost*>(context);
+    }
+    static int ValidAssetManager(void* context, std::uint64_t env,
+                                 std::uint64_t object) {
+        GuestJni* const jni = Self(context).jni_;
+        return jni != nullptr && jni->IsCurrentEnvironmentReference(env) &&
+               jni->IsObjectReferenceOfType(object, "Landroid/content/res/AssetManager;");
     }
     static int Read(void* context, std::uint64_t address, std::uint8_t* to,
                     std::size_t size) {
@@ -116,30 +125,8 @@ struct RustHost::Access {
         *id = *current;
         return 1;
     }
-    static int FileOpen(void* context, std::uint64_t path,
-                        std::uint64_t flags, std::uint64_t mode) {
-        BionicFileSystem* const files = Self(context).files_;
-        return files != nullptr ? files->Open(path, flags, mode) : -1;
-    }
-    static int FileClose(void* context, int descriptor) {
-        BionicFileSystem* const files = Self(context).files_;
-        return files != nullptr ? files->Close(descriptor) : -1;
-    }
-    static std::int64_t FileRead(void* context, int descriptor,
-                                 std::uint64_t to, std::uint64_t size) {
-        BionicFileSystem* const files = Self(context).files_;
-        return files != nullptr ? files->Read(descriptor, to, size) : -1;
-    }
-    static std::int64_t FileWrite(void* context, int descriptor,
-                                  std::uint64_t from, std::uint64_t size) {
-        BionicFileSystem* const files = Self(context).files_;
-        return files != nullptr ? files->Write(descriptor, from, size) : -1;
-    }
-    static std::int64_t FileSeek(void* context, int descriptor,
-                                 std::int64_t offset, int origin) {
-        BionicFileSystem* const files = Self(context).files_;
-        return files != nullptr ? files->Lseek64(descriptor, offset, origin)
-                                : -1;
+    static std::uint64_t StackTop() {
+        return g_guest_thread_stack_base + g_guest_thread_stack_size;
     }
     static void Describe(void* context, std::uint64_t address,
                          std::size_t size, ArmrRtText text,
@@ -158,6 +145,13 @@ struct RustHost::Access {
                          size, kPageSize, Readable(protection),
                          (protection & kProtWrite) != 0, &ignored, hint)
                    : 0;
+    }
+    static int MapPrivateFile(void* context, std::uint64_t address,
+                              std::uint64_t bytes, std::uint64_t offset,
+                              int descriptor) {
+        auto* heap = Self(context).heap_;
+        return heap != nullptr &&
+               heap->MapPrivateFile(address, bytes, offset, descriptor);
     }
     static int MapRelease(void* context, std::uint64_t address,
                           std::uint64_t size) {
@@ -188,52 +182,6 @@ struct RustHost::Access {
                    ? 1
                    : 0;
     }
-    static const BionicFileSystem::FileReference& File(std::uint64_t handle) {
-        return *reinterpret_cast<const BionicFileSystem::FileReference*>(
-            handle);
-    }
-    static std::uint64_t FileRetain(void* context, int descriptor) {
-        BionicFileSystem* const files = Self(context).files_;
-        if (files == nullptr) return 0;
-        BionicFileSystem::FileReference file = files->RetainFile(descriptor);
-        if (!file) return 0;
-        return reinterpret_cast<std::uint64_t>(
-            new BionicFileSystem::FileReference(std::move(file)));
-    }
-    static void FileDrop(void*, std::uint64_t handle) { delete &File(handle); }
-    static int FileWritable(void* context, std::uint64_t handle) {
-        return Self(context).files_->IsWritable(File(handle)) ? 1 : 0;
-    }
-    static std::int64_t FilePread(void* context, std::uint64_t handle,
-                                  std::uint64_t to, std::uint64_t size,
-                                  std::uint64_t offset) {
-        return Self(context).files_->Pread64(
-            File(handle), to, size, static_cast<std::int64_t>(offset));
-    }
-    static std::int64_t FilePwrite(void* context, std::uint64_t handle,
-                                   std::uint64_t from, std::uint64_t size,
-                                   std::uint64_t offset) {
-        return Self(context).files_->Pwrite64(
-            File(handle), from, size, static_cast<std::int64_t>(offset));
-    }
-    static int ReleaseFileLocks(void* context, const std::uint64_t* handles,
-                                std::size_t count) {
-        BionicFileSystem* const files = Self(context).files_;
-        if (files == nullptr) return 1;
-        std::vector<BionicFileSystem::FileReference> retained;
-        for (std::size_t index = 0; index < count; ++index)
-            retained.push_back(File(handles[index]));
-        BionicFileSystem::ProcessExitLockCleanup cleanup;
-        std::string ignored;
-        if (!files->ReleaseLocksForProcessExit(retained, &cleanup, &ignored))
-            return 0;
-        if (cleanup.locks != 0)
-            std::fprintf(stderr,
-                         "ISOMR_BIONIC_PROCESS_EXIT_FILE_LOCKS records=%zu "
-                         "released=%zu\n",
-                         cleanup.records, cleanup.locks);
-        return 1;
-    }
     static void JniNotes(void* context, std::size_t limit, ArmrRtText text,
                          void* text_context) {
         const Aarch64ImportRegistry* const registry = Self(context).registry_;
@@ -246,7 +194,7 @@ struct RustHost::Access {
 
 RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
                    BionicThreadState* threads, BionicFileSystem* files)
-    : heap_(heap), memory_(memory), threads_(threads), files_(files) {
+    : heap_(heap), memory_(memory), threads_(threads) {
     host_.context = this;
     host_.read = Access::Read;
     host_.write = Access::Write;
@@ -258,22 +206,46 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.set_errno = Access::SetErrno;
     host_.thread_id = Access::ThreadId;
     host_.describe = Access::Describe;
-    host_.file_open = Access::FileOpen;
-    host_.file_close = Access::FileClose;
-    host_.file_read = Access::FileRead;
-    host_.file_write = Access::FileWrite;
-    host_.file_seek = Access::FileSeek;
+    host_.files = files == nullptr ? nullptr : files->get();
+    host_.stack_top = Access::StackTop;
+    host_.map_private_file = Access::MapPrivateFile;
     host_.map_reserve = Access::MapReserve;
     host_.map_release = Access::MapRelease;
     host_.map_protect = Access::MapProtect;
     host_.map_discard = Access::MapDiscard;
-    host_.file_retain = Access::FileRetain;
-    host_.file_drop = Access::FileDrop;
-    host_.file_writable = Access::FileWritable;
-    host_.file_pread = Access::FilePread;
-    host_.file_pwrite = Access::FilePwrite;
-    host_.release_file_locks = Access::ReleaseFileLocks;
+    host_.valid_asset_manager = Access::ValidAssetManager;
     host_.jni_notes = Access::JniNotes;
+}
+
+// The remaining native callers (JNI and syscall forwarding) share the
+// same Rust descriptor table as guest imports, stdio and mappings.
+BionicFileSystem::BionicFileSystem(
+    GuestHeap* heap, GuestAddressSpace* memory, BionicThreadState* threads,
+    std::vector<BionicFileMount> mounts, std::string cwd,
+    std::size_t maximum_transfer, std::size_t maximum_path)
+    : files_(armr_files_create(maximum_transfer, maximum_path), armr_files_destroy),
+      host_(heap, memory, threads, this) {
+    if (!files_) return;
+    for (const auto& mount : mounts) {
+        const auto root = host::PathToUtf8(mount.host_root);
+        if (root.empty() || !armr_files_mount(files_.get(), mount.guest_prefix.c_str(),
+                                               root.c_str(), mount.writable ? 1 : 0))
+            return;
+    }
+    valid_ = armr_files_mount(files_.get(), cwd.c_str(), nullptr, 0) != 0;
+}
+
+BionicFileSystem::~BionicFileSystem() = default;
+
+bool BionicFileSystem::ReleaseLocksForProcessExit(
+    ProcessExitLockCleanup* cleanup, std::string* error) {
+    std::size_t counts[2]{};
+    if (armr_files_info(get(), 0, counts) == 0) {
+        if (error != nullptr) *error = "file locks were not released";
+        return false;
+    }
+    if (cleanup != nullptr) *cleanup = {counts[0], counts[1]};
+    return true;
 }
 
 RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
@@ -282,7 +254,7 @@ RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
       runtime_(armr_rt_create(host_.get())) {}
 
 bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
-                                  std::string* error) {
+                                  std::string* error, GuestJni* jni) {
     if (registry == nullptr) return false;
     if (armr_rt_version() != ARMR_RT_VERSION) {
         if (error != nullptr)
@@ -290,6 +262,7 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
         return false;
     }
     host_.set_registry(registry);
+    host_.set_jni(jni);
     const ArmrRtRuntime* const runtime = runtime_.get();
     for (std::size_t index = 0; index < armr_rt_import_count(); ++index) {
         std::size_t size = 0;
@@ -322,6 +295,46 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
                                            error))
             return false;
     }
+}
+
+std::size_t RustModules::manager_count() const {
+    return armr_rt_asset_count(runtime_.get(), 1);
+}
+
+std::size_t RustModules::asset_count() const {
+    return armr_rt_asset_count(runtime_.get(), 0);
+}
+
+bool RustModules::CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_size,
+                                      std::vector<std::uint8_t>* output,
+                                      std::string* error) {
+    if (output == nullptr || maximum_size == 0) {
+        if (error != nullptr) *error = "local asset copy configuration is invalid";
+        return false;
+    }
+    output->clear();
+    struct Destination {
+        const ArmrRtHost* host;
+        std::vector<std::uint8_t>* bytes;
+    } destination{host_.get(), output};
+    // Rust holds the asset lock until the guest bytes have been copied.
+    const auto receive = [](void* out, std::uint64_t address, std::size_t size) -> int {
+        auto& target = *static_cast<Destination*>(out);
+        try {
+            target.bytes->resize(size);
+            if (size == 0 || target.host->read(target.host->context, address,
+                                               target.bytes->data(), size))
+                return 1;
+        } catch (...) {
+            // No C++ exception may cross the Rust boundary.
+        }
+        target.bytes->clear();
+        return 0;
+    };
+    ErrorBuffer message;
+    return message.Finish(
+        armr_rt_copy_asset(runtime_.get(), asset, maximum_size, receive,
+                           &destination, message.data(), message.size()), error);
 }
 
 bool RustModules::Shutdown(std::string* error) {

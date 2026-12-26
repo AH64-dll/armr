@@ -3,7 +3,7 @@
 // guest's open/read/write/stat/... imports land on and checks the results
 // and errno values a bionic guest would see. Runs on Windows and Linux.
 
-#include "bionic_files.h"
+#include "rust_files.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
@@ -253,7 +253,7 @@ int main() {
           "F_GETLK from the second file reports the write lock");
     isomr::BionicFileSystem::ProcessExitLockCleanup cleanup{};
     std::string cleanup_error;
-    Check(files.ReleaseLocksForProcessExit({}, &cleanup, &cleanup_error) &&
+    Check(files.ReleaseLocksForProcessExit(&cleanup, &cleanup_error) &&
               cleanup.records == 1,
           "process exit releases the held lock");
     (void)guest.memory()->Write(lock_buffer, &lock, sizeof(lock));

@@ -1,12 +1,17 @@
-//! The C boundary: every `unsafe` line of this crate is here. The matching C
+//! C boundary and its file and platform adapters. The matching C
 //! header is `include/armr_runtime.h`.
 use crate::{call::Call, inflate::Streams, Runtime, IMPORTS};
 use armr_bionic::atexit::Finalizer;
 use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "file_abi.rs"]
+mod file_abi;
+#[path = "platform.rs"]
+mod platform;
+pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 5;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -43,13 +48,9 @@ pub struct Host {
     pub thread_id: unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int,
     /// Writes a description of a guest range through the callback.
     pub describe: unsafe extern "C" fn(*mut c_void, u64, usize, Text, *mut c_void),
-    /// Guest file descriptors. Paths and buffers are guest addresses. A
-    /// negative result is a failure that has set the guest's errno.
-    pub file_open: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
-    pub file_close: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
-    pub file_read: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
-    pub file_write: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
-    pub file_seek: unsafe extern "C" fn(*mut c_void, c_int, i64, c_int) -> i64,
+    pub files: *const crate::files::Files,
+    pub stack_top: unsafe extern "C" fn() -> u64,
+    pub map_private_file: unsafe extern "C" fn(*mut c_void, u64, u64, u64, c_int) -> c_int,
     /// Address space for mappings, whole zeroed pages. Protections are the
     /// `PROT_*` bits. The last argument of `map_reserve` is where the guest
     /// would like it. It gives 0 when nothing fits.
@@ -58,15 +59,7 @@ pub struct Host {
     pub map_protect: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
     /// Makes the pages read as zeros again.
     pub map_discard: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
-    /// A handle that keeps an open file alive after its descriptor is
-    /// closed; 0 for a bad descriptor.
-    pub file_retain: unsafe extern "C" fn(*mut c_void, c_int) -> u64,
-    pub file_drop: unsafe extern "C" fn(*mut c_void, u64),
-    pub file_writable: unsafe extern "C" fn(*mut c_void, u64) -> c_int,
-    pub file_pread: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
-    pub file_pwrite: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
-    /// Drops the record locks of open files and of these handles.
-    pub release_file_locks: unsafe extern "C" fn(*mut c_void, *const u64, usize) -> c_int,
+    pub valid_asset_manager: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
     /// Writes the current thread's latest JNI calls through the callback.
     pub jni_notes: unsafe extern "C" fn(*mut c_void, usize, Text, *mut c_void),
 }
@@ -117,26 +110,6 @@ impl Host {
         // SAFETY: `id` is valid for one write.
         (unsafe { (self.thread_id)(self.context, &mut id) } != 0).then_some(id)
     }
-    pub fn file_open(&self, path: u64, flags: u64, mode: u64) -> i32 {
-        // SAFETY: plain values.
-        unsafe { (self.file_open)(self.context, path, flags, mode) }
-    }
-    pub fn file_close(&self, descriptor: i32) -> i32 {
-        // SAFETY: plain values.
-        unsafe { (self.file_close)(self.context, descriptor) }
-    }
-    pub fn file_read(&self, descriptor: i32, to: u64, size: u64) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_read)(self.context, descriptor, to, size) }
-    }
-    pub fn file_write(&self, descriptor: i32, from: u64, size: u64) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_write)(self.context, descriptor, from, size) }
-    }
-    pub fn file_seek(&self, descriptor: i32, offset: i64, origin: i32) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_seek)(self.context, descriptor, offset, origin) }
-    }
     pub fn map_reserve(&self, size: u64, protection: u64, hint: u64) -> u64 {
         // SAFETY: plain values.
         unsafe { (self.map_reserve)(self.context, size, protection, hint) }
@@ -153,33 +126,13 @@ impl Host {
         // SAFETY: plain values.
         unsafe { (self.map_discard)(self.context, address, size) != 0 }
     }
-    pub fn file_retain(&self, descriptor: i32) -> u64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_retain)(self.context, descriptor) }
-    }
-    pub(crate) fn file_drop(&self, file: u64) {
-        // SAFETY: only `mappings::File` holds handles, and drops each once.
-        unsafe { (self.file_drop)(self.context, file) }
-    }
-    pub(crate) fn file_writable(&self, file: u64) -> bool {
-        // SAFETY: `file` is a live handle.
-        unsafe { (self.file_writable)(self.context, file) != 0 }
-    }
-    pub(crate) fn file_pread(&self, file: u64, to: u64, size: u64, offset: u64) -> i64 {
-        // SAFETY: as above.
-        unsafe { (self.file_pread)(self.context, file, to, size, offset) }
-    }
-    pub(crate) fn file_pwrite(&self, file: u64, from: u64, size: u64, offset: u64) -> i64 {
-        // SAFETY: as above.
-        unsafe { (self.file_pwrite)(self.context, file, from, size, offset) }
-    }
-    pub(crate) fn release_file_locks(&self, files: &[u64]) -> bool {
-        // SAFETY: as above; the slice is valid for the call.
-        unsafe { (self.release_file_locks)(self.context, files.as_ptr(), files.len()) != 0 }
-    }
     pub fn describe(&self, address: u64, size: usize) -> String {
         // SAFETY: plain values and what `text` provides.
         text(|append, out| unsafe { (self.describe)(self.context, address, size, append, out) })
+    }
+    pub fn valid_asset_manager(&self, env: u64, object: u64) -> bool {
+        // SAFETY: the host validates both opaque guest references.
+        unsafe { (self.valid_asset_manager)(self.context, env, object) != 0 }
     }
     pub fn jni_notes(&self, limit: usize) -> String {
         // SAFETY: as above.
@@ -216,6 +169,12 @@ unsafe fn guarded(
         Ok(Err(message)) => message,
         Err(_) => "internal error in a Rust runtime module".into(),
     };
+    // SAFETY: the caller supplies the error buffer.
+    unsafe { write_message(error, capacity, &message) };
+    0
+}
+
+unsafe fn write_message(error: *mut c_char, capacity: usize, message: &str) {
     if !error.is_null() && capacity > 0 {
         let size = message.len().min(capacity - 1);
         // SAFETY: `size + 1 <= capacity`.
@@ -224,7 +183,6 @@ unsafe fn guarded(
             *error.add(size) = 0;
         }
     }
-    0
 }
 
 #[no_mangle]
@@ -264,7 +222,8 @@ pub unsafe extern "C" fn armr_rt_create(host: *const Host) -> *mut Runtime {
 pub unsafe extern "C" fn armr_rt_destroy(runtime: *mut Runtime) {
     if !runtime.is_null() {
         // SAFETY: by the caller.
-        drop(unsafe { Box::from_raw(runtime) });
+        let runtime = unsafe { Box::from_raw(runtime) };
+        let _ = catch_unwind(AssertUnwindSafe(|| runtime.assets.shutdown(&runtime.host)));
     }
 }
 
@@ -287,11 +246,17 @@ pub unsafe extern "C" fn armr_rt_call(
         guarded(error, capacity, || {
             let runtime = &*runtime;
             let import = IMPORTS.get(index).ok_or("unknown Rust import index")?;
-            (import.run)(&mut Call {
+            let mut call = Call {
+                trace: None,
                 registers: &mut *registers,
                 host: &runtime.host,
                 runtime,
-            })
+            };
+            (import.run)(&mut call)?;
+            if let Some(trace) = call.trace {
+                write_message(error, capacity, &trace);
+            }
+            Ok(())
         })
     }
 }
@@ -310,6 +275,7 @@ pub unsafe extern "C" fn armr_rt_shutdown(
     unsafe {
         guarded(error, capacity, || {
             let runtime = &*runtime;
+            runtime.assets.shutdown(&runtime.host)?;
             runtime.stdio.shutdown(&runtime.host)?;
             runtime.mappings.shutdown(&runtime.host)?;
             runtime.locales.shutdown(&runtime.host)
@@ -471,4 +437,36 @@ pub unsafe extern "C" fn armr_rt_inflate(
     let (streams, host) = unsafe { (&*streams, &*host) };
     catch_unwind(AssertUnwindSafe(|| streams.inflate(host, stream)))
         .unwrap_or(crate::inflate::STREAM_ERROR)
+}
+
+/// # Safety
+/// The runtime is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_asset_count(runtime: *const Runtime, managers: c_int) -> usize {
+    // SAFETY: by the caller.
+    unsafe { &*runtime }.assets.count(managers != 0)
+}
+
+/// # Safety
+/// The runtime is live. The callback must synchronously copy the guest range
+/// without reentering the asset manager. The error buffer holds capacity bytes.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_copy_asset(
+    runtime: *const Runtime,
+    handle: u64,
+    limit: usize,
+    receive: unsafe extern "C" fn(*mut c_void, u64, usize) -> c_int,
+    out: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    // SAFETY: the caller keeps the runtime, output and callback live.
+    unsafe {
+        guarded(error, capacity, || {
+            let rt = &*runtime;
+            rt.assets.copy(&rt.host, handle, limit, |addr, len| {
+                receive(out, addr, len) != 0
+            })
+        })
+    }
 }

@@ -1,7 +1,6 @@
 #pragma once
 
-#include "bionic_assets.h"
-#include "bionic_files.h"
+#include "rust_files.h"
 #include "bionic_dynamic_loader.h"
 #include "bionic_jumps.h"
 #include "bionic_process.h"
@@ -69,7 +68,7 @@ public:
     BionicSync& sync() { return sync_; }
     BionicTls& tls() { return tls_; }
     GuestJni& jni() { return jni_; }
-    BionicAssets& assets() { return assets_; }
+    RustModules& assets() { return rust_modules_; }
     BionicJumps& jumps() { return jumps_; }
     BionicThreads& threads() { return threads_; }
     NativeGles& gles() { return gles_; }
@@ -85,7 +84,6 @@ private:
         kSync,
         kRustModules,
         kSignals,
-        kAssets,
         kJni,
         kProcessIdentity,
         kGles,
@@ -105,7 +103,6 @@ private:
     BionicSync sync_;
     BionicTls tls_;
     GuestJni jni_;
-    BionicAssets assets_;
     BionicJumps jumps_;
     NativeGles gles_;
     Aarch64ImportRegistry imports_;

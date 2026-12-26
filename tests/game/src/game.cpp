@@ -10,6 +10,7 @@
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
 #include <android/log.h>
+#include <android/asset_manager.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -220,6 +221,42 @@ void CheckFiles() {
     ok = file != nullptr && fgets(line, sizeof(line), file) != nullptr;
     if (file != nullptr) fclose(file);
     Check("asset", ok && strcmp(line, "hello from the package\n") == 0);
+
+    const int packaged = open("/app/assets/hello.txt", O_RDONLY);
+    void* view = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+                      packaged, 0);
+    if (packaged >= 0) close(packaged);
+    ok = view != MAP_FAILED;
+    if (ok) {
+        auto* bytes = static_cast<char*>(view);
+        ok = memcmp(bytes, line, 23) == 0 && bytes[23] == 0 && bytes[4095] == 0;
+        bytes[0] = 'X';
+        void* replacement = mmap(view, 4096, PROT_READ | PROT_WRITE,
+                                 MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        ok = ok && replacement == view && bytes[0] == 0 && bytes[1] == 0;
+        ok = munmap(view, 4096) == 0 && ok;
+    }
+    Check("packaged-mapping", ok);
+
+    // Without a Java activity, ARMR adopts the first manager identity.
+    AAssetManager* manager = reinterpret_cast<AAssetManager*>(&line);
+    AAsset* asset = AAssetManager_open(manager, "hello.txt", AASSET_MODE_STREAMING);
+    constexpr char expected[] = "hello from the package\n";
+    constexpr off64_t length = sizeof(expected) - 1;
+    const void* buffer = nullptr;
+    ok = asset && AAsset_getLength64(asset) == length &&
+         AAsset_read(asset, line, 5) == 5 && memcmp(line, expected, 5) == 0 &&
+         (buffer = AAsset_getBuffer(asset)) != nullptr &&
+         memcmp(buffer, expected, length) == 0 &&
+         AAsset_getRemainingLength64(asset) == length - 5 &&
+         AAsset_seek64(asset, 1, SEEK_END) == -1 &&
+         AAsset_seek64(asset, -1, SEEK_END) == length - 1 &&
+         AAsset_read(asset, line, 1) == 1 && line[0] == '\n';
+    if (asset) AAsset_close(asset);
+    Check("ndk-asset", ok);
+    asset = AAssetManager_open(manager, "../assets/hello.txt", AASSET_MODE_UNKNOWN);
+    Check("ndk-asset-traversal", asset == nullptr);
+    if (asset) AAsset_close(asset);
 }
 
 // ---- sound ----------------------------------------------------------------

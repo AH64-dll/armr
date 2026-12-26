@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 3u
+#define ARMR_RT_VERSION 5u
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +30,7 @@ typedef void (*ArmrRtText)(void* context, const char* text, size_t size);
 /* Services of the C++ runtime. Every function may be called from any guest
  * thread, also from several at once, and must not throw. `context` must stay
  * valid as long as the handle that was created with it. */
+typedef struct ArmrFiles ArmrFiles;
 typedef struct ArmrRtHost {
     void* context;
     int (*read)(void* context, uint64_t address, uint8_t* to, size_t size);
@@ -46,17 +47,10 @@ typedef struct ArmrRtHost {
     int (*thread_id)(void* context, uint32_t* id);
     void (*describe)(void* context, uint64_t address, size_t size,
                      ArmrRtText text, void* text_context);
-    /* Guest file descriptors. Paths and buffers are guest addresses. A
-     * negative result is a failure that has set the guest's errno. */
-    int (*file_open)(void* context, uint64_t path, uint64_t flags,
-                     uint64_t mode);
-    int (*file_close)(void* context, int descriptor);
-    int64_t (*file_read)(void* context, int descriptor, uint64_t to,
-                         uint64_t size);
-    int64_t (*file_write)(void* context, int descriptor, uint64_t from,
-                          uint64_t size);
-    int64_t (*file_seek)(void* context, int descriptor, int64_t offset,
-                         int origin);
+    const ArmrFiles* files;
+    uint64_t (*stack_top)(void);
+    int (*map_private_file)(void* context, uint64_t address, uint64_t bytes,
+                            uint64_t offset, int descriptor);
     /* Address space for mappings, whole zeroed pages. Protections are the
      * PROT_* bits; `hint` is where the guest would like it. map_reserve
      * returns 0 when nothing fits. */
@@ -67,25 +61,29 @@ typedef struct ArmrRtHost {
                        uint64_t protection);
     /* Makes the pages read as zeros again. */
     int (*map_discard)(void* context, uint64_t address, uint64_t size);
-    /* A handle that keeps an open file alive after its descriptor is closed;
-     * 0 for a bad descriptor. */
-    uint64_t (*file_retain)(void* context, int descriptor);
-    void (*file_drop)(void* context, uint64_t file);
-    int (*file_writable)(void* context, uint64_t file);
-    int64_t (*file_pread)(void* context, uint64_t file, uint64_t to,
-                          uint64_t size, uint64_t offset);
-    int64_t (*file_pwrite)(void* context, uint64_t file, uint64_t from,
-                           uint64_t size, uint64_t offset);
-    /* Drops the record locks of open files and of these handles. */
-    int (*release_file_locks)(void* context, const uint64_t* files,
-                              size_t count);
+    int (*valid_asset_manager)(void* context, uint64_t env, uint64_t object);
     /* The current thread's latest JNI calls, for diagnostics. */
     void (*jni_notes)(void* context, size_t limit, ArmrRtText text,
                       void* text_context);
 } ArmrRtHost;
 
+ArmrFiles* armr_files_create(uint64_t transfer, uint64_t path);
+void armr_files_destroy(ArmrFiles* files);
+/* With a null root, finish configuration by selecting the guest cwd. */
+int armr_files_mount(ArmrFiles* files, const char* prefix, const char* root,
+                     int writable);
+uint64_t armr_files_call(const ArmrRtHost* host, const char* operation,
+                         uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+uint64_t armr_files_info(const ArmrFiles* files, uint32_t which, size_t* cleanup);
+
 typedef struct ArmrRtRuntime ArmrRtRuntime;
 typedef struct ArmrRtStreams ArmrRtStreams;
+
+size_t armr_rt_asset_count(const ArmrRtRuntime* runtime, int managers);
+typedef int (*ArmrRtCopyAsset)(void* out, uint64_t address, size_t length);
+int armr_rt_copy_asset(const ArmrRtRuntime* runtime, uint64_t handle,
+                       size_t limit, ArmrRtCopyAsset receive, void* out,
+                       char* error, size_t capacity);
 
 uint32_t armr_rt_version(void);
 

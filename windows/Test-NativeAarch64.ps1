@@ -28,7 +28,6 @@ $rustModulesSource = Join-Path $repoRoot "native-runtime\win\aarch64\rust_module
 $processSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_process.cpp"
 $timeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_time.cpp"
 $threadStateSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_thread_state.cpp"
-$fileSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_files.cpp"
 $syncSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_sync.cpp"
 $tlsSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_tls.cpp"
 $threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.cpp"
@@ -417,7 +416,7 @@ if (-not $ctrProbeText.Contains(
         'config.guest_current_directory = "/data";')) {
     throw "Retained experimental CTR lacks writable /data or cwd /data."
 }
-if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $fileSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
+if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
         -Pattern 'wsl\.exe|mingw|x86_64-w64|\.runtime[\\/]|candycrush|cut.the.rope').Count -gt 0) {
     throw "Native AArch64 gate contains a forbidden legacy or payload dependency."
 }

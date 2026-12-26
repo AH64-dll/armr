@@ -1,12 +1,14 @@
 // The runtime modules written in Rust (crates/armr-runtime): libm, number
 // parsing, memory and string functions, printf/scanf formatting, stdio
 // streams, locales, random numbers, system properties, the Android log,
-// memory mappings and C++ static destructors.
+// Android assets, memory mappings and C++ static destructors.
 #pragma once
 
 #include "armr_runtime.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +20,7 @@ class BionicFileSystem;
 class BionicThreadState;
 class GuestAddressSpace;
 class GuestHeap;
+class GuestJni;
 
 // Gives the Rust modules access to this guest's memory, heap and threads.
 // Everything but the memory may be null for callers that don't use it.
@@ -29,16 +32,17 @@ public:
     RustHost& operator=(const RustHost&) = delete;
 
     const ArmrRtHost* get() const { return &host_; }
+    void set_jni(GuestJni* jni) { jni_ = jni; }
     void set_registry(const Aarch64ImportRegistry* registry) {
         registry_ = registry;
     }
 
 private:
     struct Access;
+    GuestJni* jni_ = nullptr;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
     BionicThreadState* threads_ = nullptr;
-    BionicFileSystem* files_ = nullptr;
     const Aarch64ImportRegistry* registry_ = nullptr;
     ArmrRtHost host_{};
 };
@@ -50,7 +54,13 @@ public:
 
     // Registers every import the modules implement. The handlers use this
     // object, so it must outlive the registry's last dispatch.
-    bool RegisterImports(Aarch64ImportRegistry* registry, std::string* error);
+    bool RegisterImports(Aarch64ImportRegistry* registry, std::string* error,
+                         GuestJni* jni = nullptr);
+    std::size_t manager_count() const;
+    std::size_t asset_count() const;
+    bool CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_size,
+                             std::vector<std::uint8_t>* output,
+                             std::string* error);
     bool Shutdown(std::string* error);
     std::size_t locale_count() const;
     // Open guest FILE streams, without stdin, stdout and stderr.

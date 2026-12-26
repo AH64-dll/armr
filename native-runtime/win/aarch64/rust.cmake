@@ -25,7 +25,8 @@ if(WIN32)
         "${isomr_rust_dir}/${isomr_rust_target}/release/armr_runtime.lib")
     # What Rust's standard library needs, from
     # `cargo rustc -- --print native-static-libs`.
-    set(isomr_rust_system_libs kernel32 ntdll userenv ws2_32 dbghelp)
+    set(isomr_rust_system_libs kernel32 ntdll userenv ws2_32 dbghelp
+        advapi32 cfgmgr32 user32 mincore bcrypt)
 else()
     set(isomr_rust_lib "${isomr_rust_dir}/release/libarmr_runtime.a")
     set(isomr_rust_system_libs Threads::Threads ${CMAKE_DL_LIBS} m)

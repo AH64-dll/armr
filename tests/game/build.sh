@@ -18,7 +18,7 @@ mkdir -p build/package/lib/arm64-v8a build/package/assets
 "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror -fPIC -shared \
     -Wl,-soname,libarmrtest.so -Wl,--no-undefined -static-libstdc++ \
     src/game.cpp -o build/package/lib/arm64-v8a/libarmrtest.so \
-    -lGLESv2 -lOpenSLES -llog -ldl
+    -landroid -lGLESv2 -lOpenSLES -llog -ldl
 cp assets/* build/package/assets/
 (cd build/package && python3 -m zipfile -c ../testgame.apk lib assets)
 echo "Built tests/game/build/testgame.apk"
