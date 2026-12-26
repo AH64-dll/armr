@@ -77,6 +77,16 @@ foreach(isomr_angle_file
     endif()
 endforeach()
 
+# vcpkg's ANGLE port depends on zlib, so libGLESv2.dll needs the zlib DLL next
+# to the executable. vcpkg's zlib 1.3.2 names it z.dll; older ports used
+# zlib1.dll, and older ANGLE ports had no such dependency.
+set(ISOMR_ZLIB_DLL "")
+foreach(isomr_zlib_name z.dll zlib1.dll)
+    if(NOT ISOMR_ZLIB_DLL AND EXISTS "${ISOMR_ANGLE_ROOT}/bin/${isomr_zlib_name}")
+        set(ISOMR_ZLIB_DLL "${ISOMR_ANGLE_ROOT}/bin/${isomr_zlib_name}")
+    endif()
+endforeach()
+
 function(isomr_stage_angle_runtime isomr_target)
     add_custom_command(TARGET ${isomr_target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -84,6 +94,12 @@ function(isomr_stage_angle_runtime isomr_target)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${ISOMR_ANGLE_GLES_DLL}" "$<TARGET_FILE_DIR:${isomr_target}>"
         VERBATIM)
+    if(ISOMR_ZLIB_DLL)
+        add_custom_command(TARGET ${isomr_target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${ISOMR_ZLIB_DLL}" "$<TARGET_FILE_DIR:${isomr_target}>"
+            VERBATIM)
+    endif()
 endfunction()
 
 list(PREPEND CMAKE_PREFIX_PATH "${ISOMR_ANGLE_ROOT}")

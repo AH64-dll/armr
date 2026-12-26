@@ -83,9 +83,39 @@ jobs:
             Select-Object -First 1
           if (-not $jdk) { throw 'No JDK 17 or 21 with bin\server\jvm.dll on this runner' }
           "JAVA_HOME=$jdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Give the runner a desktop larger than the 1280x720 game window
+        # The runner's desktop is 1024x768, so Windows shrinks the 1280x720 test
+        # window and the Candy pointer test reads x=1278 instead of the clamped
+        # 1279 it expects.
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
+      - name: On failure, list DLLs the built programs can't find
+        if: failure()
+        shell: pwsh
+        run: |
+          $build = 'native-runtime/win/build/aarch64'
+          if (-not (Test-Path $build)) { 'no build directory'; exit 0 }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          Get-ChildItem $build -Filter *.dll | ForEach-Object { "present: $($_.Name)" }
+          foreach ($file in Get-ChildItem $build -Include *.exe, *.dll -Recurse -Depth 0) {
+            $deps = & $dumpbin.FullName /nologo /dependents $file.FullName |
+              Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            foreach ($dep in $deps) {
+              if (Test-Path (Join-Path $build $dep)) { continue }
+              $handle = [IntPtr]::Zero
+              if ([System.Runtime.InteropServices.NativeLibrary]::TryLoad($dep, [ref]$handle)) { continue }
+              "MISSING: $($file.Name) needs $dep"
+            }
+          }
       - name: Upload the Windows runtime build
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

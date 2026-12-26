@@ -64,9 +64,18 @@ int main() {
           "wall-clock time is after 2020");
     std::uint64_t kernel = 0;
     std::uint64_t user = 0;
+    // Windows charges CPU time in whole scheduler ticks (about 15.6 ms), so a
+    // fast machine can finish a fixed loop with nothing charged yet. Spin until
+    // some time shows up, for at most two seconds.
     volatile std::uint64_t spin = 0;
-    for (int i = 0; i < 20000000; ++i) spin = spin + static_cast<std::uint64_t>(i);
-    Check(host::CurrentThreadCpuTime100ns(&kernel, &user) && kernel + user > 0,
+    bool thread_time_read = false;
+    const std::uint64_t spin_started = host::TickMilliseconds();
+    do {
+        for (int i = 0; i < 1000000; ++i) spin = spin + static_cast<std::uint64_t>(i);
+        thread_time_read = host::CurrentThreadCpuTime100ns(&kernel, &user);
+    } while (thread_time_read && kernel + user == 0 &&
+             host::TickMilliseconds() - spin_started < 2000);
+    Check(thread_time_read && kernel + user > 0,
           "this thread has used CPU time");
     Check(host::ProcessCpuTime100ns(&kernel, &user) && kernel + user > 0,
           "the process has used CPU time");
