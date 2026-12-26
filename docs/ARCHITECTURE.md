@@ -35,16 +35,36 @@ Source lives in `native-runtime/win/`:
 | --- | --- |
 | Entry points | `aarch64/ctr_entry_probe.cpp` (`--game` host), `aarch64/candy_entry_probe.cpp`, `../../launcher/main.cpp` |
 | Profiles and scripts | `aarch64/game_profile.*`, `aarch64/game_script.cpp` (LuaJIT host) |
-| Loading | `aarch64/elf64_loader.cpp`, `elf64_modules.cpp`, `bionic_dynamic_loader.cpp` |
+| Loading | `armr-elf`, `armr-runtime/src/elf/`, `dl.rs`, native adapters `aarch64/rust_elf.cpp` and `rust_dl.cpp` |
 | Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
 | Memory | `armr-runtime/src/heap/`, `space.rs`, `arena.rs`, native adapter `aarch64/rust_memory.cpp` |
-| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization, memory, jumps and dynamic loading) |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization and jumps) |
 | Imports | `aarch64/import_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
 | Audio (paced, silent) | `aarch64/native_opensles.cpp` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## ELF loading and libdl
+
+ABI 8 exposes reference-counted ELF images. The native profile keeps stable
+metadata views. Rust owns the bytes, permissions and dependency graph.
+`armr-elf` validates load segments, symbols and relocations before the runtime
+publishes an image. Guest writes must fit one writable segment and avoid
+GNU RELRO pages. Substitutions require a settled graph and a matching
+instruction pair inside an executable segment.
+
+Sibling loading is limited to the canonical root directory. Failed loads
+restore the previous dependency list and guest address cursor. System
+imports come from the host registry. The supported Android versioned
+contract is `LIBC` from configured libc, libdl and libm providers.
+Guest providers resolve versioned exports by library and version.
+
+The loader tracks handle references, per-thread errors and constructor
+ownership. Guest constructors and program-header callbacks run without
+the loader mutex. Iteration snapshots the visible images in root-first
+order. A failed constructor leaves the affected modules unavailable.
 
 ## Guest memory
 
@@ -72,7 +92,7 @@ Heap watches and private file views preclude direct access.
 ## Guest process and thread services
 
 ABI version 6 gives the guest host opaque Rust handles for attachments,
-pthread keys and timers. The main runtime registers 418 of 999 imports
+pthread keys and timers. The main runtime registers 424 of 999 imports
 through the Rust table. Standalone fixtures register subsets of the same
 table in their original slot order.
 

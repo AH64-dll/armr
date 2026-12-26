@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <link.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -144,6 +145,24 @@ void CheckCpp() {
     const std::unique_ptr<Base> object = std::make_unique<Derived>();
     Check("rtti", dynamic_cast<Derived*>(object.get()) != nullptr);
     Check("dlsym", dlsym(RTLD_DEFAULT, "malloc") != nullptr);
+    void* image = dlopen(nullptr, RTLD_NOW);
+    void* entry = image ? dlsym(image, "JNI_OnLoad") : nullptr;
+    Dl_info info{};
+    Check("dladdr", entry && dladdr(entry, &info) != 0 &&
+                        info.dli_fname && info.dli_fbase &&
+                        std::strstr(info.dli_fname, "libarmrtest.so"));
+    Check("dlclose", image && dlclose(image) == 0);
+    (void)dlerror();
+    void* missing = dlsym(RTLD_DEFAULT, "armr_absent_test_symbol");
+    Check("dlerror", !missing && dlerror() != nullptr && dlerror() == nullptr);
+    const int walked = dl_iterate_phdr(
+        [](dl_phdr_info* module, size_t size, void*) {
+            if (size < 32 || !module->dlpi_name || !module->dlpi_phdr ||
+                module->dlpi_phnum == 0) return -1;
+            if (!std::strstr(module->dlpi_name, "libarmrtest.so")) return 0;
+            return dlsym(RTLD_DEFAULT, "malloc") ? 17 : -2;
+        }, nullptr);
+    Check("dl-iterate-reentry", walked == 17);
 }
 
 void CheckProcess() {

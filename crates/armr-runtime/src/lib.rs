@@ -10,6 +10,8 @@ pub mod abi;
 mod assets;
 mod atexit;
 mod call;
+mod dl;
+mod elf;
 mod files;
 mod format;
 mod heap;
@@ -46,6 +48,7 @@ pub struct Import {
 pub struct Runtime {
     host: Host,
     process: process::Process,
+    dl: dl::Loader,
     assets: assets::Assets,
     at_exit: atexit::AtExit,
     log: log::Log,
@@ -60,6 +63,7 @@ impl Runtime {
         Self {
             host,
             process: process::Process::default(),
+            dl: dl::Loader::default(),
             assets: assets::Assets::default(),
             at_exit: atexit::AtExit::default(),
             log: log::Log::default(),

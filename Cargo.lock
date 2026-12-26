@@ -168,6 +168,7 @@ name = "armr-runtime"
 version = "0.1.0"
 dependencies = [
  "armr-bionic",
+ "armr-elf",
  "armr-platform",
  "cap-std",
  "fs2",

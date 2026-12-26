@@ -4,6 +4,21 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## ELF loader and libdl (M5 step 5)
+
+The `rust-elf-loader` branch replaces three C++ implementations with
+`armr-elf`, Rust image and module management, and the six libdl imports.
+ABI 8 brings the Rust table to 424 of 999. See [ELF loading and libdl](../ARCHITECTURE.md#elf-loading-and-libdl).
+
+The positive GNU hash fixture now computes its bloom bit and chain from
+the symbol. The bad bucket fixture still fails and the historical fixtures
+remain pinned. Rust tests exercise RELRO overlap, transaction mismatch,
+unsafe dependency names and handle lifetimes. The Linux ARM64 test game
+adds checks for dladdr, dlclose, one-shot dlerror and calling dlsym from
+a program-header iteration callback. The initial local run passed all
+seven native tests and 43 game checks under software GLES. No commercial
+game, physical GPU or Windows gameplay was exercised.
+
 ## Guest memory (M5 step 4)
 
 The `rust-guest-memory` branch moves the guest heap, address space and

@@ -66,7 +66,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
-    bionic_dynamic_loader.cpp
+    rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
     bionic_sync.cpp
@@ -78,8 +78,7 @@ add_library(ArmrRuntimeCore STATIC
     pvz_inflate_host.cpp
     rust_modules.cpp
     candy_entry_bridge.cpp
-    elf64_loader.cpp
-    elf64_modules.cpp
+    rust_elf.cpp
     game_profile.cpp
     game_script.cpp
     guest_function_table.cpp

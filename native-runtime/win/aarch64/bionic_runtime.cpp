@@ -39,7 +39,7 @@ BionicRuntime::BionicRuntime(
             nanosleep_callsite_telemetry_enabled),
       files_(&heap_, &address_space_, &thread_state_, std::move(file_mounts),
              std::move(current_directory)),
-      dynamic_loader_(&heap_, &address_space_, &thread_state_,
+      dynamic_loader_(&thread_state_,
                       executor_factory,
                       std::move(dlopen_sibling_libraries)),
       tls_(&thread_state_, &address_space_),
@@ -94,8 +94,8 @@ bool BionicRuntime::Initialize(
         return false;
     }
     if (!time_.ValidateConfiguration(error)) return false;
+    dynamic_loader_.Bind(rust_modules_.get(), &imports_);
     if (!gles_.Initialize(error) ||
-        !dynamic_loader_.RegisterImports(&imports_, error) ||
         !rust_modules_.RegisterImports(&imports_, error, &jni_, &sync_, &threads_) ||
         !RegisterBionicSyncImports(&imports_, &sync_, &thread_state_, error) ||
         !RegisterBionicThreadLifecycleImports(&imports_, &threads_, error) ||
