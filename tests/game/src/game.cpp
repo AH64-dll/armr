@@ -511,6 +511,58 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void CheckJniText(JNIEnv* env) {
+    const jchar units[] = {0x41, 0, 0xd83d, 0xde00, 0xd800};
+    const unsigned char encoded[] = {0x41, 0xc0, 0x80, 0xed, 0xa0, 0xbd,
+                                     0xed, 0xb8, 0x80, 0xed, 0xa0, 0x80, 0};
+    jstring value = env->NewString(units, 5);
+    const char* bytes = value ? env->GetStringUTFChars(value, nullptr) : nullptr;
+    Check("jni-modified-utf8", bytes && env->GetStringLength(value) == 5 &&
+          env->GetStringUTFLength(value) == 12 &&
+          memcmp(bytes, encoded, sizeof(encoded)) == 0);
+    if (bytes) env->ReleaseStringUTFChars(value, bytes);
+    if (value) env->DeleteLocalRef(value);
+
+    jchar wide[4096];
+    for (auto& ch : wide) ch = 0x4e2d;
+    value = env->NewString(wide, 4096);
+    const jchar* text = value ? env->GetStringChars(value, nullptr) : nullptr;
+    Check("jni-utf16-capacity", text && env->GetStringLength(value) == 4096 &&
+          env->GetStringUTFLength(value) == 12288 &&
+          memcmp(wide, text, sizeof(wide)) == 0);
+    if (text) env->ReleaseStringChars(value, text);
+    if (value) env->DeleteLocalRef(value);
+}
+
+void CheckJniFields(JNIEnv* env) {
+    const auto check_int = [env](const char* cls, const char* name, jint expected) {
+        jclass type = env->FindClass(cls);
+        if (!type) return false;
+        jfieldID field = env->GetStaticFieldID(type, name, "I");
+        const bool ok = field && env->GetStaticIntField(type, field) == expected;
+        env->DeleteLocalRef(type);
+        return ok;
+    };
+    Check("jni-audio-flags",
+          check_int("android/media/AudioManager", "GET_DEVICES_INPUTS", 1) &&
+          check_int("android/media/AudioManager", "GET_DEVICES_OUTPUTS", 2) &&
+          check_int("android/media/AudioDeviceInfo", "TYPE_WIRED_HEADSET", 3) &&
+          check_int("android/media/AudioDeviceInfo", "TYPE_WIRED_HEADPHONES", 4));
+    Check("jni-signed-field",
+          check_int("android/content/pm/ActivityInfo",
+                    "SCREEN_ORIENTATION_UNSPECIFIED", -1));
+    jclass context = env->FindClass("android/content/Context");
+    jfieldID token = context ? env->GetStaticFieldID(
+        context, "TELEPHONY_SERVICE", "Ljava/lang/String;") : nullptr;
+    auto service = token ? static_cast<jstring>(
+        env->GetStaticObjectField(context, token)) : nullptr;
+    const char* text = service ? env->GetStringUTFChars(service, nullptr) : nullptr;
+    Check("jni-context-service", text && strcmp(text, "phone") == 0);
+    if (text) env->ReleaseStringUTFChars(service, text);
+    if (service) env->DeleteLocalRef(service);
+    if (context) env->DeleteLocalRef(context);
+}
+
 }  // namespace
 
 extern "C" {
@@ -528,6 +580,8 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     report = fopen((std::string(path) + "/report.txt").c_str(), "w");
     env->ReleaseStringUTFChars(data_dir, path);
     Check("jni-string", report != nullptr);
+    CheckJniFields(env);
+    CheckJniText(env);
     CheckLibc();
     CheckProcess();
     CheckCpp();

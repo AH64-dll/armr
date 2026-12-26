@@ -40,11 +40,28 @@ Source lives in `native-runtime/win/`:
 | Memory | `armr-runtime/src/heap/`, `space.rs`, `arena.rs`, native adapter `aarch64/rust_memory.cpp` |
 | libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state, TLS, worker lifecycle and synchronization, linked through `aarch64/rust_modules.cpp`), `aarch64/native_workers.cpp` (host callbacks) and `bionic_jumps.cpp` |
 | Imports | `armr-runtime/src/registry.rs`, `registry/trace.rs` and the callback adapter `aarch64/rust_registry.cpp` |
-| Java/JNI | `aarch64/guest_jni.cpp` |
+| Java/JNI | `armr-jni`, `armr-runtime/src/jni/` and `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
 | Audio | `aarch64/native_opensles.cpp` and `armr-audio-host` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## Java compatibility classes
+
+ABI 11 connects the host to `armr-jni` for JNI descriptors, modified UTF-8
+and AArch64 variadic arguments. A guest NewStringUTF input is limited to
+4,096 bytes. NewString accepts up to 4,096 UTF-16 code units, which may
+require 12,288 bytes in canonical modified UTF-8. Embedded zero and
+unpaired surrogate code units survive the conversion.
+
+The live host uses `armr-runtime/src/jni/table.rs` to select the import
+name for each JavaVM and JNIEnv slot, including unsupported calls. The
+registry still assigns the actual stub addresses. The same directory
+contains separate modules for Android classes. Static fields are looked up
+by declaring class and name after validating the field ID and signature.
+The Rust reference module writes the guest object header, class and payload
+in one allocation. The C++ host still owns the reference maps, local frames,
+array storage and most method dispatch.
 
 ## CPU sessions and import dispatch
 
