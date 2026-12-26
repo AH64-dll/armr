@@ -364,11 +364,12 @@ mod tests {
     #[test]
     fn cursor_and_pinned_copy() {
         use crate::testing::Guest;
-        use std::os::fd::IntoRawFd;
+
         let g = Guest::new();
         let path = std::env::temp_dir().join(format!("armr-assets-{}", std::process::id()));
         std::fs::write(&path, b"abcdef").unwrap();
-        let fd = std::fs::File::open(&path).unwrap().into_raw_fd();
+        g.write(g.data, format!("{}\0", path.display()).as_bytes());
+        let fd = g.call("open", &[g.data, 0, 0]) as i32;
         std::fs::remove_file(path).unwrap();
         let host = &g.runtime.host;
         let handle = host.allocate(8, true).unwrap();

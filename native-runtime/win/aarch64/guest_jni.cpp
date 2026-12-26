@@ -11,7 +11,7 @@
 
 #include "guest_jni.h"
 
-#include "bionic_files.h"
+#include "rust_files.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_function_table.h"

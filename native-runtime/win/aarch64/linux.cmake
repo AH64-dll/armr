@@ -67,7 +67,6 @@ add_library(ArmrRuntimeCore STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
     bionic_dynamic_loader.cpp
-    bionic_files.cpp
     bionic_jumps.cpp
     bionic_memory.cpp
     bionic_process.cpp

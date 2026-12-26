@@ -1,12 +1,17 @@
-//! The C boundary: every `unsafe` line of this crate is here. The matching C
+//! C boundary and its file and platform adapters. The matching C
 //! header is `include/armr_runtime.h`.
 use crate::{call::Call, inflate::Streams, Runtime, IMPORTS};
 use armr_bionic::atexit::Finalizer;
 use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "file_abi.rs"]
+mod file_abi;
+#[path = "platform.rs"]
+mod platform;
+pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -43,13 +48,9 @@ pub struct Host {
     pub thread_id: unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int,
     /// Writes a description of a guest range through the callback.
     pub describe: unsafe extern "C" fn(*mut c_void, u64, usize, Text, *mut c_void),
-    /// Guest file descriptors. Paths and buffers are guest addresses. A
-    /// negative result is a failure that has set the guest's errno.
-    pub file_open: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
-    pub file_close: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
-    pub file_read: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
-    pub file_write: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
-    pub file_seek: unsafe extern "C" fn(*mut c_void, c_int, i64, c_int) -> i64,
+    pub files: *const crate::files::Files,
+    pub stack_top: unsafe extern "C" fn() -> u64,
+    pub map_private_file: unsafe extern "C" fn(*mut c_void, u64, u64, u64, c_int) -> c_int,
     /// Address space for mappings, whole zeroed pages. Protections are the
     /// `PROT_*` bits. The last argument of `map_reserve` is where the guest
     /// would like it. It gives 0 when nothing fits.
@@ -58,15 +59,6 @@ pub struct Host {
     pub map_protect: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
     /// Makes the pages read as zeros again.
     pub map_discard: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
-    /// A handle that keeps an open file alive after its descriptor is
-    /// closed; 0 for a bad descriptor.
-    pub file_retain: unsafe extern "C" fn(*mut c_void, c_int) -> u64,
-    pub file_drop: unsafe extern "C" fn(*mut c_void, u64),
-    pub file_writable: unsafe extern "C" fn(*mut c_void, u64) -> c_int,
-    pub file_pread: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
-    pub file_pwrite: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
-    /// Drops the record locks of open files and of these handles.
-    pub release_file_locks: unsafe extern "C" fn(*mut c_void, *const u64, usize) -> c_int,
     pub valid_asset_manager: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
     /// Writes the current thread's latest JNI calls through the callback.
     pub jni_notes: unsafe extern "C" fn(*mut c_void, usize, Text, *mut c_void),
@@ -118,26 +110,6 @@ impl Host {
         // SAFETY: `id` is valid for one write.
         (unsafe { (self.thread_id)(self.context, &mut id) } != 0).then_some(id)
     }
-    pub fn file_open(&self, path: u64, flags: u64, mode: u64) -> i32 {
-        // SAFETY: plain values.
-        unsafe { (self.file_open)(self.context, path, flags, mode) }
-    }
-    pub fn file_close(&self, descriptor: i32) -> i32 {
-        // SAFETY: plain values.
-        unsafe { (self.file_close)(self.context, descriptor) }
-    }
-    pub fn file_read(&self, descriptor: i32, to: u64, size: u64) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_read)(self.context, descriptor, to, size) }
-    }
-    pub fn file_write(&self, descriptor: i32, from: u64, size: u64) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_write)(self.context, descriptor, from, size) }
-    }
-    pub fn file_seek(&self, descriptor: i32, offset: i64, origin: i32) -> i64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_seek)(self.context, descriptor, offset, origin) }
-    }
     pub fn map_reserve(&self, size: u64, protection: u64, hint: u64) -> u64 {
         // SAFETY: plain values.
         unsafe { (self.map_reserve)(self.context, size, protection, hint) }
@@ -153,30 +125,6 @@ impl Host {
     pub fn map_discard(&self, address: u64, size: u64) -> bool {
         // SAFETY: plain values.
         unsafe { (self.map_discard)(self.context, address, size) != 0 }
-    }
-    pub fn file_retain(&self, descriptor: i32) -> u64 {
-        // SAFETY: plain values.
-        unsafe { (self.file_retain)(self.context, descriptor) }
-    }
-    pub(crate) fn file_drop(&self, file: u64) {
-        // SAFETY: only `mappings::File` holds handles, and drops each once.
-        unsafe { (self.file_drop)(self.context, file) }
-    }
-    pub(crate) fn file_writable(&self, file: u64) -> bool {
-        // SAFETY: `file` is a live handle.
-        unsafe { (self.file_writable)(self.context, file) != 0 }
-    }
-    pub(crate) fn file_pread(&self, file: u64, to: u64, size: u64, offset: u64) -> i64 {
-        // SAFETY: as above.
-        unsafe { (self.file_pread)(self.context, file, to, size, offset) }
-    }
-    pub(crate) fn file_pwrite(&self, file: u64, from: u64, size: u64, offset: u64) -> i64 {
-        // SAFETY: as above.
-        unsafe { (self.file_pwrite)(self.context, file, from, size, offset) }
-    }
-    pub(crate) fn release_file_locks(&self, files: &[u64]) -> bool {
-        // SAFETY: as above; the slice is valid for the call.
-        unsafe { (self.release_file_locks)(self.context, files.as_ptr(), files.len()) != 0 }
     }
     pub fn describe(&self, address: u64, size: usize) -> String {
         // SAFETY: plain values and what `text` provides.

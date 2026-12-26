@@ -14,7 +14,7 @@ its CI gate and by reading the code; playing on Windows comes later.
 | `armr` command | Done in Rust: `list`, `import`, `run`, `stop`, `remove`. It replaced the Linux scripts. On Windows it is built and unit-tested by CI; the PowerShell scripts and `Armr.cmd` stay until it has been used there. |
 | Linux | The runtime builds, its six test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
 | Windows | Full build and zero-payload gate in CI. No game run since the Rust modules went in. |
-| Still C++ | About 81,000 lines: the ELF loader, CPU sessions, heap, files, time, threads, synchronization, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
+| Still C++ | About 75,000 lines: the ELF loader, CPU sessions, heap, time, threads, synchronization, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
 
 What changed in revision 3.0, and why:
 
@@ -229,7 +229,7 @@ test game and the Windows gate pass.
 | Step | C++ files | Lines | Notes |
 | --- | --- | ---: | --- |
 | 1. libc leaves, stdio, log, mappings, destructors | done | 6,800 | `crates/armr-runtime` |
-| 2. Files and assets | `bionic_files`, `bionic_assets` | 5,900 | Then stdio and mappings stop crossing the seam. Stream file mappings instead of copying whole files |
+| 2. Files and assets | Ported, verification in progress | 5,900 | Rust owns descriptors, mounts and assets. Linux maps read-only package data on demand. |
 | 3. Time, process, signals, TLS | `bionic_time`, `bionic_process`, `bionic_signals`, `bionic_tls`, `bionic_thread_state` | 4,800 | |
 | 4. Guest memory | `guest_heap`, `guest_address_space`, `bionic_memory` | 4,000 | On the JIT's hot path: measure before and after |
 | 5. ELF loader and `dlopen` | `elf64_loader`, `elf64_modules`, `bionic_dynamic_loader` | 3,000 | Start from `armr-elf` |
@@ -240,7 +240,7 @@ test game and the Windows gate pass.
 | 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
 
 Known gaps that these steps close: thread-local C++ destructors run at
-shutdown, not at thread exit; private file mappings are copied whole.
+shutdown. Windows and mutable file mappings still populate pages eagerly.
 
 ### M6. Audio breadth (M)
 

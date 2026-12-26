@@ -38,13 +38,29 @@ Source lives in `native-runtime/win/`:
 | Loading | `aarch64/elf64_loader.cpp`, `elf64_modules.cpp`, `bionic_dynamic_loader.cpp` |
 | Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
 | Memory | `aarch64/guest_address_space.cpp`, `guest_heap.cpp` |
-| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings; linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (files, time, threads, process) |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files and assets; linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (time, threads, process) |
 | Imports | `aarch64/import_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
 | Audio (paced, silent) | `aarch64/native_opensles.cpp` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## Guest files and assets
+
+Rust owns the guest descriptor table in `crates/armr-runtime/src/files/`.
+Guest imports, Android assets, stdio and file mappings use it directly.
+JNI and native syscall forwarding use the adapter in `rust_files.h`.
+Each mount holds a directory capability. Operations resolve relative to
+that directory and check the mount permissions before making changes.
+Copies of a descriptor share its cursor. A mapping retains the open file
+even when the guest closes and reuses the descriptor.
+
+Linux can map a read-only package directly into unpinned guest mapping
+pages. Keep package files unchanged while a game runs. A truncated backing
+file can fault on a later page access. Mutable files, direct JIT page tables
+and Windows use bounded transfers into guest memory. Shared writable
+mappings synchronize on `msync`, unmap and shutdown.
 
 ## Key ideas
 

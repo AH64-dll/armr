@@ -6,6 +6,10 @@
 #endif
 
 #include "guest_heap.h"
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #ifdef _WIN32
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;
@@ -683,6 +687,41 @@ std::uint64_t GuestHeap::CallocateAligned(std::uint64_t size,
     return address;
 }
 
+bool GuestHeap::MapPrivateFile(std::uint64_t address, std::uint64_t bytes,
+                               std::uint64_t file_offset, int descriptor) {
+#ifdef __linux__
+    const std::unique_lock lock(mutex_);
+    if (address < guest_base_ || bytes == 0 || bytes > capacity_ ||
+        address - guest_base_ > capacity_ - bytes ||
+        address % kHostPageSize != 0 || file_offset % kHostPageSize != 0 ||
+        sysconf(_SC_PAGESIZE) != static_cast<long>(kHostPageSize) ||
+        (direct_page_table_ && direct_page_table_->ready))
+        return false;
+    const std::size_t offset = address - guest_base_;
+    const std::size_t size = (bytes + kHostPageSize - 1) & ~(kHostPageSize - 1);
+    if (!IsAllocatedRangeLocked(offset, size, true)) return false;
+    for (std::size_t page = offset / kHostPageSize;
+         page < (offset + size) / kHostPageSize; ++page) {
+        if (!committed_pages_[page] || PagePinnedLocked(page)) return false;
+    }
+    // The target is always inside our own reserved arena. Linux zero-fills
+    // the last partial page. No page beyond EOF is mapped from the file.
+    if (mmap(memory_ + offset, size, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_FIXED, descriptor,
+             static_cast<off_t>(file_offset)) == MAP_FAILED)
+        return false;
+    has_file_views_ = true;
+    AdvanceMetadataGenerationLocked();
+    return true;
+#else
+    (void)address;
+    (void)bytes;
+    (void)file_offset;
+    (void)descriptor;
+    return false;
+#endif
+}
+
 std::uint64_t GuestHeap::ReserveMappingAligned(
     std::uint64_t size, std::uint64_t alignment, bool readable,
     bool writable, std::string* error, std::uint64_t preferred) {
@@ -994,8 +1033,20 @@ bool GuestHeap::DecommitRangeLocked(std::size_t offset, std::size_t size,
             for (std::size_t p = page; p < run_end; ++p)
                 os_committed_pages_[p].store(0, std::memory_order_release);
 #endif
-            if (!host::DecommitPages(memory_ + page * kHostPageSize,
-                                     (run_end - page) * kHostPageSize)) {
+            void* const start = memory_ + page * kHostPageSize;
+            const std::size_t bytes = (run_end - page) * kHostPageSize;
+#ifdef __linux__
+            // MADV_DONTNEED alone would reload the file when the guest
+            // reuses this address for an anonymous allocation.
+            if (has_file_views_) {
+                if (mmap(start, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE |
+                             MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) == MAP_FAILED) {
+                    SetError(error, "guest anonymous reservation restore failed");
+                    return false;
+                }
+            } else
+#endif
+            if (!host::DecommitPages(start, bytes)) {
                 SetError(error, "host guest-page decommit failed");
                 return false;
             }

@@ -20,6 +20,7 @@ type Context = Mutex<State>;
 
 pub struct Guest {
     pub runtime: Runtime,
+    _files: Box<crate::files::Files>,
     pub data: u64,
     /// Bytes from `data` to the end of the readable data area. The heap is
     /// elsewhere, so the address after it is unreadable.
@@ -139,8 +140,11 @@ unsafe extern "C" fn map_discard(c: *mut c_void, a: u64, n: u64) -> c_int {
     // SAFETY: the context is live.
     unsafe { fill(c, a, 0, n as usize) }
 }
-unsafe extern "C" fn release_file_locks(_: *mut c_void, _: *const u64, _: usize) -> c_int {
-    1
+extern "C" fn map_private_file(_: *mut c_void, _: u64, _: u64, _: u64, _: c_int) -> c_int {
+    0
+}
+extern "C" fn stack_top() -> u64 {
+    0
 }
 extern "C" fn valid_manager(_: *mut c_void, env: u64, object: u64) -> c_int {
     i32::from(env == 1 && object == 2)
@@ -154,77 +158,6 @@ unsafe extern "C" fn jni_notes(
 ) {
 }
 
-/// The host's own files; guest paths are host paths.
-mod files {
-    use super::*;
-    extern "C" {
-        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-        #[link_name = "close"]
-        fn c_close(descriptor: c_int) -> c_int;
-        #[link_name = "read"]
-        fn c_read(descriptor: c_int, to: *mut c_void, size: usize) -> isize;
-        #[link_name = "write"]
-        fn c_write(descriptor: c_int, from: *const c_void, size: usize) -> isize;
-        fn dup(descriptor: c_int) -> c_int;
-        fn pread(descriptor: c_int, to: *mut c_void, size: usize, offset: i64) -> isize;
-        fn pwrite(descriptor: c_int, from: *const c_void, size: usize, offset: i64) -> isize;
-        fn lseek(descriptor: c_int, offset: i64, origin: c_int) -> i64;
-    }
-    /// The guest range `address..address + size` as a pointer.
-    fn at(c: *mut c_void, address: u64, size: u64) -> Option<*mut c_void> {
-        let at = offset(address, size as usize)?;
-        // SAFETY: the context is live and its memory never moves.
-        Some(unsafe { state(c).memory.as_mut_ptr().add(at) }.cast())
-    }
-    pub unsafe extern "C" fn open_(c: *mut c_void, path: u64, flags: u64, mode: u64) -> c_int {
-        let Some(path) = at(c, path, 1) else {
-            return -1;
-        };
-        // SAFETY: tests store terminated paths.
-        unsafe { open(path.cast(), flags as c_int, mode as c_int) }
-    }
-    pub unsafe extern "C" fn close(_: *mut c_void, descriptor: c_int) -> c_int {
-        // SAFETY: plain value.
-        unsafe { c_close(descriptor) }
-    }
-    pub unsafe extern "C" fn read(c: *mut c_void, d: c_int, to: u64, size: u64) -> i64 {
-        // SAFETY: `at` checked the range.
-        at(c, to, size).map_or(-1, |to| unsafe { c_read(d, to, size as usize) as i64 })
-    }
-    pub unsafe extern "C" fn write(c: *mut c_void, d: c_int, from: u64, size: u64) -> i64 {
-        // SAFETY: `at` checked the range.
-        at(c, from, size).map_or(-1, |from| unsafe { c_write(d, from, size as usize) as i64 })
-    }
-    /// A handle is a duplicate descriptor plus one.
-    pub unsafe extern "C" fn retain(_: *mut c_void, d: c_int) -> u64 {
-        // SAFETY: plain value.
-        (unsafe { dup(d) } + 1) as u64
-    }
-    pub unsafe extern "C" fn drop_(_: *mut c_void, file: u64) {
-        // SAFETY: plain value.
-        unsafe { c_close(file as c_int - 1) };
-    }
-    pub unsafe extern "C" fn writable(_: *mut c_void, _: u64) -> c_int {
-        1
-    }
-    pub unsafe extern "C" fn pread_(c: *mut c_void, f: u64, to: u64, n: u64, o: u64) -> i64 {
-        // SAFETY: `at` checked the range.
-        at(c, to, n).map_or(-1, |to| unsafe {
-            pread(f as c_int - 1, to, n as usize, o as i64) as i64
-        })
-    }
-    pub unsafe extern "C" fn pwrite_(c: *mut c_void, f: u64, from: u64, n: u64, o: u64) -> i64 {
-        // SAFETY: `at` checked the range.
-        at(c, from, n).map_or(-1, |from| unsafe {
-            pwrite(f as c_int - 1, from, n as usize, o as i64) as i64
-        })
-    }
-    pub unsafe extern "C" fn seek(_: *mut c_void, d: c_int, offset: i64, origin: c_int) -> i64 {
-        // SAFETY: plain values.
-        unsafe { lseek(d, offset, origin) }
-    }
-}
-
 impl Guest {
     pub fn new() -> Self {
         let context = Box::into_raw(Box::new(Mutex::new(State {
@@ -234,6 +167,10 @@ impl Guest {
             errno: 0,
             mapped: 0,
         })));
+        let mut files = Box::new(crate::files::Files::new(16 << 20, 32767));
+        let tmp = std::env::temp_dir();
+        files.mount(tmp.to_str().unwrap(), &tmp, true);
+        files.configure("");
         let runtime = Runtime::new(Host {
             context: context.cast(),
             read,
@@ -250,22 +187,15 @@ impl Guest {
             map_release,
             map_protect,
             map_discard,
-            file_retain: files::retain,
-            file_drop: files::drop_,
-            file_writable: files::writable,
-            file_pread: files::pread_,
-            file_pwrite: files::pwrite_,
-            release_file_locks,
+            files: &*files,
+            stack_top,
+            map_private_file,
             jni_notes,
             valid_asset_manager: valid_manager,
-            file_open: files::open_,
-            file_close: files::close,
-            file_read: files::read,
-            file_write: files::write,
-            file_seek: files::seek,
         });
         Self {
             runtime,
+            _files: files,
             data: BASE,
             size: DATA,
             context,

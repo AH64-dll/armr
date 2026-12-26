@@ -43,7 +43,6 @@ private:
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
     BionicThreadState* threads_ = nullptr;
-    BionicFileSystem* files_ = nullptr;
     const Aarch64ImportRegistry* registry_ = nullptr;
     ArmrRtHost host_{};
 };

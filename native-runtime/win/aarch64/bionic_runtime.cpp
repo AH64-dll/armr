@@ -100,7 +100,6 @@ bool BionicRuntime::Initialize(
     if (!time_.ValidateConfiguration(error)) return false;
     if (!gles_.Initialize(error) ||
         !RegisterBionicMemoryImports(&imports_, &heap_, error) ||
-        !RegisterBionicFileImports(&imports_, &files_, error) ||
         !time_.RegisterImports(&imports_, error) ||
         !RegisterBionicProcessImports(&imports_, &address_space_, &files_,
                                       &thread_state_, &sync_,

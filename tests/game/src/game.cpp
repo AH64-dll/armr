@@ -222,6 +222,22 @@ void CheckFiles() {
     if (file != nullptr) fclose(file);
     Check("asset", ok && strcmp(line, "hello from the package\n") == 0);
 
+    const int packaged = open("/app/assets/hello.txt", O_RDONLY);
+    void* view = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+                      packaged, 0);
+    if (packaged >= 0) close(packaged);
+    ok = view != MAP_FAILED;
+    if (ok) {
+        auto* bytes = static_cast<char*>(view);
+        ok = memcmp(bytes, line, 23) == 0 && bytes[23] == 0 && bytes[4095] == 0;
+        bytes[0] = 'X';
+        void* replacement = mmap(view, 4096, PROT_READ | PROT_WRITE,
+                                 MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        ok = ok && replacement == view && bytes[0] == 0 && bytes[1] == 0;
+        ok = munmap(view, 4096) == 0 && ok;
+    }
+    Check("packaged-mapping", ok);
+
     // Without a Java activity, ARMR adopts the first manager identity.
     AAssetManager* manager = reinterpret_cast<AAssetManager*>(&line);
     AAsset* asset = AAssetManager_open(manager, "hello.txt", AASSET_MODE_STREAMING);

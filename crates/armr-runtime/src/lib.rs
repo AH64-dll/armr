@@ -10,6 +10,7 @@ pub mod abi;
 mod assets;
 mod atexit;
 mod call;
+mod files;
 mod format;
 mod inflate;
 mod locales;

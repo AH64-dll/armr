@@ -1,7 +1,7 @@
 #pragma once
 
 #include "aarch64_guest_session.h"
-#include "bionic_files.h"
+#include "rust_files.h"
 #include "bionic_time.h"
 #include "guest_jni.h"
 #include "import_registry.h"

@@ -79,6 +79,9 @@ public:
     // page-aligned, the reservation is carved at that exact guest address if
     // the extent is free (Boehm GC scratch-arena contiguous growth), otherwise
     // it falls back to ordinary first-fit placement.
+    // A private view is allowed only over existing, unpinned mapping pages.
+    bool MapPrivateFile(std::uint64_t address, std::uint64_t bytes,
+                        std::uint64_t offset, int descriptor);
     std::uint64_t ReserveMappingAligned(std::uint64_t size,
                                         std::uint64_t alignment,
                                         bool readable, bool writable,
@@ -486,6 +489,9 @@ private:
     // Heap-allocated on first direct-table use so the GuestHeap object size
     // stays effectively unchanged for stack-resident fixtures.
     std::unique_ptr<DirectPageTableState> direct_page_table_;
+#ifdef __linux__
+    bool has_file_views_ = false;
+#endif
     mutable std::shared_mutex mutex_;
 };
 
