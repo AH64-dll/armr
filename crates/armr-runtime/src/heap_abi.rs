@@ -2,7 +2,7 @@
 //! Pointers into guest storage never cross this interface except for
 //! Dynarmic's direct page table. All buffers are borrowed for one call.
 use super::*;
-use crate::heap::{Cache, Heap, Kind, Origin, FIDELITY, GENERATIONS};
+use crate::heap::{Cache, Heap, Kind, Origin, WritePolicy, FIDELITY, GENERATIONS};
 use std::sync::atomic::Ordering::Relaxed;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -140,7 +140,11 @@ unsafe extern "C" fn armr_heap_write(
             a,
             bytes,
             cache.as_mut(),
-            untracked != 0,
+            if untracked != 0 {
+                WritePolicy::CommittedOnly
+            } else {
+                WritePolicy::Checked
+            },
             origin.as_ref(),
             generation.as_mut(),
         )

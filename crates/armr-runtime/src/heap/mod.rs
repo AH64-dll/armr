@@ -42,6 +42,11 @@ struct Block {
     end: usize,
     kind: Kind,
 }
+pub enum WritePolicy {
+    Checked,
+    CommittedOnly,
+    AddressSpace,
+}
 pub struct Heap {
     pub base: u64,
     pub size: usize,
@@ -169,6 +174,15 @@ impl State {
     }
     pub fn access(&self, r: &Span, write: bool) -> bool {
         self.covers(r, false) && self.allowed(r, if write { WRITE } else { READ })
+    }
+    // A committed page may hold both free space and live objects. Never
+    // let a failed tracked write fall through into an adjacent allocation.
+    fn only_mapping_or_free(&self, r: &Span) -> bool {
+        self.blocks
+            .range(..r.end)
+            .rev()
+            .take_while(|(_, b)| b.end > r.start)
+            .all(|(_, b)| matches!(b.kind, Kind::Mapping(_)))
     }
     pub fn validate(&self, r: &Span, write: bool, cache: Option<&mut Cache>) -> u32 {
         let flag = if write { WRITE } else { READ };
@@ -656,7 +670,7 @@ impl Heap {
         a: u64,
         bytes: &[u8],
         cache: Option<&mut Cache>,
-        untracked: bool,
+        policy: WritePolicy,
         origin: Option<&Origin>,
         gen: Option<&mut u64>,
     ) -> u32 {
@@ -664,11 +678,17 @@ impl Heap {
         let Some(r) = s.span(a, bytes.len()) else {
             return 0;
         };
-        let status = if untracked {
-            u32::from(s.allowed(&r, WRITE))
-        } else {
-            s.validate(&r, true, cache)
+        let mut status = match policy {
+            WritePolicy::CommittedOnly => 0,
+            _ => s.validate(&r, true, cache),
         };
+        if status == 0
+            && !matches!(policy, WritePolicy::Checked)
+            && s.allowed(&r, WRITE)
+            && s.only_mapping_or_free(&r)
+        {
+            status = 1;
+        }
         if status == 0 {
             return 0;
         }
@@ -768,9 +788,15 @@ mod tests {
         let a = heap.write().alloc(3 * 4096, 4096, Kind::Mapping(RW), 0);
         let mut byte = [0];
         assert_eq!(a, 0x10000);
-        assert_eq!(heap.store(a, &[1], None, true, None, None), 1);
+        assert_eq!(
+            heap.store(a, &[1], None, WritePolicy::CommittedOnly, None, None),
+            1
+        );
         heap.write().protect(a, PAGE, READ, false).unwrap();
-        assert_eq!(heap.store(a, &[2], None, true, None, None), 0);
+        assert_eq!(
+            heap.store(a, &[2], None, WritePolicy::CommittedOnly, None, None),
+            0
+        );
         assert_eq!(heap.load(a, &mut byte, None, true, None), 1);
         assert_eq!(byte, [1]);
         heap.write().protect(a, PAGE, 0, false).unwrap();
@@ -787,12 +813,44 @@ mod tests {
         let a = heap.write().alloc(16, 4096, Kind::Zero, 0);
         assert_ne!(a, 0);
         assert_eq!(a % 4096, 0);
-        assert_eq!(heap.store(a, &[13; 16], None, false, None, None), 1);
+        assert_eq!(
+            heap.store(a, &[13; 16], None, WritePolicy::Checked, None, None),
+            1
+        );
         assert_eq!(heap.write().realloc(a, u64::MAX).unwrap(), 0);
         let b = heap.write().realloc(a, 8192).unwrap();
         let mut data = [0; 16];
         assert_eq!(heap.load(b, &mut data, None, false, None), 1);
         assert_eq!(data, [13; 16]);
         assert!(heap.write().check());
+    }
+
+    #[test]
+    fn short_jump_buffer_cannot_write_across_a_live_allocation() {
+        let heap = Heap::new(0x10000, PAGE, [0; 3]).unwrap();
+        let short = heap.write().alloc(16, 16, Kind::Zero, 0);
+        let neighbor = heap.write().alloc(16, 16, Kind::Zero, 0);
+        assert_eq!(
+            heap.store(short, &[7; 16], None, WritePolicy::AddressSpace, None, None),
+            1
+        );
+        for policy in [WritePolicy::AddressSpace, WritePolicy::CommittedOnly] {
+            assert_eq!(heap.store(short, &[9; 256], None, policy, None, None), 0);
+        }
+        let mut data = [1; 16];
+        assert_eq!(heap.load(neighbor, &mut data, None, false, None), 1);
+        assert_eq!(data, [0; 16]);
+        heap.write().release(short, false).unwrap();
+        assert_eq!(
+            heap.store(
+                short,
+                &[1; 256],
+                None,
+                WritePolicy::AddressSpace,
+                None,
+                None
+            ),
+            0
+        );
     }
 }

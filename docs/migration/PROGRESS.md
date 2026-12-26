@@ -14,6 +14,10 @@ See [guest memory](../ARCHITECTURE.md#guest-memory).
 The ARM64 test game checks zeroed allocation, failed resize preservation
 and both successful and invalid alignment. Unit tests cover fragmented
 allocation, quarantine coalescing, access permissions and JIT slots.
+The Linux suite now runs the Windows non-local jump fixture too. Its
+short-buffer case caught a write that could cross a tracked allocation
+into another object on the same committed page. The fallback now checks
+the whole destination for overlap with live objects before writing.
 
 ### Linux guest-memory timings
 

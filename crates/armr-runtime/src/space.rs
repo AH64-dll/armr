@@ -1,7 +1,7 @@
 //! Native address-space boundary. The ELF set is still owned by the host.
 //! The heap wins for all addresses in its reservation, even on access errors.
 use super::*;
-use crate::heap::Heap;
+use crate::heap::{Heap, WritePolicy};
 #[repr(C)]
 struct Space {
     heap: *const Heap,
@@ -48,7 +48,7 @@ impl Space {
                                 std::slice::from_raw_parts(p, n)
                             },
                             None,
-                            true,
+                            WritePolicy::AddressSpace,
                             None,
                             None,
                         ) != 0

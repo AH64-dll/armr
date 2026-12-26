@@ -59,7 +59,9 @@ range in each subtree. Delayed frees enter the tree only after leaving the
 quarantine. Allocation and mapping metadata live separately from the
 OS reservation. Mappings receive page alignment without malloc padding.
 The address space accepts committed ranges outside active allocations
-for compatibility, checks guest permissions, and delegates addresses
+for compatibility. Writes that touch a live malloc or pinned block must
+fit inside a single allocation. The fallback can only write free or mapped
+ranges. Both paths check guest permissions. The host delegates addresses
 outside the arena to the ELF module set.
 
 Direct JIT entries cover committed pages with unrestricted read and write

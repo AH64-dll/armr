@@ -12,7 +12,7 @@ its CI gate and by reading the code; playing on Windows comes later.
 | --- | --- |
 | Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output, files, assets, process state, time, signals, TLS, thread state and guest memory. |
 | `armr` command | Done in Rust: `list`, `import`, `run`, `stop`, `remove`. It replaced the Linux scripts. On Windows it is built and unit-tested by CI; the PowerShell scripts and `Armr.cmd` stay until it has been used there. |
-| Linux | The runtime builds, its six test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
+| Linux | The runtime builds, its seven test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
 | Windows | Full build and zero-payload gate in CI. No game run since the Rust modules went in. |
 | Still C++ | About 67,000 lines: the ELF loader, CPU sessions, threads, synchronization, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
 
@@ -284,7 +284,7 @@ boundary, a fallback when the library is missing.
 
 * Every pull request: Rust format, Clippy and tests on Linux and Windows
   runners; the full Windows runtime build and zero-payload gate; the Linux
-  runtime build and its six test programs.
+  runtime build and its seven test programs.
 * The test game runs on every pull request with a virtual display:
   `tests/game/build.sh`, then `tests/game/run.sh`.
 * Things CI cannot show (audible sound, a visible window, frame rate, a real
