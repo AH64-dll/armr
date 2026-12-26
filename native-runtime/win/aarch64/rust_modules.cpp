@@ -81,6 +81,12 @@ bool DispatchRust(const ArmrRtRuntime* runtime, std::size_t index,
 }  // namespace
 
 struct RustHost::Access {
+    static void Annotate(void* context, uint64_t address, uint64_t lr,
+                         uint64_t fp, uint64_t sp) {
+        auto& host = Self(context);
+        if (host.heap_) host.heap_->AnnotateAllocationFromGuest(
+            address, lr, fp, sp, host.registry_);
+    }
     static RustHost& Self(void* context) {
         return *static_cast<RustHost*>(context);
     }
@@ -239,6 +245,8 @@ struct RustHost::Access {
 RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
                    BionicThreadState* threads, BionicFileSystem* files, ArmrTls* tls, ArmrTime* time)
     : heap_(heap), memory_(memory), threads_(threads) {
+    host_.heap = heap ? heap->get() : nullptr;
+    host_.annotate = Access::Annotate;
     host_.threads = threads == nullptr ? nullptr : threads->get();
     host_.tls = tls;
     host_.time = time;

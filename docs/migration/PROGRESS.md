@@ -4,6 +4,17 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Guest memory (M5 step 4)
+
+The `rust-guest-memory` branch moves the guest heap, address space and
+seven allocation imports to Rust, reaching 418 of 999. The ELF fallback
+and native call sites use ABI 7. The three C++ implementations are gone.
+See [guest memory](../ARCHITECTURE.md#guest-memory).
+
+The ARM64 test game checks zeroed allocation, failed resize preservation
+and both successful and invalid alignment. Unit tests cover fragmented
+allocation, quarantine coalescing, access permissions and JIT slots.
+
 ## Time, process, signals, TLS and thread state (M5 step 3)
 
 The `rust-process-state` branch moves 68 more guest imports into

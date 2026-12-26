@@ -68,7 +68,6 @@ add_library(ArmrRuntimeCore STATIC
     aarch64_profile_runtime.cpp
     bionic_dynamic_loader.cpp
     bionic_jumps.cpp
-    bionic_memory.cpp
     bionic_runtime.cpp
     bionic_sync.cpp
     bionic_threads.cpp
@@ -83,9 +82,8 @@ add_library(ArmrRuntimeCore STATIC
     elf64_modules.cpp
     game_profile.cpp
     game_script.cpp
-    guest_address_space.cpp
     guest_function_table.cpp
-    guest_heap.cpp
+    rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
     host_platform.cpp

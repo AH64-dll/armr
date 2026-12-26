@@ -11,7 +11,13 @@ mod file_abi;
 mod platform;
 pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
+#[path = "arena.rs"]
+pub(crate) mod arena;
+#[path = "heap_abi.rs"]
+mod heap_abi;
+#[path = "space.rs"]
+mod space;
 #[path = "thread_abi.rs"]
 mod thread_abi;
 #[path = "thread_platform.rs"]
@@ -40,6 +46,8 @@ type Text = unsafe extern "C" fn(*mut c_void, *const c_char, usize);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Host {
+    pub heap: *const crate::heap::Heap,
+    pub annotate: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64),
     pub threads: *const crate::threads::Threads,
     pub time: *const crate::time::Time,
     pub tls: *const crate::tls::Tls,

@@ -1,5 +1,4 @@
-//! `mem*`, `str*` and `wcs*`. Bulk copies stay with the C++ address space,
-//! which knows the fast paths into the guest heap.
+//! `mem*`, `str*` and `wcs*`. Bulk copies use the runtime address space.
 use crate::call::{size, Call, Outcome, Reader, Stop};
 use crate::Host;
 use std::cmp::Ordering;

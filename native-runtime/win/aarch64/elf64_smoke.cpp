@@ -3,7 +3,6 @@
 
 #include "aarch64_guest_session.h"
 #include "aarch64_profile_runtime.h"
-#include "bionic_memory.h"
 #include "bionic_runtime.h"
 #include "candy_rapidjson_host.h"
 #include "candy_webp_host.h"
@@ -2785,8 +2784,9 @@ int main() {
         "metadata-oom-rollback=pass invariants=pass cleanup=pass");
     isomr::Aarch64ImportRegistry memory_imports(kMemoryImportBase, 16);
     std::string memory_error;
-    if (!isomr::RegisterBionicMemoryImports(&memory_imports, &heap,
-                                            &memory_error) ||
+    isomr::RustModules allocation_functions(&heap, nullptr, nullptr, nullptr);
+    if (!allocation_functions.RegisterSubset(&memory_imports, &memory_error,
+        {"malloc", "calloc", "realloc", "posix_memalign", "memalign", "aligned_alloc", "free"}) ||
         !memory_imports.Seal(&memory_error))
         return Fail("bionic-memory-register");
 

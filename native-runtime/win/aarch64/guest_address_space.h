@@ -1,4 +1,5 @@
 #pragma once
+#include "armr_runtime.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -47,17 +48,7 @@ public:
     GuestHeap* heap() const { return heap_; }
 
 private:
-    bool CheckedSize(std::uint64_t size, std::size_t* checked,
-                     std::string* error) const;
-    bool ScanStringLength(std::uint64_t address, std::uint64_t bound,
-                          std::uint64_t* result) const;
-    bool self_valid() const;
-
-    std::uint64_t self_magic_ = 0;
-    GuestHeap* heap_ = nullptr;
-    Elf64ModuleSet* modules_ = nullptr;
-    std::size_t maximum_transfer_ = 0;
-    std::size_t maximum_string_ = 0;
+    GuestHeap* heap_;
+    ArmrSpace space_;
 };
-
 }  // namespace isomr

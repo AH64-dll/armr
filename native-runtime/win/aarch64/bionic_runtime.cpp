@@ -1,6 +1,5 @@
 #include "bionic_runtime.h"
 
-#include "bionic_memory.h"
 
 #include <cstdio>
 #include <utility>
@@ -96,7 +95,6 @@ bool BionicRuntime::Initialize(
     }
     if (!time_.ValidateConfiguration(error)) return false;
     if (!gles_.Initialize(error) ||
-        !RegisterBionicMemoryImports(&imports_, &heap_, error) ||
         !dynamic_loader_.RegisterImports(&imports_, error) ||
         !rust_modules_.RegisterImports(&imports_, error, &jni_, &sync_, &threads_) ||
         !RegisterBionicSyncImports(&imports_, &sync_, &thread_state_, error) ||

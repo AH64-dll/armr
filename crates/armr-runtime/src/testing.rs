@@ -179,6 +179,8 @@ impl Guest {
         let threads = Box::<crate::threads::Threads>::default();
         let tls = Box::new(crate::tls::Tls::new(128, false));
         let runtime = Runtime::new(Host {
+            heap: std::ptr::null(),
+            annotate,
             threads: &*threads,
             time: std::ptr::null(),
             tls: &*tls,
@@ -390,3 +392,4 @@ extern "C" fn request_exit(_: *mut c_void, _: i32) -> i32 {
 extern "C" fn futex(_: *mut c_void, _: u64, _: i32, _: u32, _: u64, _: *mut u32) -> i32 {
     38
 }
+extern "C" fn annotate(_: *mut c_void, _: u64, _: u64, _: u64, _: u64) {}

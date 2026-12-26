@@ -12,6 +12,7 @@ mod atexit;
 mod call;
 mod files;
 mod format;
+mod heap;
 mod inflate;
 mod locales;
 mod log;

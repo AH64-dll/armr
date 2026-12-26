@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 6u
+#define ARMR_RT_VERSION 7u
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,7 +34,43 @@ typedef struct ArmrFiles ArmrFiles;
 typedef struct ArmrThreads ArmrThreads;
 typedef struct ArmrTls ArmrTls;
 typedef struct ArmrTime ArmrTime;
+typedef struct ArmrHeap ArmrHeap;
+typedef struct ArmrHeapCache { uint64_t fields[5]; } ArmrHeapCache;
+typedef struct ArmrHeapView { const uint8_t* data; size_t len; } ArmrHeapView;
+typedef struct ArmrHeapEvent {
+    uint64_t regs[4], thread, dispatch, jni_seq;
+    ArmrHeapView name, jni, note, recent;
+    int guest;
+} ArmrHeapEvent;
+ArmrHeap* armr_heap_create(uint64_t, size_t, size_t, size_t, size_t);
+void armr_heap_destroy(ArmrHeap*);
+void armr_heap_fidelity(int);
+uint64_t armr_heap_generations(void);
+uint32_t armr_heap_read(const ArmrHeap*, uint64_t, void*, size_t,
+                        ArmrHeapCache*, int, uint64_t*);
+uint32_t armr_heap_write(const ArmrHeap*, uint64_t, const void*, size_t,
+                         ArmrHeapCache*, int, const ArmrHeapEvent*, uint64_t*);
+void armr_heap_annotate(const ArmrHeap*, uint64_t, const ArmrHeapEvent*);
+void armr_heap_label(const ArmrHeap*, const char*, int);
+int armr_heap_failure(const ArmrHeap*, uint64_t*);
+size_t armr_heap_text(const ArmrHeap*, uint64_t, size_t, int, char*, size_t);
+uint64_t armr_heap_query(const ArmrHeap*, uint32_t, uint64_t, size_t);
+int armr_heap_change(const ArmrHeap*, uint32_t, uint64_t, uint64_t, uint64_t,
+                     uint64_t, uint64_t*, char*, size_t);
+
+typedef struct ArmrSpace {
+    const ArmrHeap* heap;
+    void* context;
+    int (*module)(void*, uint32_t, uint64_t, void*, size_t);
+    size_t transfer_limit, string_limit;
+} ArmrSpace;
+int armr_space_access(const ArmrSpace*, uint32_t, uint64_t, void*, size_t);
+int armr_space_call(const ArmrSpace*, uint32_t, uint64_t, uint64_t, uint64_t,
+                    uint64_t*, char*, size_t);
+
 typedef struct ArmrRtHost {
+    const ArmrHeap* heap;
+    void (*annotate)(void*, uint64_t, uint64_t, uint64_t, uint64_t);
     const ArmrThreads* threads;
     const ArmrTime* time;
     const ArmrTls* tls;
