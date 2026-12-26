@@ -159,14 +159,10 @@ add_library(ArmrElf64Loader STATIC
     bionic_dynamic_loader.cpp
     bionic_jumps.cpp
     bionic_memory.cpp
-    bionic_process.cpp
     bionic_runtime.cpp
-    bionic_signals.cpp
     bionic_sync.cpp
-    bionic_thread_state.cpp
     bionic_threads.cpp
-    bionic_time.cpp
-    bionic_tls.cpp
+    native_timer.cpp
     candy_webp_host.cpp
     candy_vorbis_host.cpp
     candy_rapidjson_host.cpp

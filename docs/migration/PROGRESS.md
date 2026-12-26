@@ -4,6 +4,23 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Time, process, signals, TLS and thread state (M5 step 3)
+
+The `rust-process-state` branch moves 68 more guest imports into
+`armr-runtime`. The total is 411 of 999. The five C++ implementations
+are gone. ABI 6 connects the remaining native users to the Rust tables.
+See [guest process and thread services](../ARCHITECTURE.md#guest-process-and-thread-services).
+
+Guest environments are isolated across runtimes. Thread names round-trip
+through `prctl`. Signal masks exclude SIGKILL and SIGSTOP. The calendar
+parser handles years relative to 1900 and the correct two-digit year pivot.
+Guest-specific sleep overrides and the diagnostic that rewrote a contended
+lock word were removed. Unsupported CFI validation now fails explicitly.
+The native timer API and injected fixtures remain behind callbacks.
+
+The ARM64 test game adds six checks for calendar text, guest environment,
+thread naming, signal masks and pthread key isolation.
+
 ## Files and Android assets (M5 step 2)
 
 The `rust-runtime-next` branch moves 73 file and offline socket imports
@@ -16,7 +33,8 @@ The test game checks NDK asset offsets, buffered reads, traversal rejection
 and the replacement of a packaged file mapping with anonymous pages.
 Linux can demand-page read-only package files. Windows and mutable files
 still use bounded transfers. See [the architecture](../ARCHITECTURE.md#guest-files-and-assets).
-This step awaits the Linux and Windows checks. No commercial game was tested.
+All four checks passed on pull request #5. Six Linux test programs and the
+ARM64 test game passed with software GL. No commercial game was tested.
 
 ## Rust inside the runtime, the `armr` command, a test game (2026-12-26 UTC)
 

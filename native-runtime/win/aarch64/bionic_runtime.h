@@ -3,7 +3,6 @@
 #include "rust_files.h"
 #include "bionic_dynamic_loader.h"
 #include "bionic_jumps.h"
-#include "bionic_process.h"
 #include "bionic_signals.h"
 #include "bionic_sync.h"
 #include "bionic_thread_state.h"
@@ -61,7 +60,7 @@ public:
     GuestAddressSpace& address_space() { return address_space_; }
     BionicThreadState& thread_state() { return thread_state_; }
     BionicFileSystem& files() { return files_; }
-    BionicSignals& signals() { return signals_; }
+    RustModules& signals() { return rust_modules_; }
     BionicTime& time() { return time_; }
     BionicDynamicLoader& dynamic_loader() { return dynamic_loader_; }
     RustModules& rust_modules() { return rust_modules_; }
@@ -83,9 +82,7 @@ private:
         kTime,
         kSync,
         kRustModules,
-        kSignals,
         kJni,
-        kProcessIdentity,
         kGles,
         kDynamicLoader,
         kComplete,
@@ -94,14 +91,12 @@ private:
     GuestHeap heap_;
     GuestAddressSpace address_space_;
     BionicThreadState thread_state_;
-    BionicProcessIdentity process_identity_;
     BionicTime time_;
     BionicFileSystem files_;
-    BionicSignals signals_;
     BionicDynamicLoader dynamic_loader_;
+    BionicTls tls_;
     RustModules rust_modules_;
     BionicSync sync_;
-    BionicTls tls_;
     GuestJni jni_;
     BionicJumps jumps_;
     NativeGles gles_;

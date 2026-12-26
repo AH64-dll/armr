@@ -25,11 +25,12 @@ $jniSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_jni.cpp"
 $bionicMemorySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory.cpp"
 $addressSpaceSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_address_space.cpp"
 $rustModulesSource = Join-Path $repoRoot "native-runtime\win\aarch64\rust_modules.cpp"
-$processSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_process.cpp"
-$timeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_time.cpp"
-$threadStateSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_thread_state.cpp"
+$processSource = Join-Path $repoRoot "crates\armr-runtime\src\process\mod.rs"
+$timeSource = Join-Path $repoRoot "crates\armr-runtime\src\time\mod.rs"
+$timerSource = Join-Path $repoRoot "native-runtime\win\aarch64\native_timer.cpp"
+$threadStateSource = Join-Path $repoRoot "crates\armr-runtime\src\threads.rs"
 $syncSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_sync.cpp"
-$tlsSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_tls.cpp"
+$tlsSource = Join-Path $repoRoot "crates\armr-runtime\src\tls.rs"
 $threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.cpp"
 $threadLifecycleHeader = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.h"
 $workerExecutionHeader = Join-Path $repoRoot "native-runtime\win\aarch64\worker_execution_telemetry.h"
@@ -178,7 +179,7 @@ foreach ($requiredWebPContract in @(
         throw "Candy exact WebP 1.0.3 host is missing contract: $requiredWebPContract"
     }
 }
-$bionicTimeText = Get-Content -LiteralPath $timeSource -Raw
+$bionicTimeText = (Get-Content -LiteralPath $timeSource -Raw) + (Get-Content -LiteralPath $timerSource -Raw)
 foreach ($requiredNanosleepBackendContract in @(
     'CreateWaitableTimerExW',
     'CREATE_WAITABLE_TIMER_HIGH_RESOLUTION',
@@ -416,7 +417,7 @@ if (-not $ctrProbeText.Contains(
         'config.guest_current_directory = "/data";')) {
     throw "Retained experimental CTR lacks writable /data or cwd /data."
 }
-if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
+if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $timerSource, $threadStateSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
         -Pattern 'wsl\.exe|mingw|x86_64-w64|\.runtime[\\/]|candycrush|cut.the.rope').Count -gt 0) {
     throw "Native AArch64 gate contains a forbidden legacy or payload dependency."
 }
@@ -1564,7 +1565,7 @@ $nanosleepSoleReadValid =
     $callSvcSourceMatch.Groups['body'].Value -notmatch 'ReadMemory\(' -and
     [regex]::Matches(
         $timeSourceText,
-        'memory->Read\(\(\*registers\)\[0\], &requested,').Count -eq 1
+        'c\.host\.read\(c\.x\(0\), &mut requested\)').Count -eq 1
 if ($candyEntryExitCode -ne 0 -or
     $envelopeConfigLines.Count -ne 1 -or
     $envelopeDefaultIndex -lt 0 -or

@@ -16,6 +16,8 @@
 #include <jni.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -123,7 +125,42 @@ void CheckCpp() {
     Check("dlsym", dlsym(RTLD_DEFAULT, "malloc") != nullptr);
 }
 
+void CheckProcess() {
+    char buffer[64]{};
+    const time_t leap = 951827696;  // 2000-02-29 12:34:56 UTC
+    const tm* utc = gmtime(&leap);
+    Check("calendar", utc && strftime(buffer, sizeof(buffer), "%F %T", utc) == 19 &&
+                          strcmp(buffer, "2000-02-29 12:34:56") == 0);
+    tm parsed{};
+    char* end = strptime("2024-02-29!", "%F", &parsed);
+    Check("calendar-parse", end && *end == '!' && parsed.tm_year == 124 &&
+                                  parsed.tm_mon == 1 && parsed.tm_mday == 29);
+    const char* key = "ARMR_TEST_GUEST_VALUE";
+    const bool seeded = setenv(key, "first", 1) == 0 && setenv(key, "second", 0) == 0;
+    const char* value = getenv(key);
+    Check("guest-environment", seeded && value && strcmp(value, "first") == 0 &&
+                                  unsetenv(key) == 0 && getenv(key) == nullptr);
+    sigset_t set{}, old{}, current{};
+    const bool blocked = sigemptyset(&set) == 0 && sigaddset(&set, SIGUSR1) == 0 &&
+                         pthread_sigmask(SIG_BLOCK, &set, &old) == 0;
+    const bool observed = blocked && pthread_sigmask(SIG_BLOCK, nullptr, &current) == 0 &&
+                          sigismember(&current, SIGUSR1) == 1;
+    const bool restored = blocked && pthread_sigmask(SIG_SETMASK, &old, nullptr) == 0;
+    Check("signal-mask", observed && restored && pthread_kill(pthread_self(), 0) == 0);
+    char original[16]{};
+    Check("thread-name", prctl(PR_GET_NAME, original, 0, 0, 0) == 0 &&
+                            pthread_setname_np(pthread_self(), "armr-test") == 0 &&
+                            prctl(PR_GET_NAME, buffer, 0, 0, 0) == 0 &&
+                            strcmp(buffer, "armr-test") == 0 &&
+                            pthread_setname_np(pthread_self(), original) == 0);
+}
+
 void CheckThreads() {
+    pthread_key_t key{};
+    const bool created = pthread_key_create(&key, nullptr) == 0;
+    std::atomic<int> isolated{0};
+    int marker = 42;
+    const bool assigned = created && pthread_setspecific(key, &marker) == 0;
     std::mutex mutex;
     std::condition_variable changed;
     int turn = 0;
@@ -131,6 +168,9 @@ void CheckThreads() {
     std::vector<std::thread> threads;
     for (int id = 0; id < 4; ++id) {
         threads.emplace_back([&, id] {
+            if (assigned && !pthread_getspecific(key) &&
+                pthread_setspecific(key, &per_thread) == 0 &&
+                pthread_getspecific(key) == &per_thread) ++isolated;
             per_thread += id;
             for (int round = 0; round < 50; ++round) {
                 std::unique_lock lock(mutex);
@@ -142,6 +182,9 @@ void CheckThreads() {
         });
     }
     for (std::thread& thread : threads) thread.join();
+    const bool retained = assigned && pthread_getspecific(key) == &marker;
+    const bool deleted = created && pthread_key_delete(key) == 0;
+    Check("pthread-keys", retained && isolated == 4 && deleted);
     Check("threads", turn == 200);
     Check("thread-local", total == 4 * 7 + 6 && per_thread == 7);
 
@@ -416,6 +459,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     env->ReleaseStringUTFChars(data_dir, path);
     Check("jni-string", report != nullptr);
     CheckLibc();
+    CheckProcess();
     CheckCpp();
     CheckThreads();
     CheckFiles();

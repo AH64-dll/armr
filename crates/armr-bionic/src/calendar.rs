@@ -14,7 +14,7 @@ pub(crate) const NAMES: &[&str] = &[
     "timegm",
 ];
 
-fn decode(bytes: &[u8; SIZE]) -> BrokenDown {
+pub fn decode(bytes: &[u8; SIZE]) -> BrokenDown {
     let field = |i: usize| i32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
     BrokenDown {
         sec: field(0),
@@ -29,7 +29,7 @@ fn decode(bytes: &[u8; SIZE]) -> BrokenDown {
         utc_offset: i64::from_le_bytes(bytes[40..48].try_into().unwrap()),
     }
 }
-fn encode(v: BrokenDown) -> [u8; SIZE] {
+pub fn encode(v: BrokenDown) -> [u8; SIZE] {
     let mut bytes = [0; SIZE];
     for (i, n) in [
         v.sec, v.min, v.hour, v.mday, v.mon, v.year, v.wday, v.yday, v.isdst,

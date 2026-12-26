@@ -38,13 +38,45 @@ Source lives in `native-runtime/win/`:
 | Loading | `aarch64/elf64_loader.cpp`, `elf64_modules.cpp`, `bionic_dynamic_loader.cpp` |
 | Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
 | Memory | `aarch64/guest_address_space.cpp`, `guest_heap.cpp` |
-| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files and assets; linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (time, threads, process) |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization, memory, jumps and dynamic loading) |
 | Imports | `aarch64/import_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
 | Audio (paced, silent) | `aarch64/native_opensles.cpp` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## Guest process and thread services
+
+ABI version 6 gives the guest host opaque Rust handles for attachments,
+pthread keys and timers. The main runtime registers 411 of 999 imports
+through the Rust table. Standalone fixtures register subsets of the same
+table in their original slot order.
+
+* Each runtime owns its environment, passwd record and syscall counts.
+  Lua seeds that guest's environment through the runtime handle. Guest
+  `getenv` never consults host variables. The raw file paths use the same
+  mounted descriptors as the libc entry points. Process reads can copy
+  only between checked guest ranges in the calling process.
+* Each attachment has a guest ID, errno slot and stack guard. The native
+  thread name is restored on detach. Signal masks and alternate stacks
+  are per attachment, while dispositions are shared. Signal delivery is
+  unsupported. A signal-zero pthread probe checks for a live attachment.
+* TLS values are keyed by guest storage. A pending destructor remains
+  queued until the guest executor acknowledges completion. C++ thread
+  lifecycle and synchronization still own execution and futex wakeups.
+* The time module uses `armr-platform` clocks and calendar conversion,
+  plus the `armr-bionic` LP64 calendar codec. Rust validates requests,
+  owns per-thread calendar buffers and records sleep telemetry.
+  `native_timer.cpp` provides the selected native timer, capability
+  probe, and callbacks for the existing host fixtures. Only a successful
+  nanosleep publishes its original requested duration to the registry.
+
+Guest CFI validation needs type metadata that this runtime does not
+provide. Calls to the three CFI hooks stop with a diagnostic. Unsupported
+process controls and signal operations do not change host policy.
+Calendar text supports common English directives, without localized
+time-zone names. Real game compatibility remains unverified.
 
 ## Guest files and assets
 

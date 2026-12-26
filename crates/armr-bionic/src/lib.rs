@@ -5,6 +5,7 @@ mod alloc;
 mod assets;
 pub mod atexit;
 mod calendar;
+pub use calendar::{decode as decode_tm, encode as encode_tm};
 pub mod cnumfmt;
 mod directories;
 mod environment;

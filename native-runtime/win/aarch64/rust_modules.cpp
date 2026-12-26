@@ -1,6 +1,9 @@
 #include "rust_modules.h"
 
 #include "rust_files.h"
+#include "bionic_tls.h"
+#include "bionic_sync.h"
+#include "bionic_threads.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
@@ -64,11 +67,42 @@ ArmrRtRegisters* Raw(Registers* registers) {
     return reinterpret_cast<ArmrRtRegisters*>(registers);
 }
 
+bool DispatchRust(const ArmrRtRuntime* runtime, std::size_t index,
+                  Registers* registers, std::string* error) {
+    ErrorBuffer message;
+    std::uint64_t duration = UINT64_MAX;
+    const bool ok = message.Finish(armr_rt_call(runtime, index, Raw(registers),
+        &duration, message.data(), message.size()), error);
+    if (ok && duration != UINT64_MAX)
+        registers->nanosleep_requested_duration_diagnostic.Publish(duration);
+    return ok;
+}
+
 }  // namespace
 
 struct RustHost::Access {
     static RustHost& Self(void* context) {
         return *static_cast<RustHost*>(context);
+    }
+    static std::uint64_t SystemQuery(std::uint32_t key) {
+        if (key == 1) return host::ProcessAffinityMask();
+        if (key == 2) return host::AvailableProcessorCount();
+        if (key == 3) return host::CurrentProcessorNumber();
+        host::MemoryStatus status;
+        return host::QueryMemoryStatus(&status) ? status.total_physical : 0;
+    }
+    static int RequestExit(void* context, int code) {
+        auto* manager = Self(context).manager_;
+        if (!manager) return 0;
+        manager->RequestProcessExit(code);
+        return 1;
+    }
+    static int Futex(void* context, std::uint64_t addr, int wake,
+                     std::uint32_t value, std::uint64_t timeout, std::uint32_t* count) {
+        auto* sync = Self(context).sync_;
+        if (!sync) return 38;
+        return wake ? sync->FutexWakePrivate(addr, value, count)
+                    : sync->FutexWaitPrivate(addr, value, timeout);
     }
     static int ValidAssetManager(void* context, std::uint64_t env,
                                  std::uint64_t object) {
@@ -78,10 +112,14 @@ struct RustHost::Access {
     }
     static int Read(void* context, std::uint64_t address, std::uint8_t* to,
                     std::size_t size) {
+        if (!Self(context).memory_)
+            return Self(context).heap_ && Self(context).heap_->Read(address, to, size);
         return Self(context).memory_->Read(address, to, size) ? 1 : 0;
     }
     static int Write(void* context, std::uint64_t address,
                      const std::uint8_t* from, std::size_t size) {
+        if (!Self(context).memory_)
+            return Self(context).heap_ && Self(context).heap_->Write(address, from, size);
         return Self(context).memory_->Write(address, from, size) ? 1 : 0;
     }
     static int Writable(void* context, std::uint64_t address,
@@ -102,6 +140,12 @@ struct RustHost::Access {
                                   int zeroed) {
         GuestHeap* const heap = Self(context).heap_;
         if (heap == nullptr) return 0;
+        if (!Self(context).memory_) {
+            heap->SetAllocDebugTag("thread-errno");
+            const auto storage = heap->Callocate(1, size);
+            heap->SetAllocDebugTag(nullptr);
+            return storage;
+        }
         return zeroed != 0 ? heap->Callocate(1, size) : heap->Allocate(size);
     }
     static int Release(void* context, std::uint64_t address) {
@@ -193,9 +237,15 @@ struct RustHost::Access {
 };
 
 RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
-                   BionicThreadState* threads, BionicFileSystem* files)
+                   BionicThreadState* threads, BionicFileSystem* files, ArmrTls* tls, ArmrTime* time)
     : heap_(heap), memory_(memory), threads_(threads) {
+    host_.threads = threads == nullptr ? nullptr : threads->get();
+    host_.tls = tls;
+    host_.time = time;
     host_.context = this;
+    host_.system_query = Access::SystemQuery;
+    host_.request_exit = Access::RequestExit;
+    host_.futex = Access::Futex;
     host_.read = Access::Read;
     host_.write = Access::Write;
     host_.writable = Access::Writable;
@@ -249,12 +299,14 @@ bool BionicFileSystem::ReleaseLocksForProcessExit(
 }
 
 RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
-                         BionicThreadState* threads, BionicFileSystem* files)
-    : host_(heap, memory, threads, files),
+                         BionicThreadState* threads, BionicFileSystem* files, ArmrTls* tls, ArmrTime* time)
+    : host_(heap, memory, threads, files, tls, time),
       runtime_(armr_rt_create(host_.get())) {}
 
 bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
-                                  std::string* error, GuestJni* jni) {
+                                  std::string* error, GuestJni* jni,
+                                  BionicSync* sync, BionicThreads* manager) {
+    host_.set_process(sync, manager);
     if (registry == nullptr) return false;
     if (armr_rt_version() != ARMR_RT_VERSION) {
         if (error != nullptr)
@@ -271,11 +323,7 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
                 std::string(name, size),
                 [runtime, index](Registers* registers,
                                  std::string* dispatch_error) {
-                    ErrorBuffer message;
-                    return message.Finish(
-                        armr_rt_call(runtime, index, Raw(registers),
-                                     message.data(), message.size()),
-                        dispatch_error);
+                    return DispatchRust(runtime, index, registers, dispatch_error);
                 },
                 error))
             return false;
@@ -378,5 +426,165 @@ bool RustModules::CompleteFinalizer(const ArmrRtFinalizer& done) {
 std::size_t RustModules::DiscardFinalizers() {
     return armr_rt_finalizer_discard(runtime_.get());
 }
+
+}  // namespace isomr
+
+namespace isomr {
+
+// Some standalone native tests use small registries with fixed slot order.
+bool RustModules::RegisterSubset(Aarch64ImportRegistry* registry, std::string* error,
+                                 std::initializer_list<std::string_view> names) {
+    if (!registry || armr_rt_version() != ARMR_RT_VERSION) return false;
+    for (const auto name : names) {
+        std::size_t index = 0;
+        for (; index < armr_rt_import_count(); ++index) {
+            std::size_t size = 0;
+            const auto* candidate = armr_rt_import_name(index, &size);
+            if (name == std::string_view(candidate, size)) break;
+        }
+        if (index == armr_rt_import_count() ||
+            !registry->Register(std::string(name), [this, index](Registers* r, std::string* err) {
+                return DispatchRust(runtime_.get(), index, r, err);
+            }, error)) return false;
+    }
+    return true;
+}
+
+std::size_t RustModules::alternate_stack_count() const {
+    return armr_rt_signal_count(runtime_.get(), 1);
+}
+std::size_t RustModules::action_count() const {
+    return armr_rt_signal_count(runtime_.get(), 0);
+}
+
+BionicThreadState::BionicThreadState(GuestHeap* heap)
+    : state_(armr_threads_create(), armr_threads_destroy),
+      host_(heap, nullptr, nullptr, nullptr) {}
+
+std::optional<std::uint64_t> BionicThreadState::Call(
+    ArmrThreadOp op, std::uint64_t a, std::uint64_t b, std::string* error) const {
+    ErrorBuffer message;
+    std::uint64_t result = 0;
+    if (!message.Finish(armr_threads_call(get(), host_.get(), op, a, b,
+            &result, message.data(), message.size()), error)) return std::nullopt;
+    return result;
+}
+bool BionicThreadState::AttachCurrentThread(std::string* error) {
+    return Call(ARMR_ATTACH, 0, 0, error).has_value();
+}
+bool BionicThreadState::AttachCurrentThreadAt(std::uint64_t storage, std::string* error) {
+    return Call(ARMR_ATTACH_AT, storage, 0, error).has_value();
+}
+bool BionicThreadState::DetachCurrentThread(std::string* error) {
+    return DetachCurrentThread(true, error);
+}
+bool BionicThreadState::DetachCurrentThread(bool release, std::string* error) {
+    const auto storage = Call(ARMR_DETACH, release, 0, error);
+    if (!storage) return false;
+    DetachObserver observer;
+    {
+        const std::lock_guard lock(mutex_);
+        observer = detach_observer_;
+    }
+    if (observer) observer(*storage);
+    return true;
+}
+void BionicThreadState::SetDetachObserver(DetachObserver observer) {
+    const std::lock_guard lock(mutex_);
+    detach_observer_ = std::move(observer);
+}
+std::optional<std::uint64_t> BionicThreadState::CurrentErrnoAddress() const {
+    const auto addr = Call(ARMR_STORAGE);
+    return addr == 0 ? std::nullopt : addr;
+}
+std::optional<std::uint32_t> BionicThreadState::CurrentGuestThreadId() const {
+    const auto id = Call(ARMR_TID);
+    if (!id || !*id) return std::nullopt;
+    return static_cast<std::uint32_t>(*id);
+}
+std::optional<std::uint64_t> BionicThreadState::stack_guard() const {
+    const auto guard = Call(ARMR_GUARD);
+    return guard == 0 ? std::nullopt : guard;
+}
+bool BionicThreadState::IsAttachedStorage(std::uint64_t storage) const {
+    return Call(ARMR_ATTACHED, storage).value_or(0) != 0;
+}
+bool BionicThreadState::SetGuestThreadNice(std::uint32_t id, int n, std::string* error) {
+    return Call(ARMR_SET_NICE, id, static_cast<std::uint64_t>(n), error).has_value();
+}
+std::optional<int> BionicThreadState::GuestThreadNice(std::uint32_t id) const {
+    const auto value = Call(ARMR_NICE, id);
+    if (!value) return std::nullopt;
+    return static_cast<int>(*value);
+}
+bool BionicThreadState::SetGuestThreadAffinity(std::uint32_t id, std::uintptr_t mask,
+                                              std::uintptr_t* previous, std::string* error) {
+    if (!previous) return false;
+    const auto result = Call(ARMR_SET_AFFINITY, id, mask, error);
+    if (!result) return false;
+    *previous = *result;
+    return true;
+}
+std::optional<std::uintptr_t> BionicThreadState::GuestThreadAffinity(std::uint32_t id) const {
+    return Call(ARMR_AFFINITY, id);
+}
+bool BionicThreadState::SetCurrentErrno(std::int32_t n, std::string* error) {
+    return Call(ARMR_SET_ERRNO, static_cast<std::uint64_t>(n), 0, error).has_value();
+}
+bool BionicThreadState::ReadCurrentErrno(std::int32_t* value, std::string* error) const {
+    if (!value) return false;
+    const auto result = Call(ARMR_ERRNO, 0, 0, error);
+    if (!result) return false;
+    *value = static_cast<std::int32_t>(*result);
+    return true;
+}
+int BionicThreadState::SetCurrentThreadName(std::string_view name, std::string*) {
+    return armr_thread_rename(get(), reinterpret_cast<const std::uint8_t*>(name.data()), name.size(), 0);
+}
+int BionicThreadState::SetCurrentJavaThreadName(std::string_view name, std::string*) {
+    return armr_thread_rename(get(), reinterpret_cast<const std::uint8_t*>(name.data()), name.size(), 1);
+}
+std::optional<std::string> BionicThreadState::CurrentThreadName() const {
+    const auto size = armr_thread_name(get(), nullptr, 0);
+    if (size == SIZE_MAX) return std::nullopt;
+    std::string name(size, '\0');
+    if (armr_thread_name(get(), reinterpret_cast<std::uint8_t*>(name.data()), size) != size)
+        return std::nullopt;
+    return name;
+}
+
+BionicTls::BionicTls(BionicThreadState* threads, GuestAddressSpace* memory, std::size_t limit)
+    : state_(armr_tls_create(limit, host::EnvFlag("ISOMR_TLS_TRACE")), armr_tls_destroy),
+      host_(nullptr, memory, threads, nullptr) {}
+std::uint64_t BionicTls::Call(ArmrTlsOp op, std::uint64_t a, std::uint64_t b) const {
+    return armr_tls_call(get(), host_.get(), op, a, b);
+}
+int BionicTls::KeyCreate(std::uint64_t address, std::uint64_t destructor) {
+    return static_cast<int>(Call(ARMR_TLS_CREATE, address, destructor));
+}
+int BionicTls::KeyDelete(std::uint32_t key) {
+    return static_cast<int>(Call(ARMR_TLS_DELETE, key));
+}
+std::uint64_t BionicTls::GetSpecific(std::uint32_t key) const {
+    return Call(ARMR_TLS_GET, key);
+}
+int BionicTls::SetSpecific(std::uint32_t key, std::uint64_t value) {
+    return static_cast<int>(Call(ARMR_TLS_SET, key, value));
+}
+std::vector<BionicTlsDestructorCall> BionicTls::DrainCurrentDestructorPass() {
+    std::vector<BionicTlsDestructorCall> calls(armr_tls_pass(get(), host_.get(), nullptr, 0));
+    if (!calls.empty()) calls.resize(armr_tls_pass(get(), host_.get(), calls.data(), calls.size()));
+    return calls;
+}
+std::size_t BionicTls::DiscardCurrentThreadDestructors() { return Call(ARMR_TLS_DISCARD); }
+bool BionicTls::CompleteCurrentDestructorCall() { return Call(ARMR_TLS_COMPLETE) != 0; }
+bool BionicTls::ClearCurrentThreadValues(std::string* error) {
+    if (Call(ARMR_TLS_CLEAR)) return true;
+    if (error) *error = "current thread is not attached to bionic state";
+    return false;
+}
+std::size_t BionicTls::current_thread_destructor_count() const { return Call(ARMR_TLS_DESTRUCTORS); }
+std::size_t BionicTls::key_count() const { return Call(ARMR_TLS_KEYS); }
+std::size_t BionicTls::thread_value_count() const { return Call(ARMR_TLS_VALUES); }
 
 }  // namespace isomr

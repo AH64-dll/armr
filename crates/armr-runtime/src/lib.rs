@@ -2,8 +2,8 @@
 //! static library and registers every import listed here with its own import
 //! registry (`native-runtime/win/aarch64/rust_modules.cpp`).
 //!
-//! Each module replaces one C++ file. Guest memory, the guest heap and thread
-//! state still belong to C++ and are reached through [`Host`].
+//! Guest memory, heap, thread lifecycle and synchronization still belong to
+//! the native host. [`Host`] also carries the shared Rust service handles.
 #![deny(unsafe_op_in_unsafe_fn)]
 #[allow(unsafe_code)]
 pub mod abi;
@@ -19,13 +19,18 @@ mod mappings;
 mod math;
 mod memory;
 mod numbers;
+mod process;
 mod properties;
 mod random;
 mod scan;
+mod signals;
 mod stdio;
 mod table;
 #[cfg(all(test, unix))]
 mod testing;
+mod threads;
+mod time;
+mod tls;
 
 pub use abi::{Host, Registers};
 use call::{Call, Outcome};
@@ -39,6 +44,7 @@ pub struct Import {
 /// State of one guest process.
 pub struct Runtime {
     host: Host,
+    process: process::Process,
     assets: assets::Assets,
     at_exit: atexit::AtExit,
     log: log::Log,
@@ -52,6 +58,7 @@ impl Runtime {
     pub fn new(host: Host) -> Self {
         Self {
             host,
+            process: process::Process::default(),
             assets: assets::Assets::default(),
             at_exit: atexit::AtExit::default(),
             log: log::Log::default(),

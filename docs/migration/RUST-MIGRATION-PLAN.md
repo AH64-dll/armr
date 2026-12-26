@@ -229,8 +229,8 @@ test game and the Windows gate pass.
 | Step | C++ files | Lines | Notes |
 | --- | --- | ---: | --- |
 | 1. libc leaves, stdio, log, mappings, destructors | done | 6,800 | `crates/armr-runtime` |
-| 2. Files and assets | Ported, verification in progress | 5,900 | Rust owns descriptors, mounts and assets. Linux maps read-only package data on demand. |
-| 3. Time, process, signals, TLS | `bionic_time`, `bionic_process`, `bionic_signals`, `bionic_tls`, `bionic_thread_state` | 4,800 | |
+| 2. Files and assets | Ready for review in #5 | 5,900 | Rust owns descriptors, mounts and assets. Linux maps read-only package data on demand. |
+| 3. Time, process, signals, TLS and thread state | Ported, verification in progress | 4,800 | 411 of 999 imports in Rust. Native timer and test callbacks remain. |
 | 4. Guest memory | `guest_heap`, `guest_address_space`, `bionic_memory` | 4,000 | On the JIT's hot path: measure before and after |
 | 5. ELF loader and `dlopen` | `elf64_loader`, `elf64_modules`, `bionic_dynamic_loader` | 3,000 | Start from `armr-elf` |
 | 6. Threads and synchronization | `bionic_threads`, `bionic_sync` | 4,200 | Replace polling waits (M3 step 5) |

@@ -1,7 +1,6 @@
 #include "bionic_runtime.h"
 
 #include "bionic_memory.h"
-#include "bionic_process.h"
 
 #include <cstdio>
 #include <utility>
@@ -36,19 +35,17 @@ BionicRuntime::BionicRuntime(
             heap_watch_range_offset, heap_watch_range_size),
       address_space_(&heap_),
       thread_state_(&heap_),
-      process_identity_(&heap_),
       time_(&heap_, &address_space_, &thread_state_, {}, nanosleep_backend,
             std::move(waitable_timer_api),
             nanosleep_callsite_telemetry_enabled),
       files_(&heap_, &address_space_, &thread_state_, std::move(file_mounts),
              std::move(current_directory)),
-      signals_(&address_space_, &thread_state_),
       dynamic_loader_(&heap_, &address_space_, &thread_state_,
                       executor_factory,
                       std::move(dlopen_sibling_libraries)),
-      rust_modules_(&heap_, &address_space_, &thread_state_, &files_),
-      sync_(&address_space_),
       tls_(&thread_state_, &address_space_),
+      rust_modules_(&heap_, &address_space_, &thread_state_, &files_, tls_.get(), time_.get()),
+      sync_(&address_space_),
       jni_(&heap_, &address_space_, &thread_state_, &files_, jni_backend),
       jumps_(&address_space_, &thread_state_),
       gles_(&heap_, &address_space_),
@@ -100,19 +97,9 @@ bool BionicRuntime::Initialize(
     if (!time_.ValidateConfiguration(error)) return false;
     if (!gles_.Initialize(error) ||
         !RegisterBionicMemoryImports(&imports_, &heap_, error) ||
-        !time_.RegisterImports(&imports_, error) ||
-        !RegisterBionicProcessImports(&imports_, &address_space_, &files_,
-                                      &thread_state_, &sync_,
-                                      &process_identity_, &threads_,
-                                      error) ||
-        !signals_.RegisterImports(&imports_, error) ||
         !dynamic_loader_.RegisterImports(&imports_, error) ||
-        !rust_modules_.RegisterImports(&imports_, error, &jni_) ||
-        !RegisterBionicErrnoImport(&imports_, &thread_state_, error) ||
-        !RegisterBionicThreadIdentityImports(&imports_, &address_space_,
-                                             &thread_state_, error) ||
+        !rust_modules_.RegisterImports(&imports_, error, &jni_, &sync_, &threads_) ||
         !RegisterBionicSyncImports(&imports_, &sync_, &thread_state_, error) ||
-        !RegisterBionicTlsImports(&imports_, &tls_, error) ||
         !RegisterBionicThreadLifecycleImports(&imports_, &threads_, error) ||
         !jumps_.RegisterImports(&imports_, error) ||
         !gles_.RegisterImports(&imports_, error) ||
@@ -362,20 +349,10 @@ bool BionicRuntime::Shutdown(std::string* error) {
         case ShutdownStage::kRustModules:
             if (!run_stage(shutdown_stage_, rust_modules_.Shutdown(error)))
                 return false;
-            shutdown_stage_ = ShutdownStage::kSignals;
-            break;
-        case ShutdownStage::kSignals:
-            if (!run_stage(shutdown_stage_, signals_.Shutdown(error)))
-                return false;
             shutdown_stage_ = ShutdownStage::kJni;
             break;
         case ShutdownStage::kJni:
             if (!run_stage(shutdown_stage_, jni_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kProcessIdentity;
-            break;
-        case ShutdownStage::kProcessIdentity:
-            if (!run_stage(shutdown_stage_, process_identity_.Shutdown(error)))
                 return false;
             shutdown_stage_ = ShutdownStage::kGles;
             break;
