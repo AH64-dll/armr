@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 9u
+#define ARMR_RT_VERSION 10u
 
 #ifdef __cplusplus
 extern "C" {
@@ -101,6 +101,18 @@ typedef struct ArmrSpace {
 int armr_space_access(const ArmrSpace*, uint32_t, uint64_t, void*, size_t);
 int armr_space_call(const ArmrSpace*, uint32_t, uint64_t, uint64_t, uint64_t,
                     uint64_t*, char*, size_t);
+
+typedef struct ArmrRegistry ArmrRegistry;
+ArmrRegistry* armr_registry_create(uint64_t, size_t, int);
+void armr_registry_destroy(ArmrRegistry*);
+int armr_registry_add(ArmrRegistry*, uint32_t, const char*, size_t, uint64_t, uint32_t, char*, size_t);
+int armr_registry_lookup(const ArmrRegistry*, const char*, size_t, uint32_t, uint64_t*);
+int armr_registry_read(const ArmrRegistry*, uint64_t, uint8_t*, size_t);
+size_t armr_registry_count(const ArmrRegistry*);
+uint64_t armr_registry_begin(const ArmrRegistry*, uint32_t, uint64_t, const ArmrRtRegisters*);
+void armr_registry_finish(const ArmrRegistry*, uint64_t, uint32_t, const uint64_t*, uint64_t, int, int, uint64_t, const char*, size_t);
+uint64_t armr_registry_last(const ArmrRegistry*, uint32_t);
+void armr_registry_recent(const ArmrRegistry*, uint32_t, size_t, ArmrRtText, void*);
 
 typedef struct ArmrWorkers ArmrWorkers;
 typedef struct ArmrSync ArmrSync;

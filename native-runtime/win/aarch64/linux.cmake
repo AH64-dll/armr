@@ -64,8 +64,9 @@ target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC
-    aarch64_guest_session.cpp
-    aarch64_profile_runtime.cpp
+    dynarmic_adapter.cpp
+    native_profile.cpp
+    ../../../games/ctr.diagnostics.cpp
     rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
@@ -86,7 +87,7 @@ add_library(ArmrRuntimeCore STATIC
     guest_jni.cpp
     host_audio.cpp
     host_platform.cpp
-    import_registry.cpp
+    rust_registry.cpp
     host_window_sdl.cpp
     native_gles.cpp
     native_opensles.cpp)

@@ -4,6 +4,30 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Import registry and CPU sessions (M5 step 7)
+
+The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,
+stub generation, journal, thread-local dispatch history, AAPCS64 argument
+staging, execution loop, processor allocation, guest memory routing and
+profile lifecycle into Rust. The same 473 of 999 handlers run in Rust.
+See [CPU sessions and import dispatch](../ARCHITECTURE.md#cpu-sessions-and-import-dispatch).
+
+Nested calls now borrow a temporary JIT without replacing the outer
+session's signal registration. A small guest stack no longer clears
+memory below its allocation. Protected reads fail even when demand-zero
+compatibility is enabled. The ARM64 test game exercises a mixed call
+that exhausts both register banks and checks stack arguments.
+
+All 290 workspace tests passed. Formatting, baseline inventory and Clippy
+on Linux and for the Windows target also passed.
+
+The old registry and session implementation files have been removed from
+both build paths. Native adapters still contain substantial Dynarmic
+callbacks, fault reporting, host sampling and profile integration. The
+existing optional diagnostic hooks moved to `games/ctr.diagnostics.cpp`.
+Commercial games, physical GPU output, audible playback and Windows
+gameplay remain unverified.
+
 ## Threads and synchronization (M5 step 6)
 
 The `rust-thread-lifecycle` branch stacks on #8. ABI 9 routes 49 more

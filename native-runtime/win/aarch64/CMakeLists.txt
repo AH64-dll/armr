@@ -154,8 +154,9 @@ target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrElf64Loader STATIC
-    aarch64_guest_session.cpp
-    aarch64_profile_runtime.cpp
+    dynarmic_adapter.cpp
+    native_profile.cpp
+    ../../../games/ctr.diagnostics.cpp
     rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
@@ -177,7 +178,7 @@ add_library(ArmrElf64Loader STATIC
     host_audio.cpp
     host_platform.cpp
     worker_execution_telemetry.h
-    import_registry.cpp)
+    rust_registry.cpp)
 # host_audio.cpp loads the Rust audio library (crates/armr-audio-host) at run
 # time; nothing links against it.
 target_sources(ArmrElf64Loader PRIVATE native_gles.cpp native_opensles.cpp

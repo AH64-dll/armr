@@ -36,15 +36,45 @@ Source lives in `native-runtime/win/`:
 | Entry points | `aarch64/ctr_entry_probe.cpp` (`--game` host), `aarch64/candy_entry_probe.cpp`, `../../launcher/main.cpp` |
 | Profiles and scripts | `aarch64/game_profile.*`, `aarch64/game_script.cpp` (LuaJIT host) |
 | Loading | `armr-elf`, `armr-runtime/src/elf/`, `dl.rs`, native adapters `aarch64/rust_elf.cpp` and `rust_dl.cpp` |
-| Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
+| Execution | `armr-runtime/src/cpu.rs`, `cpu/`, `profile.rs`, native adapters `aarch64/dynarmic_adapter.cpp` and `native_profile.cpp` |
 | Memory | `armr-runtime/src/heap/`, `space.rs`, `arena.rs`, native adapter `aarch64/rust_memory.cpp` |
-| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization and jumps) |
-| Imports | `aarch64/import_registry.cpp` |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state, TLS, worker lifecycle and synchronization, linked through `aarch64/rust_modules.cpp`), `aarch64/native_workers.cpp` (host callbacks) and `bionic_jumps.cpp` |
+| Imports | `armr-runtime/src/registry.rs`, `registry/trace.rs` and the callback adapter `aarch64/rust_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
-| Audio (paced, silent) | `aarch64/native_opensles.cpp` |
+| Audio | `aarch64/native_opensles.cpp` and `armr-audio-host` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## CPU sessions and import dispatch
+
+ABI 10 separates registry ownership from implementation of the registered
+handlers. Rust allocates symbols and builds the AArch64 service stubs for
+all callable imports. Data symbols do not consume an immediate. The host
+seals the registry before execution. The journal tracks 64 dispatches by
+sequence number, so a delayed completion cannot overwrite a newer call.
+JNI histories are local to the calling host thread. The native adapter
+retains the C++ handlers that still use `std::function`.
+
+Rust stages integer and vector registers independently, aligns spilled
+arguments on the guest stack and clears reused stack space within the
+allocation. It drives execution slices, counts ticks, assigns exclusive
+monitor processors, samples PCs and checks data transfers. Fast heap
+reads check access permissions before supplying demand-zero bytes.
+The low compatibility window and synthetic return address apply only to
+data reads. Low writes are discarded, while the return address is read-only.
+
+The Rust profile owns initializer and finalizer order and caches separate
+sessions for attached calls and guest callbacks. A nested call uses a
+temporary session while the outer session is busy. Detach removes both
+cache entries. A running call retains its native handle until it returns.
+
+`armr_cpu.h` connects these services to Dynarmic. Native code still sets up
+the JIT, installs breakpoints, delivers register snapshots and memory
+watch metadata, samples host threads and invokes the host's JNI and loader
+callbacks. Optional build-specific diagnostic breakpoints live in
+`games/ctr.diagnostics.cpp`. They install on the owning thread and track
+installation on the session itself.
 
 ## ELF loading and libdl
 

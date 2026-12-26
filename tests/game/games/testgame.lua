@@ -18,6 +18,12 @@ function main()
     end
 
     call("create", armr.new_string("/data"))
+    local mixed, err = armr.call_export_entry("armr_test_arguments", {
+        1, {f64=2.5}, 3, {f32=4.5}, 5, {f64=6.5}, 7, {f32=8.5},
+        9, {f64=10.5}, 11, {f32=12.5}, 13, {f64=14.5}, 15, {f32=16.5},
+        {f64=17.5}, 18, {f32=19.5},
+    })
+    if mixed ~= 42 then error(err or "mixed register and stack call failed") end
     call("resize", W, H)
     armr.show_window()
 

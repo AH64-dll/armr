@@ -10,11 +10,11 @@ its CI gate and by reading the code; playing on Windows comes later.
 
 | Part | State |
 | --- | --- |
-| Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output, files, assets, process state, time, signals, TLS, thread state, guest memory, ELF loading, libdl, guest workers and synchronization. |
+| Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output, files, assets, process state, time, signals, TLS, thread state, guest memory, ELF loading, libdl, guest workers, synchronization, import registration and CPU session policy. |
 | `armr` command | Done in Rust: `list`, `import`, `run`, `stop`, `remove`. It replaced the Linux scripts. On Windows it is built and unit-tested by CI; the PowerShell scripts and `Armr.cmd` stay until it has been used there. |
 | Linux | The runtime builds, its seven test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
 | Windows | Full build and zero-payload gate in CI. No game run since the Rust modules went in. |
-| Still C++ | About 61,000 lines: CPU sessions, native worker and sampling callbacks, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
+| Still C++ | Dynarmic and profile adapters, native worker and sampling callbacks, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
 
 What changed in revision 3.0, and why:
 
@@ -191,7 +191,7 @@ after (`ISOMR_PRESENT_COST`, `ISOMR_CTR_FRAMES`, first-frame time):
    needed, use two pixel-pack buffers so the read never stalls the GPU.
    Linux presents directly from the start.
 2. **Guest memory.** The README used to say every guest memory access goes
-   through a checked callback, while `aarch64_guest_session.cpp` already
+   through a checked callback, while `dynarmic_adapter.cpp` already
    tries a page table and the Candy Crush probe has an opt-in
    `direct-heap-page-table` option. Measure which path the games take;
    enable Dynarmic's page table (and fastmem where the address space allows)
@@ -233,8 +233,8 @@ test game and the Windows gate pass.
 | 3. Time, process, signals, TLS and thread state | Ready for review in #6 | 4,800 | 411 of 999 imports in Rust. Native timer and test callbacks remain. |
 | 4. Guest memory | Ready for review in #7 | 4,000 | 418 of 999 imports in Rust. See PROGRESS.md for timings. |
 | 5. ELF loader and `dlopen` | Ready for review in #8 | 3,000 | Uses `armr-elf` in the running host. Rust handles 424 of 999 imports. |
-| 6. Threads and synchronization | Ported on `rust-thread-lifecycle` | 4,200 | Rust handles 473 of 999 imports, owns worker lifetimes and runs thread-local destructors at exit. |
-| 7. Import registry and CPU sessions | `import_registry`, `aarch64_*` | 8,200 | Dynarmic stays C++ behind a small C layer |
+| 6. Threads and synchronization | Ready for review in #9 | 4,200 | Rust handles 473 of 999 imports, owns worker lifetimes and runs thread-local destructors at exit. |
+| 7. Import registry and CPU sessions | Ported on `rust-cpu-sessions` | 8,200 | Rust owns registration, call frames, execution budgets, session caching and profile lifetime. The native Dynarmic and host adapters still need shrinking. See PROGRESS.md. |
 | 8. JNI | `guest_jni` | 18,000 | Split by Java class first |
 | 9. OpenGL ES and OpenSL | `native_gles`, `native_opensles` | 15,000 | A table of entry points checked against the headers; M6 goes here |
 | 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
