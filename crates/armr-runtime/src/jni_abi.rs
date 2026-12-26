@@ -1,0 +1,273 @@
+//! Borrowed class and member names from the JNI host.
+use super::*;
+use crate::jni;
+#[repr(C)]
+struct Name {
+    data: *const c_char,
+    len: usize,
+}
+impl Name {
+    unsafe fn text(&self) -> Option<&str> {
+        if self.data.is_null() || self.len == 0 || self.len > isize::MAX as usize {
+            return None;
+        }
+        // SAFETY: the host holds the field under its lock for the call.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(self.data.cast(), self.len) }).ok()
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_integer(class: Name, name: Name, out: &mut i32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: both views belong to the locked field.
+        let Some(n) =
+            (unsafe { class.text().zip(name.text()) }).and_then(|(c, k)| jni::integer(c, k))
+        else {
+            return 0;
+        };
+        *out = n;
+        1
+    }))
+    .unwrap_or(0)
+}
+type Receive = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32;
+#[no_mangle]
+unsafe extern "C" fn armr_jni_string(
+    class: Name,
+    name: Name,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: both views belong to the locked field.
+        let Some(s) =
+            (unsafe { class.text().zip(name.text()) }).and_then(|(c, k)| jni::string(c, k))
+        else {
+            return 0;
+        };
+        // SAFETY: the receiver copies the borrowed string synchronously.
+        unsafe { receive(ctx, s.as_ptr().cast(), s.len()) }
+    }))
+    .unwrap_or(0)
+}
+
+use armr_jni::{
+    abi::{field_kind, method_signature},
+    text::{JavaString, MAX_UTF16_UNITS},
+};
+#[no_mangle]
+unsafe extern "C" fn armr_jni_descriptor(input: Name, method: i32) -> i32 {
+    catch_unwind(|| {
+        // SAFETY: descriptor is borrowed for the duration of this check.
+        let Some(s) = (unsafe { input.text() }) else {
+            return 0;
+        };
+        match method {
+            0 => field_kind(s).is_ok(),
+            1 => method_signature(s, true).is_ok(),
+            2 => method_signature(s, false).is_ok(),
+            _ => false,
+        }
+        .into()
+    })
+    .unwrap_or(0)
+}
+type Units = unsafe extern "C" fn(*mut c_void, *const u16, usize) -> i32;
+#[no_mangle]
+unsafe extern "C" fn armr_jni_decode(
+    input: Name,
+    ctx: *mut c_void,
+    receive: Option<Units>,
+    unit_count: *mut usize,
+    byte_count: *mut usize,
+) -> i32 {
+    catch_unwind(|| {
+        let bytes = if input.len == 0 {
+            &[][..]
+        } else {
+            if input.data.is_null() || input.len > 3 * MAX_UTF16_UNITS {
+                return 0;
+            }
+            // SAFETY: borrowed string storage is live during this call.
+            unsafe { std::slice::from_raw_parts(input.data.cast(), input.len) }
+        };
+        let Ok(value) = JavaString::from_storage(bytes) else {
+            return 0;
+        };
+        // SAFETY: outputs are separate optional host counters, and the
+        // receiver synchronously copies the UTF-16 slice without unwinding.
+        unsafe {
+            if let Some(out) = unit_count.as_mut() {
+                *out = value.units().len();
+            }
+            if let Some(out) = byte_count.as_mut() {
+                *out = value.modified_utf8_len();
+            }
+            receive.map_or(1, |emit| {
+                emit(ctx, value.units().as_ptr(), value.units().len())
+            })
+        }
+    })
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_encode(
+    data: *const u16,
+    len: usize,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(|| {
+        let units = if len == 0 {
+            &[][..]
+        } else {
+            if data.is_null() || len > MAX_UTF16_UNITS {
+                return 0;
+            }
+            // SAFETY: host lends an aligned vector of len UTF-16 units.
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        let Ok(value) = JavaString::from_units(units) else {
+            return 0;
+        };
+        let bytes = value.modified_utf8();
+        // SAFETY: receiver copies bytes before the vector drops.
+        unsafe { receive(ctx, bytes.as_ptr().cast(), bytes.len()) }
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_jni_scalar(
+    class: Name,
+    name: Name,
+    signature: Name,
+    out: &mut u32,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the host holds all three views for the duration of this call.
+        let Some(((c, n), s)) = (unsafe { class.text().zip(name.text()).zip(signature.text()) })
+        else {
+            return 0;
+        };
+        let Some(value) = jni::scalar(c, n, s) else {
+            return 0;
+        };
+        *out = value;
+        1
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_jni_lookup(
+    class: Name,
+    key: Name,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(|| {
+        // SAFETY: names are borrowed for this call. The result is static.
+        let Some((c, k)) = (unsafe { class.text().zip(key.text()) }) else {
+            return 0;
+        };
+        let Some(s) = jni::lookup(c, k) else { return 0 };
+        unsafe { receive(ctx, s.as_ptr().cast(), s.len()) }
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_jni_slot(
+    vm: i32,
+    index: usize,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    use jni::table::{slot, Slot};
+    catch_unwind(|| {
+        let Some(entry) = slot(vm != 0, index) else {
+            return 0;
+        };
+        let kind = match entry {
+            Slot::Reserved => return 1,
+            Slot::Implemented(_) => 2,
+            Slot::Unsupported(_) => 3,
+        };
+        let name = entry.name();
+        // SAFETY: receiver copies the borrowed import name synchronously.
+        if unsafe { receive(ctx, name.as_ptr().cast(), name.len()) } == 0 {
+            0
+        } else {
+            kind
+        }
+    })
+    .unwrap_or(0)
+}
+
+use crate::{heap::Heap, jni::reference};
+
+#[no_mangle]
+unsafe extern "C" fn armr_jni_allocate(heap: &Heap, kind: u32, ty: Name, input: Name) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: native strings remain borrowed during object allocation.
+        let ty = if ty.len == 0 {
+            ""
+        } else if let Some(t) = unsafe { ty.text() } {
+            t
+        } else {
+            return 0;
+        };
+        let bytes = if input.len == 0 {
+            &[][..]
+        } else {
+            if input.data.is_null() || input.len > isize::MAX as usize {
+                return 0;
+            }
+            // SAFETY: input is the caller's immutable payload.
+            unsafe { std::slice::from_raw_parts(input.data.cast(), input.len) }
+        };
+        reference::allocate(heap, kind, ty, bytes).unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_recover(
+    heap: &Heap,
+    addr: u64,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(name) = reference::recover(heap, addr) else {
+            return 0;
+        };
+        // SAFETY: the native receiver copies this string before returning.
+        unsafe { receive(ctx, name.as_ptr().cast(), name.len()) }
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_matches(source: Name, target: Name, assignable: i32) -> i32 {
+    catch_unwind(|| {
+        // SAFETY: the native caller holds both class names through the call.
+        let Some((a, b)) = (unsafe { source.text().zip(target.text()) }) else {
+            return 0;
+        };
+        if assignable != 0 {
+            reference::assignable(a, b)
+        } else {
+            reference::matches(a, b)
+        }
+        .into()
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+extern "C" fn armr_jni_va_valid(list: &armr_jni::abi::VaList) -> i32 {
+    catch_unwind(|| list.valid().into()).unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_jni_general(list: &armr_jni::abi::VaList, index: usize) -> u64 {
+    catch_unwind(|| list.general(index).unwrap_or(0)).unwrap_or(0)
+}

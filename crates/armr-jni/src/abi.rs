@@ -179,7 +179,14 @@ pub fn read_varargs(
         |n: usize| i32::from_le_bytes(b[n..n + 4].try_into().expect("fixed va_list layout"));
     let (mut stack, gr, vr) = (word(0), word(8), word(16));
     let (mut go, mut vo) = (offset(24), offset(28));
-    if !(-64..=0).contains(&go) || go % 8 != 0 || !(-128..=0).contains(&vo) || vo % 16 != 0 {
+    let list = VaList {
+        stack,
+        general_top: gr,
+        vector_top: vr,
+        general_offset: go,
+        vector_offset: vo,
+    };
+    if !list.valid() {
         return Err(AbiError::InvalidVaList);
     }
     sig.parameters
@@ -209,4 +216,57 @@ pub fn read_varargs(
             })
         })
         .collect()
+}
+
+/// AAPCS64 va_list as stored in the little-endian 64-bit guest.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VaList {
+    pub stack: u64,
+    pub general_top: u64,
+    pub vector_top: u64,
+    pub general_offset: i32,
+    pub vector_offset: i32,
+}
+impl VaList {
+    pub fn valid(&self) -> bool {
+        (-64..=0).contains(&self.general_offset)
+            && self.general_offset % 8 == 0
+            && (-128..=0).contains(&self.vector_offset)
+            && self.vector_offset % 16 == 0
+    }
+    /// Locates a general argument for methods whose arguments are exclusively
+    /// integers or references. Mixed signatures use read_varargs.
+    pub fn general(&self, index: usize) -> Result<u64, AbiError> {
+        if !self.valid() {
+            return Err(AbiError::InvalidVaList);
+        }
+        let saved = self.general_offset.unsigned_abs() as usize / 8;
+        let at = if index < saved {
+            self.general_top.checked_sub(((saved - index) * 8) as u64)
+        } else {
+            let displacement = (index - saved).checked_mul(8).ok_or(AbiError::Bounds)?;
+            self.stack
+                .checked_add(7)
+                .and_then(|s| (s & !7).checked_add(displacement as u64))
+        };
+        at.filter(|&a| a != 0 && a.checked_add(7).is_some())
+            .ok_or(AbiError::Bounds)
+    }
+}
+#[test]
+fn general_slots_reject_bad_offsets_and_arithmetic_overflow() {
+    let mut list = VaList {
+        stack: 0x2001,
+        general_top: 0x1000,
+        general_offset: -16,
+        ..Default::default()
+    };
+    assert_eq!(list.general(0), Ok(0xff0));
+    assert_eq!(list.general(2), Ok(0x2008));
+    assert_eq!(list.general(usize::MAX), Err(AbiError::Bounds));
+    list.general_top = 8;
+    assert_eq!(list.general(0), Err(AbiError::Bounds));
+    list.vector_offset = -8;
+    assert_eq!(list.general(2), Err(AbiError::InvalidVaList));
 }

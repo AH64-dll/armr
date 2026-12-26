@@ -4,6 +4,27 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## JNI (M5 step 8, in progress)
+
+`rust-guest-jni` stacks on #10. ABI 11 links `armr-jni` into the host.
+The first changes split Android fields and selected methods by class and
+unify JNI table construction. The 233 environment slots include four
+reserved slots, 121 implemented slots and 108 unsupported slots. Several
+narrow integer calls share a handler. The import count remains 999, with
+473 handlers registered directly from Rust.
+
+The test game exercises audio flags and device IDs, signed static fields,
+the Context service token, modified UTF-8 and a maximum-size UTF-16 string.
+See [Java compatibility classes](../ARCHITECTURE.md#java-compatibility-classes).
+At the first checkpoint, 297 workspace tests, both Clippy targets, formatting,
+inventory and seven native Linux programs passed. The software GLES run
+passed 53 checks with 181 frames, two touches, 144 audio callbacks and
+921,600 lit pixels at frame 120. The original ELF fixture caught two
+regressions during the port. Static fields reject an unrelated class,
+and short malformed strings are rejected at decode time as before.
+The JNI step remains open while the C++ host owns reference tracking,
+arrays, backend calls and most method dispatch.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,

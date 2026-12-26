@@ -10,6 +10,7 @@
 #endif
 
 #include "guest_jni.h"
+#include "armr_jni.h"
 
 #include "rust_files.h"
 #include "bionic_thread_state.h"
@@ -38,6 +39,19 @@
 
 namespace isomr {
 namespace {
+
+ArmrJniText JniText(std::string_view value) {
+    return {value.data(), value.size()};
+}
+int ReceiveJniText(void* context, const char* data, std::size_t length) noexcept {
+    try {
+        static_cast<std::string*>(context)->assign(data, length);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
 
 constexpr std::string_view kGetVersion = "__isomr_jni_get_version";
 constexpr std::string_view kFindClass = "__isomr_jni_find_class";
@@ -294,13 +308,11 @@ constexpr std::uint32_t kJniVersion11 = 0x00010001U;
 constexpr std::uint32_t kJniVersion12 = 0x00010002U;
 constexpr std::uint32_t kJniVersion14 = 0x00010004U;
 constexpr std::uint32_t kJniVersion16 = 0x00010006U;
-constexpr std::uint32_t kCompatibilityObjectMagic = 0x4b4c4a4fU;
 
 // JNI reference-op census: [0]=NewGlobalRef, [1]=DeleteGlobalRef,
 // [2]=DeleteLocalRef. Bounded periodic totals identify churn-bound
 // phases (deserialization loops that marshal object refs per record).
 std::atomic<std::uint64_t> ref_op_counts[3];
-constexpr std::size_t kCompatibilityObjectSize = 0x40;
 constexpr std::size_t kMaximumByteArraySize = 64U * 1024U * 1024U;
 constexpr std::size_t kMaximumObjectArrayLength = 1024U * 1024U;
 constexpr std::size_t kMaximumRegisteredNativeMethods = 4096;
@@ -349,48 +361,14 @@ bool IsStringTypeName(std::string_view type) {
     return NormalizeCompatibilityType(type) == "java/lang/String";
 }
 
-// JNI receiver types are slashed ('Lpkg/Type;' or 'pkg/Type') while Nimble
-// declares methods under dotted class names; compare with slash/dot and
-// enclosing-L tolerance.
 bool ReceiverClassMatches(std::string_view receiver,
                           std::string_view declaring) {
-    const auto strip = [](std::string_view t) {
-        return t.size() >= 2 && t.front() == 'L' && t.back() == ';'
-                   ? t.substr(1, t.size() - 2)
-                   : t;
-    };
-    const std::string_view r = strip(receiver);
-    const std::string_view d = strip(declaring);
-    if (r == d) return true;
-    if (r.size() != d.size()) return false;
-    for (std::size_t i = 0; i < r.size(); ++i) {
-        const char a = r[i];
-        const char b = d[i];
-        if (a == b) continue;
-        if ((a == '/' && b == '.') || (a == '.' && b == '/')) continue;
-        return false;
-    }
-    return true;
+    return armr_jni_matches(JniText(receiver), JniText(declaring), 0) != 0;
 }
 
 bool IsCompatibilityAssignable(std::string_view source,
                                std::string_view target) {
-    const std::string normalized_source = NormalizeCompatibilityType(source);
-    const std::string normalized_target = NormalizeCompatibilityType(target);
-    if (normalized_source == normalized_target) return true;
-    if (normalized_target == "java/lang/Object") return true;
-    if (normalized_source == "android/app/Activity" &&
-        normalized_target == "android/content/Context")
-        return true;
-    if ((normalized_source == "android/view/MotionEvent" ||
-         normalized_source == "android/view/KeyEvent") &&
-        normalized_target == "android/view/InputEvent")
-        return true;
-    if (normalized_source.starts_with('[') &&
-        (normalized_target == "java/lang/Cloneable" ||
-         normalized_target == "java/io/Serializable"))
-        return true;
-    return false;
+    return armr_jni_matches(JniText(source), JniText(target), 1) != 0;
 }
 
 bool IsSafeRelativeAssetPath(std::string_view path) {
@@ -420,52 +398,11 @@ std::uint64_t AllocateCompatibilityReference(
         SetError(error, "compatibility reference heap is invalid");
         return 0;
     }
-    const std::string normalized_type = NormalizeCompatibilityType(type);
-    const std::string_view object_class =
-        kind == CompatibilityReferenceKind::kClass
-            ? std::string_view("java/lang/Class")
-            : kind == CompatibilityReferenceKind::kString
-                  ? std::string_view("java/lang/String")
-                  : std::string_view(normalized_type);
-    const std::string_view payload =
-        kind == CompatibilityReferenceKind::kClass
-            ? std::string_view(normalized_type)
-            : kind == CompatibilityReferenceKind::kString ? value
-                                                          : std::string_view{};
-    const bool has_payload = kind != CompatibilityReferenceKind::kObject;
-    const std::size_t total = kCompatibilityObjectSize + object_class.size() +
-                              1 + (has_payload ? payload.size() + 1 : 0);
-    const std::uint64_t allocation = heap->Callocate(1, total);
-    if (allocation == 0) {
+    const auto allocation = armr_jni_allocate(
+        heap->get(), static_cast<std::uint32_t>(kind), JniText(type), JniText(value));
+    if (allocation == 0)
         SetError(error, "compatibility reference allocation failed");
-        return 0;
-    }
-    const std::uint64_t class_address =
-        allocation + kCompatibilityObjectSize;
-    const std::uint64_t payload_address =
-        has_payload ? class_address + object_class.size() + 1 : allocation;
-    std::array<std::uint8_t, kCompatibilityObjectSize> object{};
-    constexpr std::uint32_t kPinned = 1;
-    std::memcpy(object.data(), &kCompatibilityObjectMagic,
-                sizeof(kCompatibilityObjectMagic));
-    std::memcpy(object.data() + 4, &kPinned, sizeof(kPinned));
-    std::memcpy(object.data() + 8, &class_address, sizeof(class_address));
-    std::memcpy(object.data() + 0x10, &payload_address,
-                sizeof(payload_address));
-    std::memcpy(object.data() + 0x38, &allocation, sizeof(allocation));
-    const char terminator = '\0';
-    const bool written =
-        heap->Write(allocation, object.data(), object.size()) &&
-        heap->Write(class_address, object_class.data(), object_class.size()) &&
-        heap->Write(class_address + object_class.size(), &terminator, 1) &&
-        (!has_payload ||
-         (heap->Write(payload_address, payload.data(), payload.size()) &&
-          heap->Write(payload_address + payload.size(), &terminator, 1)));
-    if (written) return allocation;
-    std::string ignored;
-    (void)heap->Release(allocation, &ignored);
-    SetError(error, "compatibility reference initialization failed");
-    return 0;
+    return allocation;
 }
 
 std::uint64_t AllocateJniReference(
@@ -493,132 +430,22 @@ bool IsSupportedVersion(std::uint64_t value) {
            version == kJniVersion14 || version == kJniVersion16;
 }
 
-bool IsImplementedEnvironmentSlot(std::size_t slot) {
-    return slot == GuestJni::kGetVersionSlot ||
-           slot == GuestJni::kFindClassSlot ||
-           slot == GuestJni::kFromReflectedMethodSlot ||
-           slot == GuestJni::kToReflectedMethodSlot ||
-           slot == GuestJni::kGetStaticMethodIdSlot ||
-           slot == GuestJni::kGetStaticFieldIdSlot ||
-           slot == GuestJni::kGetStaticObjectFieldSlot ||
-           slot == GuestJni::kGetStaticIntFieldSlot ||
-           slot == GuestJni::kCallStaticObjectMethodSlot ||
-           slot == GuestJni::kCallStaticObjectMethodVSlot ||
-           slot == GuestJni::kCallStaticObjectMethodASlot ||
-           slot == GuestJni::kCallStaticBooleanMethodSlot ||
-           slot == GuestJni::kCallStaticBooleanMethodVSlot ||
-           slot == GuestJni::kCallStaticBooleanMethodASlot ||
-           slot == GuestJni::kCallStaticByteMethodSlot ||
-           slot == GuestJni::kCallStaticByteMethodVSlot ||
-           slot == GuestJni::kCallStaticByteMethodASlot ||
-           slot == GuestJni::kCallStaticCharMethodSlot ||
-           slot == GuestJni::kCallStaticCharMethodVSlot ||
-           slot == GuestJni::kCallStaticCharMethodASlot ||
-           slot == GuestJni::kCallStaticShortMethodSlot ||
-           slot == GuestJni::kCallStaticShortMethodVSlot ||
-           slot == GuestJni::kCallStaticShortMethodASlot ||
-           slot == GuestJni::kCallStaticIntMethodSlot ||
-           slot == GuestJni::kCallStaticIntMethodVSlot ||
-           slot == GuestJni::kCallStaticIntMethodASlot ||
-           slot == GuestJni::kCallStaticLongMethodSlot ||
-           slot == GuestJni::kCallStaticLongMethodVSlot ||
-           slot == GuestJni::kCallStaticLongMethodASlot ||
-           slot == GuestJni::kCallStaticVoidMethodSlot ||
-           slot == GuestJni::kCallStaticVoidMethodVSlot ||
-           slot == GuestJni::kCallStaticVoidMethodASlot ||
-           slot == GuestJni::kGetMethodIdSlot ||
-           slot == GuestJni::kGetFieldIdSlot ||
-           slot == GuestJni::kGetObjectFieldSlot ||
-           slot == GuestJni::kGetIntFieldSlot ||
-           slot == GuestJni::kGetLongFieldSlot ||
-           slot == GuestJni::kGetFloatFieldSlot ||
-           slot == GuestJni::kGetDoubleFieldSlot ||
-           slot == GuestJni::kNewObjectSlot ||
-           slot == GuestJni::kNewObjectVSlot ||
-           slot == GuestJni::kNewObjectASlot ||
-           slot == GuestJni::kNewStringSlot ||
-           slot == GuestJni::kGetStringLengthSlot ||
-           slot == GuestJni::kGetStringCharsSlot ||
-           slot == GuestJni::kReleaseStringCharsSlot ||
-           slot == GuestJni::kNewStringUtfSlot ||
-           slot == GuestJni::kGetStringUtfLengthSlot ||
-           slot == GuestJni::kGetStringUtfCharsSlot ||
-           slot == GuestJni::kReleaseStringUtfCharsSlot ||
-           slot == GuestJni::kGetArrayLengthSlot ||
-           slot == GuestJni::kNewObjectArraySlot ||
-           slot == GuestJni::kGetObjectArrayElementSlot ||
-           slot == GuestJni::kSetObjectArrayElementSlot ||
-           slot == GuestJni::kNewByteArraySlot ||
-           slot == GuestJni::kNewIntArraySlot ||
-           slot == GuestJni::kNewLongArraySlot ||
-           slot == GuestJni::kGetPrimitiveArrayCriticalSlot ||
-           slot == GuestJni::kReleasePrimitiveArrayCriticalSlot ||
-           slot == GuestJni::kGetByteArrayElementsSlot ||
-           slot == GuestJni::kGetIntArrayElementsSlot ||
-           slot == GuestJni::kGetLongArrayElementsSlot ||
-           slot == GuestJni::kReleaseByteArrayElementsSlot ||
-           slot == GuestJni::kReleaseIntArrayElementsSlot ||
-           slot == GuestJni::kReleaseLongArrayElementsSlot ||
-           slot == GuestJni::kGetByteArrayRegionSlot ||
-           slot == GuestJni::kGetIntArrayRegionSlot ||
-           slot == GuestJni::kGetLongArrayRegionSlot ||
-           slot == GuestJni::kSetByteArrayRegionSlot ||
-           slot == GuestJni::kSetIntArrayRegionSlot ||
-           slot == GuestJni::kSetLongArrayRegionSlot ||
-           slot == GuestJni::kCallObjectMethodSlot ||
-           slot == GuestJni::kCallObjectMethodVSlot ||
-           slot == GuestJni::kCallObjectMethodASlot ||
-           slot == GuestJni::kCallBooleanMethodSlot ||
-           slot == GuestJni::kCallBooleanMethodVSlot ||
-           slot == GuestJni::kCallBooleanMethodASlot ||
-           slot == GuestJni::kCallByteMethodSlot ||
-           slot == GuestJni::kCallByteMethodVSlot ||
-           slot == GuestJni::kCallByteMethodASlot ||
-           slot == GuestJni::kCallCharMethodSlot ||
-           slot == GuestJni::kCallCharMethodVSlot ||
-           slot == GuestJni::kCallCharMethodASlot ||
-           slot == GuestJni::kCallShortMethodSlot ||
-           slot == GuestJni::kCallShortMethodVSlot ||
-           slot == GuestJni::kCallShortMethodASlot ||
-           slot == GuestJni::kCallIntMethodSlot ||
-           slot == GuestJni::kCallIntMethodVSlot ||
-           slot == GuestJni::kCallIntMethodASlot ||
-           slot == GuestJni::kCallLongMethodSlot ||
-           slot == GuestJni::kCallLongMethodVSlot ||
-           slot == GuestJni::kCallLongMethodASlot ||
-           slot == GuestJni::kCallFloatMethodSlot ||
-           slot == GuestJni::kCallFloatMethodVSlot ||
-           slot == GuestJni::kCallFloatMethodASlot ||
-           slot == GuestJni::kCallDoubleMethodSlot ||
-           slot == GuestJni::kCallDoubleMethodVSlot ||
-           slot == GuestJni::kCallDoubleMethodASlot ||
-           slot == GuestJni::kCallVoidMethodSlot ||
-           slot == GuestJni::kCallVoidMethodVSlot ||
-           slot == GuestJni::kCallVoidMethodASlot ||
-           slot == GuestJni::kDeleteLocalRefSlot ||
-           slot == GuestJni::kIsSameObjectSlot ||
-           slot == GuestJni::kNewLocalRefSlot ||
-           slot == GuestJni::kGetObjectClassSlot ||
-           slot == GuestJni::kIsInstanceOfSlot ||
-           slot == GuestJni::kNewGlobalRefSlot ||
-           slot == GuestJni::kDeleteGlobalRefSlot ||
-           slot == GuestJni::kNewWeakGlobalRefSlot ||
-           slot == GuestJni::kDeleteWeakGlobalRefSlot ||
-           slot == GuestJni::kExceptionOccurredSlot ||
-           slot == GuestJni::kExceptionClearSlot ||
-           slot == GuestJni::kThrowSlot ||
-           slot == GuestJni::kThrowNewSlot ||
-           slot == GuestJni::kFatalErrorSlot ||
-           slot == GuestJni::kPushLocalFrameSlot ||
-           slot == GuestJni::kPopLocalFrameSlot ||
-           slot == GuestJni::kRegisterNativesSlot ||
-           slot == GuestJni::kUnregisterNativesSlot ||
-           slot == GuestJni::kGetJavaVmSlot ||
-           slot == GuestJni::kExceptionCheckSlot;
-}
-
-std::string UnsupportedEnvironmentName(std::size_t slot) {
-    return "__isomr_jni_unsupported_" + std::to_string(slot);
+bool FillJniTable(GuestFunctionTable* table, const Aarch64ImportRegistry& imports,
+                  bool vm, std::size_t count, std::string* error) {
+    for (std::size_t index = 0; index < count; ++index) {
+        std::string name;
+        const int kind = armr_jni_slot(vm, index, &name, ReceiveJniText);
+        if (kind == 0) {
+            SetError(error, "guest JNI table lookup failed");
+            return false;
+        }
+        if (kind == ARMR_JNI_RESERVED) {
+            if (!table->AssignNullSlot(index, error)) return false;
+        } else if (!table->AssignSlot(index, name, imports, error)) {
+            return false;
+        }
+    }
+    return table->Seal(error);
 }
 
 // ISOMR_JNI_TRACE=1 logs each JNI env call to stderr so a protected loader's
@@ -669,104 +496,39 @@ bool ReadGuestStringValue(GuestAddressSpace* memory, std::uint64_t address,
 bool DecodeModifiedUtf8(std::string_view input,
                         std::vector<std::uint16_t>* output,
                         std::string* error) {
-    if (output == nullptr) {
-        SetError(error, "guest JNI UTF-16 output is invalid");
-        return false;
-    }
-    output->clear();
-    for (std::size_t cursor = 0; cursor < input.size();) {
-        const std::uint8_t first =
-            static_cast<std::uint8_t>(input[cursor++]);
-        std::uint32_t code_point = 0;
-        std::size_t continuation_count = 0;
-        if (first >= 0x01U && first <= 0x7fU) {
-            code_point = first;
-        } else if ((first & 0xe0U) == 0xc0U) {
-            code_point = first & 0x1fU;
-            continuation_count = 1;
-        } else if ((first & 0xf0U) == 0xe0U) {
-            code_point = first & 0x0fU;
-            continuation_count = 2;
-        } else if ((first & 0xf8U) == 0xf0U) {
-            code_point = first & 0x07U;
-            continuation_count = 3;
-        } else {
-            SetError(error, "guest JNI string contains malformed modified UTF-8");
-            return false;
-        }
-        if (continuation_count != 0) {
-            if (input.size() - cursor < continuation_count) {
-                SetError(error,
-                         "guest JNI string contains truncated modified UTF-8");
-                return false;
-            }
-            for (std::size_t index = 0; index < continuation_count; ++index) {
-                const std::uint8_t next =
-                    static_cast<std::uint8_t>(input[cursor++]);
-                if ((next & 0xc0U) != 0x80U) {
-                    SetError(error,
-                             "guest JNI string contains malformed modified UTF-8");
-                    return false;
-                }
-                code_point = (code_point << 6U) | (next & 0x3fU);
-            }
-            const bool modified_null =
-                continuation_count == 1 && first == 0xc0U &&
-                code_point == 0;
-            if ((!modified_null && continuation_count == 1 &&
-                 code_point < 0x80U) ||
-                (continuation_count == 2 && code_point < 0x800U) ||
-                (continuation_count == 3 && code_point < 0x10000U)) {
-                SetError(error,
-                         "guest JNI string contains overlong modified UTF-8");
-                return false;
-            }
-        }
-        if (code_point > 0x10ffffU) {
-            SetError(error,
-                     "guest JNI string contains an invalid Unicode value");
-            return false;
-        }
-        if (code_point <= 0xffffU) {
-            output->push_back(static_cast<std::uint16_t>(code_point));
-        } else {
-            code_point -= 0x10000U;
-            output->push_back(static_cast<std::uint16_t>(
-                0xd800U + (code_point >> 10U)));
-            output->push_back(static_cast<std::uint16_t>(
-                0xdc00U + (code_point & 0x3ffU)));
-        }
-        if (output->size() > 4096) {
-            SetError(error, "guest JNI UTF-16 string is too long");
-            return false;
-        }
-    }
-    return true;
+    const auto copy = [](void* raw, const std::uint16_t* data,
+                         std::size_t count) noexcept -> int {
+        try {
+            static_cast<std::vector<std::uint16_t>*>(raw)->assign(
+                data, data + count);
+            return 1;
+        } catch (...) { return 0; }
+    };
+    if (output && armr_jni_decode(JniText(input), output, copy, nullptr, nullptr))
+        return true;
+    SetError(error, "guest JNI string contains malformed modified UTF-8 or exceeds the UTF-16 limit");
+    return false;
 }
 
-std::string EncodeModifiedUtf8(
-    const std::vector<std::uint16_t>& characters) {
-    std::string output;
-    output.reserve(characters.size() * 3U);
-    for (const std::uint16_t character : characters) {
-        if (character == 0) {
-            output.push_back(static_cast<char>(0xc0));
-            output.push_back(static_cast<char>(0x80));
-        } else if (character <= 0x7fU) {
-            output.push_back(static_cast<char>(character));
-        } else if (character <= 0x7ffU) {
-            output.push_back(static_cast<char>(0xc0U | (character >> 6U)));
-            output.push_back(
-                static_cast<char>(0x80U | (character & 0x3fU)));
-        } else {
-            output.push_back(static_cast<char>(0xe0U | (character >> 12U)));
-            output.push_back(static_cast<char>(
-                0x80U | ((character >> 6U) & 0x3fU)));
-            output.push_back(
-                static_cast<char>(0x80U | (character & 0x3fU)));
-        }
+bool EncodeModifiedUtf8(const std::vector<std::uint16_t>& characters,
+                        std::string* output, std::string* error) {
+    if (armr_jni_encode(characters.data(), characters.size(), output,
+                        ReceiveJniText))
+        return true;
+    SetError(error, "guest JNI UTF-16 encoding failed");
+    return false;
+}
+
+bool StringLength(std::string_view input, bool bytes, std::uint64_t* result,
+                  std::string* error) {
+    std::size_t size = 0;
+    if (!armr_jni_decode(JniText(input), nullptr, nullptr,
+                         bytes ? nullptr : &size, bytes ? &size : nullptr)) {
+        SetError(error, "guest JNI string contains malformed modified UTF-8 or exceeds the UTF-16 limit");
+        return false;
     }
-    return output;
+    *result = size;
+    return true;
 }
 
 bool IsBoundedMetadata(std::string_view value, std::size_t maximum) {
@@ -782,61 +544,14 @@ std::string ReturnType(std::string_view signature) {
 }
 
 bool IsFieldSignature(std::string_view signature) {
-    if (signature.size() == 1 &&
-        std::string_view("ZBCSIJFD").find(signature.front()) !=
-            std::string_view::npos)
-        return true;
-    if (signature.size() >= 3 && signature.front() == 'L' &&
-        signature.back() == ';')
-        return true;
-    return signature.size() >= 2 && signature.front() == '[';
-}
-
-bool ConsumeJniType(std::string_view signature, std::size_t* cursor,
-                    bool allow_void) {
-    if (cursor == nullptr || *cursor >= signature.size()) return false;
-    const char type = signature[*cursor];
-    if (type == 'V') {
-        ++*cursor;
-        return allow_void;
-    }
-    if (std::string_view("ZBCSIJFD").find(type) != std::string_view::npos) {
-        ++*cursor;
-        return true;
-    }
-    if (type == '[') {
-        do {
-            ++*cursor;
-        } while (*cursor < signature.size() && signature[*cursor] == '[');
-        return ConsumeJniType(signature, cursor, false);
-    }
-    if (type != 'L') return false;
-    const std::size_t first = ++*cursor;
-    const std::size_t end = signature.find(';', first);
-    if (end == std::string_view::npos || end == first) return false;
-    *cursor = end + 1;
-    return true;
+    return armr_jni_descriptor(JniText(signature), 0) != 0;
 }
 
 bool IsMethodSignature(std::string_view signature) {
-    if (signature.size() < 3 || signature.front() != '(') return false;
-    std::size_t cursor = 1;
-    while (cursor < signature.size() && signature[cursor] != ')') {
-        if (!ConsumeJniType(signature, &cursor, false)) return false;
-    }
-    if (cursor >= signature.size() || signature[cursor] != ')') return false;
-    ++cursor;
-    return ConsumeJniType(signature, &cursor, true) &&
-           cursor == signature.size();
+    return armr_jni_descriptor(JniText(signature), 1) != 0;
 }
 
-struct Aarch64VaList {
-    std::uint64_t stack;
-    std::uint64_t general_top;
-    std::uint64_t vector_top;
-    std::int32_t general_offset;
-    std::int32_t vector_offset;
-};
+using Aarch64VaList = ArmrJniVaList;
 static_assert(sizeof(Aarch64VaList) == 32);
 
 bool ReadGuestVaList(GuestAddressSpace* memory, std::uint64_t list_address,
@@ -846,10 +561,7 @@ bool ReadGuestVaList(GuestAddressSpace* memory, std::uint64_t list_address,
         SetError(error, "guest JNI could not read the AArch64 va_list");
         return false;
     }
-    if (list->general_offset < -64 || list->general_offset > 0 ||
-        (list->general_offset % 8) != 0 ||
-        list->vector_offset < -128 || list->vector_offset > 0 ||
-        (list->vector_offset % 16) != 0) {
+    if (!armr_jni_va_valid(list)) {
         SetError(error, "guest JNI AArch64 va_list is malformed");
         return false;
     }
@@ -865,35 +577,7 @@ bool ReadGuestGeneralArgument(GuestAddressSpace* memory,
     if (value == nullptr ||
         !ReadGuestVaList(memory, list_address, &list, error))
         return false;
-    std::uint64_t source = 0;
-    const std::size_t saved_arguments =
-        list.general_offset < 0
-            ? static_cast<std::size_t>(-list.general_offset) / 8
-            : 0;
-    if (argument_index < saved_arguments) {
-        const std::uint64_t distance = static_cast<std::uint64_t>(
-            -list.general_offset -
-            static_cast<std::int32_t>(argument_index * 8));
-        if (list.general_top < distance) {
-            SetError(error,
-                     "guest JNI AArch64 general save area underflowed");
-            return false;
-        }
-        source = list.general_top - distance;
-    } else {
-        const std::size_t stack_index = argument_index - saved_arguments;
-        if (list.stack > std::numeric_limits<std::uint64_t>::max() - 7U) {
-            SetError(error, "guest JNI AArch64 argument stack overflowed");
-            return false;
-        }
-        source = (list.stack + 7U) & ~7ULL;
-        if (stack_index >
-            (std::numeric_limits<std::uint64_t>::max() - source) / 8U) {
-            SetError(error, "guest JNI AArch64 argument stack overflowed");
-            return false;
-        }
-        source += stack_index * 8U;
-    }
+    const std::uint64_t source = armr_jni_general(&list, argument_index);
     if (source == 0 || !memory->Read(source, value, sizeof(*value))) {
         SetError(error,
                  "guest JNI could not read an AArch64 general argument");
@@ -1486,276 +1170,21 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             }
             const auto field = field_references_.find((*registers)[2]);
-            // ART does not compare the jclass argument against the field's
-            // declaring class — the jfieldID already encodes it.
-            if (field == field_references_.end() ||
-                !field->second.is_static) {
+            const auto class_type = ClassTypeLocked((*registers)[1]);
+            if (!class_type || field == field_references_.end() ||
+                !field->second.is_static ||
+                (!ReceiverClassMatches(*class_type, field->second.class_type) &&
+                 !IsCompatibilityAssignable(*class_type, field->second.class_type))) {
                 SetError(call_error,
                          "guest JNI GetStaticIntField provenance is invalid");
                 return false;
             }
-            if (field->second.class_type ==
-                    "android/os/Build$VERSION" &&
-                field->second.signature == "I") {
-                // android/os/Build$VERSION ints. SDK_INT is the platform API
-                // level; PREVIEW_SDK_INT/BASE_OS-derived codes are 0 on a
-                // stable (non-preview) release.
-                static const std::unordered_map<
-                    std::string_view, std::uint64_t> kVersionInts = {
-                    {"SDK_INT", 35},
-                    {"PREVIEW_SDK_INT", 0}};
-                const auto version =
-                    kVersionInts.find(field->second.name);
-                if (version != kVersionInts.end()) {
-                    (*registers)[0] = version->second;
-                    return true;
-                }
-            }
-            if (field->second.class_type == "android/content/Context" &&
-                field->second.name == "MODE_PRIVATE" &&
-                field->second.signature == "I") {
-                (*registers)[0] = 0;
+            std::int32_t constant = 0;
+            if (field->second.signature == "I" &&
+                armr_jni_integer(JniText(field->second.class_type),
+                                 JniText(field->second.name), &constant)) {
+                (*registers)[0] = static_cast<std::uint32_t>(constant);
                 return true;
-            }
-            if (field->second.class_type == "android/view/View" &&
-                field->second.signature == "I") {
-                // android.view.View system-UI visibility flags (AOSP values).
-                static const std::unordered_map<
-                    std::string_view, std::uint64_t> kViewFlags = {
-                    {"SYSTEM_UI_FLAG_LOW_PROFILE", 0x1},
-                    {"SYSTEM_UI_FLAG_HIDE_NAVIGATION", 0x2},
-                    {"SYSTEM_UI_FLAG_FULLSCREEN", 0x4},
-                    {"SYSTEM_UI_FLAG_LAYOUT_STABLE", 0x100},
-                    {"SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION", 0x200},
-                    {"SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN", 0x400},
-                    {"SYSTEM_UI_FLAG_IMMERSIVE", 0x800},
-                    {"SYSTEM_UI_FLAG_IMMERSIVE_STICKY", 0x1000},
-                    {"SYSTEM_UI_FLAG_VISIBLE", 0x0},
-                    {"SYSTEM_UI_LAYOUT_FLAGS", 0x600},
-                    {"KEEP_SCREEN_ON", 0x80},
-                    {"STATUS_BAR_VISIBLE", 0x0},
-                    {"STATUS_BAR_HIDDEN", 0x1},
-                    {"FOCUSABLE", 0x1},
-                    {"NOT_FOCUSABLE", 0x8},
-                    {"OVERSCROLL_MODE", 0x1}};
-                const auto flag = kViewFlags.find(field->second.name);
-                if (flag != kViewFlags.end()) {
-                    (*registers)[0] = flag->second;
-                    return true;
-                }
-            }
-            if (field->second.signature == "I") {
-                // Android framework int constants Unity/SDK code reads. These
-                // are the real AOSP values, keyed by slashed class name.
-                static const std::unordered_map<
-                    std::string_view,
-                    std::unordered_map<std::string_view, std::uint64_t>>
-                    kStaticInts = {
-                        {"android/content/pm/ActivityInfo",
-                         {{"SCREEN_ORIENTATION_LANDSCAPE", 0},
-                          {"SCREEN_ORIENTATION_PORTRAIT", 1},
-                          {"SCREEN_ORIENTATION_USER", 2},
-                          {"SCREEN_ORIENTATION_BEHIND", 3},
-                          {"SCREEN_ORIENTATION_SENSOR", 4},
-                          {"SCREEN_ORIENTATION_NOSENSOR", 5},
-                          {"SCREEN_ORIENTATION_SENSOR_LANDSCAPE", 6},
-                          {"SCREEN_ORIENTATION_SENSOR_PORTRAIT", 7},
-                          {"SCREEN_ORIENTATION_REVERSE_LANDSCAPE", 8},
-                          {"SCREEN_ORIENTATION_REVERSE_PORTRAIT", 9},
-                          {"SCREEN_ORIENTATION_FULL_SENSOR", 10},
-                          {"SCREEN_ORIENTATION_USER_LANDSCAPE", 11},
-                          {"SCREEN_ORIENTATION_USER_PORTRAIT", 12},
-                          {"SCREEN_ORIENTATION_FULL_USER", 13},
-                          {"SCREEN_ORIENTATION_LOCKED", 14},
-                          {"SCREEN_ORIENTATION_UNSPECIFIED",
-                           0xffffffffull}}},
-                        {"android/view/WindowManager$LayoutParams",
-                         {{"FLAG_ALLOW_LOCK_WHILE_SCREEN_ON", 0x1},
-                          {"FLAG_DIM_BEHIND", 0x2},
-                          {"FLAG_BLUR_BEHIND", 0x4},
-                          {"FLAG_NOT_FOCUSABLE", 0x8},
-                          {"FLAG_NOT_TOUCHABLE", 0x10},
-                          {"FLAG_NOT_TOUCH_MODAL", 0x20},
-                          {"FLAG_TOUCHABLE_WHEN_WAKING", 0x40},
-                          {"FLAG_KEEP_SCREEN_ON", 0x80},
-                          {"FLAG_LAYOUT_IN_SCREEN", 0x100},
-                          {"FLAG_LAYOUT_NO_LIMITS", 0x200},
-                          {"FLAG_FULLSCREEN", 0x400},
-                          {"FLAG_FORCE_NOT_FULLSCREEN", 0x800},
-                          {"FLAG_DITHER", 0x1000},
-                          {"FLAG_SECURE", 0x2000},
-                          {"FLAG_SCALED", 0x4000},
-                          {"FLAG_IGNORE_CHEEK_PRESSES", 0x8000},
-                          {"FLAG_LAYOUT_INSET_DECOR", 0x10000},
-                          {"FLAG_ALT_FOCUSABLE_IM", 0x20000},
-                          {"FLAG_WATCH_OUTSIDE_TOUCH", 0x40000},
-                          {"FLAG_SHOW_WHEN_LOCKED", 0x80000},
-                          {"FLAG_SHOW_WALLPAPER", 0x100000},
-                          {"FLAG_TURN_SCREEN_ON", 0x200000},
-                          {"FLAG_DISMISS_KEYGUARD", 0x400000},
-                          {"FLAG_SPLIT_TOUCH", 0x800000},
-                          {"FLAG_HARDWARE_ACCELERATED", 0x1000000},
-                          {"FLAG_LAYOUT_IN_OVERSCAN", 0x2000000},
-                          {"FLAG_TRANSLUCENT_STATUS", 0x4000000},
-                          {"FLAG_TRANSLUCENT_NAVIGATION", 0x8000000},
-                          {"FLAG_LOCAL_FOCUS_MODE", 0x10000000},
-                          {"FLAG_SLIPPERY", 0x20000000},
-                          {"FLAG_LAYOUT_ATTACHED_IN_DECOR", 0x40000000},
-                          {"FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS",
-                           0x80000000ull}}},
-                        {"android/content/res/Configuration",
-                         {{"ORIENTATION_UNDEFINED", 0},
-                          {"ORIENTATION_PORTRAIT", 1},
-                          {"ORIENTATION_LANDSCAPE", 2},
-                          {"ORIENTATION_SQUARE", 3},
-                          {"SCREENLAYOUT_SIZE_UNDEFINED", 0},
-                          {"SCREENLAYOUT_SIZE_SMALL", 1},
-                          {"SCREENLAYOUT_SIZE_NORMAL", 2},
-                          {"SCREENLAYOUT_SIZE_LARGE", 3},
-                          {"SCREENLAYOUT_SIZE_XLARGE", 4},
-                          {"SCREENLAYOUT_LONG_NO", 0x10},
-                          {"SCREENLAYOUT_LONG_YES", 0x20},
-                          {"SCREENLAYOUT_ROUND_NO", 0x100},
-                          {"SCREENLAYOUT_ROUND_YES", 0x200},
-                          {"UI_MODE_NIGHT_NO", 0x10},
-                          {"UI_MODE_NIGHT_YES", 0x20}}},
-                        {"android/view/Surface",
-                         {{"ROTATION_0", 0},
-                          {"ROTATION_90", 1},
-                          {"ROTATION_180", 2},
-                          {"ROTATION_270", 3}}},
-                        {"android/view/Window",
-                         {{"FEATURE_NO_TITLE", 7},
-                          {"FEATURE_PROGRESS", 2},
-                          {"FEATURE_OPTIONS_PANEL", 0},
-                          {"FEATURE_CONTEXT_MENU", 6}}},
-                        {"android/media/AudioManager",
-                         {{"STREAM_VOICE_CALL", 0},
-                          {"STREAM_SYSTEM", 1},
-                          {"STREAM_RING", 2},
-                          {"STREAM_MUSIC", 3},
-                          {"STREAM_ALARM", 4},
-                          {"STREAM_NOTIFICATION", 5},
-                          {"STREAM_DTMF", 8},
-                          {"NUM_STREAMS", 5},
-                          {"MODE_INVALID", 0xfffffffeull},
-                          {"MODE_CURRENT", 0xffffffffull},
-                          {"MODE_NORMAL", 0},
-                          {"MODE_RINGTONE", 1},
-                          {"MODE_IN_CALL", 2},
-                          {"MODE_IN_COMMUNICATION", 3},
-                          {"MODE_CALL_SCREENING", 4},
-                          {"GET_DEVICES_OUTPUTS", 0x1},
-                          {"GET_DEVICES_INPUTS", 0x2},
-                          {"GET_DEVICES_ALL", 0x3},
-                          {"ADJUST_LOWER", 0xffffffffull},
-                          {"ADJUST_SAME", 0},
-                          {"ADJUST_RAISE", 1},
-                          {"ADJUST_MUTE", 0xffffff9cull},
-                          {"ADJUST_UNMUTE", 0xffffffa0ull},
-                          {"ADJUST_TOGGLE_MUTE", 0xffffff9dull},
-                          {"AUDIOFOCUS_GAIN", 1},
-                          {"AUDIOFOCUS_LOSS", 0xffffffffull},
-                          {"AUDIOFOCUS_LOSS_TRANSIENT", 0xfffffffeull},
-                          {"AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK",
-                           0xfffffffdull},
-                          {"AUDIOFOCUS_GAIN_TRANSIENT", 2},
-                          {"AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK", 3},
-                          {"AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE", 4},
-                          {"AUDIOFOCUS_REQUEST_FAILED", 0},
-                          {"AUDIOFOCUS_REQUEST_GRANTED", 1},
-                          {"AUDIOFOCUS_REQUEST_DELAYED", 2},
-                          {"FLAG_SHOW_UI", 1},
-                          {"FLAG_ALLOW_RINGER_MODES", 2},
-                          {"FLAG_PLAY_SOUND", 4},
-                          {"FLAG_REMOVE_SOUND_AND_VIBRATE", 8},
-                          {"FLAG_VIBRATE", 16},
-                          {"FLAG_FIXED_VOLUME", 32},
-                          {"FLAG_BLUETOOTH_ABS_VOLUME", 64},
-                          {"FLAG_SHOW_SILENT_HINT", 128},
-                          {"FLAG_HDMI_SYSTEM_AUDIO_VOLUME", 256},
-                          {"FLAG_ACTIVE_MEDIA_ONLY", 512},
-                          {"FLAG_SHOW_UI_WARNINGS", 1024},
-                          {"FLAG_SHOW_VIBRATE_HINT", 2048},
-                          {"RINGER_MODE_SILENT", 0},
-                          {"RINGER_MODE_VIBRATE", 1},
-                          {"RINGER_MODE_NORMAL", 2},
-                          {"VIBRATE_TYPE_NOTIFICATION", 1},
-                          {"VIBRATE_TYPE_RINGER", 0},
-                          {"VIBRATE_SETTING_ON", 1},
-                          {"VIBRATE_SETTING_OFF", 0},
-                          {"VIBRATE_SETTING_ONLY_SILENT", 2},
-                          {"FX_KEY_CLICK", 0},
-                          {"FX_FOCUS_NAVIGATION_UP", 1},
-                          {"FX_FOCUS_NAVIGATION_DOWN", 2},
-                          {"FX_FOCUS_NAVIGATION_LEFT", 3},
-                          {"FX_FOCUS_NAVIGATION_RIGHT", 4},
-                          {"FX_KEYPRESS_STANDARD", 5},
-                          {"FX_KEYPRESS_SPACEBAR", 6},
-                          {"FX_KEYPRESS_DELETE", 7},
-                          {"FX_KEYPRESS_RETURN", 8}}},
-                        {"android/media/AudioDeviceInfo",
-                         {{"TYPE_UNKNOWN", 0xffffffffull},
-                          {"TYPE_BUILTIN_EARPIECE", 1},
-                          {"TYPE_BUILTIN_SPEAKER", 2},
-                          {"TYPE_WIRED_HEADPHONES", 3},
-                          {"TYPE_WIRED_HEADSET", 4},
-                          {"TYPE_LINE_ANALOG", 5},
-                          {"TYPE_LINE_DIGITAL", 6},
-                          {"TYPE_BLUETOOTH_SCO", 7},
-                          {"TYPE_BLUETOOTH_A2DP", 8},
-                          {"TYPE_HDMI", 9},
-                          {"TYPE_HDMI_ARC", 10},
-                          {"TYPE_USB_DEVICE", 11},
-                          {"TYPE_USB_ACCESSORY", 12},
-                          {"TYPE_DOCK", 13},
-                          {"TYPE_FIXED_LATENCY", 14},
-                          {"TYPE_EXPORT", 15},
-                          {"TYPE_REMOTE_SUBMIX", 16},
-                          {"TYPE_BLE_HEADSET", 17},
-                          {"TYPE_BLE_SPEAKER", 18},
-                          {"TYPE_EARPHONE", 21},
-                          {"TYPE_BLE_BROADCAST", 22},
-                          {"FLAG_SYSTEM", 1},
-                          {"FLAG_VOICE", 2},
-                          {"FLAG_SONIFICATION", 4},
-                          {"FLAG_ACCESSIBILITY", 8},
-                          {"FLAG_NOTIFICATION", 16}}},
-                        {"android/content/pm/PackageManager",
-                         {{"PERMISSION_GRANTED", 0},
-                          {"PERMISSION_DENIED", 0xffffffffull},
-                          {"GET_META_DATA", 0x80},
-                          {"GET_SHARED_LIBRARY_FILES", 0x400},
-                          {"GET_PROVIDERS", 0x8},
-                          {"GET_RECEIVERS", 0x2},
-                          {"GET_SERVICES", 0x4},
-                          {"GET_ACTIVITIES", 0x1},
-                          {"GET_PERMISSIONS", 0x1000},
-                          {"SIGNATURE_MATCH", 0},
-                          {"SIGNATURE_NEITHER_SIGNED", 1},
-                          {"SIGNATURE_FIRST_NOT_SIGNED", 0xffffffffull},
-                          {"SIGNATURE_NO_MATCH", 0xfffffffeull},
-                          {"SIGNATURE_UNKNOWN_PACKAGE", 0xfffffffdull}}},
-                        {"android/media/MediaRouter",
-                         {{"ROUTE_TYPE_LIVE_AUDIO", 1},
-                          {"ROUTE_TYPE_LIVE_VIDEO", 2},
-                          {"ROUTE_TYPE_USER", 4},
-                          {"ROUTE_TYPE_REMOTE_DISPLAY", 8},
-                          {"CALLBACK_FLAG_PASSIVE_DISCOVERY", 8},
-                          {"CALLBACK_FLAG_REQUEST_DISCOVERY", 1},
-                          {"CALLBACK_FLAG_FORCE_DISCOVERY", 2},
-                          {"CALLBACK_FLAG_PERFORM_ACTIVE_SCAN", 1},
-                          {"CALLBACK_FLAG_UNFILTERED_EVENTS", 2}}}};
-                const auto class_entry =
-                    kStaticInts.find(field->second.class_type);
-                if (class_entry != kStaticInts.end()) {
-                    const auto constant =
-                        class_entry->second.find(field->second.name);
-                    if (constant != class_entry->second.end()) {
-                        (*registers)[0] = constant->second;
-                        return true;
-                    }
-                }
             }
             {
                 SetError(call_error,
@@ -1974,28 +1403,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = 0;
                 return true;
             }
-            if (field->second.class_type == "android/util/DisplayMetrics" &&
-                field->second.signature == "I") {
-                // DisplayMetrics integer members Unity reads when sizing the
-                // render surface. The native window is fixed at the profile's
-                // logical size; density is the mdpi baseline.
-                constexpr std::array<
-                    std::pair<std::string_view, std::int32_t>, 6>
-                    kMetrics{{
-                        {"widthPixels", 1280},
-                        {"heightPixels", 720},
-                        {"densityDpi", 160},
-                        {"noncompatWidthPixels", 1280},
-                        {"noncompatHeightPixels", 720},
-                        {"noncompatDensityDpi", 160},
-                    }};
-                for (const auto& [name, metric] : kMetrics) {
-                    if (field->second.name == name) {
-                        (*registers)[0] =
-                            static_cast<std::uint32_t>(metric);
-                        return true;
-                    }
-                }
+            std::uint32_t bits = 0;
+            if (armr_jni_scalar(JniText(field->second.class_type),
+                                JniText(field->second.name),
+                                JniText(field->second.signature), &bits)) {
+                (*registers)[0] = bits;
+                return true;
             }
             if (call_error != nullptr)
                 *call_error = "trace:jni-getfield-default-" +
@@ -2073,25 +1486,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI GetFloatField provenance is invalid");
                 return false;
             }
-            if (field->second.class_type == "android/util/DisplayMetrics" &&
-                field->second.signature == "F") {
-                // DisplayMetrics float members: mdpi baseline density and
-                // density-independent scale/X-Y DPI.
-                constexpr std::array<
-                    std::pair<std::string_view, float>, 5>
-                    kMetrics{{
-                        {"density", 1.0f},
-                        {"scaledDensity", 1.0f},
-                        {"xdpi", 160.0f},
-                        {"ydpi", 160.0f},
-                        {"noncompatScaledDensity", 1.0f},
-                    }};
-                for (const auto& [name, metric] : kMetrics) {
-                    if (field->second.name == name) {
-                        registers->SetFloatResult(metric);
-                        return true;
-                    }
-                }
+            std::uint32_t bits = 0;
+            if (armr_jni_scalar(JniText(field->second.class_type),
+                                JniText(field->second.name),
+                                JniText(field->second.signature), &bits)) {
+                registers->SetFloatResult(std::bit_cast<float>(bits));
+                return true;
             }
             if (call_error != nullptr)
                 *call_error = "trace:jni-getfield-default-" +
@@ -2161,179 +1561,21 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::optional<std::string_view> class_type =
                 ClassTypeLocked((*registers)[1]);
             const auto field = field_references_.find((*registers)[2]);
-            // ART does not compare the jclass argument against the field's
-            // declaring class — the jfieldID already encodes it. Require only
-            // a valid class reference and a static field.
             if (!class_type || field == field_references_.end() ||
-                !field->second.is_static) {
+                !field->second.is_static ||
+                (!ReceiverClassMatches(*class_type, field->second.class_type) &&
+                 !IsCompatibilityAssignable(*class_type, field->second.class_type))) {
                 SetError(call_error,
                          "guest JNI GetStaticObjectField provenance is invalid");
                 return false;
             }
-            std::string_view value;
-            std::string service_token_scratch;
-            if (*class_type == "android/content/Context" &&
-                field->second.name == "AUDIO_SERVICE" &&
-                field->second.signature == "Ljava/lang/String;") {
-                value = "audio";
-            } else if (*class_type == "android/content/Context" &&
-                       field->second.name == "LOCATION_SERVICE" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                value = "location";
-            } else if (*class_type == "android/os/Environment" &&
-                       field->second.name == "MEDIA_MOUNTED" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                value = "mounted";
-            } else if (value.empty() &&
-                       *class_type == "android/content/Intent" &&
-                       field->second.signature == "Ljava/lang/String;" &&
-                       field->second.name.starts_with("ACTION_")) {
-                // Intent.ACTION_* constants are the action name verbatim
-                // under android.intent.action.* (BATTERY_CHANGED ->
-                // "android.intent.action.BATTERY_CHANGED").
-                service_token_scratch =
-                    "android.intent.action." +
-                    std::string(field->second.name.substr(7));
-                value = service_token_scratch;
-            } else if (*class_type == "android/os/Build" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                constexpr std::array<
-                    std::pair<std::string_view, std::string_view>, 17>
-                    kBuildStrings{{
-                        {"MANUFACTURER", "Google"},
-                        {"BRAND", "google"},
-                        {"MODEL", "Pixel 6"},
-                        {"DEVICE", "oriole"},
-                        {"PRODUCT", "oriole"},
-                        {"HARDWARE", "oriole"},
-                        {"BOARD", "oriole"},
-                        {"BOOTLOADER", "slider"},
-                        {"RADIO", "unknown"},
-                        {"SERIAL", "unknown"},
-                        {"HOST", "android-build"},
-                        {"USER", "android-build"},
-                        {"ID", "AP3A.240805.005"},
-                        {"DISPLAY", "AP3A.240805.005"},
-                        {"TYPE", "user"},
-                        {"TAGS", "release-keys"},
-                        {"FINGERPRINT",
-                         "google/oriole/oriole:15/AP3A.240805.005/12345678:"
-                         "user/release-keys"},
-                    }};
-                for (const auto& [name, string_value] : kBuildStrings) {
-                    if (field->second.name == name) {
-                        value = string_value;
-                        break;
-                    }
-                }
-            } else if (*class_type == "android/os/Build$VERSION" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                constexpr std::array<
-                    std::pair<std::string_view, std::string_view>, 3>
-                    kVersionStrings{{
-                        {"RELEASE", "15"},
-                        {"INCREMENTAL", "AP3A.240805.005"},
-                        {"CODENAME", "REL"},
-                    }};
-                for (const auto& [name, string_value] : kVersionStrings) {
-                    if (field->second.name == name) {
-                        value = string_value;
-                        break;
-                    }
-                }
-            } else if (*class_type == "android/media/AudioManager" &&
-                       field->second.name ==
-                           "PROPERTY_OUTPUT_SAMPLE_RATE" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                value = "android.media.property.OUTPUT_SAMPLE_RATE";
-            } else if (*class_type == "android/media/AudioManager" &&
-                       field->second.name ==
-                           "PROPERTY_OUTPUT_FRAMES_PER_BUFFER" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                value =
-                    "android.media.property.OUTPUT_FRAMES_PER_BUFFER";
-            } else if (*class_type == "android/content/pm/PackageManager" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                // FEATURE_* constants resolve to the canonical
-                // android.hardware/software feature-name strings.
-                constexpr std::array<
-                    std::pair<std::string_view, std::string_view>, 40>
-                    kFeatureStrings{{
-                        {"FEATURE_AUDIO_LOW_LATENCY",
-                         "android.hardware.audio.low_latency"},
-                        {"FEATURE_AUDIO_OUTPUT",
-                         "android.hardware.audio.output"},
-                        {"FEATURE_AUDIO_PRO", "android.hardware.audio.pro"},
-                        {"FEATURE_MICROPHONE",
-                         "android.hardware.microphone"},
-                        {"FEATURE_BLUETOOTH", "android.hardware.bluetooth"},
-                        {"FEATURE_BLUETOOTH_LE",
-                         "android.hardware.bluetooth_le"},
-                        {"FEATURE_CAMERA", "android.hardware.camera"},
-                        {"FEATURE_CAMERA_AUTOFOCUS",
-                         "android.hardware.camera.autofocus"},
-                        {"FEATURE_CAMERA_FLASH",
-                         "android.hardware.camera.flash"},
-                        {"FEATURE_CAMERA_FRONT",
-                         "android.hardware.camera.front"},
-                        {"FEATURE_FAKETOUCH",
-                         "android.hardware.faketouch"},
-                        {"FEATURE_GAMEPAD", "android.hardware.gamepad"},
-                        {"FEATURE_LEANBACK", "android.software.leanback"},
-                        {"FEATURE_LOCATION", "android.hardware.location"},
-                        {"FEATURE_LOCATION_GPS",
-                         "android.hardware.location.gps"},
-                        {"FEATURE_LOCATION_NETWORK",
-                         "android.hardware.location.network"},
-                        {"FEATURE_NFC", "android.hardware.nfc"},
-                        {"FEATURE_OPENGLES_ES20",
-                         "android.hardware.opengles.aep"},
-                        {"FEATURE_SCREEN_LANDSCAPE",
-                         "android.hardware.screen.landscape"},
-                        {"FEATURE_SCREEN_PORTRAIT",
-                         "android.hardware.screen.portrait"},
-                        {"FEATURE_SENSOR_ACCELEROMETER",
-                         "android.hardware.sensor.accelerometer"},
-                        {"FEATURE_SENSOR_COMPASS",
-                         "android.hardware.sensor.compass"},
-                        {"FEATURE_SENSOR_GYROSCOPE",
-                         "android.hardware.sensor.gyroscope"},
-                        {"FEATURE_SENSOR_LIGHT",
-                         "android.hardware.sensor.light"},
-                        {"FEATURE_SENSOR_PROXIMITY",
-                         "android.hardware.sensor.proximity"},
-                        {"FEATURE_TOUCHSCREEN",
-                         "android.hardware.touchscreen"},
-                        {"FEATURE_TOUCHSCREEN_MULTITOUCH",
-                         "android.hardware.touchscreen.multitouch"},
-                        {"FEATURE_TOUCHSCREEN_MULTITOUCH_DISTINCT",
-                         "android.hardware.touchscreen.multitouch.distinct"},
-                        {"FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHANDS",
-                         "android.hardware.touchscreen.multitouch.jazzhand"},
-                        {"FEATURE_VULKAN_HARDWARE_LEVEL",
-                         "android.hardware.vulkan.level"},
-                        {"FEATURE_VULKAN_HARDWARE_VERSION",
-                         "android.hardware.vulkan.version"},
-                        {"FEATURE_VULKAN_HARDWARE_COMPUTE",
-                         "android.hardware.vulkan.compute"},
-                        {"FEATURE_WIFI", "android.hardware.wifi"},
-                        {"FEATURE_WIFI_AWARE", "android.hardware.wifi.aware"},
-                        {"FEATURE_WIFI_DIRECT",
-                         "android.hardware.wifi.direct"},
-                        {"FEATURE_TELEPHONY", "android.hardware.telephony"},
-                        {"FEATURE_USB_ACCESSORY",
-                         "android.hardware.usb.accessory"},
-                        {"FEATURE_USB_HOST", "android.hardware.usb.host"},
-                        {"FEATURE_WEBVIEW", "android.software.webview"},
-                        {"FEATURE_LOW_RAM", "android.hardware.ram.low"},
-                    }};
-                for (const auto& [name, feature_value] : kFeatureStrings) {
-                    if (field->second.name == name) {
-                        value = feature_value;
-                        break;
-                    }
-                }
-            } else if (ReceiverClassMatches(*class_type,
+            std::string value;
+            if (field->second.signature == "Ljava/lang/String;") {
+                armr_jni_string(JniText(field->second.class_type),
+                                JniText(field->second.name), &value,
+                                ReceiveJniText);
+            }
+            if (value.empty() && ReceiverClassMatches(*class_type,
                                             "com/ea/nimble/Error") &&
                        field->second.name == "ERROR_DOMAIN" &&
                        field->second.signature == "Ljava/lang/String;") {
@@ -2341,54 +1583,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 // into error reports, and the compat runtime reports no
                 // Nimble errors, so the exact spelling is cosmetic.
                 value = "com.ea.nimble";
-            }
-            if (value.empty() &&
-                *class_type == "android/content/Context" &&
-                field->second.signature == "Ljava/lang/String;") {
-                // Context.*_SERVICE constants resolve to the lower-cased
-                // service token. Most strip the _SERVICE suffix verbatim;
-                // a handful use a non-obvious token.
-                constexpr std::array<
-                    std::pair<std::string_view, std::string_view>, 12>
-                    kServiceTokens{{
-                        {"TELEPHONY_SERVICE", "phone"},
-                        {"WIFI_P2P_SERVICE", "wifip2p"},
-                        {"WIFI_AWARE_SERVICE", "wifiaware"},
-                        {"UI_MODE_SERVICE", "uimode"},
-                        {"TEXT_SERVICES_MANAGER_SERVICE", "textservices"},
-                        {"NETWORK_STATS_SERVICE", "netstats"},
-                        {"JOB_SCHEDULER_SERVICE", "jobscheduler"},
-                        {"MEDIA_PROJECTION_SERVICE", "media_projection"},
-                        {"MEDIA_ROUTER_SERVICE", "media_router"},
-                        {"FINGERPRINT_SERVICE", "fingerprint"},
-                        {"HARDWARE_PROPERTIES_SERVICE",
-                         "hardware_properties"},
-                        {"SYSTEM_HEALTH_SERVICE", "systemhealth"},
-                    }};
-                bool matched = false;
-                for (const auto& [name, token] : kServiceTokens) {
-                    if (field->second.name == name) {
-                        value = token;
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched) {
-                    constexpr std::string_view kSuffix = "_SERVICE";
-                    std::string field_name(field->second.name);
-                    if (field_name.size() > kSuffix.size() &&
-                        field_name.compare(field_name.size() - kSuffix.size(),
-                                           kSuffix.size(), kSuffix) == 0) {
-                        field_name.resize(field_name.size() - kSuffix.size());
-                        std::string token;
-                        token.reserve(field_name.size());
-                        for (char c : field_name)
-                            token += static_cast<char>(
-                                std::tolower(static_cast<unsigned char>(c)));
-                        service_token_scratch = std::move(token);
-                        value = service_token_scratch;
-                    }
-                }
             }
             if (backend_ == nullptr &&
                 field->second.is_static &&
@@ -2441,20 +1635,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
                 return true;
-            }
-            if (value.empty() &&
-                field->second.signature == "Ljava/lang/String;" &&
-                class_type->starts_with("android/provider/Settings$")) {
-                // Settings.Global/System/Secure public String constants hold
-                // the provider key name, which is the lower-cased field name
-                // (DEVICE_NAME -> "device_name", ANDROID_ID -> "android_id").
-                std::string token;
-                token.reserve(field->second.name.size());
-                for (char c : field->second.name)
-                    token += static_cast<char>(
-                        std::tolower(static_cast<unsigned char>(c)));
-                service_token_scratch = std::move(token);
-                value = service_token_scratch;
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(*class_type) ==
@@ -3581,11 +2761,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 local_string != object_references_.end()
                     ? local_string->second.string_value
                     : global_string->second.string_value;
-            std::vector<std::uint16_t> characters;
-            if (!DecodeModifiedUtf8(value, &characters, call_error))
-                return false;
-            (*registers)[0] = EncodeModifiedUtf8(characters).size();
-            return true;
+            return StringLength(value, true, &(*registers)[0], call_error);
         };
     const auto get_string_utf_chars =
         [this](Aarch64ImportRegistry::Registers* registers,
@@ -3657,7 +2833,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             std::vector<std::uint16_t> characters;
             if (!DecodeModifiedUtf8(value, &characters, call_error))
                 return false;
-            std::string encoded = EncodeModifiedUtf8(characters);
+            std::string encoded;
+            if (!EncodeModifiedUtf8(characters, &encoded, call_error))
+                return false;
             encoded.push_back('\0');
             const std::uint64_t allocation =
                 heap_->Callocate(encoded.size(), 1);
@@ -3826,7 +3004,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI NewString characters could not be read");
                 return false;
             }
-            const std::string value = EncodeModifiedUtf8(characters);
+            std::string value;
+            if (!EncodeModifiedUtf8(characters, &value, call_error))
+                return false;
             std::uint64_t reference = 0;
             if (!CreateCompatibilityStringReference(value, &reference,
                                                     call_error))
@@ -3878,11 +3058,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 local_string != object_references_.end()
                     ? local_string->second.string_value
                     : global_string->second.string_value;
-            std::vector<std::uint16_t> characters;
-            if (!DecodeModifiedUtf8(value, &characters, call_error))
-                return false;
-            (*registers)[0] = characters.size();
-            return true;
+            return StringLength(value, false, &(*registers)[0], call_error);
         };
     const auto release_string_chars =
         [this](Aarch64ImportRegistry::Registers* registers,
@@ -6702,70 +5878,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                              "guest JNI CallObjectMethodV getSystemService argument is not a string reference");
                     return false;
                 }
-                if (*service == "location") {
-                    // No native Windows location manager is connected. The
-                    // Java compatibility facade exposes service absence
-                    // instead of fabricating a device location.
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                // System-service stubs: return a typed object so follow-up
-                // method calls land on the fail-open method dispatchers
-                // instead of a null receiver. Services absent on a desktop
-                // (vibrator, sensors, telephony) still yield a stub object —
-                // the guest's own capability checks (hasVibrator(),
-                // getDefaultSensor(), ...) report the device absent.
-                static const std::unordered_map<std::string_view,
-                                                std::string_view>
-                    kSystemServices = {
-                        {"audio", "Landroid/media/AudioManager;"},
-                        {"vibrator", "Landroid/os/Vibrator;"},
-                        {"window", "Landroid/view/WindowManager;"},
-                        {"activity", "Landroid/app/ActivityManager;"},
-                        {"connectivity", "Landroid/net/ConnectivityManager;"},
-                        {"input_method",
-                         "Landroid/view/inputmethod/InputMethodManager;"},
-                        {"power", "Landroid/os/PowerManager;"},
-                        {"alarm", "Landroid/app/AlarmManager;"},
-                        {"notification", "Landroid/app/NotificationManager;"},
-                        {"sensor", "Landroid/hardware/SensorManager;"},
-                        {"storage",
-                         "Landroid/os/storage/StorageManager;"},
-                        {"telephony", "Landroid/telephony/TelephonyManager;"},
-                        {"keyguard", "Landroid/app/KeyguardManager;"},
-                        {"uimode", "Landroid/app/UiModeManager;"},
-                        {"layout_inflater", "Landroid/view/LayoutInflater;"},
-                        {"clipboard", "Landroid/content/ClipboardManager;"},
-                        {"accessibility",
-                         "Landroid/view/accessibility/AccessibilityManager;"},
-                        {"display", "Landroid/hardware/display/DisplayManager;"},
-                        {"download", "Landroid/app/DownloadManager;"},
-                        {"search", "Landroid/app/SearchManager;"},
-                        {"wifi", "Landroid/net/wifi/WifiManager;"},
-                        {"battery", "Landroid/os/BatteryManager;"},
-                        {"nfc", "Landroid/nfc/NfcManager;"},
-                        {"device_policy",
-                         "Landroid/app/admin/DevicePolicyManager;"},
-                        {"usagestats", "Landroid/app/usage/UsageStatsManager;"},
-                        {"appops", "Landroid/app/AppOpsManager;"},
-                        {"account", "Landroid/accounts/AccountManager;"},
-                        {"jobscheduler", "Landroid/app/job/JobScheduler;"},
-                        {"media_session",
-                         "Landroid/media/session/MediaSessionManager;"},
-                        {"media_router",
-                         "Landroid/media/MediaRouter;"},
-                    };
-                const auto service_type = kSystemServices.find(*service);
-                if (service_type == kSystemServices.end()) {
-                    // Unknown service: report absence rather than aborting
-                    // the frame on a name the compat table does not know.
+                std::string service_type;
+                if (!armr_jni_lookup(JniText("android/content/Context"),
+                                     JniText(*service), &service_type, ReceiveJniText)) {
                     (*registers)[0] = 0;
                     return true;
                 }
                 const std::uint64_t reference =
                     AllocateCompatibilityReference(
                         heap_, CompatibilityReferenceKind::kObject,
-                        service_type->second, {}, call_error);
+                        service_type, {}, call_error);
                 if (reference == 0) {
                     SetError(call_error,
                              "guest JNI system service reference allocation failed");
@@ -6774,7 +5896,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 object_references_.emplace(
                     reference,
                     ObjectReference{reference, (*registers)[2],
-                                    std::string(service_type->second), {},
+                                    service_type, {},
                                     0});
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
@@ -6818,18 +5940,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          ? local_string->second.type
                          : global_string->second.type) !=
                         "Ljava/lang/String;" ||
-                    key == nullptr ||
-                    (*key != "android.media.property.OUTPUT_SAMPLE_RATE" &&
-                     *key !=
-                         "android.media.property.OUTPUT_FRAMES_PER_BUFFER")) {
+                    key == nullptr) {
                     SetError(call_error,
-                             "guest JNI CallObjectMethodV getProperty argument is not a supported output-audio key");
+                             "guest JNI getProperty requires a string key");
                     return false;
                 }
-                const std::string_view value =
-                    *key == "android.media.property.OUTPUT_SAMPLE_RATE"
-                        ? std::string_view("48000")
-                        : std::string_view("256");
+                std::string value;
+                if (!armr_jni_lookup(JniText("android/media/AudioManager"),
+                                     JniText(*key), &value, ReceiveJniText)) {
+                    (*registers)[0] = 0;
+                    return true;
+                }
                 const std::uint64_t reference =
                     AllocateCompatibilityReference(
                         heap_, CompatibilityReferenceKind::kString,
@@ -7717,13 +6838,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     audio_device_bool->second.class_type) ==
                     "android/media/AudioDeviceInfo" &&
                 audio_device_bool->second.signature == "()Z") {
-                // The getDevices descriptor must present as an output sink:
-                // isSink false would return the inventory to "no usable
-                // device" and re-enter the flask retry loop.
-                // isSource/isDirect stay 0 (output-only, non-direct).
-                (*registers)[0] =
-                    audio_device_bool->second.name == "isSink" ? 1 : 0;
-                return true;
+                std::uint32_t result = 0;
+                if (armr_jni_scalar(JniText("android/media/AudioDeviceInfo"),
+                                    JniText(audio_device_bool->second.name),
+                                    JniText(audio_device_bool->second.signature),
+                                    &result)) {
+                    (*registers)[0] = result;
+                    return true;
+                }
             }
             if ((*registers)[1] == 0) {
                 // Null receiver (and typically a null method id): the guest
@@ -8577,30 +7699,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
                     "android/media/AudioDeviceInfo") {
-                // Companion of the AudioManager.getDevices serve: the
-                // descriptor must look like a real built-in speaker sink,
-                // including a usable sampling rate (a zero default would
-                // make the audio engine reject the device and retry the
-                // inventory — the flask retry loop this whole path exits).
-                const std::string_view device_method = method->second.name;
-                if (device_method == "getType" &&
-                    method->second.signature == "()I") {
-                    (*registers)[0] = 2;  // TYPE_BUILTIN_SPEAKER
-                    return true;
-                }
-                if (device_method == "getMaxSamplingRate" &&
-                    method->second.signature == "()I") {
-                    (*registers)[0] = 48000;
-                    return true;
-                }
-                if (device_method == "getMinChannelCount" &&
-                    method->second.signature == "()I") {
-                    (*registers)[0] = 1;
-                    return true;
-                }
-                if (device_method == "getMaxChannelCount" &&
-                    method->second.signature == "()I") {
-                    (*registers)[0] = 2;
+                std::uint32_t result = 0;
+                if (armr_jni_scalar(JniText("android/media/AudioDeviceInfo"),
+                                    JniText(method->second.name),
+                                    JniText(method->second.signature), &result)) {
+                    (*registers)[0] = result;
                     return true;
                 }
             }
@@ -8622,17 +7725,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                   IsStringTypeName(global_string->second.type)
                               ? &global_string->second.string_value
                               : nullptr;
-                std::vector<std::uint16_t> characters;
-                if (value == nullptr ||
-                    !DecodeModifiedUtf8(*value, &characters,
-                                        call_error)) {
-                    if (call_error == nullptr || call_error->empty())
-                        SetError(call_error,
-                                 "guest JNI String.length receiver is invalid");
+                if (value == nullptr) {
+                    SetError(call_error, "guest JNI String.length receiver is invalid");
                     return false;
                 }
-                (*registers)[0] = characters.size();
-                return true;
+                return StringLength(*value, false, &(*registers)[0], call_error);
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
@@ -14416,54 +13513,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
         !imports->Register(std::string(kVmAttachDaemon), vm_attach, error))
         return false;
     for (std::size_t slot = 4; slot < kEnvironmentSlotCount; ++slot) {
-        if (IsImplementedEnvironmentSlot(slot)) continue;
-        const std::string name = UnsupportedEnvironmentName(slot);
+        std::string name;
+        const int kind = armr_jni_slot(false, slot, &name, ReceiveJniText);
+        if (kind == ARMR_JNI_IMPLEMENTED) continue;
+        if (kind != ARMR_JNI_UNSUPPORTED) {
+            SetError(error, "guest JNI environment slot lookup failed");
+            return false;
+        }
         if (!imports->Register(
                 name,
                 [this, slot](Aarch64ImportRegistry::Registers* registers,
                        std::string* call_error) {
-                    if (registers != nullptr && slot == 14) {
-                        std::string message = "<null>";
-                        std::string message_error;
-                        if ((*registers)[2] != 0 &&
-                            !ReadGuestStringValue(
-                                address_space_, (*registers)[2], &message,
-                                &message_error)) {
-                            const std::lock_guard lock(mutex_);
-                            const std::optional<std::string_view> message_type =
-                                ObjectTypeLocked((*registers)[2]);
-                            std::ostringstream detail;
-                            detail << "guest JNI ThrowNew message is unreadable address=0x"
-                                   << std::hex << (*registers)[2] << std::dec
-                                   << " object-type="
-                                   << message_type.value_or("<none>")
-                                   << " reason=" << message_error
-                                   << " range="
-                                   << heap_->DescribeRange((*registers)[2], 1);
-                            std::array<std::uint8_t, 16> raw{};
-                            if (heap_->Read((*registers)[2], raw.data(),
-                                            raw.size())) {
-                                detail << " bytes=" << std::hex;
-                                for (const std::uint8_t value : raw) {
-                                    detail.width(2);
-                                    detail.fill('0');
-                                    detail << static_cast<unsigned>(value);
-                                }
-                                detail << std::dec;
-                            }
-                            SetError(call_error, detail.str());
-                            return false;
-                        }
-                        const std::lock_guard lock(mutex_);
-                        const std::optional<std::string_view> exception_type =
-                            ClassTypeLocked((*registers)[1]);
-                        SetError(call_error,
-                                 "guest JNI ThrowNew is not implemented class=" +
-                                     std::string(exception_type.value_or(
-                                         "<invalid>")) +
-                                     " message=" + message);
-                        return false;
-                    }
                     if (registers != nullptr && slot >= 114 && slot <= 143) {
                         const std::lock_guard lock(mutex_);
                         const auto method =
@@ -14547,16 +13607,8 @@ bool GuestJni::Initialize(const Aarch64ImportRegistry& imports,
         return false;
     }
     if (!vm->valid()) return false;
-    for (std::size_t slot = 0; slot < 3; ++slot) {
-        if (!vm->AssignNullSlot(slot, error)) return false;
-    }
-    constexpr std::array<std::string_view, 5> handlers{
-        kVmDestroy, kVmAttach, kVmDetach, kVmGetEnv, kVmAttachDaemon};
-    for (std::size_t index = 0; index < handlers.size(); ++index) {
-        if (!vm->AssignSlot(index + 3, handlers[index], imports, error))
-            return false;
-    }
-    if (!vm->Seal(error)) return false;
+    if (!FillJniTable(vm.get(), imports, true, kVmSlotCount, error))
+        return false;
     imports_ = &imports;
     vm_ = std::move(vm);
     initialized_ = true;
@@ -14721,261 +13773,8 @@ bool GuestJni::BuildEnvironmentLocked(std::uint64_t thread_handle,
         return false;
     }
     if (!environment->valid()) return false;
-    for (std::size_t slot = 0; slot < 4; ++slot) {
-        if (!environment->AssignNullSlot(slot, error)) return false;
-    }
-    for (std::size_t slot = 4; slot < kEnvironmentSlotCount; ++slot) {
-        if (!IsImplementedEnvironmentSlot(slot)) {
-            const std::string handler = UnsupportedEnvironmentName(slot);
-            if (!environment->AssignSlot(slot, handler, *imports_, error))
-                return false;
-        } else {
-            std::string_view handler = kGetVersion;
-            if (slot == kFindClassSlot)
-                handler = kFindClass;
-            else if (slot == kFromReflectedMethodSlot)
-                handler = kFromReflectedMethod;
-            else if (slot == kToReflectedMethodSlot)
-                handler = kToReflectedMethod;
-            else if (slot == kGetStaticMethodIdSlot)
-                handler = kGetStaticMethodId;
-            else if (slot == kGetStaticFieldIdSlot)
-                handler = kGetStaticFieldId;
-            else if (slot == kGetStaticObjectFieldSlot)
-                handler = kGetStaticObjectField;
-            else if (slot == kGetStaticIntFieldSlot)
-                handler = kGetStaticIntField;
-            else if (slot == kGetMethodIdSlot)
-                handler = kGetMethodId;
-            else if (slot == kGetFieldIdSlot)
-                handler = kGetFieldId;
-            else if (slot == kGetObjectFieldSlot)
-                handler = kGetObjectField;
-            else if (slot == kGetIntFieldSlot)
-                handler = kGetIntField;
-            else if (slot == kGetLongFieldSlot)
-                handler = kGetLongField;
-            else if (slot == kGetFloatFieldSlot)
-                handler = kGetFloatField;
-            else if (slot == kGetDoubleFieldSlot)
-                handler = kGetDoubleField;
-            else if (slot == kNewObjectSlot)
-                handler = kNewObject;
-            else if (slot == kNewObjectVSlot)
-                handler = kNewObjectV;
-            else if (slot == kNewObjectASlot)
-                handler = kNewObjectA;
-            else if (slot == kNewStringSlot)
-                handler = kNewString;
-            else if (slot == kGetStringLengthSlot)
-                handler = kGetStringLength;
-            else if (slot == kGetStringCharsSlot)
-                handler = kGetStringChars;
-            else if (slot == kReleaseStringCharsSlot)
-                handler = kReleaseStringChars;
-            else if (slot == kNewStringUtfSlot)
-                handler = kNewStringUtf;
-            else if (slot == kGetStringUtfLengthSlot)
-                handler = kGetStringUtfLength;
-            else if (slot == kGetStringUtfCharsSlot)
-                handler = kGetStringUtfChars;
-            else if (slot == kReleaseStringUtfCharsSlot)
-                handler = kReleaseStringUtfChars;
-            else if (slot == kGetArrayLengthSlot)
-                handler = kGetArrayLength;
-            else if (slot == kNewObjectArraySlot)
-                handler = kNewObjectArray;
-            else if (slot == kGetObjectArrayElementSlot)
-                handler = kGetObjectArrayElement;
-            else if (slot == kSetObjectArrayElementSlot)
-                handler = kSetObjectArrayElement;
-            else if (slot == kNewByteArraySlot)
-                handler = kNewByteArray;
-            else if (slot == kNewIntArraySlot)
-                handler = kNewIntArray;
-            else if (slot == kNewLongArraySlot)
-                handler = kNewLongArray;
-            else if (slot == kGetPrimitiveArrayCriticalSlot)
-                handler = kGetPrimitiveArrayCritical;
-            else if (slot == kReleasePrimitiveArrayCriticalSlot)
-                handler = kReleasePrimitiveArrayCritical;
-            else if (slot == kGetByteArrayElementsSlot)
-                handler = kGetByteArrayElements;
-            else if (slot == kGetIntArrayElementsSlot)
-                handler = kGetIntArrayElements;
-            else if (slot == kGetLongArrayElementsSlot)
-                handler = kGetLongArrayElements;
-            else if (slot == kReleaseByteArrayElementsSlot)
-                handler = kReleaseByteArrayElements;
-            else if (slot == kReleaseIntArrayElementsSlot)
-                handler = kReleaseIntArrayElements;
-            else if (slot == kReleaseLongArrayElementsSlot)
-                handler = kReleaseLongArrayElements;
-            else if (slot == kGetByteArrayRegionSlot)
-                handler = kGetByteArrayRegion;
-            else if (slot == kGetIntArrayRegionSlot)
-                handler = kGetIntArrayRegion;
-            else if (slot == kGetLongArrayRegionSlot)
-                handler = kGetLongArrayRegion;
-            else if (slot == kSetByteArrayRegionSlot)
-                handler = kSetByteArrayRegion;
-            else if (slot == kSetIntArrayRegionSlot)
-                handler = kSetIntArrayRegion;
-            else if (slot == kSetLongArrayRegionSlot)
-                handler = kSetLongArrayRegion;
-            else if (slot == kCallObjectMethodSlot)
-                handler = kCallObjectMethod;
-            else if (slot == kCallObjectMethodVSlot)
-                handler = kCallObjectMethodV;
-            else if (slot == kCallObjectMethodASlot)
-                handler = kCallObjectMethodA;
-            else if (slot == kCallBooleanMethodSlot)
-                handler = kCallBooleanMethod;
-            else if (slot == kCallBooleanMethodVSlot)
-                handler = kCallBooleanMethodV;
-            else if (slot == kCallBooleanMethodASlot)
-                handler = kCallBooleanMethodA;
-            else if (slot == kCallByteMethodSlot)
-                handler = kCallByteMethod;
-            else if (slot == kCallByteMethodVSlot)
-                handler = kCallIntMethodV;
-            else if (slot == kCallByteMethodASlot)
-                handler = kCallByteMethodA;
-            else if (slot == kCallCharMethodSlot)
-                handler = kCallCharMethod;
-            else if (slot == kCallCharMethodVSlot)
-                handler = kCallIntMethodV;
-            else if (slot == kCallCharMethodASlot)
-                handler = kCallCharMethodA;
-            else if (slot == kCallShortMethodSlot)
-                handler = kCallShortMethod;
-            else if (slot == kCallShortMethodVSlot)
-                handler = kCallIntMethodV;
-            else if (slot == kCallShortMethodASlot)
-                handler = kCallShortMethodA;
-            else if (slot == kCallIntMethodSlot)
-                handler = kCallIntMethod;
-            else if (slot == kCallIntMethodVSlot)
-                handler = kCallIntMethodV;
-            else if (slot == kCallIntMethodASlot)
-                handler = kCallIntMethodA;
-            else if (slot == kCallLongMethodSlot)
-                handler = kCallLongMethod;
-            else if (slot == kCallLongMethodVSlot)
-                handler = kCallLongMethodV;
-            else if (slot == kCallLongMethodASlot)
-                handler = kCallLongMethodA;
-            else if (slot == kCallFloatMethodSlot)
-                handler = kCallFloatMethod;
-            else if (slot == kCallFloatMethodVSlot)
-                handler = kCallFloatMethodV;
-            else if (slot == kCallFloatMethodASlot)
-                handler = kCallFloatMethodA;
-            else if (slot == kCallDoubleMethodSlot)
-                handler = kCallDoubleMethod;
-            else if (slot == kCallDoubleMethodVSlot)
-                handler = kCallDoubleMethodV;
-            else if (slot == kCallDoubleMethodASlot)
-                handler = kCallDoubleMethodA;
-            else if (slot == kCallVoidMethodSlot)
-                handler = kCallVoidMethod;
-            else if (slot == kCallVoidMethodVSlot)
-                handler = kCallVoidMethodV;
-            else if (slot == kCallVoidMethodASlot)
-                handler = kCallVoidMethodA;
-            else if (slot == kDeleteLocalRefSlot)
-                handler = kDeleteLocalRef;
-            else if (slot == kIsSameObjectSlot)
-                handler = kIsSameObject;
-            else if (slot == kNewLocalRefSlot)
-                handler = kNewLocalRef;
-            else if (slot == kGetObjectClassSlot)
-                handler = kGetObjectClass;
-            else if (slot == kIsInstanceOfSlot)
-                handler = kIsInstanceOf;
-            else if (slot == kNewGlobalRefSlot)
-                handler = kNewGlobalRef;
-            else if (slot == kDeleteGlobalRefSlot)
-                handler = kDeleteGlobalRef;
-            else if (slot == kNewWeakGlobalRefSlot)
-                handler = kNewWeakGlobalRef;
-            else if (slot == kDeleteWeakGlobalRefSlot)
-                handler = kDeleteWeakGlobalRef;
-            else if (slot == kCallStaticObjectMethodSlot)
-                handler = kCallStaticObjectMethod;
-            else if (slot == kCallStaticObjectMethodVSlot)
-                handler = kCallStaticObjectMethodV;
-            else if (slot == kCallStaticObjectMethodASlot)
-                handler = kCallStaticObjectMethodA;
-            else if (slot == kCallStaticBooleanMethodSlot)
-                handler = kCallStaticBooleanMethod;
-            else if (slot == kCallStaticBooleanMethodVSlot)
-                handler = kCallStaticBooleanMethodV;
-            else if (slot == kCallStaticBooleanMethodASlot)
-                handler = kCallStaticBooleanMethodA;
-            else if (slot == kCallStaticByteMethodSlot)
-                handler = kCallStaticIntMethod;
-            else if (slot == kCallStaticByteMethodVSlot)
-                handler = kCallStaticIntMethodV;
-            else if (slot == kCallStaticByteMethodASlot)
-                handler = kCallStaticByteMethodA;
-            else if (slot == kCallStaticCharMethodSlot)
-                handler = kCallStaticIntMethod;
-            else if (slot == kCallStaticCharMethodVSlot)
-                handler = kCallStaticIntMethodV;
-            else if (slot == kCallStaticCharMethodASlot)
-                handler = kCallStaticCharMethodA;
-            else if (slot == kCallStaticShortMethodSlot)
-                handler = kCallStaticIntMethod;
-            else if (slot == kCallStaticShortMethodVSlot)
-                handler = kCallStaticIntMethodV;
-            else if (slot == kCallStaticShortMethodASlot)
-                handler = kCallStaticShortMethodA;
-            else if (slot == kCallStaticIntMethodSlot)
-                handler = kCallStaticIntMethod;
-            else if (slot == kCallStaticIntMethodVSlot)
-                handler = kCallStaticIntMethodV;
-            else if (slot == kCallStaticIntMethodASlot)
-                handler = kCallStaticIntMethodA;
-            else if (slot == kCallStaticLongMethodSlot)
-                handler = kCallStaticLongMethod;
-            else if (slot == kCallStaticLongMethodVSlot)
-                handler = kCallStaticLongMethodV;
-            else if (slot == kCallStaticLongMethodASlot)
-                handler = kCallStaticLongMethodA;
-            else if (slot == kCallStaticVoidMethodSlot)
-                handler = kCallStaticVoidMethod;
-            else if (slot == kCallStaticVoidMethodVSlot)
-                handler = kCallStaticVoidMethodV;
-            else if (slot == kCallStaticVoidMethodASlot)
-                handler = kCallStaticVoidMethodA;
-            else if (slot == kExceptionOccurredSlot)
-                handler = kExceptionOccurred;
-            else if (slot == kExceptionClearSlot)
-                handler = kExceptionClear;
-            else if (slot == kThrowSlot)
-                handler = kThrowThrowable;
-            else if (slot == kThrowNewSlot)
-                handler = kThrowNew;
-            else if (slot == kFatalErrorSlot)
-                handler = kFatalError;
-            else if (slot == kPushLocalFrameSlot)
-                handler = kPushLocalFrame;
-            else if (slot == kPopLocalFrameSlot)
-                handler = kPopLocalFrame;
-            else if (slot == kRegisterNativesSlot)
-                handler = kRegisterNatives;
-            else if (slot == kUnregisterNativesSlot)
-                handler = kUnregisterNatives;
-            else if (slot == kGetJavaVmSlot)
-                handler = kGetJavaVm;
-            else if (slot == kExceptionCheckSlot)
-                handler = kExceptionCheck;
-            if (!environment->AssignSlot(slot, handler, *imports_, error))
-                return false;
-        }
-    }
-    if (!environment->Seal(error)) return false;
+    if (!FillJniTable(environment.get(), *imports_, false, kEnvironmentSlotCount, error))
+        return false;
     environments_.emplace(thread_handle, std::move(environment));
     return true;
 }
@@ -15438,8 +14237,11 @@ bool GuestJni::CreateCompatibilityStringReferenceLocked(
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
     if (!initialized_ || !thread || !environments_.contains(*thread) ||
-        reference == nullptr || value.size() > 4096 ||
-        value.find('\0') != std::string_view::npos) {
+        reference == nullptr || value.find('\0') != std::string_view::npos ||
+        // Short byte strings retain the existing deferred decoding contract.
+        // Larger canonical strings must fit the UTF-16 unit limit.
+        (value.size() > 4096 &&
+         !armr_jni_decode(JniText(value), nullptr, nullptr, nullptr, nullptr))) {
         SetError(error, "compatibility string reference value is invalid");
         return false;
     }
@@ -16786,39 +15588,9 @@ bool GuestJni::IsClassReferenceLocked(std::uint64_t reference) const {
 
 bool GuestJni::RecoverClassReferenceLocked(std::uint64_t reference) {
     if (reference == 0 || heap_ == nullptr) return false;
-    std::array<std::uint8_t, 0x40> header{};
-    if (!heap_->Read(reference, header.data(), header.size()))
+    std::string type;
+    if (!armr_jni_recover(heap_->get(), reference, &type, ReceiveJniText))
         return false;
-    std::uint32_t magic = 0;
-    std::memcpy(&magic, header.data(), sizeof(magic));
-    if (magic != kCompatibilityObjectMagic) return false;
-    std::uint64_t class_address = 0;
-    std::uint64_t payload_address = 0;
-    std::memcpy(&class_address, header.data() + 8, sizeof(class_address));
-    std::memcpy(&payload_address, header.data() + 0x10,
-                sizeof(payload_address));
-    const auto read_cstr = [this](std::uint64_t address,
-                                  std::string* out) -> bool {
-        out->clear();
-        for (std::size_t i = 0; i < 256; i += 64) {
-            std::array<char, 64> chunk{};
-            if (!heap_->Read(address + i, chunk.data(), chunk.size()))
-                return false;
-            for (char c : chunk) {
-                if (c == '\0') return true;
-                out->push_back(c);
-            }
-        }
-        return false;
-    };
-    std::string object_class;
-    std::string represented_type;
-    if (!read_cstr(class_address, &object_class) ||
-        object_class != "java/lang/Class" ||
-        !read_cstr(payload_address, &represented_type) ||
-        represented_type.empty() || represented_type.front() == 'L')
-        return false;
-    const std::string type = "L" + represented_type + ";";
     class_references_.emplace(reference,
                               ClassReference{reference, type, 0});
     TrackLocalReferenceLocked(reference);

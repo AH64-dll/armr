@@ -17,6 +17,7 @@ mod files;
 mod format;
 mod heap;
 mod inflate;
+mod jni;
 mod lifecycle;
 mod locales;
 mod log;

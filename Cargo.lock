@@ -169,6 +169,7 @@ version = "0.1.0"
 dependencies = [
  "armr-bionic",
  "armr-elf",
+ "armr-jni",
  "armr-platform",
  "cap-std",
  "fs2",

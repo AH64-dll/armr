@@ -100,7 +100,8 @@ The Rust crates from checkpoints C1 to C14 are reused this way:
 | `armr-package` (APK/ZIP inspection, staging) | Inspection commands. The importer is the smaller `armr-games` (M4): it replaces files only after a complete import |
 | `armr-elf`, `armr-memory` (checked loader and memory) | Candidate replacement for `elf64_loader`/`elf64_modules`, checked by differential tests against the C++ loader on real game libraries (M5) |
 | `armr-bionic` (format, numbers, math, time, files, futex) | Leaf functions move into the runtime one family at a time, starting with pure ones (`printf` family, `strtod`, math) (M5) |
-| `armr-jni`, `armr-android`, `armr-native-activity` | Reference implementations and tests for the C++ JNI model; migration after M5's leaf work |
+| `armr-jni` | Descriptors, string conversion and variadic argument addressing used by the live JNI adapter. The portable VM and array models still have separate tests. |
+| `armr-android`, `armr-native-activity` | Reference models and tests for guest activity lifecycle |
 | `armr-gfx`, `armr-input`, `armr-audio` | Contracts and tests; `armr-audio-host` (new) is the real audio output |
 | `armr-cli` | The `armr` command (M4, done) |
 | `armr-launcher`, `armr-session` | A launcher window, later (M4) |
@@ -234,8 +235,8 @@ test game and the Windows gate pass.
 | 4. Guest memory | Ready for review in #7 | 4,000 | 418 of 999 imports in Rust. See PROGRESS.md for timings. |
 | 5. ELF loader and `dlopen` | Ready for review in #8 | 3,000 | Uses `armr-elf` in the running host. Rust handles 424 of 999 imports. |
 | 6. Threads and synchronization | Ready for review in #9 | 4,200 | Rust handles 473 of 999 imports, owns worker lifetimes and runs thread-local destructors at exit. |
-| 7. Import registry and CPU sessions | Ported on `rust-cpu-sessions` | 8,200 | Rust owns registration, call frames, execution budgets, session caching and profile lifetime. The native Dynarmic and host adapters still need shrinking. See PROGRESS.md. |
-| 8. JNI | `guest_jni` | 18,000 | Split by Java class first |
+| 7. Import registry and CPU sessions | Ready for review in #10 | 8,200 | Rust owns registration, call frames, execution budgets, session caching and profile lifetime. The native Dynarmic and host adapters still need shrinking. See PROGRESS.md. |
+| 8. JNI | In progress on `rust-guest-jni` | 18,000 | Class-specific fields, strings, slot layout and guest reference layout in Rust. Move remaining dispatch and reference ownership out of `guest_jni.cpp`. |
 | 9. OpenGL ES and OpenSL | `native_gles`, `native_opensles` | 15,000 | A table of entry points checked against the headers; M6 goes here |
 | 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
 
