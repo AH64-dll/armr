@@ -198,3 +198,15 @@ unsafe extern "C" fn armr_workers_finalize(
         Err(_) => 0,
     }
 }
+
+/// Use the same buffered C stdout as the native CPU session. Rust stdout
+/// can otherwise insert a line into a partially flushed native record.
+pub(crate) fn operation_line(line: String) {
+    extern "C" {
+        fn puts(line: *const c_char) -> c_int;
+    }
+    if let Ok(text) = std::ffi::CString::new(line) {
+        // SAFETY: puts reads the terminated string synchronously.
+        unsafe { puts(text.as_ptr()) };
+    }
+}

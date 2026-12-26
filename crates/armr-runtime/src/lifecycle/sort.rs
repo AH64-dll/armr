@@ -89,7 +89,7 @@ impl Sort {
         }
         let seq = if mode == 2 {
             let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-            println!("ISOMR_BIONIC_QSORT_OPERATION sequence={seq} state=begin count={n} element-size={size}");
+            crate::abi::worker_abi::operation_line(format!("ISOMR_BIONIC_QSORT_OPERATION sequence={seq} state=begin count={n} element-size={size}"));
             seq
         } else {
             0
@@ -137,7 +137,7 @@ impl Sort {
             if mode == 2 {
                 let status = if result.is_ok() { "pass" } else { "fail" };
                 let residual = wall.saturating_sub(setup + compare + swap);
-                println!("ISOMR_BIONIC_QSORT_OPERATION sequence={seq} state=end result={status} comparisons={comparisons} swaps={swaps} wall-ns={wall} executor-setup-wall-ns={setup} comparator-wall-ns={compare} swap-wall-ns={swap} residual-wall-ns={residual}");
+                crate::abi::worker_abi::operation_line(format!("ISOMR_BIONIC_QSORT_OPERATION sequence={seq} state=end result={status} comparisons={comparisons} swaps={swaps} wall-ns={wall} executor-setup-wall-ns={setup} comparator-wall-ns={compare} swap-wall-ns={swap} residual-wall-ns={residual}"));
             }
         }
         result
