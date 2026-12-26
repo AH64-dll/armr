@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -95,11 +96,31 @@ void CheckLibc() {
 
     // Large blocks: grow, keep the content, give back.
     char* block = static_cast<char*>(malloc(1 << 20));
-    memset(block, 0x5a, 1 << 20);
-    block = static_cast<char*>(realloc(block, 8 << 20));
-    Check("realloc", block != nullptr && block[0] == 0x5a &&
-                         block[(1 << 20) - 1] == 0x5a);
-    free(block);
+    if (block) memset(block, 0x5a, 1 << 20);
+    auto* larger = block ? static_cast<char*>(realloc(block, 8 << 20)) : nullptr;
+    Check("realloc", larger && larger[0] == 0x5a &&
+                         larger[(1 << 20) - 1] == 0x5a);
+    free(larger ? larger : block);
+
+    auto* zeros = static_cast<unsigned char*>(calloc(4097, 3));
+    Check("calloc", zeros && std::all_of(zeros, zeros + 4097 * 3,
+                                         [](unsigned char v) { return v == 0; }));
+    if (zeros) zeros[0] = 73;
+    volatile size_t too_large = SIZE_MAX - 4095;
+    void* resized = zeros ? realloc(zeros, too_large) : nullptr;
+    Check("realloc-failure", !resized && zeros && zeros[0] == 73);
+    free(resized ? resized : zeros);
+
+    void* aligned = nullptr;
+    int status = posix_memalign(&aligned, 4096, 77);
+    Check("posix-memalign", status == 0 && aligned &&
+                              reinterpret_cast<uintptr_t>(aligned) % 4096 == 0);
+    void* previous = aligned;
+    volatile size_t invalid_alignment = 24;
+    Check("posix-memalign-invalid",
+          posix_memalign(&aligned, invalid_alignment, 64) == EINVAL &&
+              aligned == previous);
+    free(previous);
     void* map = mmap(nullptr, 65536, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Check("mmap", map != MAP_FAILED && *static_cast<int*>(map) == 0 &&

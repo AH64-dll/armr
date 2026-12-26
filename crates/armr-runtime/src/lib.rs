@@ -2,7 +2,7 @@
 //! static library and registers every import listed here with its own import
 //! registry (`native-runtime/win/aarch64/rust_modules.cpp`).
 //!
-//! Guest memory, heap, thread lifecycle and synchronization still belong to
+//! Thread lifecycle and synchronization still belong to
 //! the native host. [`Host`] also carries the shared Rust service handles.
 #![deny(unsafe_op_in_unsafe_fn)]
 #[allow(unsafe_code)]
@@ -12,6 +12,7 @@ mod atexit;
 mod call;
 mod files;
 mod format;
+mod heap;
 mod inflate;
 mod locales;
 mod log;

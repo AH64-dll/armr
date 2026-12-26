@@ -179,6 +179,8 @@ impl Guest {
         let threads = Box::<crate::threads::Threads>::default();
         let tls = Box::new(crate::tls::Tls::new(128, false));
         let runtime = Runtime::new(Host {
+            heap: std::ptr::null(),
+            annotate,
             threads: &*threads,
             time: std::ptr::null(),
             tls: &*tls,
@@ -389,4 +391,37 @@ extern "C" fn request_exit(_: *mut c_void, _: i32) -> i32 {
 }
 extern "C" fn futex(_: *mut c_void, _: u64, _: i32, _: u32, _: u64, _: *mut u32) -> i32 {
     38
+}
+extern "C" fn annotate(_: *mut c_void, _: u64, _: u64, _: u64, _: u64) {}
+
+#[test]
+fn guest_allocator_matches_posix_alignment_and_preserves_errno() {
+    let heap = crate::heap::Heap::new(0x40000000, 65536, [0; 3]).unwrap();
+    let mut guest = Guest::new();
+    guest.runtime.host.heap = &heap;
+    guest.runtime.host.set_errno(33);
+    for alignment in [1, 4, 8, 16, 24, 32, 4096] {
+        let mut native = std::ptr::null_mut();
+        // SAFETY: native output slot lives through the call. Only a successful
+        // allocation is freed, using the same C library that created it.
+        let expected = unsafe { libc::posix_memalign(&mut native, alignment, 77) };
+        if expected == 0 {
+            unsafe { libc::free(native) };
+        }
+        guest.write(guest.data, &[0xab; 8]);
+        let result = guest.call("posix_memalign", &[guest.data, alignment as u64, 77]);
+        assert_eq!(result, expected as u64);
+        assert_eq!(guest.errno(), 33);
+        let output = guest.runtime.host.read_u64(guest.data).unwrap();
+        if result == 0 {
+            assert_ne!(output, 0);
+            assert_eq!(output % alignment as u64, 0);
+            guest.call("free", &[output]);
+        } else {
+            assert_eq!(output, 0xabababababababab);
+        }
+    }
+    assert_eq!(guest.call("calloc", &[u64::MAX, 2]), 0);
+    assert_eq!(guest.errno(), 12);
+    assert_eq!(heap.read().count(), 0);
 }

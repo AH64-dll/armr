@@ -37,7 +37,7 @@ Source lives in `native-runtime/win/`:
 | Profiles and scripts | `aarch64/game_profile.*`, `aarch64/game_script.cpp` (LuaJIT host) |
 | Loading | `aarch64/elf64_loader.cpp`, `elf64_modules.cpp`, `bionic_dynamic_loader.cpp` |
 | Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
-| Memory | `aarch64/guest_address_space.cpp`, `guest_heap.cpp` |
+| Memory | `armr-runtime/src/heap/`, `space.rs`, `arena.rs`, native adapter `aarch64/rust_memory.cpp` |
 | libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization, memory, jumps and dynamic loading) |
 | Imports | `aarch64/import_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
@@ -46,10 +46,33 @@ Source lives in `native-runtime/win/`:
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
 
+## Guest memory
+
+ABI 7 gives each runtime an opaque Rust heap. Guest addresses remain
+integers. The native owner destroys the heap after the CPU sessions stop.
+Checked reads share a lock. Writes, protection changes and page replacement
+hold the exclusive lock. A cached range is valid only for its owning heap,
+generation and access direction.
+
+An AVL tree stores free ranges by address and tracks the largest available
+range in each subtree. Delayed frees enter the tree only after leaving the
+quarantine. Allocation and mapping metadata live separately from the
+OS reservation. Mappings receive page alignment without malloc padding.
+The address space accepts committed ranges outside active allocations
+for compatibility. Writes that touch a live malloc or pinned block must
+fit inside a single allocation. The fallback can only write free or mapped
+ranges. Both paths check guest permissions. The host delegates addresses
+outside the arena to the ELF module set.
+
+Direct JIT entries cover committed pages with unrestricted read and write
+access. Protecting even one byte clears the corresponding page entry.
+A direct arena keeps host pages mapped on discard and zeroes their contents.
+Heap watches and private file views preclude direct access.
+
 ## Guest process and thread services
 
 ABI version 6 gives the guest host opaque Rust handles for attachments,
-pthread keys and timers. The main runtime registers 411 of 999 imports
+pthread keys and timers. The main runtime registers 418 of 999 imports
 through the Rust table. Standalone fixtures register subsets of the same
 table in their original slot order.
 

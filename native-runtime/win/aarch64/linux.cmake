@@ -68,7 +68,6 @@ add_library(ArmrRuntimeCore STATIC
     aarch64_profile_runtime.cpp
     bionic_dynamic_loader.cpp
     bionic_jumps.cpp
-    bionic_memory.cpp
     bionic_runtime.cpp
     bionic_sync.cpp
     bionic_threads.cpp
@@ -83,9 +82,8 @@ add_library(ArmrRuntimeCore STATIC
     elf64_modules.cpp
     game_profile.cpp
     game_script.cpp
-    guest_address_space.cpp
     guest_function_table.cpp
-    guest_heap.cpp
+    rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
     host_platform.cpp
@@ -109,6 +107,9 @@ target_link_libraries(ArmrRuntimeCore PUBLIC
     dynarmic PkgConfig::ISOMR_LUAJIT PkgConfig::ISOMR_VORBISFILE
     PkgConfig::ISOMR_EGL PkgConfig::ISOMR_GLES PkgConfig::ISOMR_SDL2
     Threads::Threads ${CMAKE_DL_LIBS})
+
+add_executable(ArmrBionicJumpsSmoke bionic_jumps_fixture.cpp bionic_jumps_smoke.cpp)
+target_link_libraries(ArmrBionicJumpsSmoke PRIVATE ArmrRuntimeCore)
 
 add_executable(ArmrBionicFilesSmoke bionic_files_smoke.cpp)
 target_link_libraries(ArmrBionicFilesSmoke PRIVATE ArmrRuntimeCore)
@@ -142,6 +143,11 @@ add_test(NAME aarch64 COMMAND ArmrAarch64Smoke)
 add_test(NAME bionic-files COMMAND ArmrBionicFilesSmoke)
 add_test(NAME bionic-waitable-timer COMMAND ArmrBionicWaitableTimerSmoke)
 add_test(NAME host-platform COMMAND ArmrHostPlatformSmoke)
+# Both profile fixtures initialize the graphics backend.
+add_test(NAME bionic-jumps COMMAND sh -c
+    "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$0\"; else exec xvfb-run -a \"$0\"; fi"
+    $<TARGET_FILE:ArmrBionicJumpsSmoke>)
+set_tests_properties(bionic-jumps PROPERTIES ENVIRONMENT "ISOMR_ALLOW_SOFTWARE_GLES=1")
 # Uses the desktop when there is one, otherwise a virtual X server.
 add_test(NAME native-gles COMMAND sh -c
     "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$0\"; else exec xvfb-run -a \"$0\"; fi"

@@ -1,5 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "smoke_host.h"
 
 #include "aarch64_profile_runtime.h"
 #include "bionic_jumps.h"
@@ -19,37 +18,10 @@
 
 namespace {
 
-bool WriteFixture(const std::wstring& path,
-                  const std::vector<std::uint8_t>& bytes) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const bool ok = bytes.size() <= MAXDWORD &&
-                    WriteFile(file, bytes.data(),
-                              static_cast<DWORD>(bytes.size()), &written,
-                              nullptr) != FALSE &&
-                    written == bytes.size();
-    CloseHandle(file);
-    return ok;
-}
-
 class FixtureFile {
 public:
-    static std::wstring Create() {
-        std::array<wchar_t, MAX_PATH + 1> directory{};
-        const DWORD length = GetTempPathW(
-            static_cast<DWORD>(directory.size()), directory.data());
-        if (length == 0 || length >= directory.size()) return {};
-        std::array<wchar_t, MAX_PATH + 1> path{};
-        if (GetTempFileNameW(directory.data(), L"isj", 0, path.data()) == 0)
-            return {};
-        return path.data();
-    }
     explicit FixtureFile(std::wstring path) : path_(std::move(path)) {}
-    ~FixtureFile() {
-        if (!path_.empty()) DeleteFileW(path_.c_str());
-    }
+    ~FixtureFile() { smoke::RemoveFile(path_); }
     const std::wstring& path() const { return path_; }
 
 private:
@@ -67,11 +39,11 @@ int Fail(const char* stage, const std::string& error = {}) {
 int main() {
     constexpr std::uint64_t kModuleBase = 0x4800000000ULL;
     constexpr std::uint64_t kHeapBase = 0x730000000000ULL;
-    const std::wstring fixture_path = FixtureFile::Create();
-    if (fixture_path.empty()) return Fail("temp-path");
-    FixtureFile fixture(fixture_path);
-    if (!WriteFixture(fixture.path(),
-                      isomr::test::MakeBionicJumpsFixture()))
+    const auto fixture_path = smoke::TemporaryFixturePath();
+    if (!fixture_path) return Fail("temp-path");
+    FixtureFile fixture(*fixture_path);
+    if (!smoke::WriteFixture(fixture.path(),
+                             isomr::test::MakeBionicJumpsFixture()))
         return Fail("fixture-write");
 
     isomr::Aarch64ProfileRuntimeConfig config;

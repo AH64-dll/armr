@@ -123,7 +123,7 @@ Mesa and `xvfb` so the graphics test also runs without a desktop); leave it
 out once they are installed.
 The script fetches Dynarmic at the pinned revision into `.armr-work/`,
 applies the runtime's Dynarmic patch, builds into
-`native-runtime/linux/build/` and runs the six host tests with `ctest`. It
+`native-runtime/linux/build/` and runs the seven host tests with `ctest`. It
 needs no game files. The graphics test opens a hidden window on your
 desktop, or on a virtual X server when there is no desktop.
 
