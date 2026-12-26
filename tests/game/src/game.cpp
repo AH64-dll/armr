@@ -196,6 +196,11 @@ void CheckProcess() {
 }
 
 void CheckThreads() {
+    struct RecordExit {
+        std::atomic<int>* count;
+        ~RecordExit() { ++*count; }
+    };
+    std::atomic<int> exits{0};
     pthread_key_t key{};
     const bool created = pthread_key_create(&key, nullptr) == 0;
     std::atomic<int> isolated{0};
@@ -208,6 +213,7 @@ void CheckThreads() {
     std::vector<std::thread> threads;
     for (int id = 0; id < 4; ++id) {
         threads.emplace_back([&, id] {
+            thread_local RecordExit on_exit{&exits};
             if (assigned && !pthread_getspecific(key) &&
                 pthread_setspecific(key, &per_thread) == 0 &&
                 pthread_getspecific(key) == &per_thread) ++isolated;
@@ -226,7 +232,28 @@ void CheckThreads() {
     const bool deleted = created && pthread_key_delete(key) == 0;
     Check("pthread-keys", retained && isolated == 4 && deleted);
     Check("threads", turn == 200);
+    Check("thread-local-destructors", exits == 4);
     Check("thread-local", total == 4 * 7 + 6 && per_thread == 7);
+
+    pthread_attr_t attr{};
+    void* base = nullptr;
+    size_t stack = 0;
+    const bool initialized = pthread_attr_init(&attr) == 0;
+    const bool configured = initialized && pthread_attr_setstacksize(&attr, 65536) == 0 &&
+                            pthread_attr_getstack(&attr, &base, &stack) == 0;
+    Check("thread-attributes", configured && stack == 65536 && base == nullptr);
+    if (initialized) pthread_attr_destroy(&attr);
+
+    pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+    pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
+    const timespec expired{};
+    pthread_mutex_lock(&guard);
+    pthread_cond_signal(&condition);
+    const int timed = pthread_cond_timedwait(&condition, &guard, &expired);
+    const int unlocked = pthread_mutex_unlock(&guard);
+    Check("condition-timeout", timed == ETIMEDOUT && unlocked == 0);
+    pthread_cond_destroy(&condition);
+    pthread_mutex_destroy(&guard);
 
     sem_t semaphore;
     sem_init(&semaphore, 0, 0);
@@ -242,6 +269,9 @@ void CheckThreads() {
     const auto took = std::chrono::steady_clock::now() - start;
     Check("timed-wait", waited == -1 && errno == ETIMEDOUT &&
                             took >= std::chrono::milliseconds(15));
+    Check("semaphore-count", sem_trywait(&semaphore) == -1 && errno == EAGAIN &&
+                              sem_post(&semaphore) == 0 && sem_wait(&semaphore) == 0 &&
+                              sem_trywait(&semaphore) == -1 && errno == EAGAIN);
     sem_destroy(&semaphore);
 }
 

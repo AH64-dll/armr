@@ -29,9 +29,9 @@ $processSource = Join-Path $repoRoot "crates\armr-runtime\src\process\mod.rs"
 $timeSource = Join-Path $repoRoot "crates\armr-runtime\src\time\mod.rs"
 $timerSource = Join-Path $repoRoot "native-runtime\win\aarch64\native_timer.cpp"
 $threadStateSource = Join-Path $repoRoot "crates\armr-runtime\src\threads.rs"
-$syncSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_sync.cpp"
+$syncSource = Join-Path $repoRoot "crates\armr-runtime\src\sync\mod.rs"
 $tlsSource = Join-Path $repoRoot "crates\armr-runtime\src\tls.rs"
-$threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.cpp"
+$threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\native_workers.cpp"
 $threadLifecycleHeader = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.h"
 $workerExecutionHeader = Join-Path $repoRoot "native-runtime\win\aarch64\worker_execution_telemetry.h"
 $bionicRuntimeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_runtime.cpp"
@@ -246,30 +246,33 @@ foreach ($requiredWorkerCpuAtomicContract in @(
     }
 }
 $disabledCreateStart = $bionicThreadsText.IndexOf(
-    'if (!shared_->worker_cpu_sampling_enabled.load(')
+    'if (!shared->worker_cpu_sampling_enabled.load(')
 $enabledCreateStart = $bionicThreadsText.IndexOf(
-    '// Enabled creation is one bounded publication transaction.')
+    'auto group = ordinal;')
 if ($disabledCreateStart -lt 0 -or
     $enabledCreateStart -le $disabledCreateStart) {
     throw "Native Bionic worker CPU sampling lacks a distinct disabled Create branch."
 }
 $disabledCreateBody = $bionicThreadsText.Substring(
     $disabledCreateStart, $enabledCreateStart - $disabledCreateStart)
-foreach ($requiredDisabledCreateStatement in @(
-    'const std::lock_guard lock(shared_->mutex);',
-    'record = std::make_shared<ThreadRecord>(',
-    'shared_->threads.emplace(handle, record);',
-    'shared_->address_space->Write(output_address, &handle,',
-    'std::thread(&BionicThreads::WorkerMain, shared_, record);',
-    '(void)shared_->address_space->Write(output_address, &zero,',
-    '(void)shared_->heap->Release(handle, &ignored);')) {
-    if (-not $disabledCreateBody.Contains($requiredDisabledCreateStatement)) {
-        throw "Native Bionic sampling-disabled Create path changed: $requiredDisabledCreateStatement"
-    }
-}
-if ($disabledCreateBody.Contains('worker_start_groups') -or
+if (-not $disabledCreateBody.Contains('std::make_shared<ThreadRecord>(handle, ordinal)') -or
+    $disabledCreateBody.Contains('worker_start_groups') -or
     $disabledCreateBody.Contains('start_group')) {
-    throw "Native Bionic sampling-disabled Create path performs start-group work."
+    throw "Sampling-disabled preparation must create a worker without start-group work."
+}
+$workerRegistry = Get-Content -LiteralPath (Join-Path $repoRoot 'crates\armr-runtime\src\lifecycle\workers.rs') -Raw
+foreach ($statement in @(
+    'let mut state = self.state.lock().unwrap();',
+    'if state.exiting',
+    'h.write_u64(output, handle)',
+    '.spawn(move || owner.run(handle))',
+    'state.records.insert(',
+    'h.write_u64(output, 0);',
+    'self.release(handle);',
+    'self.native.host().release(handle);')) {
+    if (-not $workerRegistry.Contains($statement)) {
+        throw "Rust worker publication or cleanup contract is missing: $statement"
+    }
 }
 $watchArgumentsEnd = $candyProbeText.IndexOf(
     '$probeArguments += [string]$HeapWatchRangeSize')

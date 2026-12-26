@@ -10,11 +10,11 @@ its CI gate and by reading the code; playing on Windows comes later.
 
 | Part | State |
 | --- | --- |
-| Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output, files, assets, process state, time, signals, TLS, thread state, guest memory, ELF loading and libdl. |
+| Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output, files, assets, process state, time, signals, TLS, thread state, guest memory, ELF loading, libdl, guest workers and synchronization. |
 | `armr` command | Done in Rust: `list`, `import`, `run`, `stop`, `remove`. It replaced the Linux scripts. On Windows it is built and unit-tested by CI; the PowerShell scripts and `Armr.cmd` stay until it has been used there. |
 | Linux | The runtime builds, its seven test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
 | Windows | Full build and zero-payload gate in CI. No game run since the Rust modules went in. |
-| Still C++ | About 64,000 lines: CPU sessions, threads, synchronization, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
+| Still C++ | About 61,000 lines: CPU sessions, native worker and sampling callbacks, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
 
 What changed in revision 3.0, and why:
 
@@ -201,8 +201,8 @@ after (`ISOMR_PRESENT_COST`, `ISOMR_CTR_FRAMES`, first-frame time):
    breakpoint dispatch should cost nothing when logging is off.
 4. **First load (5 to 6 minutes in PvZ).** Profile loader I/O, inflate and
    JIT warm-up; cache safe derived data keyed by file hash.
-5. **Thread waits.** `ISOMR_SYNC_POLL_MS` and polling waits in
-   `bionic_sync.cpp`: replace polling with real wakeups.
+5. **Thread waits.** M5 step 6 replaces periodic wakeups with condition
+   variables and explicit process-exit notifications.
 
 Acceptance: PvZ menu to level at a steady 30 fps or better on the owner's
 PC, first load under one minute, no change in game behavior.
@@ -232,15 +232,14 @@ test game and the Windows gate pass.
 | 2. Files and assets | Ready for review in #5 | 5,900 | Rust owns descriptors, mounts and assets. Linux maps read-only package data on demand. |
 | 3. Time, process, signals, TLS and thread state | Ready for review in #6 | 4,800 | 411 of 999 imports in Rust. Native timer and test callbacks remain. |
 | 4. Guest memory | Ready for review in #7 | 4,000 | 418 of 999 imports in Rust. See PROGRESS.md for timings. |
-| 5. ELF loader and `dlopen` | Ported on `rust-elf-loader` | 3,000 | Uses `armr-elf` in the running host. Rust handles 424 of 999 imports. |
-| 6. Threads and synchronization | `bionic_threads`, `bionic_sync` | 4,200 | Replace polling waits (M3 step 5) |
+| 5. ELF loader and `dlopen` | Ready for review in #8 | 3,000 | Uses `armr-elf` in the running host. Rust handles 424 of 999 imports. |
+| 6. Threads and synchronization | Ported on `rust-thread-lifecycle` | 4,200 | Rust handles 473 of 999 imports, owns worker lifetimes and runs thread-local destructors at exit. |
 | 7. Import registry and CPU sessions | `import_registry`, `aarch64_*` | 8,200 | Dynarmic stays C++ behind a small C layer |
 | 8. JNI | `guest_jni` | 18,000 | Split by Java class first |
 | 9. OpenGL ES and OpenSL | `native_gles`, `native_opensles` | 15,000 | A table of entry points checked against the headers; M6 goes here |
 | 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
 
-Known gaps that these steps close: thread-local C++ destructors run at
-shutdown. Windows and mutable file mappings still populate pages eagerly.
+Windows and mutable file mappings still populate pages eagerly.
 
 ### M6. Audio breadth (M)
 

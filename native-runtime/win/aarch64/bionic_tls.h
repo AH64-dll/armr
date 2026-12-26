@@ -28,6 +28,7 @@ public:
     std::uint64_t GetSpecific(std::uint32_t key) const;
     int SetSpecific(std::uint32_t key, std::uint64_t value);
 
+    bool HasCppDestructor() const { return Call(ARMR_TLS_CPP_READY) != 0; }
     std::vector<BionicTlsDestructorCall> DrainCurrentDestructorPass();
     // Process-exit only: drops the current thread's queued destructor calls
     // and values without running them, matching _exit semantics.

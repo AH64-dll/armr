@@ -2326,7 +2326,7 @@ bool Aarch64ProfileRuntime::Shutdown(std::string* error,
         if (!runtime_->threads().CancelAndReapWorkersForProcessExit(
                 [this] {
                     return runtime_->sync()
-                        .WakeAllConditionWaitersForLifecycleShutdown();
+                        .BeginProcessExit();
                 },
                 kWorkerShutdownTimeout, &worker_cleanup, error)) {
             // A worker deep in one JIT run cannot observe its cancellation
@@ -2389,8 +2389,8 @@ bool Aarch64ProfileRuntime::Shutdown(std::string* error,
     // main session's process-exit cancellation from cancelling these calls.
     const std::size_t destructor_iterations =
         mode == Aarch64ProfileShutdownMode::kGuestProcessExit ? 0 : 4;
-    for (std::size_t iteration = 0; iteration < destructor_iterations;
-         ++iteration) {
+    for (std::size_t iteration = 0; iteration < destructor_iterations;) {
+        if (!runtime_->tls().HasCppDestructor()) ++iteration;
         const std::vector<BionicTlsDestructorCall> calls =
             runtime_->tls().DrainCurrentDestructorPass();
         if (calls.empty()) break;

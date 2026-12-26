@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 8u
+#define ARMR_RT_VERSION 9u
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,6 +102,8 @@ int armr_space_access(const ArmrSpace*, uint32_t, uint64_t, void*, size_t);
 int armr_space_call(const ArmrSpace*, uint32_t, uint64_t, uint64_t, uint64_t,
                     uint64_t*, char*, size_t);
 
+typedef struct ArmrWorkers ArmrWorkers;
+typedef struct ArmrSync ArmrSync;
 typedef struct ArmrRtHost {
     const ArmrHeap* heap;
     void (*annotate)(void*, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -111,7 +113,7 @@ typedef struct ArmrRtHost {
     void* context;
     uint64_t (*system_query)(uint32_t key);
     int (*request_exit)(void*, int);
-    int (*futex)(void*, uint64_t, int, uint32_t, uint64_t, uint32_t*);
+    const ArmrSync* (*sync_domain)(void*);
     int (*read)(void* context, uint64_t address, uint8_t* to, size_t size);
     int (*write)(void* context, uint64_t address, const uint8_t* from,
                  size_t size);
@@ -128,6 +130,8 @@ typedef struct ArmrRtHost {
                      ArmrRtText text, void* text_context);
     const ArmrFiles* files;
     uint64_t (*stack_top)(void);
+    uint64_t (*stack_base)(void);
+    const ArmrWorkers* (*workers)(void*);
     int (*map_private_file)(void* context, uint64_t address, uint64_t bytes,
                             uint64_t offset, int descriptor);
     /* Address space for mappings, whole zeroed pages. Protections are the
@@ -145,6 +149,36 @@ typedef struct ArmrRtHost {
     void (*jni_notes)(void* context, size_t limit, ArmrRtText text,
                       void* text_context);
 } ArmrRtHost;
+typedef struct ArmrWorkerHooks {
+    void* context;
+    const ArmrRtHost* host;
+    uint64_t (*prepare)(void*, uint64_t, uint64_t, uint64_t, int);
+    int (*execute)(void*, uint64_t, uint64_t*);
+    void (*mark)(void*, uint64_t, uint32_t);
+    void* (*open)(void*);
+    int (*invoke)(void*, uint64_t, uint64_t, uint64_t, uint64_t*, char*, size_t);
+    void (*close)(void*);
+} ArmrWorkerHooks;
+typedef struct ArmrSortSnapshot {
+    uint64_t started, completed, failed, comparisons, swaps, wall_ns;
+    uint64_t executor_setup_wall_ns, comparator_wall_ns, swap_wall_ns;
+} ArmrSortSnapshot;
+enum ArmrWorkerOp {
+    ARMR_WORKER_CREATE, ARMR_WORKER_JOIN, ARMR_WORKER_DETACH, ARMR_WORKER_COUNT,
+    ARMR_WORKER_ACTIVE, ARMR_WORKER_EXIT, ARMR_SORT_MODE, ARMR_SORT_ALGORITHM
+};
+ArmrWorkers* armr_workers_create(ArmrWorkerHooks);
+void armr_workers_destroy(ArmrWorkers*);
+uint64_t armr_workers_call(const ArmrWorkers*, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int armr_workers_reap(const ArmrWorkers*, uint64_t, size_t*, size_t*);
+int armr_workers_finalize(const ArmrWorkers*, void*, char*, size_t);
+int armr_workers_snapshot(const ArmrWorkers*, ArmrSortSnapshot*);
+ArmrSync* armr_sync_create(void);
+void armr_sync_destroy(ArmrSync*);
+size_t armr_sync_query(const ArmrSync*, uint32_t);
+void armr_sync_text(const ArmrSync*, const ArmrRtHost*, int, char*, size_t);
+int armr_sync_call(const ArmrSync*, const ArmrRtHost*, const char*,
+                   uint64_t, uint64_t, uint64_t, uint32_t*);
 
 ArmrFiles* armr_files_create(uint64_t transfer, uint64_t path);
 void armr_files_destroy(ArmrFiles* files);
@@ -198,7 +232,7 @@ void armr_tls_destroy(ArmrTls*);
 enum ArmrTlsOp {
     ARMR_TLS_CREATE, ARMR_TLS_DELETE, ARMR_TLS_GET, ARMR_TLS_SET,
     ARMR_TLS_DISCARD, ARMR_TLS_COMPLETE, ARMR_TLS_DESTRUCTORS, ARMR_TLS_KEYS,
-    ARMR_TLS_VALUES, ARMR_TLS_CLEAR
+    ARMR_TLS_VALUES, ARMR_TLS_CLEAR, ARMR_TLS_CPP_READY
 };
 uint64_t armr_tls_call(const ArmrTls*, const ArmrRtHost*, uint32_t op,
                        uint64_t a, uint64_t b);

@@ -2331,7 +2331,7 @@ bool CandyEntryBridge::Run(Aarch64ProfileRuntime* runtime,
             bionic->threads().CancelAndReapWorkersForProcessExit(
                 [bionic] {
                     return bionic->sync()
-                        .WakeAllConditionWaitersForLifecycleShutdown();
+                        .BeginProcessExit();
                 },
                 kWorkerShutdownTimeout, &worker_cleanup, error);
         std::printf(

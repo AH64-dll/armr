@@ -92,7 +92,7 @@ Heap watches and private file views preclude direct access.
 ## Guest process and thread services
 
 ABI version 6 gives the guest host opaque Rust handles for attachments,
-pthread keys and timers. The main runtime registers 424 of 999 imports
+pthread keys and timers. The main runtime registers 473 of 999 imports
 through the Rust table. Standalone fixtures register subsets of the same
 table in their original slot order.
 
@@ -106,8 +106,23 @@ table in their original slot order.
   are per attachment, while dispositions are shared. Signal delivery is
   unsupported. A signal-zero pthread probe checks for a live attachment.
 * TLS values are keyed by guest storage. A pending destructor remains
-  queued until the guest executor acknowledges completion. C++ thread
-  lifecycle and synchronization still own execution and futex wakeups.
+  queued until the guest executor acknowledges completion. C++ objects
+  are destroyed in reverse registration order before up to four passes
+  over pthread keys. Guest process exit skips these callbacks.
+* ABI 9 connects the Rust worker registry to the native session factory.
+  Rust owns host threads, guest storage, join and detach claims, cancellation
+  and reaping. The native adapter attaches JNI and timers and samples the
+  active CPU sessions. Guest scheduling requests do not change host priorities.
+  Guest stack queries report the calling session's stack. Stack allocation
+  remains a session setting.
+* Rust owns mutexes, read-write locks, semaphores and condition and futex
+  queues. Registration and unlocking share the domain lock. A condition
+  signal selects a registered waiter and expires if there is none. Closing
+  a process wakes blocked workers and prevents late waits. The low-address
+  compatibility path is limited to unmapped addresses below 64 KiB.
+* Guest qsort and bsearch reuse one native comparator session per operation.
+  Heap sort is the default. The partition option and timing counters remain
+  available to the host.
 * The time module uses `armr-platform` clocks and calendar conversion,
   plus the `armr-bionic` LP64 calendar codec. Rust validates requests,
   owns per-thread calendar buffers and records sleep telemetry.

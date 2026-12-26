@@ -11,7 +11,7 @@ mod file_abi;
 mod platform;
 pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 #[path = "arena.rs"]
 pub(crate) mod arena;
 #[path = "elf_abi.rs"]
@@ -20,12 +20,16 @@ pub(crate) mod elf_abi;
 mod heap_abi;
 #[path = "space.rs"]
 mod space;
+#[path = "sync_abi.rs"]
+mod sync_abi;
 #[path = "thread_abi.rs"]
 mod thread_abi;
 #[path = "thread_platform.rs"]
 pub(crate) mod thread_platform;
 #[path = "time_abi.rs"]
 pub(crate) mod time_abi;
+#[path = "worker_abi.rs"]
+pub(crate) mod worker_abi;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -56,7 +60,7 @@ pub struct Host {
     pub context: *mut c_void,
     pub system: unsafe extern "C" fn(u32) -> u64,
     pub request_exit: unsafe extern "C" fn(*mut c_void, i32) -> i32,
-    pub futex: unsafe extern "C" fn(*mut c_void, u64, i32, u32, u64, *mut u32) -> i32,
+    pub sync_domain: unsafe extern "C" fn(*mut c_void) -> *const crate::sync::Domain,
     pub read: unsafe extern "C" fn(*mut c_void, u64, *mut u8, usize) -> c_int,
     pub write: unsafe extern "C" fn(*mut c_void, u64, *const u8, usize) -> c_int,
     pub writable: unsafe extern "C" fn(*mut c_void, u64, usize) -> c_int,
@@ -72,6 +76,11 @@ pub struct Host {
     pub describe: unsafe extern "C" fn(*mut c_void, u64, usize, Text, *mut c_void),
     pub files: *const crate::files::Files,
     pub stack_top: unsafe extern "C" fn() -> u64,
+    pub stack_base: unsafe extern "C" fn() -> u64,
+    pub workers: unsafe extern "C" fn(
+        *mut c_void,
+    )
+        -> *const std::sync::Arc<crate::lifecycle::workers::Workers>,
     pub map_private_file: unsafe extern "C" fn(*mut c_void, u64, u64, u64, c_int) -> c_int,
     /// Address space for mappings, whole zeroed pages. Protections are the
     /// `PROT_*` bits. The last argument of `map_reserve` is where the guest
@@ -520,15 +529,9 @@ impl Host {
         value: u32,
         timeout: u64,
     ) -> Result<u64, i32> {
-        let mut count = 0;
-        // SAFETY: live context, writable count and opaque guest addresses.
-        let rc =
-            unsafe { (self.futex)(self.context, addr, wake.into(), value, timeout, &mut count) };
-        if rc == 0 {
-            Ok(count.into())
-        } else {
-            Err(rc)
-        }
+        self.domain()
+            .ok_or(38)?
+            .futex(self, addr, wake, value, timeout)
     }
 }
 #[no_mangle]

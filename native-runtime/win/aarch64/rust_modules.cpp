@@ -103,12 +103,13 @@ struct RustHost::Access {
         manager->RequestProcessExit(code);
         return 1;
     }
-    static int Futex(void* context, std::uint64_t addr, int wake,
-                     std::uint32_t value, std::uint64_t timeout, std::uint32_t* count) {
+    static const ArmrWorkers* Workers(void* context) {
+        auto* manager = Self(context).manager_;
+        return manager ? manager->get() : nullptr;
+    }
+    static const ArmrSync* Domain(void* context) {
         auto* sync = Self(context).sync_;
-        if (!sync) return 38;
-        return wake ? sync->FutexWakePrivate(addr, value, count)
-                    : sync->FutexWaitPrivate(addr, value, timeout);
+        return sync ? sync->get() : nullptr;
     }
     static int ValidAssetManager(void* context, std::uint64_t env,
                                  std::uint64_t object) {
@@ -253,7 +254,7 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.context = this;
     host_.system_query = Access::SystemQuery;
     host_.request_exit = Access::RequestExit;
-    host_.futex = Access::Futex;
+    host_.sync_domain = Access::Domain;
     host_.read = Access::Read;
     host_.write = Access::Write;
     host_.writable = Access::Writable;
@@ -266,6 +267,8 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.describe = Access::Describe;
     host_.files = files == nullptr ? nullptr : files->get();
     host_.stack_top = Access::StackTop;
+    host_.stack_base = [] { return g_guest_thread_stack_base; };
+    host_.workers = Access::Workers;
     host_.map_private_file = Access::MapPrivateFile;
     host_.map_reserve = Access::MapReserve;
     host_.map_release = Access::MapRelease;
