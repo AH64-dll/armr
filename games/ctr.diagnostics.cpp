@@ -458,8 +458,8 @@ void Aarch64ProfileRuntime::InstallDiagnostics(Aarch64GuestSession* session) con
                         state->registers[2]),
                     lane ? r32(lane) : 0,
                     static_cast<unsigned long long>(head),
-                    lane ? r64(lane + 0xc0) : 0,
-                    lane ? r64(lane + 0xc8) : 0,
+                    lane ? r64(lane + 0xc0) : 0ULL,
+                    lane ? r64(lane + 0xc8) : 0ULL,
                     lane ? (r32(lane + 0x814c) & 0xffff) : 0,
                     lane ? ((r32(lane + 0x814c) >> 16) & 0xff) : 0,
                     lane ? r32(lane + 0x8180) : 0,
@@ -736,7 +736,7 @@ void Aarch64ProfileRuntime::InstallDiagnostics(Aarch64GuestSession* session) con
                     static_cast<unsigned long long>(elem),
                     (elem >= 0x4000000000ULL &&
                      elem <= 0x8000000000ULL)
-                        ? r64(elem) : 0,
+                        ? r64(elem) : 0ULL,
                     describe(state->registers[27]).c_str(),
                     static_cast<unsigned long long>(lane),
                     static_cast<unsigned long long>(r64(lane + 0x80)),
@@ -825,7 +825,7 @@ void Aarch64ProfileRuntime::InstallDiagnostics(Aarch64GuestSession* session) con
                     static_cast<unsigned long long>(elem),
                     (elem >= 0x4000000000ULL &&
                      elem <= 0x8000000000ULL)
-                        ? r64(elem) : 0,
+                        ? r64(elem) : 0ULL,
                     static_cast<unsigned long long>(grp),
                     static_cast<unsigned long long>(r64(grp)),
                     static_cast<unsigned long long>(

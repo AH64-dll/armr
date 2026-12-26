@@ -19,7 +19,13 @@ compatibility is enabled. The ARM64 test game exercises a mixed call
 that exhausts both register banks and checks stack arguments.
 
 All 290 workspace tests passed. Formatting, baseline inventory and Clippy
-on Linux and for the Windows target also passed.
+on Linux and for the Windows target also passed. All seven Linux native
+tests passed. Five additional runs each of the jump and ELF fixtures passed.
+The ELF fixture emitted 22 call telemetry records and 10 sort records.
+The test game passed 48 checks on software GLES, including the mixed call.
+It rendered 181 frames with two touches and 147 audio callbacks. The
+present probe measured 921,600 lit pixels at frame 120. Restart and stop
+also passed.
 
 The old registry and session implementation files have been removed from
 both build paths. Native adapters still contain substantial Dynarmic
