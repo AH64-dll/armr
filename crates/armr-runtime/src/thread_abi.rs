@@ -131,6 +131,7 @@ unsafe extern "C" fn armr_tls_call(t: *const Tls, h: *const Host, op: u32, a: u6
             5 => t.complete(id).into(),
             6 => t.destructors(id, false) as u64,
             7 | 8 => t.count(op == 7) as u64,
+            10 => t.cpp_ready(id).into(),
             9 if id != 0 => {
                 t.destructors(id, true);
                 1

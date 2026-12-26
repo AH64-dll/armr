@@ -73,6 +73,9 @@ public:
     int SetEnvironment(const char* key, const char* value) {
         return armr_rt_env_set(runtime_.get(), key, value);
     }
+    void BindWorkers(BionicSync* sync, BionicThreads* manager) {
+        host_.set_process(sync, manager);
+    }
     bool RegisterSubset(Aarch64ImportRegistry* registry, std::string* error,
                         std::initializer_list<std::string_view> names);
     std::size_t alternate_stack_count() const;

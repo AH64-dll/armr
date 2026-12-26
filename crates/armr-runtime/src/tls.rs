@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct Values {
+    cpp: Vec<(u64, u64)>,
+    pending_cpp: bool,
     live: BTreeMap<u32, u64>,
     pending: VecDeque<(u64, u64)>,
 }
@@ -56,7 +58,7 @@ impl Tls {
         }
         s.values.retain(|_, v| {
             v.live.remove(&key);
-            !v.live.is_empty() || !v.pending.is_empty()
+            !v.cpp.is_empty() || !v.live.is_empty() || !v.pending.is_empty()
         });
         0
     }
@@ -96,6 +98,26 @@ impl Tls {
         }
         0
     }
+    fn push_cpp(&self, id: u64, function: u64, value: u64) -> bool {
+        if id == 0 || function == 0 {
+            return false;
+        }
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let stack = &mut s.values.entry(id).or_default().cpp;
+        if stack.len() >= 65536 {
+            return false;
+        }
+        stack.push((function, value));
+        true
+    }
+    pub fn cpp_ready(&self, id: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values
+            .get(&id)
+            .is_some_and(|v| v.pending_cpp || (v.pending.is_empty() && !v.cpp.is_empty()))
+    }
     pub fn pass(&self, id: u64) -> VecDeque<(u64, u64)> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let State { keys, values } = &mut *s;
@@ -103,6 +125,13 @@ impl Tls {
             return VecDeque::new();
         };
         if v.pending.is_empty() {
+            // Publish one at a time. Guest callbacks can register another
+            // destructor, which must run ahead of the remaining objects.
+            if let Some(call) = v.cpp.pop() {
+                v.pending_cpp = true;
+                v.pending.push_back(call);
+                return v.pending.clone();
+            }
             v.live.retain(|&key, value| {
                 let function = keys[key as usize].unwrap_or(0);
                 if function != 0 {
@@ -114,17 +143,40 @@ impl Tls {
         }
         v.pending.clone()
     }
+    pub fn finalize(&self, id: u64, mut invoke: impl FnMut(u64, u64) -> Outcome) -> Outcome {
+        let mut passes = 0;
+        while passes < 4 {
+            if !self.cpp_ready(id) {
+                passes += 1
+            }
+            let calls = self.pass(id);
+            if calls.is_empty() {
+                break;
+            }
+            for (function, value) in calls {
+                invoke(function, value)?;
+                if !self.complete(id) {
+                    return Err("guest TLS destructor completion state is invalid".into());
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn complete(&self, id: u64) -> bool {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.values
             .get_mut(&id)
-            .and_then(|v| v.pending.pop_front())
+            .and_then(|v| {
+                v.pending_cpp = false;
+                v.pending.pop_front()
+            })
             .is_some()
     }
     pub fn destructors(&self, id: u64, discard: bool) -> usize {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(v) = s.values.get(&id) else { return 0 };
-        let n = v.pending.len()
+        let n = v.cpp.len()
+            + v.pending.len()
             + v.live
                 .keys()
                 .filter(|&&k| s.keys[k as usize].unwrap_or(0) != 0)
@@ -175,4 +227,55 @@ fn destructor_retries_do_not_consume_new_values() {
     assert_eq!(t.create(&g.runtime.host, g.data, 11), 0);
     assert_eq!(t.get(2, 0), 0);
     assert_eq!(t.destructors(1, true), 1);
+}
+
+pub fn register_cpp(c: &mut Call) -> Outcome {
+    let tls = c.host.tls().ok_or("guest TLS unavailable")?;
+    let id = c.host.threads().and_then(|t| t.storage()).unwrap_or(0);
+    c.ret_int(if tls.push_cpp(id, c.x(0), c.x(1)) {
+        0
+    } else {
+        -1
+    })
+}
+
+#[test]
+fn thread_finalizers_retry_and_allow_nested_registration() {
+    let tls = Tls::new(8, false);
+    assert!(tls.push_cpp(1, 10, 1));
+    assert!(tls.push_cpp(2, 20, 2));
+    assert!(tls.push_cpp(1, 30, 3));
+    assert_eq!(tls.pass(1), [(30, 3)]);
+    assert!(tls.push_cpp(1, 40, 4));
+    assert_eq!(tls.pass(1), [(30, 3)]);
+    assert!(tls.complete(1));
+    assert_eq!(tls.pass(1), [(40, 4)]);
+    assert!(tls.complete(1));
+    assert_eq!(tls.pass(1), [(10, 1)]);
+    assert!(tls.complete(1));
+    assert_eq!(tls.destructors(1, false), 0);
+    assert_eq!(tls.pass(2), [(20, 2)]);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn object_destruction_precedes_four_key_passes() {
+    let g = crate::testing::Guest::new();
+    let tls = Tls::new(1, false);
+    assert_eq!(tls.create(&g.runtime.host, g.data, 22), 0);
+    assert_eq!(tls.set(1, 0, 100), 0);
+    for i in 1..=6 {
+        assert!(tls.push_cpp(1, 11, i))
+    }
+    let mut calls = vec![];
+    tls.finalize(1, |f, v| {
+        calls.push(v);
+        if f == 22 {
+            assert_eq!(tls.set(1, 0, v + 1), 0)
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, [6, 5, 4, 3, 2, 1, 100, 101, 102, 103]);
+    assert_eq!(tls.get(1, 0), 104);
 }

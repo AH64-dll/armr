@@ -1,4 +1,4 @@
-//! Destructors of static and thread-local C++ objects. The runtime runs them
+//! Destructors of static C++ objects. The runtime runs them
 //! when it shuts the guest down, one at a time through `armr_rt_finalizer_*`.
 use crate::call::{Call, Outcome};
 use armr_bionic::atexit::{Finalizer, Finalizers};
@@ -17,8 +17,7 @@ impl AtExit {
     }
 }
 
-/// `__cxa_atexit(function, argument, dso)`. Thread-local destructors come
-/// here too: they run at shutdown, because no step runs at thread exit.
+/// `__cxa_atexit(function, argument, dso)`.
 pub fn register(c: &mut Call) -> Outcome {
     let done = c.runtime.at_exit.lock().register(Finalizer {
         function: c.x(0),

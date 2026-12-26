@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "worker_execution_telemetry.h"
+#include "rust_modules.h"
 
 namespace isomr {
 
@@ -73,17 +74,8 @@ public:
         std::vector<WorkerCpuRecord> records;
     };
     static constexpr std::size_t kMaxWorkerCpuSnapshotRecords = 32;
-    struct QsortOperationSnapshot {
-        std::uint64_t started = 0;
-        std::uint64_t completed = 0;
-        std::uint64_t failed = 0;
-        std::uint64_t comparisons = 0;
-        std::uint64_t swaps = 0;
-        std::uint64_t wall_ns = 0;
-        std::uint64_t executor_setup_wall_ns = 0;
-        std::uint64_t comparator_wall_ns = 0;
-        std::uint64_t swap_wall_ns = 0;
-    };
+    using QsortOperationSnapshot = ArmrSortSnapshot;
+    ArmrWorkers* get() const { return workers_; }
 
     using GuestCall = std::function<bool(
         std::uint64_t function,
@@ -130,38 +122,6 @@ public:
                std::uint64_t start_routine, std::uint64_t argument);
     int Join(std::uint64_t thread, std::uint64_t result_address);
     int Detach(std::uint64_t thread);
-    bool Once(std::uint64_t once_address, std::uint64_t routine,
-              int* result, std::string* error);
-    bool AttrInit(std::uint64_t attributes_address, int* result,
-                  std::string* error);
-    bool AttrDestroy(std::uint64_t attributes_address, int* result,
-                     std::string* error);
-    bool AttrGetNp(std::uint64_t thread, std::uint64_t attributes_address,
-                   int* result, std::string* error);
-    bool AttrGetSched(std::uint64_t attributes_address,
-                      std::uint64_t output_address, int* result,
-                      std::string* error);
-    bool AttrSetSchedPolicy(std::uint64_t attributes_address, int policy,
-                            int* result, std::string* error);
-    bool AttrSetSchedParam(std::uint64_t attributes_address,
-                           std::uint64_t param_address, int* result,
-                           std::string* error);
-    bool AttrGetStack(std::uint64_t attributes_address,
-                      std::uint64_t stack_base_address,
-                      std::uint64_t stack_size_address, int* result,
-                      std::string* error);
-    bool AttrSetDetachState(std::uint64_t attributes_address, int state,
-                            int* result, std::string* error);
-    bool AttrSetStackSize(std::uint64_t attributes_address,
-                          std::uint64_t stack_size, int* result,
-                          std::string* error);
-    bool BinarySearch(std::uint64_t key, std::uint64_t base,
-                      std::uint64_t count, std::uint64_t element_size,
-                      std::uint64_t comparator, std::uint64_t* result,
-                      std::string* error);
-    bool Sort(std::uint64_t base, std::uint64_t count,
-              std::uint64_t element_size, std::uint64_t comparator,
-              std::string* error);
     // Runs a host-owned callback loop on the calling host thread while giving
     // it one persistent guest executor and the same Bionic TLS/JNI attachment
     // envelope as pthread workers. The loop owner is responsible for joining
@@ -211,16 +171,12 @@ private:
     struct ThreadRecord;
     struct SharedState;
 
-    static void WorkerMain(const std::shared_ptr<SharedState>& shared,
-                           const std::shared_ptr<ThreadRecord>& record);
-    static void CleanupRecord(const std::shared_ptr<SharedState>& shared,
-                              const std::shared_ptr<ThreadRecord>& record);
-
+    static int WorkerMain(SharedState* shared, const std::shared_ptr<ThreadRecord>& record, std::uint64_t* output);
+    static std::uint64_t Prepare(void*, std::uint64_t, std::uint64_t, std::uint64_t, int);
+    static void Mark(void*, std::uint64_t, std::uint32_t);
     std::shared_ptr<SharedState> shared_;
+    RustHost host_;
+    ArmrWorkers* workers_ = nullptr;
 };
-
-bool RegisterBionicThreadLifecycleImports(Aarch64ImportRegistry* imports,
-                                          BionicThreads* threads,
-                                          std::string* error);
 
 }  // namespace isomr

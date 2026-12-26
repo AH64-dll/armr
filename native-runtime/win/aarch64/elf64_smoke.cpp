@@ -4702,9 +4702,40 @@ int main() {
     isomr::BionicThreadState sync_thread_state(&heap);
     isomr::Aarch64ImportRegistry sync_imports(kSyncImportBase, 32);
     std::string sync_error;
-    if (!isomr::RegisterBionicSyncImports(&sync_imports, &sync,
-                                          &sync_thread_state,
-                                          &sync_error) ||
+    isomr::RustModules sync_functions(&heap, &sync_space, &sync_thread_state, nullptr);
+    sync_functions.BindWorkers(&sync, nullptr);
+    if (!sync_functions.RegisterSubset(&sync_imports, &sync_error, {
+        "pthread_mutex_init",
+        "pthread_mutexattr_init",
+        "pthread_mutexattr_destroy",
+        "pthread_mutexattr_settype",
+        "pthread_mutexattr_setpshared",
+        "pthread_condattr_init",
+        "pthread_condattr_destroy",
+        "pthread_condattr_setclock",
+        "pthread_mutex_destroy",
+        "pthread_mutex_lock",
+        "pthread_mutex_trylock",
+        "pthread_mutex_unlock",
+        "pthread_rwlock_init",
+        "pthread_rwlock_destroy",
+        "pthread_rwlock_rdlock",
+        "pthread_rwlock_tryrdlock",
+        "pthread_rwlock_wrlock",
+        "pthread_rwlock_trywrlock",
+        "pthread_rwlock_unlock",
+        "pthread_cond_init",
+        "pthread_cond_destroy",
+        "pthread_cond_wait",
+        "pthread_cond_signal",
+        "sem_init",
+        "sem_wait",
+        "sem_timedwait",
+        "sem_trywait",
+        "sem_post",
+        "sem_destroy",
+        "pthread_cond_broadcast",
+        "pthread_cond_timedwait"}) ||
         !sync_imports.Seal(&sync_error) || sync_imports.size() != 31)
         return Fail("bionic-sync-register");
     const std::uint64_t mutex_address = heap.Callocate(1, 16);
@@ -6662,8 +6693,29 @@ int main() {
     constexpr std::uint64_t kLifecycleImportBase = 0x670000000000ULL;
     isomr::Aarch64ImportRegistry lifecycle_imports(kLifecycleImportBase, 32);
     std::string lifecycle_error;
-    if (!isomr::RegisterBionicThreadLifecycleImports(
-            &lifecycle_imports, &lifecycle_threads, &lifecycle_error) ||
+    isomr::RustModules lifecycle_functions(&heap, &lifecycle_space, &thread_state,
+                                             nullptr, lifecycle_tls.get());
+    lifecycle_functions.BindWorkers(nullptr, &lifecycle_threads);
+    if (!lifecycle_functions.RegisterSubset(&lifecycle_imports, &lifecycle_error, {
+        "bsearch",
+        "qsort",
+        "pthread_once",
+        "pthread_attr_init",
+        "pthread_attr_setdetachstate",
+        "pthread_attr_setstacksize",
+        "pthread_getattr_np",
+        "pthread_attr_getstack",
+        "pthread_attr_destroy",
+        "pthread_attr_getschedparam",
+        "pthread_attr_getschedpolicy",
+        "pthread_attr_setschedpolicy",
+        "pthread_attr_setschedparam",
+        "pthread_create",
+        "pthread_join",
+        "pthread_setschedparam",
+        "pthread_getschedparam",
+        "pthread_detach",
+    }) ||
         !lifecycle_imports.Seal(&lifecycle_error) ||
         lifecycle_imports.size() != 18)
         return Fail("bionic-thread-lifecycle-register");
@@ -7598,18 +7650,9 @@ int main() {
     {
         const auto c1 = lifecycle_call("pthread_create", 1, 0,
                                        lifecycle_start, 0);
-        // Attribute contents are ignored by design — the runtime applies
-        // its own worker defaults — so attr=1 is accepted and a real
-        // worker spawns. Read back its handle and join it so the storage
-        // is reaped before the leak check.
+        // An unreadable attribute object must not launch a worker.
         const auto c2 = lifecycle_call("pthread_create", lifecycle_output, 1,
                                        lifecycle_start, 0);
-        std::uint64_t spawned_worker = 0;
-        if (c2 == std::optional<std::uint64_t>{0})
-            (void)heap.Read(lifecycle_output, &spawned_worker,
-                            sizeof(spawned_worker));
-        if (spawned_worker != 0)
-            (void)lifecycle_call("pthread_join", spawned_worker, 0);
         const auto c3 = lifecycle_call("pthread_create", lifecycle_output,
                                        0, 0, 0);
         const auto c4 = lifecycle_call("pthread_join", 1, 0);
@@ -7618,7 +7661,7 @@ int main() {
         const bool rel1 = heap.Release(lifecycle_output, &lifecycle_error);
         const bool rel2 = heap.Release(lifecycle_key_address,
                                        &lifecycle_error);
-        if (c1 != 14 || c2 != 0 || c3 != 22 || c4 != 22 || c5 != 22 ||
+        if (c1 != 14 || c2 != 14 || c3 != 22 || c4 != 22 || c5 != 22 ||
             c6 != 0 || !rel1 || !rel2 || heap.allocation_count() != 0)
             return Fail("bionic-thread-lifecycle-rejection-cleanup");
     }

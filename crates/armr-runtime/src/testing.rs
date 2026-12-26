@@ -187,7 +187,7 @@ impl Guest {
             context: context.cast(),
             system,
             request_exit,
-            futex,
+            sync_domain,
             read,
             write,
             writable,
@@ -204,6 +204,8 @@ impl Guest {
             map_discard,
             files: &*files,
             stack_top,
+            stack_base: stack_top,
+            workers: mock_workers,
             map_private_file,
             jni_notes,
             valid_asset_manager: valid_manager,
@@ -389,8 +391,8 @@ extern "C" fn system(_: u32) -> u64 {
 extern "C" fn request_exit(_: *mut c_void, _: i32) -> i32 {
     0
 }
-extern "C" fn futex(_: *mut c_void, _: u64, _: i32, _: u32, _: u64, _: *mut u32) -> i32 {
-    38
+extern "C" fn sync_domain(_: *mut c_void) -> *const crate::sync::Domain {
+    std::ptr::null()
 }
 extern "C" fn annotate(_: *mut c_void, _: u64, _: u64, _: u64, _: u64) {}
 
@@ -424,4 +426,9 @@ fn guest_allocator_matches_posix_alignment_and_preserves_errno() {
     assert_eq!(guest.call("calloc", &[u64::MAX, 2]), 0);
     assert_eq!(guest.errno(), 12);
     assert_eq!(heap.read().count(), 0);
+}
+extern "C" fn mock_workers(
+    _: *mut c_void,
+) -> *const std::sync::Arc<crate::lifecycle::workers::Workers> {
+    std::ptr::null()
 }

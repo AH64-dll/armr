@@ -4,6 +4,23 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Threads and synchronization (M5 step 6)
+
+The `rust-thread-lifecycle` branch stacks on #8. ABI 9 routes 49 more
+imports to Rust, bringing the total to 473 of 999. The two old C++
+implementations are gone. `native_workers.cpp` still supplies guest executor
+callbacks, host attachment hooks and platform sampling for the CPU sessions.
+See [guest process and thread services](../ARCHITECTURE.md#guest-process-and-thread-services).
+
+Rust owns worker creation, join and detach rights, storage reclamation,
+once initialization, guest sorting and searching, and synchronization.
+A detached attribute now takes effect. An unreadable attribute pointer
+returns EFAULT before a worker starts. The old test accepted an invalid
+pointer and reaped a worker that should never have run.
+The periodic wake cap and Lua sweep were removed. Check commercial game
+behavior separately with owner-provided files. No commercial game or
+Windows gameplay was tested here.
+
 ## ELF loader and libdl (M5 step 5)
 
 The `rust-elf-loader` branch replaces three C++ implementations with

@@ -97,8 +97,6 @@ bool BionicRuntime::Initialize(
     dynamic_loader_.Bind(rust_modules_.get(), &imports_);
     if (!gles_.Initialize(error) ||
         !rust_modules_.RegisterImports(&imports_, error, &jni_, &sync_, &threads_) ||
-        !RegisterBionicSyncImports(&imports_, &sync_, &thread_state_, error) ||
-        !RegisterBionicThreadLifecycleImports(&imports_, &threads_, error) ||
         !jumps_.RegisterImports(&imports_, error) ||
         !gles_.RegisterImports(&imports_, error) ||
         !jni_.RegisterImports(&imports_, error) ||

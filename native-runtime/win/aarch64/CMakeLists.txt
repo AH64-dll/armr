@@ -159,8 +159,8 @@ add_library(ArmrElf64Loader STATIC
     rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
-    bionic_sync.cpp
-    bionic_threads.cpp
+    rust_sync.cpp
+    native_workers.cpp
     native_timer.cpp
     candy_webp_host.cpp
     candy_vorbis_host.cpp

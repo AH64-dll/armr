@@ -45,36 +45,6 @@ local tap_last_pair_tick = 0
 local ad_init_sent = false
 local era_decoded = false
 local era_decoded_at = 0
-local sync_poll_armed = false
-
--- Arm the lost-wake poll cap (and with it armr.sync_sweep) once boot
--- milestones have passed: the boot catalog phase pays 4-5 cores of spurious
--- re-wakes if it is set from launch, while the load phase needs it to heal
--- the missed job-dispatch wakes that wedge the flask loader. The cap value
--- lives in arm_sync_poll (2000ms — a 100ms cap cost 6.6 cores in c11).
-local function arm_sync_poll(why, tick)
-    if sync_poll_armed or not armr.set_sync_poll then
-        return
-    end
-    -- ARMR_CTR_ARM_POLL=0 disables arming: at cpu=1 jobs run inline, so
-    -- there are no cross-lane lost wakes to heal and the 2000ms cap only
-    -- slows every wait (c2 era uncapped: ~5.6/s vs capped ~0.5/s).
-    if armr.env_int("ARMR_CTR_ARM_POLL", 1) == 0 then
-        sync_poll_armed = true
-        armr.log_err(string.format(
-            "ISOMR_CTR_POLL disabled why=%s tick=%d", why, tick))
-        return
-    end
-    sync_poll_armed = true
-    -- 2000ms heals a lost wake within seconds while costing ~22 re-wakes/s
-    -- across all waiters. c11 measured 6.6 cores with a 100ms cap: the
-    -- untimed-wait cap must stay coarse. ARMR_CTR_POLL_MS overrides.
-    local cap = armr.env_int("ARMR_CTR_POLL_MS", 2000)
-    armr.set_sync_poll(cap)
-    armr.log_err(string.format(
-        "ISOMR_CTR_POLL armed=%dms why=%s tick=%d", cap, why, tick))
-end
-
 local function require_native(class, name, sig)
     if not armr.find_native(class, name, sig) then
         error(string.format("%s.%s%s is unavailable", class, name, sig))
@@ -593,32 +563,6 @@ function main()
         if armr.stop_requested() then break end
         if render_done then break end
         drain_ticks = drain_ticks + 1
-        -- Opt-in lost-wake sweep (active only under ISOMR_SYNC_POLL_MS).
-        -- Bounded futex waits already self-heal via the poll clamp, so the
-        -- sweep's unique job is waking a mutex or untimed-cond waiter whose
-        -- release signal was dropped. ~1/sec is enough and keeps the
-        -- thread-heavy boot phase from drowning in spurious wakeups.
-        -- Work-steal heal: waking parked JobQueue workers lets them re-scan
-        -- the work deques and steal an orphaned job -> real completion, not a
-        -- faked flag. The 2000ms wait cap is the primary self-heal; this
-        -- thundering-herd wake is coarse insurance only — every 64 ticks,
-        -- not 8 (c11 measured the 8-tick rate pinning extra cores).
-        if drain_ticks % 64 == 0 and armr.sync_sweep then
-            armr.sync_sweep()
-            -- Boot-floor fallback: if the tap gate never armed the poll
-            -- (no g_player, slow boot), the load phase still needs it.
-            if drain_ticks >= 45000 then
-                arm_sync_poll("boot-floor", drain_ticks)
-            end
-        end
-        -- Event-driven gate: serve #1 is catalog.json, #2 the first asset
-        -- bundle — boot's catalog phase is done and the load phase (with its
-        -- lost-wake wedges) is beginning. Tick counts vary 30x between runs,
-        -- so watch serves, not ticks.
-        if not sync_poll_armed and armr.served_count and
-            armr.served_count() >= 2 then
-            arm_sync_poll("served-2", drain_ticks)
-        end
         if drain_ticks % 4 == 0 then
             release_stuck_frame_waits()
         end
@@ -834,9 +778,6 @@ function main()
                  drain_ticks >= 30000) then
                 tap_phase = 1
                 tap_next_tick = drain_ticks
-                -- Splash/cloud milestone reached: boot is over, the load
-                -- phase (and its lost-wake wedges) is next.
-                arm_sync_poll("tap-gate", drain_ticks)
                 -- AppLovin MAX init burst: the Java-side SDK init is
                 -- JNI-stubbed to nothing (guest log: "Listener has been
                 -- added to callback: OnSdkInitializedEvent" then silence),

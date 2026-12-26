@@ -1202,7 +1202,8 @@ int LuaDetachThread(lua_State* L) {
     // (PTHREAD_DESTRUCTOR_ITERATIONS) since a destructor may re-set TLS keys.
     // Invoke each pending destructor as a guest call on the attached session
     // before the runtime detaches the thread.
-    for (std::size_t pass = 0; pass < 4; ++pass) {
+    for (std::size_t pass = 0; pass < 4;) {
+        if (!Bionic(L)->tls().HasCppDestructor()) ++pass;
         const auto calls = Bionic(L)->tls().DrainCurrentDestructorPass();
         if (calls.empty()) break;
         for (const auto& call : calls) {
@@ -1459,25 +1460,7 @@ int LuaTakeFrameCallbacks(lua_State* L) {
     return 1;
 }
 
-// armr.sync_sweep() -> count — opt-in lost-wake sweep. Only active while the
-// sync-poll cap is armed (via ISOMR_SYNC_POLL_MS at launch or
-// armr.set_sync_poll at runtime); otherwise returns 0. Wakes every registered
-// futex/condition/mutex/rwlock waiter so each re-checks its predicate,
-// self-healing a missed job-dispatch signal. Returns waiters woken.
-int LuaSyncSweep(lua_State* L) {
-    GameScript* self = SelfFrom(L);
-    std::size_t woken = 0;
-    {
-        GameScript::ReleaseLock release(self);
-        woken = Bionic(L)->sync().WakeAllWaiters();
-    }
-    lua_pushinteger(L, static_cast<lua_Integer>(woken));
-    return 1;
-}
-
-// armr.served_count() -> n — completed content-traced guest reads
-// (#1 catalog.json, #2+ asset bundles). Boot-milestone event source for
-// arming the sync poll without depending on drain-tick rates.
+// Number of completed content-traced guest reads.
 int LuaServedCount(lua_State* L) {
     GameScript* self = SelfFrom(L);
     std::uint64_t n = 0;
@@ -1487,17 +1470,6 @@ int LuaServedCount(lua_State* L) {
     }
     lua_pushinteger(L, static_cast<lua_Integer>(n));
     return 1;
-}
-
-// armr.set_sync_poll(ms) — arm (or disarm with 0) the lost-wake poll cap at
-// runtime. The boot catalog phase pays 4-5 cores of spurious re-wakes if the
-// cap is set from launch, but load-phase wedges self-heal with it armed, so
-// scripts arm it once boot milestones have passed. Also activates
-// armr.sync_sweep(). ms is clamped to [0, 60000).
-int LuaSetSyncPoll(lua_State* L) {
-    const lua_Integer ms = luaL_checkinteger(L, 1);
-    SetSyncPollMilliseconds(ms > 0 ? static_cast<std::uint32_t>(ms) : 0);
-    return 0;
 }
 
 // armr.futex_waiters() -> string — dumps every futex with live waiters: its
@@ -2431,8 +2403,6 @@ void GameScript::RegisterBindings(lua_State* L) {
         {"find_interface_proxy", LuaFindInterfaceProxy},
         {"take_choreographer_callbacks", LuaTakeChoreographerCallbacks},
         {"take_frame_callbacks", LuaTakeFrameCallbacks},
-        {"sync_sweep", LuaSyncSweep},
-        {"set_sync_poll", LuaSetSyncPoll},
         {"served_count", LuaServedCount},
         {"futex_waiters", LuaFutexWaiters},
         {"locks_describe", LuaLocksDescribe},

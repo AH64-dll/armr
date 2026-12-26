@@ -16,6 +16,7 @@ mod files;
 mod format;
 mod heap;
 mod inflate;
+mod lifecycle;
 mod locales;
 mod log;
 mod mappings;
@@ -28,6 +29,7 @@ mod random;
 mod scan;
 mod signals;
 mod stdio;
+mod sync;
 mod table;
 #[cfg(all(test, unix))]
 mod testing;
@@ -51,6 +53,7 @@ pub struct Runtime {
     dl: dl::Loader,
     assets: assets::Assets,
     at_exit: atexit::AtExit,
+    once: lifecycle::Once,
     log: log::Log,
     mappings: mappings::Mappings,
     random: random::Random,
@@ -66,6 +69,7 @@ impl Runtime {
             dl: dl::Loader::default(),
             assets: assets::Assets::default(),
             at_exit: atexit::AtExit::default(),
+            once: lifecycle::Once::default(),
             log: log::Log::default(),
             mappings: mappings::Mappings::default(),
             random: random::Random::default(),
