@@ -13,7 +13,7 @@
 #   ArmrNativeGlesSmoke     guest GLES on the system EGL/GLES in an SDL2
 #                           window (runs under xvfb-run when no display)
 #   ArmrCtrEntryProbe       the profile-driven game host (--game <id>);
-#                           linux/start-game.sh runs it
+#                           `armr run` starts it
 #
 # Graphics use the system EGL and OpenGL ES (Mesa or the GPU vendor's
 # driver) and an SDL2 window instead of ANGLE and Win32. Not yet on Linux:
@@ -66,14 +66,11 @@ include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
-    bionic_atexit.cpp
     bionic_assets.cpp
     bionic_dynamic_loader.cpp
     bionic_files.cpp
-    bionic_log.cpp
     bionic_jumps.cpp
     bionic_memory.cpp
-    bionic_mappings.cpp
     bionic_process.cpp
     bionic_runtime.cpp
     bionic_signals.cpp

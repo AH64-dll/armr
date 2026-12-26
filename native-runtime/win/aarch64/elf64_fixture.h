@@ -7,7 +7,7 @@
 namespace isomr::test {
 
 // Every import and data symbol a runtime registers for a guest.
-inline constexpr std::size_t kRuntimeImports = 993;
+inline constexpr std::size_t kRuntimeImports = 999;
 
 
 constexpr std::uint64_t kFixtureEntry = 0x1000;

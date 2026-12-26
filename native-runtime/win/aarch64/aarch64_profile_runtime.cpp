@@ -35,7 +35,7 @@ void SetError(std::string* error, std::string message) {
 }
 
 std::string FormatFinalizerContext(const Elf64ModuleSet* modules,
-                                   const BionicFinalizer& finalizer) {
+                                   const ArmrRtFinalizer& finalizer) {
     std::ostringstream message;
     message << " function=";
     const std::optional<Elf64ResolvedCodeAddress> resolved =
@@ -49,7 +49,7 @@ std::string FormatFinalizerContext(const Elf64ModuleSet* modules,
         message << "unresolved-0x" << std::hex << finalizer.function;
     }
     message << " argument=0x" << std::hex << finalizer.argument
-            << " dso=0x" << finalizer.dso_handle;
+            << " dso=0x" << finalizer.dso;
     return message.str();
 }
 
@@ -2349,43 +2349,36 @@ bool Aarch64ProfileRuntime::Shutdown(std::string* error,
         return false;
     }
     if (mode == Aarch64ProfileShutdownMode::kGuestProcessExit) {
-        (void)runtime_->at_exit().DiscardForProcessExit();
+        (void)runtime_->rust_modules().DiscardFinalizers();
     } else if (mode == Aarch64ProfileShutdownMode::kRunGuestFinalizers) {
         constexpr std::size_t kMaximumFinalizerCalls = 1024U * 1024U;
-        std::size_t finalizer_calls = 0;
-        for (;;) {
-            const std::vector<BionicFinalizer> finalizers =
-                runtime_->at_exit().DrainFinalizerPass();
-            if (finalizers.empty()) break;
-            if (finalizers.size() >
-                kMaximumFinalizerCalls - finalizer_calls) {
+        RustModules& modules = runtime_->rust_modules();
+        for (std::size_t call = 0;; ++call) {
+            const std::optional<ArmrRtFinalizer> finalizer =
+                modules.NextFinalizer();
+            if (!finalizer) break;
+            if (call == kMaximumFinalizerCalls) {
                 SetError(
                     error,
                     "profile finalizers exceeded the bounded call count");
                 return false;
             }
-            for (const BionicFinalizer& finalizer : finalizers) {
-                std::array<std::uint64_t, 8> arguments{};
-                arguments[0] = finalizer.argument;
-                std::uint64_t ignored = 0;
-                if (!main_session_->Call(finalizer.function, arguments,
-                                         &ignored, error)) {
-                    if (error != nullptr)
-                        *error =
-                            "profile finalizer " +
-                            std::to_string(finalizer_calls) +
-                            FormatFinalizerContext(modules_.get(),
-                                                   finalizer) +
-                            " failed: " + *error;
-                    return false;
-                }
-                if (!runtime_->at_exit().CompleteFinalizer()) {
-                    SetError(
-                        error,
-                        "profile finalizer completion state is invalid");
-                    return false;
-                }
-                ++finalizer_calls;
+            std::array<std::uint64_t, 8> arguments{};
+            arguments[0] = finalizer->argument;
+            std::uint64_t ignored = 0;
+            if (!main_session_->Call(finalizer->function, arguments, &ignored,
+                                     error)) {
+                if (error != nullptr)
+                    *error = "profile finalizer " + std::to_string(call) +
+                             FormatFinalizerContext(modules_.get(),
+                                                    *finalizer) +
+                             " failed: " + *error;
+                return false;
+            }
+            if (!modules.CompleteFinalizer(*finalizer)) {
+                SetError(error,
+                         "profile finalizer completion state is invalid");
+                return false;
             }
         }
     } else {

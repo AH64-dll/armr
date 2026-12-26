@@ -2,6 +2,8 @@
 //! One session teardown owner drives each pass and acknowledges only successful calls.
 use std::collections::VecDeque;
 
+/// Passed to the C++ runtime as `ArmrRtFinalizer`.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finalizer {
     pub function: u64,
@@ -27,11 +29,14 @@ impl Finalizers {
         }
     }
     pub fn register(&mut self, f: Finalizer) -> bool {
-        if f.function == 0 || self.registered.len() + self.pending.len() >= self.max {
+        if f.function == 0 || self.count() >= self.max {
             return false;
         }
         self.registered.push(f);
         true
+    }
+    pub fn count(&self) -> usize {
+        self.registered.len() + self.pending.len()
     }
     /// Preserve pass boundaries: a callback registered during the pass runs
     /// in the next pass, never before its siblings in the saved pending suffix.
@@ -49,7 +54,7 @@ impl Finalizers {
         true
     }
     pub fn discard_for_process_exit(&mut self) -> usize {
-        let count = self.registered.len() + self.pending.len();
+        let count = self.count();
         self.registered.clear();
         self.pending.clear();
         count

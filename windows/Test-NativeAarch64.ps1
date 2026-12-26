@@ -23,7 +23,6 @@ $heapSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_heap.cpp"
 $functionTableSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_function_table.cpp"
 $jniSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_jni.cpp"
 $bionicMemorySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory.cpp"
-$atexitSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_atexit.cpp"
 $addressSpaceSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_address_space.cpp"
 $rustModulesSource = Join-Path $repoRoot "native-runtime\win\aarch64\rust_modules.cpp"
 $processSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_process.cpp"
@@ -418,7 +417,7 @@ if (-not $ctrProbeText.Contains(
         'config.guest_current_directory = "/data";')) {
     throw "Retained experimental CTR lacks writable /data or cwd /data."
 }
-if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $atexitSource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $fileSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
+if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $fileSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
         -Pattern 'wsl\.exe|mingw|x86_64-w64|\.runtime[\\/]|candycrush|cut.the.rope').Count -gt 0) {
     throw "Native AArch64 gate contains a forbidden legacy or payload dependency."
 }
@@ -1780,7 +1779,7 @@ if ($elfExitCode -ne 0 -or
     $elfResult -notcontains "ISOMR_BIONIC_STDIO implementation=rust streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER flags=lazy-now scopes=global,module,host export=guest import=cell,data handles=opaque errors=per-thread-clear reject=7 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER dynamic-sibling=configured-only transactional-rollback-address-reuse initializer=once-same-thread-reentry unlocked quarantine=failed dlsym=visibility-checked process-exit-discard=unique-handle-all-references-active-work-rejected cleanup=pass" -or
-    $elfResult -notcontains "ISOMR_BIONIC_RUNTIME imports=993 components=27 sealed=pass" -or
+    $elfResult -notcontains "ISOMR_BIONIC_RUNTIME imports=999 components=27 sealed=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME heap-files-time-thread-sync-tls-jumps-jni-gles-opensl=shared" -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME cleanup=pass main-destructor=reject reinitialize=reject" -or
     $elfResult -notcontains "ISOMR_NATIVE_BIONIC_RUNTIME=pass") {

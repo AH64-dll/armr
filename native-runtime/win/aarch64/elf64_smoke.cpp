@@ -3071,7 +3071,7 @@ int main() {
         0x620000000000ULL;
     isomr::GuestAddressSpace address_space(&heap, 4096, 64);
     isomr::Aarch64ImportRegistry operation_imports(
-        kMemoryOperationImportBase, 256);
+        kMemoryOperationImportBase, 1024);
     isomr::RustModules operation_functions(&heap, &address_space, nullptr,
                                             nullptr);
     std::string operation_error;
@@ -8785,42 +8785,37 @@ int main() {
         integrated_call("__cxa_atexit", 0x2220, 22, 2) != 0 ||
         integrated_call("__cxa_atexit", 0, 0, 0) != UINT64_MAX)
         return Fail("bionic-atexit-register");
-    const std::vector<isomr::BionicFinalizer> integrated_finalizers =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (integrated_finalizers.size() != 2 ||
-        integrated_finalizers[0].function != 0x2220 ||
-        integrated_finalizers[0].argument != 22 ||
-        integrated_finalizers[1].function != 0x1110 ||
-        integrated_finalizers[1].argument != 11 ||
-        integrated_runtime.at_exit().size() != 2 ||
-        !integrated_runtime.at_exit().CompleteFinalizer())
+    isomr::RustModules& finalizers = integrated_runtime.rust_modules();
+    // Whether the next finalizer is `function(argument)`; asking twice must
+    // give the same one, as after a failed call.
+    const auto next_finalizer = [&](std::uint64_t function,
+                                    std::uint64_t argument) {
+        const auto first = finalizers.NextFinalizer();
+        const auto again = finalizers.NextFinalizer();
+        return first && again && first->function == function &&
+               first->argument == argument && again->function == function;
+    };
+    const auto complete_finalizer = [&] {
+        const auto next = finalizers.NextFinalizer();
+        return next && finalizers.CompleteFinalizer(*next);
+    };
+    if (!next_finalizer(0x2220, 22) || finalizers.finalizer_count() != 2 ||
+        !complete_finalizer())
         return Fail("bionic-atexit-order");
-    const std::vector<isomr::BionicFinalizer> remaining_finalizers =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (remaining_finalizers.size() != 1 ||
-        remaining_finalizers[0].function != 0x1110 ||
-        remaining_finalizers[0].argument != 11 ||
-        integrated_runtime.at_exit().size() != 1 ||
-        !integrated_runtime.at_exit().CompleteFinalizer() ||
-        integrated_runtime.at_exit().size() != 0 ||
-        !integrated_runtime.at_exit().DrainFinalizerPass().empty() ||
-        integrated_runtime.at_exit().CompleteFinalizer())
+    if (!next_finalizer(0x1110, 11) || finalizers.finalizer_count() != 1 ||
+        !complete_finalizer() || finalizers.finalizer_count() != 0 ||
+        complete_finalizer())
         return Fail("bionic-atexit-retry-suffix");
     if (integrated_call("__cxa_atexit", 0x3330, 33, 3) != 0 ||
         integrated_call("__cxa_atexit", 0x4440, 44, 4) != 0)
         return Fail("bionic-atexit-process-exit-register");
-    const std::vector<isomr::BionicFinalizer> discard_pending =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (discard_pending.size() != 2 ||
-        discard_pending[0].function != 0x4440 ||
-        !integrated_runtime.at_exit().CompleteFinalizer() ||
+    // One registered while the others run waits for them.
+    if (!next_finalizer(0x4440, 44) || !complete_finalizer() ||
         integrated_call("__cxa_atexit", 0x5550, 55, 5) != 0 ||
-        integrated_runtime.at_exit().size() != 2 ||
-        integrated_runtime.at_exit().DiscardForProcessExit() != 2 ||
-        integrated_runtime.at_exit().size() != 0 ||
-        !integrated_runtime.at_exit().DrainFinalizerPass().empty() ||
-        integrated_runtime.at_exit().CompleteFinalizer() ||
-        integrated_runtime.at_exit().DiscardForProcessExit() != 0)
+        !next_finalizer(0x3330, 33) || finalizers.finalizer_count() != 2 ||
+        finalizers.DiscardFinalizers() != 2 ||
+        finalizers.finalizer_count() != 0 || complete_finalizer() ||
+        finalizers.DiscardFinalizers() != 0)
         return Fail("bionic-atexit-process-exit-discard");
     const std::optional<std::uint64_t> integrated_process_errno =
         integrated_call("__errno");
@@ -8893,7 +8888,7 @@ int main() {
     std::uint64_t mapping_value = 0;
     if (!integrated_mapping || *integrated_mapping == UINT64_MAX ||
         (*integrated_mapping & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         !integrated_runtime.heap().Read(*integrated_mapping,
                                         mapping_probe.data(),
                                         mapping_probe.size()) ||
@@ -8919,7 +8914,7 @@ int main() {
                                          &kMappingValue,
                                          sizeof(kMappingValue)) ||
         integrated_call("munmap", *integrated_mapping, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_runtime.heap().Read(*integrated_mapping, &mapping_value,
                                        sizeof(mapping_value)))
         return Fail("bionic-mappings-anonymous");
@@ -8951,7 +8946,7 @@ int main() {
                         UINT64_MAX, 0);
     if (!large_reservation || *large_reservation == UINT64_MAX ||
         (*large_reservation & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation ||
         integrated_runtime.heap().Read(*large_reservation, &mapping_value,
@@ -8969,7 +8964,7 @@ int main() {
         return Fail("bionic-mappings-large-prot-none");
     const std::uint64_t committed_pair = *large_reservation + 4096;
     if (integrated_call("mprotect", committed_pair, 8192, 3) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation + 8192 ||
         !integrated_runtime.heap().Read(committed_pair, mapping_probe.data(),
@@ -8994,13 +8989,13 @@ int main() {
                                          sizeof(kMappingValue)) ||
         integrated_call("madvise", committed_pair, 4096, 99) != UINT64_MAX ||
         integrated_call("mprotect", committed_pair, 8192, 0) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         integrated_runtime.heap().Read(committed_pair, &mapping_value,
                                        sizeof(mapping_value)) ||
         integrated_runtime.heap().Write(committed_pair, &kMappingValue,
                                         sizeof(kMappingValue)) ||
         integrated_call("mprotect", committed_pair, 8192, 1) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         !integrated_runtime.heap().Read(committed_pair + 4096,
                                         &mapping_value,
                                         sizeof(mapping_value)) ||
@@ -9010,7 +9005,7 @@ int main() {
                                         sizeof(kMappingValue)))
         return Fail("bionic-mappings-partial-protection");
     if (integrated_call("munmap", committed_pair, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation + 4096 ||
         integrated_runtime.heap().Read(committed_pair, &mapping_value,
@@ -9022,7 +9017,7 @@ int main() {
         integrated_call("mprotect", committed_pair, 4096, 3) != UINT64_MAX ||
         integrated_call("munmap", *large_reservation,
                         kUnityReservationLength) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation)
         return Fail("bionic-mappings-partial-unmap");
@@ -9675,7 +9670,7 @@ int main() {
     if (!integrated_runtime.imports().Dispatch("__android_log_print",
                                                &log_registers,
                                                &integrated_error) ||
-        log_registers[0] != 9 || integrated_runtime.log().call_count() != 1)
+        log_registers[0] != 9 || integrated_runtime.rust_modules().log_count() != 1)
         return Fail("bionic-log-print");
     constexpr char kLogWriteMessage[] = "native-write";
     if (!integrated_runtime.heap().Write(*integrated_format + 176,
@@ -9689,7 +9684,7 @@ int main() {
     if (!integrated_runtime.imports().Dispatch("__android_log_write",
                                                &log_registers,
                                                &integrated_error) ||
-        log_registers[0] != 1 || integrated_runtime.log().call_count() != 2)
+        log_registers[0] != 1 || integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-write");
     log_registers[0] = 4;
     log_registers[1] = 1;
@@ -9697,7 +9692,7 @@ int main() {
     if (integrated_runtime.imports().Dispatch("__android_log_print",
                                               &log_registers,
                                               &integrated_error) ||
-        integrated_runtime.log().call_count() != 2)
+        integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-provenance");
     log_registers[0] = 4;
     log_registers[1] = *integrated_format + 144;
@@ -9705,7 +9700,7 @@ int main() {
     if (integrated_runtime.imports().Dispatch("__android_log_write",
                                               &log_registers,
                                               &integrated_error) ||
-        integrated_runtime.log().call_count() != 2)
+        integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-write-provenance");
     isomr::Aarch64ImportRegistry::Registers math_registers{};
     const float half_pi = 1.57079632679f;
@@ -18211,7 +18206,7 @@ int main() {
     if (!integrated_shared_mapping ||
         *integrated_shared_mapping == UINT64_MAX ||
         (*integrated_shared_mapping & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         !integrated_runtime.heap().Read(*integrated_shared_mapping,
                                         integrated_mapping_prefix.data(),
                                         integrated_mapping_prefix.size()) ||
@@ -18252,7 +18247,7 @@ int main() {
         integrated_call("ftruncate", *integrated_reused_descriptor, 4096) !=
             0 ||
         integrated_call("munmap", *integrated_shared_mapping, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_call("pread", *integrated_reused_descriptor,
                         *integrated_allocation + 64,
                         sizeof(integrated_mapping_value), 128) !=
@@ -18854,7 +18849,7 @@ int main() {
         integrated_call("mmap", 0, 4096, 3, 34, UINT64_MAX, 0);
     if (!integrated_cleanup_mapping ||
         *integrated_cleanup_mapping == UINT64_MAX ||
-        integrated_runtime.mappings().mapping_count() != 3)
+        integrated_runtime.rust_modules().mapping_count() != 3)
         return Fail("bionic-mappings-cleanup-setup");
     if (!integrated_runtime.heap().Write(*integrated_format,
                                          kReadBinaryMode,
@@ -18885,7 +18880,7 @@ int main() {
             integrated_runtime.Shutdown(&integrated_error);
         if (!shutdown_ok ||
             integrated_runtime.jni().registered_native_count() != 0 ||
-            integrated_runtime.mappings().mapping_count() != 0 ||
+            integrated_runtime.rust_modules().mapping_count() != 0 ||
             integrated_runtime.rust_modules().stream_count() != 0 ||
             integrated_runtime.signals().alternate_stack_count() != 0 ||
             integrated_runtime.signals().action_count() != 0 ||
@@ -18897,7 +18892,7 @@ int main() {
                          "actions=%zu files=%zu allocs=%zu\n",
                          (int)shutdown_ok, integrated_error.c_str(),
                          integrated_runtime.jni().registered_native_count(),
-                         integrated_runtime.mappings().mapping_count(),
+                         integrated_runtime.rust_modules().mapping_count(),
                          integrated_runtime.rust_modules().stream_count(),
                          integrated_runtime.signals().alternate_stack_count(),
                          integrated_runtime.signals().action_count(),

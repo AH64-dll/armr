@@ -1,7 +1,6 @@
 #include "rust_modules.h"
 
 #include "bionic_files.h"
-#include "bionic_format.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
@@ -9,7 +8,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace isomr {
 namespace {
@@ -30,6 +32,16 @@ static_assert(offsetof(ArmrRtRegisters, callee_saved_vector) ==
 static_assert(offsetof(ArmrRtRegisters, stack_pointer) ==
               offsetof(Registers, stack_pointer));
 
+constexpr std::uint64_t kPageSize = 4096;
+constexpr std::uint64_t kProtRead = 1;
+constexpr std::uint64_t kProtWrite = 2;
+constexpr std::uint64_t kProtExec = 4;
+
+// An executable page is always readable on AArch64.
+bool Readable(std::uint64_t protection) {
+    return (protection & (kProtRead | kProtExec)) != 0;
+}
+
 // Receives the message of a failed Rust call.
 class ErrorBuffer {
 public:
@@ -47,13 +59,6 @@ private:
 
 ArmrRtRegisters* Raw(Registers* registers) {
     return reinterpret_cast<ArmrRtRegisters*>(registers);
-}
-const ArmrRtRegisters* Raw(const Registers* registers) {
-    return reinterpret_cast<const ArmrRtRegisters*>(registers);
-}
-
-void AppendText(void* context, const char* text, std::size_t size) {
-    static_cast<std::string*>(context)->append(text, size);
 }
 
 }  // namespace
@@ -143,6 +148,100 @@ struct RustHost::Access {
             Self(context).memory_->DescribeRange(address, size);
         text(text_context, range.data(), range.size());
     }
+    static std::uint64_t MapReserve(void* context, std::uint64_t size,
+                                    std::uint64_t protection,
+                                    std::uint64_t hint) {
+        GuestHeap* const heap = Self(context).heap_;
+        std::string ignored;
+        return heap != nullptr
+                   ? heap->ReserveMappingAligned(
+                         size, kPageSize, Readable(protection),
+                         (protection & kProtWrite) != 0, &ignored, hint)
+                   : 0;
+    }
+    static int MapRelease(void* context, std::uint64_t address,
+                          std::uint64_t size) {
+        GuestHeap* const heap = Self(context).heap_;
+        std::string ignored;
+        return heap != nullptr &&
+                       heap->ReleaseMappingRange(address, size, &ignored)
+                   ? 1
+                   : 0;
+    }
+    static int MapProtect(void* context, std::uint64_t address,
+                          std::uint64_t size, std::uint64_t protection) {
+        GuestHeap* const heap = Self(context).heap_;
+        std::string ignored;
+        if (heap == nullptr ||
+            !heap->SetProtection(address, size, Readable(protection),
+                                 (protection & kProtWrite) != 0, &ignored))
+            return 0;
+        heap->SetExecutable(address, size, (protection & kProtExec) != 0);
+        return 1;
+    }
+    static int MapDiscard(void* context, std::uint64_t address,
+                          std::uint64_t size) {
+        GuestHeap* const heap = Self(context).heap_;
+        std::string ignored;
+        return heap != nullptr &&
+                       heap->DiscardMappingRange(address, size, &ignored)
+                   ? 1
+                   : 0;
+    }
+    static const BionicFileSystem::FileReference& File(std::uint64_t handle) {
+        return *reinterpret_cast<const BionicFileSystem::FileReference*>(
+            handle);
+    }
+    static std::uint64_t FileRetain(void* context, int descriptor) {
+        BionicFileSystem* const files = Self(context).files_;
+        if (files == nullptr) return 0;
+        BionicFileSystem::FileReference file = files->RetainFile(descriptor);
+        if (!file) return 0;
+        return reinterpret_cast<std::uint64_t>(
+            new BionicFileSystem::FileReference(std::move(file)));
+    }
+    static void FileDrop(void*, std::uint64_t handle) { delete &File(handle); }
+    static int FileWritable(void* context, std::uint64_t handle) {
+        return Self(context).files_->IsWritable(File(handle)) ? 1 : 0;
+    }
+    static std::int64_t FilePread(void* context, std::uint64_t handle,
+                                  std::uint64_t to, std::uint64_t size,
+                                  std::uint64_t offset) {
+        return Self(context).files_->Pread64(
+            File(handle), to, size, static_cast<std::int64_t>(offset));
+    }
+    static std::int64_t FilePwrite(void* context, std::uint64_t handle,
+                                   std::uint64_t from, std::uint64_t size,
+                                   std::uint64_t offset) {
+        return Self(context).files_->Pwrite64(
+            File(handle), from, size, static_cast<std::int64_t>(offset));
+    }
+    static int ReleaseFileLocks(void* context, const std::uint64_t* handles,
+                                std::size_t count) {
+        BionicFileSystem* const files = Self(context).files_;
+        if (files == nullptr) return 1;
+        std::vector<BionicFileSystem::FileReference> retained;
+        for (std::size_t index = 0; index < count; ++index)
+            retained.push_back(File(handles[index]));
+        BionicFileSystem::ProcessExitLockCleanup cleanup;
+        std::string ignored;
+        if (!files->ReleaseLocksForProcessExit(retained, &cleanup, &ignored))
+            return 0;
+        if (cleanup.locks != 0)
+            std::fprintf(stderr,
+                         "ISOMR_BIONIC_PROCESS_EXIT_FILE_LOCKS records=%zu "
+                         "released=%zu\n",
+                         cleanup.records, cleanup.locks);
+        return 1;
+    }
+    static void JniNotes(void* context, std::size_t limit, ArmrRtText text,
+                         void* text_context) {
+        const Aarch64ImportRegistry* const registry = Self(context).registry_;
+        if (registry == nullptr) return;
+        const std::string notes =
+            registry->RecentJniNotesForCurrentThread(limit);
+        text(text_context, notes.data(), notes.size());
+    }
 };
 
 RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
@@ -164,6 +263,17 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.file_read = Access::FileRead;
     host_.file_write = Access::FileWrite;
     host_.file_seek = Access::FileSeek;
+    host_.map_reserve = Access::MapReserve;
+    host_.map_release = Access::MapRelease;
+    host_.map_protect = Access::MapProtect;
+    host_.map_discard = Access::MapDiscard;
+    host_.file_retain = Access::FileRetain;
+    host_.file_drop = Access::FileDrop;
+    host_.file_writable = Access::FileWritable;
+    host_.file_pread = Access::FilePread;
+    host_.file_pwrite = Access::FilePwrite;
+    host_.release_file_locks = Access::ReleaseFileLocks;
+    host_.jni_notes = Access::JniNotes;
 }
 
 RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
@@ -179,6 +289,7 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
             *error = "the Rust runtime modules are from another version";
         return false;
     }
+    host_.set_registry(registry);
     const ArmrRtRuntime* const runtime = runtime_.get();
     for (std::size_t index = 0; index < armr_rt_import_count(); ++index) {
         std::size_t size = 0;
@@ -228,42 +339,31 @@ std::size_t RustModules::stream_count() const {
     return armr_rt_stream_count(runtime_.get());
 }
 
-// bionic_format.h: formatting for the log module.
-
-bool FormatBionicVariadicCall(GuestHeap* heap, GuestAddressSpace* memory,
-                              const Registers& registers,
-                              std::size_t named_general_arguments,
-                              std::uint64_t format_address,
-                              std::string* output, std::string* error) {
-    if (memory == nullptr || output == nullptr) return false;
-    output->clear();
-    const RustHost host(heap, memory, nullptr, nullptr);
-    ErrorBuffer message;
-    return message.Finish(
-        armr_rt_format(host.get(), Raw(&registers), named_general_arguments,
-                       0, format_address, AppendText, output, message.data(),
-                       message.size()),
-        error);
+std::size_t RustModules::mapping_count() const {
+    return armr_rt_mapping_count(runtime_.get());
 }
 
-bool FormatBionicVaList(GuestAddressSpace* memory,
-                        std::uint64_t format_address,
-                        std::uint64_t list_address, std::string* output,
-                        std::string* error) {
-    if (memory == nullptr || output == nullptr || list_address == 0) {
-        if (error != nullptr)
-            *error = "va_list formatting configuration is invalid";
-        return false;
-    }
-    output->clear();
-    const RustHost host(nullptr, memory, nullptr, nullptr);
-    const Registers unused{};
-    ErrorBuffer message;
-    return message.Finish(
-        armr_rt_format(host.get(), Raw(&unused), 0, list_address,
-                       format_address, AppendText, output, message.data(),
-                       message.size()),
-        error);
+std::size_t RustModules::log_count() const {
+    return armr_rt_log_count(runtime_.get());
+}
+
+std::size_t RustModules::finalizer_count() const {
+    return armr_rt_finalizer_count(runtime_.get());
+}
+
+std::optional<ArmrRtFinalizer> RustModules::NextFinalizer() {
+    ArmrRtFinalizer next{};
+    if (armr_rt_finalizer_next(runtime_.get(), &next) == 0)
+        return std::nullopt;
+    return next;
+}
+
+bool RustModules::CompleteFinalizer(const ArmrRtFinalizer& done) {
+    return armr_rt_finalizer_complete(runtime_.get(), &done) != 0;
+}
+
+std::size_t RustModules::DiscardFinalizers() {
+    return armr_rt_finalizer_discard(runtime_.get());
 }
 
 }  // namespace isomr

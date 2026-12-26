@@ -1,11 +1,12 @@
 //! The C boundary: every `unsafe` line of this crate is here. The matching C
 //! header is `include/armr_runtime.h`.
 use crate::{call::Call, inflate::Streams, Runtime, IMPORTS};
+use armr_bionic::atexit::Finalizer;
 use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -49,6 +50,25 @@ pub struct Host {
     pub file_read: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
     pub file_write: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
     pub file_seek: unsafe extern "C" fn(*mut c_void, c_int, i64, c_int) -> i64,
+    /// Address space for mappings, whole zeroed pages. Protections are the
+    /// `PROT_*` bits. The last argument of `map_reserve` is where the guest
+    /// would like it. It gives 0 when nothing fits.
+    pub map_reserve: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> u64,
+    pub map_release: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
+    pub map_protect: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
+    /// Makes the pages read as zeros again.
+    pub map_discard: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
+    /// A handle that keeps an open file alive after its descriptor is
+    /// closed; 0 for a bad descriptor.
+    pub file_retain: unsafe extern "C" fn(*mut c_void, c_int) -> u64,
+    pub file_drop: unsafe extern "C" fn(*mut c_void, u64),
+    pub file_writable: unsafe extern "C" fn(*mut c_void, u64) -> c_int,
+    pub file_pread: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
+    pub file_pwrite: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
+    /// Drops the record locks of open files and of these handles.
+    pub release_file_locks: unsafe extern "C" fn(*mut c_void, *const u64, usize) -> c_int,
+    /// Writes the current thread's latest JNI calls through the callback.
+    pub jni_notes: unsafe extern "C" fn(*mut c_void, usize, Text, *mut c_void),
 }
 // SAFETY: the C++ side keeps the context alive while any handle uses it and
 // its services are internally synchronized (see the header).
@@ -117,19 +137,68 @@ impl Host {
         // SAFETY: plain values.
         unsafe { (self.file_seek)(self.context, descriptor, offset, origin) }
     }
-    pub fn describe(&self, address: u64, size: usize) -> String {
-        unsafe extern "C" fn append(out: *mut c_void, text: *const c_char, size: usize) {
-            // SAFETY: `out` is the String below; `text` holds `size` bytes.
-            unsafe {
-                let bytes = std::slice::from_raw_parts(text.cast::<u8>(), size);
-                (*out.cast::<String>()).push_str(&String::from_utf8_lossy(bytes));
-            }
-        }
-        let mut text = String::new();
-        // SAFETY: `text` outlives the call and is not used during it.
-        unsafe { (self.describe)(self.context, address, size, append, (&raw mut text).cast()) };
-        text
+    pub fn map_reserve(&self, size: u64, protection: u64, hint: u64) -> u64 {
+        // SAFETY: plain values.
+        unsafe { (self.map_reserve)(self.context, size, protection, hint) }
     }
+    pub fn map_release(&self, address: u64, size: u64) -> bool {
+        // SAFETY: plain values.
+        unsafe { (self.map_release)(self.context, address, size) != 0 }
+    }
+    pub fn map_protect(&self, address: u64, size: u64, protection: u64) -> bool {
+        // SAFETY: plain values.
+        unsafe { (self.map_protect)(self.context, address, size, protection) != 0 }
+    }
+    pub fn map_discard(&self, address: u64, size: u64) -> bool {
+        // SAFETY: plain values.
+        unsafe { (self.map_discard)(self.context, address, size) != 0 }
+    }
+    pub fn file_retain(&self, descriptor: i32) -> u64 {
+        // SAFETY: plain values.
+        unsafe { (self.file_retain)(self.context, descriptor) }
+    }
+    pub(crate) fn file_drop(&self, file: u64) {
+        // SAFETY: only `mappings::File` holds handles, and drops each once.
+        unsafe { (self.file_drop)(self.context, file) }
+    }
+    pub(crate) fn file_writable(&self, file: u64) -> bool {
+        // SAFETY: `file` is a live handle.
+        unsafe { (self.file_writable)(self.context, file) != 0 }
+    }
+    pub(crate) fn file_pread(&self, file: u64, to: u64, size: u64, offset: u64) -> i64 {
+        // SAFETY: as above.
+        unsafe { (self.file_pread)(self.context, file, to, size, offset) }
+    }
+    pub(crate) fn file_pwrite(&self, file: u64, from: u64, size: u64, offset: u64) -> i64 {
+        // SAFETY: as above.
+        unsafe { (self.file_pwrite)(self.context, file, from, size, offset) }
+    }
+    pub(crate) fn release_file_locks(&self, files: &[u64]) -> bool {
+        // SAFETY: as above; the slice is valid for the call.
+        unsafe { (self.release_file_locks)(self.context, files.as_ptr(), files.len()) != 0 }
+    }
+    pub fn describe(&self, address: u64, size: usize) -> String {
+        // SAFETY: plain values and what `text` provides.
+        text(|append, out| unsafe { (self.describe)(self.context, address, size, append, out) })
+    }
+    pub fn jni_notes(&self, limit: usize) -> String {
+        // SAFETY: as above.
+        text(|append, out| unsafe { (self.jni_notes)(self.context, limit, append, out) })
+    }
+}
+
+/// Collects what `body` writes through the callback it is given.
+fn text(body: impl FnOnce(Text, *mut c_void)) -> String {
+    unsafe extern "C" fn append(out: *mut c_void, text: *const c_char, size: usize) {
+        // SAFETY: `out` is the String below; `text` holds `size` bytes.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(text.cast::<u8>(), size);
+            (*out.cast::<String>()).push_str(&String::from_utf8_lossy(bytes));
+        }
+    }
+    let mut out = String::new();
+    body(append, (&raw mut out).cast());
+    out
 }
 
 /// Runs `body`, turning an error or a panic into a message in `error` (a
@@ -242,6 +311,7 @@ pub unsafe extern "C" fn armr_rt_shutdown(
         guarded(error, capacity, || {
             let runtime = &*runtime;
             runtime.stdio.shutdown(&runtime.host)?;
+            runtime.mappings.shutdown(&runtime.host)?;
             runtime.locales.shutdown(&runtime.host)
         })
     }
@@ -298,38 +368,77 @@ pub unsafe extern "C" fn armr_rt_data_symbol(
     }
 }
 
-/// Formats a guest `printf`-style call and hands the text to `text`.
-/// `va_list` is the guest va_list address, or 0 when the arguments follow
-/// `named` general-register arguments of the call in `registers`.
+/// Number of registered finalizers that have not run.
 ///
 /// # Safety
-/// The pointers are valid for the call; `error` for `capacity` writes.
+/// `runtime` is live.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn armr_rt_format(
-    host: *const Host,
-    registers: *const Registers,
-    named: usize,
-    va_list: u64,
-    format: u64,
-    text: Text,
-    text_context: *mut c_void,
-    error: *mut c_char,
-    capacity: usize,
+pub unsafe extern "C" fn armr_rt_finalizer_count(runtime: *const Runtime) -> usize {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).at_exit.lock().count() }
+}
+
+/// Gives the finalizer to run next; it stays registered until it is
+/// completed. Gives 0 when there is none.
+///
+/// # Safety
+/// `runtime` is live and `next` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_finalizer_next(
+    runtime: *const Runtime,
+    next: *mut Finalizer,
 ) -> c_int {
     // SAFETY: by the caller.
     unsafe {
-        guarded(error, capacity, || {
-            let host = &*host;
-            let output = if va_list == 0 {
-                crate::format::variadic(host, &*registers, named, format)?
-            } else {
-                crate::format::va_list(host, format, va_list)?
-            };
-            text(text_context, output.as_ptr().cast(), output.len());
-            Ok(())
-        })
+        let finalizer = (*runtime).at_exit.lock().next_pending();
+        finalizer
+            .map(|finalizer| *next = finalizer)
+            .is_some()
+            .into()
     }
+}
+
+/// Removes a finalizer that has run; 0 when it is not the next one.
+///
+/// # Safety
+/// `runtime` and `done` are live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_finalizer_complete(
+    runtime: *const Runtime,
+    done: *const Finalizer,
+) -> c_int {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).at_exit.lock().complete(*done).into() }
+}
+
+/// Drops all finalizers without running them, and returns how many.
+///
+/// # Safety
+/// `runtime` is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_finalizer_discard(runtime: *const Runtime) -> usize {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).at_exit.lock().discard_for_process_exit() }
+}
+
+/// Number of separate guest memory mappings.
+///
+/// # Safety
+/// `runtime` is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_mapping_count(runtime: *const Runtime) -> usize {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).mappings.count() }
+}
+
+/// Number of lines the guest has logged.
+///
+/// # Safety
+/// `runtime` is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_log_count(runtime: *const Runtime) -> usize {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).log.count() }
 }
 
 /// State of the host side of a guest zlib `inflate`.

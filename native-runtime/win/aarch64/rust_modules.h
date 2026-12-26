@@ -1,12 +1,14 @@
 // The runtime modules written in Rust (crates/armr-runtime): libm, number
 // parsing, memory and string functions, printf/scanf formatting, stdio
-// streams, locales, random numbers and system properties.
+// streams, locales, random numbers, system properties, the Android log,
+// memory mappings and C++ static destructors.
 #pragma once
 
 #include "armr_runtime.h"
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace isomr {
@@ -27,6 +29,9 @@ public:
     RustHost& operator=(const RustHost&) = delete;
 
     const ArmrRtHost* get() const { return &host_; }
+    void set_registry(const Aarch64ImportRegistry* registry) {
+        registry_ = registry;
+    }
 
 private:
     struct Access;
@@ -34,6 +39,7 @@ private:
     GuestAddressSpace* memory_ = nullptr;
     BionicThreadState* threads_ = nullptr;
     BionicFileSystem* files_ = nullptr;
+    const Aarch64ImportRegistry* registry_ = nullptr;
     ArmrRtHost host_{};
 };
 
@@ -49,6 +55,17 @@ public:
     std::size_t locale_count() const;
     // Open guest FILE streams, without stdin, stdout and stderr.
     std::size_t stream_count() const;
+    // Separate guest memory mappings.
+    std::size_t mapping_count() const;
+    // Lines the guest has logged.
+    std::size_t log_count() const;
+
+    // The guest's static destructors, in the order they must run. The next
+    // one stays registered until CompleteFinalizer.
+    std::size_t finalizer_count() const;
+    std::optional<ArmrRtFinalizer> NextFinalizer();
+    bool CompleteFinalizer(const ArmrRtFinalizer& done);
+    std::size_t DiscardFinalizers();
 
 private:
     struct Destroy {

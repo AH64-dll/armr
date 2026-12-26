@@ -68,6 +68,8 @@ Done and tested on Ubuntu 24.04 (x86-64, GCC 13):
 | `ArmrBionicFilesSmoke` (new) | 37 checks: open/read/write/pread/pwrite/truncate/stat, read-only mount, mkdir/readdir/rename/unlink/rmdir, `..` and link escapes, locks between two open files, `/dev/urandom`, `/proc/cpuinfo`, pipes, `statvfs` | pass | added to the gate |
 | `ArmrBionicWaitableTimerSmoke` | guest `nanosleep` timer, failures and overflow | pass | existing gate |
 | `ArmrHostPlatformSmoke` (new) | the host layer itself | pass | added to the gate |
+| `ArmrElf64Smoke` | the loader, libc, threads, files, JNI and OpenSL on a synthetic guest | pass | existing gate |
+| `tests/game` (new) | an own arm64 game, imported and run by `armr` | pass | not run |
 | `ArmrNativeGlesSmoke` | the whole guest GLES layer: strings, state, textures, renderbuffers, framebuffers, shaders, programs, uniforms, draws, pointer input, close, present, shutdown | pass (Mesa, Xvfb) | existing gate |
 
 The two new tests also pass under AddressSanitizer and
@@ -89,11 +91,9 @@ UndefinedBehaviorSanitizer on Linux.
 * **P6 game host and scripts**: `ctr_entry_probe.cpp` (the
   `--game <id>` host) builds on Linux; `main` converts UTF-8 arguments to the
   wide strings the probe already uses, paths use the host separator, and the
-  library scan uses `std::filesystem`. `linux/import-game.py` and
-  `linux/start-game.sh` mirror `Import-ArmrGame.ps1` and `Start-ArmrGame.ps1`
-  (same profile keys, same import steps; checked with a synthetic package).
-  `xtask/linux_core.sh` also builds the Rust sound library next to the host
-  when Rust is installed.
+  library scan uses `std::filesystem`. The Rust `armr` command imports,
+  starts and stops games. `xtask/linux_core.sh` builds it and the sound
+  library next to the host.
 
 52 of the 65 original translation units now compile on Linux. The 13 that do
 not are the game-window shell and the programs that need Win32:
@@ -103,7 +103,7 @@ not are the game-window shell and the programs that need Win32:
   for now)
 * the other probes and tools: `candy_entry_probe.cpp` (the dedicated Candy
   Crush host), `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp`
-* smokes that need Win32: `chat_head_smoke.cpp`, `elf64_smoke.cpp`, `bionic_jumps_smoke.cpp`,
+* smokes that need Win32: `chat_head_smoke.cpp`, `bionic_jumps_smoke.cpp`,
   `candy_entry_smoke.cpp`, `thread_smoke.cpp`, `guest_jni_desktop_smoke.cpp`
   (P6, P7)
 * `candy_webp_103_shim.cpp` (needs the pinned libwebp 1.0.3 source; builds
@@ -141,15 +141,18 @@ blit for that path. Then the game-window shell on SDL2 and the Candy host.
    `candy_entry_probe.cpp` take wide `argv`; use UTF-8 `main` on Linux. Make
    `CMakeLists.txt` select ANGLE/DLL staging on Windows and system packages
    (`dynarmic` source, `luajit`, `vorbisfile`, `EGL`, `GLESv2`, `SDL2`) on
-   Linux. Add a `linux/` folder with `build.sh`, `import-game.sh`,
-   `start-game.sh` mirroring the PowerShell scripts, or route both through
-   the Rust `armr` CLI (milestone M4).
+   Linux. Games are imported and started by the Rust `armr` command
+   (milestone M4).
 7. **P7 tests**: build and run the zero-payload smoke tests on Linux in CI.
 
 Dynarmic, LuaJIT, libvorbis, RapidJSON and libwebp all build on Linux x86-64,
 and Dynarmic's x64 backend is the same one Windows uses.
 
 ## File-by-file
+
+As measured on 2026-12-25. Since then the locale, format, log, mapping, math,
+memory-operation, number, property, random, stdio and `atexit` files moved to
+Rust (`crates/armr-runtime`).
 
 ### Core runtime
 

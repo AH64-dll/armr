@@ -161,6 +161,40 @@ void CheckThreads() {
     sem_destroy(&semaphore);
 }
 
+// Private and shared mappings of slot1.bin, and a file mapped over a part of
+// a reserved range, as engines do with their asset archives.
+void CheckFileMappings() {
+    const char* const path = "/data/save/slot1.bin";
+    const int file = open(path, O_RDWR);
+    const auto map = [file](void* at, size_t size, int protection, int flags) {
+        const int source = (flags & MAP_ANONYMOUS) != 0 ? -1 : file;
+        void* const got = mmap(at, size, protection, flags, source, 0);
+        return got == MAP_FAILED ? nullptr : static_cast<int*>(got);
+    };
+    int* const copy = map(nullptr, 4000, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+    bool ok = copy != nullptr && copy[777] == 777 && copy[1000] == 0;
+    if (ok) copy[777] = -1;
+    int value = 0;
+    ok = ok && pread(file, &value, 4, 4 * 777) == 4 && value == 777;
+    Check("mmap-private", ok && munmap(copy, 4000) == 0);
+
+    int* const shared = map(nullptr, 4000, PROT_READ | PROT_WRITE, MAP_SHARED);
+    if (shared != nullptr) shared[5] = 555;
+    ok = shared != nullptr && msync(shared, 4000, MS_SYNC) == 0 &&
+         pread(file, &value, 4, 4 * 5) == 4 && value == 555;
+    Check("mmap-shared", ok && munmap(shared, 4000) == 0);
+
+    constexpr size_t kPage = 4096;
+    int* const range = map(nullptr, 16 * kPage, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE);
+    int* const middle = range + 4 * kPage / sizeof(int);
+    ok = range != nullptr &&
+         map(middle, kPage, PROT_READ, MAP_PRIVATE | MAP_FIXED) == middle &&
+         middle[777] == 777 && middle[5] == 555;
+    Check("mmap-fixed", ok && munmap(range, 16 * kPage) == 0);
+    close(file);
+}
+
 void CheckFiles() {
     mkdir("/data/save", 0700);
     FILE* file = fopen("/data/save/slot1.bin", "wb");
@@ -179,6 +213,7 @@ void CheckFiles() {
          value == 777;
     if (descriptor >= 0) close(descriptor);
     Check("save-file", ok);
+    CheckFileMappings();
 
     char line[64] = {};
     file = fopen("/app/assets/hello.txt", "r");

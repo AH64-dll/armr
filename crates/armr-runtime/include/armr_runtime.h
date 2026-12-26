@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 2u
+#define ARMR_RT_VERSION 3u
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +57,31 @@ typedef struct ArmrRtHost {
                           uint64_t size);
     int64_t (*file_seek)(void* context, int descriptor, int64_t offset,
                          int origin);
+    /* Address space for mappings, whole zeroed pages. Protections are the
+     * PROT_* bits; `hint` is where the guest would like it. map_reserve
+     * returns 0 when nothing fits. */
+    uint64_t (*map_reserve)(void* context, uint64_t size, uint64_t protection,
+                            uint64_t hint);
+    int (*map_release)(void* context, uint64_t address, uint64_t size);
+    int (*map_protect)(void* context, uint64_t address, uint64_t size,
+                       uint64_t protection);
+    /* Makes the pages read as zeros again. */
+    int (*map_discard)(void* context, uint64_t address, uint64_t size);
+    /* A handle that keeps an open file alive after its descriptor is closed;
+     * 0 for a bad descriptor. */
+    uint64_t (*file_retain)(void* context, int descriptor);
+    void (*file_drop)(void* context, uint64_t file);
+    int (*file_writable)(void* context, uint64_t file);
+    int64_t (*file_pread)(void* context, uint64_t file, uint64_t to,
+                          uint64_t size, uint64_t offset);
+    int64_t (*file_pwrite)(void* context, uint64_t file, uint64_t from,
+                           uint64_t size, uint64_t offset);
+    /* Drops the record locks of open files and of these handles. */
+    int (*release_file_locks)(void* context, const uint64_t* files,
+                              size_t count);
+    /* The current thread's latest JNI calls, for diagnostics. */
+    void (*jni_notes)(void* context, size_t limit, ArmrRtText text,
+                      void* text_context);
 } ArmrRtHost;
 
 typedef struct ArmrRtRuntime ArmrRtRuntime;
@@ -82,12 +107,24 @@ int armr_rt_data_symbol(const ArmrRtRuntime* runtime, size_t index,
                         const char** name, size_t* size, uint64_t* address,
                         char* error, size_t capacity);
 
-/* printf formatting for other modules. The arguments are in the guest
- * va_list, or when that is 0, follow `named` general-register arguments. */
-int armr_rt_format(const ArmrRtHost* host, const ArmrRtRegisters* registers,
-                   size_t named, uint64_t va_list_address, uint64_t format,
-                   ArmrRtText text, void* text_context, char* error,
-                   size_t capacity);
+/* Destructors registered with __cxa_atexit, in the order they must run. The
+ * next one stays registered until it is completed. */
+typedef struct ArmrRtFinalizer {
+    uint64_t function;
+    uint64_t argument;
+    uint64_t dso;
+} ArmrRtFinalizer;
+size_t armr_rt_finalizer_count(const ArmrRtRuntime* runtime);
+int armr_rt_finalizer_next(const ArmrRtRuntime* runtime,
+                           ArmrRtFinalizer* next);
+int armr_rt_finalizer_complete(const ArmrRtRuntime* runtime,
+                               const ArmrRtFinalizer* done);
+size_t armr_rt_finalizer_discard(const ArmrRtRuntime* runtime);
+
+/* Separate guest memory mappings. */
+size_t armr_rt_mapping_count(const ArmrRtRuntime* runtime);
+/* Lines the guest has logged. */
+size_t armr_rt_log_count(const ArmrRtRuntime* runtime);
 
 /* Host side of a guest's zlib inflate; returns the zlib status. */
 ArmrRtStreams* armr_rt_inflate_create(void);

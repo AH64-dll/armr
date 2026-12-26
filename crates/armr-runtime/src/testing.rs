@@ -6,13 +6,15 @@ use std::sync::Mutex;
 
 const BASE: u64 = 0x7100_0000_0000;
 const DATA: usize = 32 * 1024;
-const HEAP: usize = 32 * 1024;
+const HEAP: usize = 64 * 1024;
 
 struct State {
     memory: Vec<u8>,
     heap_top: usize,
     live: Vec<u64>,
     errno: i32,
+    /// Bytes of mappings.
+    mapped: u64,
 }
 type Context = Mutex<State>;
 
@@ -107,6 +109,47 @@ unsafe extern "C" fn describe(
     unsafe { text(context, c"range".as_ptr(), 5) };
 }
 
+/// Mappings are heap blocks here, and every page is readable and writable.
+unsafe extern "C" fn map_reserve(c: *mut c_void, size: u64, _: u64, _: u64) -> u64 {
+    // SAFETY: the context is live.
+    unsafe {
+        let mut heap = state(c);
+        heap.heap_top = heap.heap_top.next_multiple_of(4096);
+        drop(heap);
+        let address = allocate(c, size, 1);
+        if address != 0 {
+            state(c).live.pop();
+            state(c).mapped += size;
+            fill(c, address, 0, size as usize);
+        }
+        address
+    }
+}
+unsafe extern "C" fn map_release(c: *mut c_void, _: u64, size: u64) -> c_int {
+    // SAFETY: the context is live.
+    let mut state = unsafe { state(c) };
+    let left = state.mapped.checked_sub(size);
+    state.mapped = left.unwrap_or(0);
+    left.is_some().into()
+}
+unsafe extern "C" fn map_protect(_: *mut c_void, a: u64, n: u64, _: u64) -> c_int {
+    offset(a, n as usize).is_some().into()
+}
+unsafe extern "C" fn map_discard(c: *mut c_void, a: u64, n: u64) -> c_int {
+    // SAFETY: the context is live.
+    unsafe { fill(c, a, 0, n as usize) }
+}
+unsafe extern "C" fn release_file_locks(_: *mut c_void, _: *const u64, _: usize) -> c_int {
+    1
+}
+unsafe extern "C" fn jni_notes(
+    _: *mut c_void,
+    _: usize,
+    _: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
+    _: *mut c_void,
+) {
+}
+
 /// The host's own files; guest paths are host paths.
 mod files {
     use super::*;
@@ -118,6 +161,9 @@ mod files {
         fn c_read(descriptor: c_int, to: *mut c_void, size: usize) -> isize;
         #[link_name = "write"]
         fn c_write(descriptor: c_int, from: *const c_void, size: usize) -> isize;
+        fn dup(descriptor: c_int) -> c_int;
+        fn pread(descriptor: c_int, to: *mut c_void, size: usize, offset: i64) -> isize;
+        fn pwrite(descriptor: c_int, from: *const c_void, size: usize, offset: i64) -> isize;
         fn lseek(descriptor: c_int, offset: i64, origin: c_int) -> i64;
     }
     /// The guest range `address..address + size` as a pointer.
@@ -145,6 +191,30 @@ mod files {
         // SAFETY: `at` checked the range.
         at(c, from, size).map_or(-1, |from| unsafe { c_write(d, from, size as usize) as i64 })
     }
+    /// A handle is a duplicate descriptor plus one.
+    pub unsafe extern "C" fn retain(_: *mut c_void, d: c_int) -> u64 {
+        // SAFETY: plain value.
+        (unsafe { dup(d) } + 1) as u64
+    }
+    pub unsafe extern "C" fn drop_(_: *mut c_void, file: u64) {
+        // SAFETY: plain value.
+        unsafe { c_close(file as c_int - 1) };
+    }
+    pub unsafe extern "C" fn writable(_: *mut c_void, _: u64) -> c_int {
+        1
+    }
+    pub unsafe extern "C" fn pread_(c: *mut c_void, f: u64, to: u64, n: u64, o: u64) -> i64 {
+        // SAFETY: `at` checked the range.
+        at(c, to, n).map_or(-1, |to| unsafe {
+            pread(f as c_int - 1, to, n as usize, o as i64) as i64
+        })
+    }
+    pub unsafe extern "C" fn pwrite_(c: *mut c_void, f: u64, from: u64, n: u64, o: u64) -> i64 {
+        // SAFETY: `at` checked the range.
+        at(c, from, n).map_or(-1, |from| unsafe {
+            pwrite(f as c_int - 1, from, n as usize, o as i64) as i64
+        })
+    }
     pub unsafe extern "C" fn seek(_: *mut c_void, d: c_int, offset: i64, origin: c_int) -> i64 {
         // SAFETY: plain values.
         unsafe { lseek(d, offset, origin) }
@@ -158,6 +228,7 @@ impl Guest {
             heap_top: DATA + 4096,
             live: Vec::new(),
             errno: 0,
+            mapped: 0,
         })));
         let runtime = Runtime::new(Host {
             context: context.cast(),
@@ -171,6 +242,17 @@ impl Guest {
             set_errno,
             thread_id,
             describe,
+            map_reserve,
+            map_release,
+            map_protect,
+            map_discard,
+            file_retain: files::retain,
+            file_drop: files::drop_,
+            file_writable: files::writable,
+            file_pread: files::pread_,
+            file_pwrite: files::pwrite_,
+            release_file_locks,
+            jni_notes,
             file_open: files::open_,
             file_close: files::close,
             file_read: files::read,
@@ -196,6 +278,9 @@ impl Guest {
     }
     pub fn errno(&self) -> i32 {
         self.state().errno
+    }
+    pub fn mapped(&self) -> u64 {
+        self.state().mapped
     }
     pub fn live_allocations(&self) -> usize {
         self.state().live.len()

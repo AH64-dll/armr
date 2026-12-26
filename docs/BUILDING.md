@@ -14,7 +14,7 @@ separate and described at the end of this page.
 | PowerShell 7 (`pwsh`) | Windows PowerShell 5.1 also works for the build itself |
 | Git | Used to verify pinned dependency revisions |
 | JDK 17+ | Only `javac` is used, to compile one small JNI test class |
-| [Rust](https://rustup.rs) (rustup) | Builds the sound library `armr_audio_host.dll`. The pinned toolchain (1.85.1) installs itself from `rust-toolchain.toml`. Optional: without Rust, games run silently |
+| [Rust](https://rustup.rs) (rustup) | Builds parts of the runtime, the `armr` command and the sound library `armr_audio_host.dll`. The pinned toolchain (1.85.1) installs itself from `rust-toolchain.toml`. |
 | [vcpkg](https://github.com/microsoft/vcpkg) | Supplies ANGLE, LuaJIT, libvorbis, Boost headers and Dear ImGui |
 
 Install the vcpkg packages (x64-windows triplet):
@@ -104,10 +104,11 @@ Rebuild without `-CoreOnly` afterwards to get the game host back.
 
 The Linux port is in progress (see
 [migration/LINUX-PORT.md](migration/LINUX-PORT.md)). Today Linux builds the
-runtime core, the game host `ArmrCtrEntryProbe` and the sound library, with
-graphics through the system EGL/OpenGL ES driver in an SDL2 window, and runs
-the host tests. No game has been run on Linux yet; the steps below are how
-to try one.
+runtime, the game host `ArmrCtrEntryProbe`, the sound library and the `armr`
+command, with graphics through the system EGL/OpenGL ES driver in an SDL2
+window. ARMR's own test game runs; no commercial game has been tried on
+Linux yet, and the steps below are how to try one. You need
+[Rust](https://rustup.rs).
 
 On Debian or Ubuntu (x86-64):
 
@@ -122,20 +123,24 @@ Mesa and `xvfb` so the graphics test also runs without a desktop); leave it
 out once they are installed.
 The script fetches Dynarmic at the pinned revision into `.armr-work/`,
 applies the runtime's Dynarmic patch, builds into
-`native-runtime/linux/build/` and runs the five host tests with `ctest`. It
+`native-runtime/linux/build/` and runs the six host tests with `ctest`. It
 needs no game files. The graphics test opens a hidden window on your
 desktop, or on a virtual X server when there is no desktop.
 
-For the sound library on Linux, `cargo build --release -p armr-audio-host`
-also needs `libasound2-dev`.
+To run the test game, install the Android NDK, set `ANDROID_NDK_HOME`, and run
+`tests/game/build.sh` and `tests/game/run.sh`.
 
 To try a game on Linux after the build (PvZ is the profile-driven game; the
 Candy Crush host is not on Linux yet):
 
 ```bash
-linux/import-game.py --game pvz1 --package ~/Downloads/<your pvz file>.xapk
-linux/start-game.sh pvz1 --foreground
+cd native-runtime/linux/build
+./armr import pvz1 ~/Downloads/<your pvz file>.xapk
+./armr run pvz1 --wait
 ```
+
+`./armr` alone lists the other commands. Without `--wait` the game runs in the
+background and writes its log to `.runtime/`; `./armr stop pvz1` ends it.
 
 The game window uses X11 (XWayland on Wayland desktops). Set
 `SDL_VIDEODRIVER=wayland` to try native Wayland.

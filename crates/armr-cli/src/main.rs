@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
+mod games;
 #[cfg(feature = "native-fixture")]
 mod native_fixture;
 use armr_package::{inspect, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
-const HELP:&str="ARMR Rust migration candidate (default inspection; optional owned diagnostics)\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr inspect-compat <legacy.compat>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>\nExisting Windows engine: use the original Armr.cmd with the known baseline build.\nGeneral Android APK/game execution is not implemented.";
+const HELP:&str="Inspection and diagnostics:\n  armr doctor\n  armr inspect <local-apk-or-zip>\n  armr profile <profile-path>\n  armr inspect-compat <legacy.compat>\n  armr list-profiles <games-directory>\n  armr profile-copy-edit <source.profile> <new.profile> <name|desc|render_timeout|host_inflate> <value>";
 #[cfg(feature = "native-activity-fixture")]
 fn owned_route(
     kind: armr_native_activity::owned_stage::OwnedStageKind,
@@ -39,7 +40,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     };
     match (args.first().and_then(|x| x.to_str()), args.len()) {
         (None, 0) | (Some("--help" | "help" | "-h"), 1) => {
-            println!("{HELP}");
+            println!("{}\n\n{HELP}", games::HELP);
             #[cfg(feature = "import-apk")]
             println!(
                 "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
@@ -328,6 +329,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = games::run(&args) {
+        return code;
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

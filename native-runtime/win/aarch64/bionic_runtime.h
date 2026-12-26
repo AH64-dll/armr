@@ -1,12 +1,9 @@
 #pragma once
 
-#include "bionic_atexit.h"
 #include "bionic_assets.h"
 #include "bionic_files.h"
 #include "bionic_dynamic_loader.h"
-#include "bionic_log.h"
 #include "bionic_jumps.h"
-#include "bionic_mappings.h"
 #include "bionic_process.h"
 #include "bionic_signals.h"
 #include "bionic_sync.h"
@@ -64,18 +61,15 @@ public:
     GuestHeap& heap() { return heap_; }
     GuestAddressSpace& address_space() { return address_space_; }
     BionicThreadState& thread_state() { return thread_state_; }
-    BionicMappings& mappings() { return mappings_; }
     BionicFileSystem& files() { return files_; }
     BionicSignals& signals() { return signals_; }
     BionicTime& time() { return time_; }
     BionicDynamicLoader& dynamic_loader() { return dynamic_loader_; }
-    BionicAtExit& at_exit() { return at_exit_; }
     RustModules& rust_modules() { return rust_modules_; }
     BionicSync& sync() { return sync_; }
     BionicTls& tls() { return tls_; }
     GuestJni& jni() { return jni_; }
     BionicAssets& assets() { return assets_; }
-    BionicLog& log() { return log_; }
     BionicJumps& jumps() { return jumps_; }
     BionicThreads& threads() { return threads_; }
     NativeGles& gles() { return gles_; }
@@ -91,7 +85,6 @@ private:
         kSync,
         kRustModules,
         kSignals,
-        kMappings,
         kAssets,
         kJni,
         kProcessIdentity,
@@ -106,16 +99,13 @@ private:
     BionicProcessIdentity process_identity_;
     BionicTime time_;
     BionicFileSystem files_;
-    BionicMappings mappings_;
     BionicSignals signals_;
     BionicDynamicLoader dynamic_loader_;
-    BionicAtExit at_exit_;
     RustModules rust_modules_;
     BionicSync sync_;
     BionicTls tls_;
     GuestJni jni_;
     BionicAssets assets_;
-    BionicLog log_;
     BionicJumps jumps_;
     NativeGles gles_;
     Aarch64ImportRegistry imports_;

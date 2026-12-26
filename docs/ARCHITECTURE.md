@@ -37,8 +37,8 @@ Source lives in `native-runtime/win/`:
 | Profiles and scripts | `aarch64/game_profile.*`, `aarch64/game_script.cpp` (LuaJIT host) |
 | Loading | `aarch64/elf64_loader.cpp`, `elf64_modules.cpp`, `bionic_dynamic_loader.cpp` |
 | Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
-| Memory | `aarch64/guest_address_space.cpp`, `guest_heap.cpp`, `bionic_mappings.cpp` |
-| libc | `aarch64/bionic_*.cpp` |
+| Memory | `aarch64/guest_address_space.cpp`, `guest_heap.cpp` |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings; linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (files, time, threads, process) |
 | Imports | `aarch64/import_registry.cpp` |
 | Java/JNI | `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |

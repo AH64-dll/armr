@@ -36,9 +36,10 @@ anti-cheat protection will not work.
 
 \* `driver` is not used when `exe`/`args` select a dedicated host.
 
-Then stage a package with
-`.\windows\Import-ArmrGame.ps1 -Game <id> -Package <file.apk|xapk>` and run
-`.\windows\Start-ArmrGame.ps1 -Game <id>`.
+Then stage a package with `armr import <id> <file.apk|xapk>` and run
+`armr run <id>` (add `--wait` to see its output in the terminal). `armr` is
+next to the game host in the build folder. On Windows the scripts
+`Import-ArmrGame.ps1` and `Start-ArmrGame.ps1` do the same.
 
 ## 2. Make it boot
 

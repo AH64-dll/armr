@@ -1,0 +1,10 @@
+[package]
+name = "armr-games"
+description = "Imports, starts, stops and removes the games ARMR runs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }

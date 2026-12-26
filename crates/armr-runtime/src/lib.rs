@@ -7,10 +7,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #[allow(unsafe_code)]
 pub mod abi;
+mod atexit;
 mod call;
 mod format;
 mod inflate;
 mod locales;
+mod log;
+mod mappings;
 mod math;
 mod memory;
 mod numbers;
@@ -34,6 +37,9 @@ pub struct Import {
 /// State of one guest process.
 pub struct Runtime {
     host: Host,
+    at_exit: atexit::AtExit,
+    log: log::Log,
+    mappings: mappings::Mappings,
     random: random::Random,
     locales: locales::Locales,
     stdio: stdio::Stdio,
@@ -43,6 +49,9 @@ impl Runtime {
     pub fn new(host: Host) -> Self {
         Self {
             host,
+            at_exit: atexit::AtExit::default(),
+            log: log::Log::default(),
+            mappings: mappings::Mappings::default(),
             random: random::Random::default(),
             locales: locales::Locales::default(),
             stdio: stdio::Stdio::default(),
