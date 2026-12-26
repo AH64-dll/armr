@@ -11,7 +11,13 @@ mod file_abi;
 mod platform;
 pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
+#[path = "thread_abi.rs"]
+mod thread_abi;
+#[path = "thread_platform.rs"]
+pub(crate) mod thread_platform;
+#[path = "time_abi.rs"]
+pub(crate) mod time_abi;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -34,7 +40,13 @@ type Text = unsafe extern "C" fn(*mut c_void, *const c_char, usize);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Host {
+    pub threads: *const crate::threads::Threads,
+    pub time: *const crate::time::Time,
+    pub tls: *const crate::tls::Tls,
     pub context: *mut c_void,
+    pub system: unsafe extern "C" fn(u32) -> u64,
+    pub request_exit: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+    pub futex: unsafe extern "C" fn(*mut c_void, u64, i32, u32, u64, *mut u32) -> i32,
     pub read: unsafe extern "C" fn(*mut c_void, u64, *mut u8, usize) -> c_int,
     pub write: unsafe extern "C" fn(*mut c_void, u64, *const u8, usize) -> c_int,
     pub writable: unsafe extern "C" fn(*mut c_void, u64, usize) -> c_int,
@@ -232,12 +244,13 @@ pub unsafe extern "C" fn armr_rt_destroy(runtime: *mut Runtime) {
 ///
 /// # Safety
 /// `runtime` is live, `registers` is exclusive to this call, and `error` is
-/// valid for `capacity` writes.
+/// valid for `capacity` writes. `sleep_ns` is null or a distinct writable u64.
 #[no_mangle]
 pub unsafe extern "C" fn armr_rt_call(
     runtime: *const Runtime,
     index: usize,
     registers: *mut Registers,
+    sleep_ns: *mut u64,
     error: *mut c_char,
     capacity: usize,
 ) -> c_int {
@@ -248,11 +261,15 @@ pub unsafe extern "C" fn armr_rt_call(
             let import = IMPORTS.get(index).ok_or("unknown Rust import index")?;
             let mut call = Call {
                 trace: None,
+                sleep_ns: None,
                 registers: &mut *registers,
                 host: &runtime.host,
                 runtime,
             };
             (import.run)(&mut call)?;
+            if let (Some(out), Some(ns)) = (sleep_ns.as_mut(), call.sleep_ns) {
+                *out = ns
+            }
             if let Some(trace) = call.trace {
                 write_message(error, capacity, &trace);
             }
@@ -275,7 +292,11 @@ pub unsafe extern "C" fn armr_rt_shutdown(
     unsafe {
         guarded(error, capacity, || {
             let runtime = &*runtime;
+            if let Some(s) = runtime.host.signals() {
+                *s.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            }
             runtime.assets.shutdown(&runtime.host)?;
+            runtime.process.shutdown(&runtime.host)?;
             runtime.stdio.shutdown(&runtime.host)?;
             runtime.mappings.shutdown(&runtime.host)?;
             runtime.locales.shutdown(&runtime.host)
@@ -469,4 +490,56 @@ pub unsafe extern "C" fn armr_rt_copy_asset(
             })
         })
     }
+}
+impl Host {
+    pub(crate) fn system(&self, key: u32) -> u64 {
+        // SAFETY: scalar query.
+        unsafe { (self.system)(key) }
+    }
+    pub(crate) fn request_exit(&self, code: i32) -> crate::Outcome {
+        // SAFETY: callback context lives with the guest.
+        if unsafe { (self.request_exit)(self.context, code) } == 0 {
+            return Err("guest exit service unavailable".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn futex(
+        &self,
+        addr: u64,
+        wake: bool,
+        value: u32,
+        timeout: u64,
+    ) -> Result<u64, i32> {
+        let mut count = 0;
+        // SAFETY: live context, writable count and opaque guest addresses.
+        let rc =
+            unsafe { (self.futex)(self.context, addr, wake.into(), value, timeout, &mut count) };
+        if rc == 0 {
+            Ok(count.into())
+        } else {
+            Err(rc)
+        }
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_rt_env_set(
+    r: *const Runtime,
+    key: *const c_char,
+    value: *const c_char,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: live runtime and terminated strings from the host script.
+        let (r, key, value) = unsafe {
+            (
+                &*r,
+                std::ffi::CStr::from_ptr(key),
+                std::ffi::CStr::from_ptr(value),
+            )
+        };
+        r.process
+            .set(&r.host, key.to_bytes(), value.to_bytes(), true)
+            .err()
+            .unwrap_or(0)
+    }))
+    .unwrap_or(5)
 }

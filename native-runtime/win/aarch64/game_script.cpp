@@ -29,13 +29,6 @@ extern "C" {
 
 namespace isomr {
 
-// Defined in bionic_process.cpp; seeds a guest-visible environment variable
-// (getenv/setenv round-trip through g_guest_env) so a game can be given a
-// Boehm/GC tuning knob before its runtime initializes.
-std::uint64_t GuestEnvSetVar(GuestAddressSpace* memory,
-                             const std::string& name,
-                             const std::string& value, bool overwrite);
-
 namespace {
 
 constexpr const char* kSelfKey = "armr.self";
@@ -1156,8 +1149,8 @@ int LuaGuestSetenv(lua_State* L) {
     std::uint64_t result = 22;
     if (self != nullptr && self->runtime() != nullptr &&
         self->runtime()->bionic() != nullptr) {
-        result = GuestEnvSetVar(&self->runtime()->bionic()->address_space(),
-                                name ? name : "", value ? value : "", true);
+        result = static_cast<std::uint64_t>(self->runtime()->bionic()->rust_modules().SetEnvironment(
+            name ? name : "", value ? value : ""));
     }
     lua_pushinteger(L, static_cast<lua_Integer>(result));
     return 1;

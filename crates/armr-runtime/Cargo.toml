@@ -11,6 +11,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 armr-bionic = { path = "../armr-bionic" }
+armr-platform = { path = "../armr-platform" }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 cap-std = "=3.4.5"
 fs2 = "=0.4.3"
@@ -19,4 +20,4 @@ os_pipe = "=1.2.3"
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="=0.61.2", features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_IO","Win32_System_Memory"]}
+windows-sys = {version="=0.61.2", features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_IO","Win32_System_Memory","Win32_System_Threading","Win32_System_SystemInformation"]}

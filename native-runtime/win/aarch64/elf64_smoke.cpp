@@ -3629,12 +3629,12 @@ int main() {
             nanosleep_remainder_to_invalidate = 0;
         });
     isomr::Aarch64ImportRegistry time_imports(kTimeImportBase, 16);
+    isomr::RustModules thread_functions(&heap, &time_space, &thread_state, nullptr);
     std::string time_error;
     if (!thread_state.AttachCurrentThread(&time_error) ||
         !bionic_time.AttachCurrentThread(&time_error) ||
         !bionic_time.RegisterImports(&time_imports, &time_error) ||
-        !isomr::RegisterBionicErrnoImport(&time_imports, &thread_state,
-                                          &time_error) ||
+        !thread_functions.RegisterSubset(&time_imports, &time_error, {"__errno"}) ||
         !time_imports.Seal(&time_error))
         return Fail("bionic-time-register");
     isomr::Elf64ModuleSet time_modules(
@@ -4013,9 +4013,8 @@ int main() {
     isomr::Aarch64ImportRegistry identity_imports(
         kThreadIdentityImportBase, 16);
     std::string identity_error;
-    if (!isomr::RegisterBionicThreadIdentityImports(
-            &identity_imports, &time_space, &thread_state,
-            &identity_error) ||
+    if (!thread_functions.RegisterSubset(&identity_imports, &identity_error,
+            {"pthread_self", "pthread_equal", "gettid", "pthread_setname_np", "sched_yield"}) ||
         !identity_imports.Seal(&identity_error))
         return Fail("bionic-thread-identity-register");
     isomr::Elf64ModuleSet identity_modules(
@@ -5146,7 +5145,9 @@ int main() {
     isomr::BionicTls tls(&thread_state, &sync_space, 2);
     isomr::Aarch64ImportRegistry tls_imports(kTlsImportBase, 8);
     std::string tls_error;
-    if (!isomr::RegisterBionicTlsImports(&tls_imports, &tls, &tls_error) ||
+    isomr::RustModules tls_functions(&heap, &sync_space, &thread_state, nullptr, tls.get());
+    if (!tls_functions.RegisterSubset(&tls_imports, &tls_error,
+            {"pthread_key_create", "pthread_key_delete", "pthread_getspecific", "pthread_setspecific"}) ||
         !tls_imports.Seal(&tls_error) || tls_imports.size() != 4)
         return Fail("bionic-tls-register");
     const std::uint64_t key_address = heap.Callocate(1, 16);

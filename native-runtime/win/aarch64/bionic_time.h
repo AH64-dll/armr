@@ -1,6 +1,6 @@
 #pragma once
 
-#include <atomic>
+#include "rust_modules.h"
 #include <cstddef>
 #include <array>
 #include <chrono>
@@ -136,7 +136,12 @@ public:
           nanosleep_callsite_telemetry_enabled_(
               nanosleep_callsite_telemetry_enabled),
           nanosleep_telemetry_clock_(
-              std::move(nanosleep_telemetry_clock)) {}
+              std::move(nanosleep_telemetry_clock)),
+          state_(armr_time_create(this, Sleep, Now, Parent, nanosleep_callsite_telemetry_enabled),
+                 armr_time_destroy),
+          host_(heap, memory, threads, nullptr) {}
+
+    ArmrTime* get() const { return state_.get(); }
 
     bool ValidateConfiguration(std::string* error);
     bool RegisterImports(Aarch64ImportRegistry* imports, std::string* error);
@@ -150,8 +155,7 @@ public:
     NanosleepCallsiteTelemetrySnapshot EndNanosleepCallsiteTelemetry(
         NanosleepCallsiteTelemetryToken token) noexcept;
     std::size_t nanosleep_frame_read_count_for_testing() const noexcept {
-        return nanosleep_frame_read_count_for_testing_.load(
-            std::memory_order_relaxed);
+        return armr_time_reads(get());
     }
 
     // Source-only diagnostic contract: module-relative offsets and output
@@ -163,46 +167,11 @@ public:
         NanosleepCallsiteTelemetryOverflow* overflow) noexcept;
 
 private:
-    bool Localtime(std::uint64_t input, std::uint64_t* result,
-                   std::string* error);
-    bool Gmtime(std::uint64_t input, std::uint64_t* result,
-                std::string* error);
-    bool SleepForNanoseconds(std::uint64_t nanoseconds,
-                             std::string* error);
-    struct NanosleepAdmission {
-        std::uint64_t generation = 0;
-        std::uint64_t guest_link_register = 0;
-        std::uint64_t parent_guest_link_register = 0;
-        std::uint32_t logical_thread_id = 0;
-        bool parent_valid = false;
-        std::chrono::steady_clock::time_point started{};
-        bool active = false;
-    };
-    class NanosleepCompletionGuard {
-    public:
-        NanosleepCompletionGuard(BionicTime* owner,
-                                 NanosleepAdmission admission) noexcept
-            : owner_(owner), admission_(admission) {}
-        ~NanosleepCompletionGuard() {
-            if (owner_ != nullptr)
-                owner_->CompleteNanosleep(admission_, succeeded_);
-        }
-        NanosleepCompletionGuard(const NanosleepCompletionGuard&) = delete;
-        NanosleepCompletionGuard& operator=(
-            const NanosleepCompletionGuard&) = delete;
-        void Succeed() noexcept { succeeded_ = true; }
-
-    private:
-        BionicTime* owner_ = nullptr;
-        NanosleepAdmission admission_{};
-        bool succeeded_ = false;
-    };
-    NanosleepAdmission AdmitNanosleep(std::uint64_t guest_link_register,
-                                     std::uint64_t guest_frame_pointer)
-        noexcept;
-    void CompleteNanosleep(NanosleepAdmission admission,
-                           bool succeeded) noexcept;
-
+    static int Sleep(void*, std::uint64_t, char*, std::size_t) noexcept;
+    static int Now(void*, std::int64_t*) noexcept;
+    static int Parent(void*, std::uint64_t, std::uint64_t*) noexcept;
+    bool Lifecycle(std::uint32_t op, std::size_t* count, std::string* error) const;
+    bool SleepForNanoseconds(std::uint64_t nanoseconds, std::string* error);
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
     BionicThreadState* threads_ = nullptr;
@@ -214,16 +183,9 @@ private:
     BionicWaitableTimerApi waitable_timer_api_;
     const bool nanosleep_callsite_telemetry_enabled_ = false;
     NanosleepTelemetryClock nanosleep_telemetry_clock_;
-    std::atomic<std::size_t> nanosleep_frame_read_count_for_testing_{0};
-    mutable std::mutex nanosleep_callsite_mutex_;
-    std::condition_variable nanosleep_callsite_condition_;
-    std::uint64_t nanosleep_callsite_generation_ = 0;
-    std::size_t nanosleep_callsite_in_flight_ = 0;
-    bool nanosleep_callsite_accepting_ = false;
-    NanosleepCallsiteTelemetrySnapshot nanosleep_callsite_snapshot_{};
-    mutable std::mutex mutex_;
-    std::unordered_map<std::uint32_t, std::uint64_t> results_;
-    bool shutdown_ = false;
+    std::unique_ptr<ArmrTime, decltype(&armr_time_destroy)> state_;
+    RustHost host_;
+    std::unique_ptr<RustModules> fixture_;
 };
 
 }  // namespace isomr

@@ -11,6 +11,7 @@ pub type Outcome = Result<(), String>;
 
 pub struct Call<'a> {
     pub trace: Option<String>,
+    pub sleep_ns: Option<u64>,
     pub registers: &'a mut Registers,
     pub host: &'a Host,
     pub runtime: &'a Runtime,

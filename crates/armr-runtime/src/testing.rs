@@ -19,6 +19,8 @@ struct State {
 type Context = Mutex<State>;
 
 pub struct Guest {
+    _threads: Box<crate::threads::Threads>,
+    _tls: Box<crate::tls::Tls>,
     pub runtime: Runtime,
     _files: Box<crate::files::Files>,
     pub data: u64,
@@ -174,8 +176,16 @@ impl Guest {
         let tmp = std::env::temp_dir();
         files.mount(tmp.to_str().unwrap(), &tmp, true);
         files.configure("");
+        let threads = Box::<crate::threads::Threads>::default();
+        let tls = Box::new(crate::tls::Tls::new(128, false));
         let runtime = Runtime::new(Host {
+            threads: &*threads,
+            time: std::ptr::null(),
+            tls: &*tls,
             context: context.cast(),
+            system,
+            request_exit,
+            futex,
             read,
             write,
             writable,
@@ -199,6 +209,8 @@ impl Guest {
         Self {
             runtime,
             _files: files,
+            _threads: threads,
+            _tls: tls,
             data: BASE,
             size: DATA,
             context,
@@ -233,6 +245,7 @@ impl Guest {
                 &self.runtime,
                 index,
                 registers,
+                std::ptr::null_mut(),
                 error.as_mut_ptr().cast(),
                 error.len(),
             )
@@ -306,6 +319,16 @@ impl Rng {
 
 /// The host C library.
 pub mod oracle {
+    pub fn parse_calendar(text: &str, fmt: &str) -> (i32, i32) {
+        let text = std::ffi::CString::new(text).unwrap();
+        let fmt = std::ffi::CString::new(fmt).unwrap();
+        // SAFETY: valid C strings and initialized host tm output.
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            assert!(!libc::strptime(text.as_ptr(), fmt.as_ptr(), &mut tm).is_null());
+            (tm.tm_year, tm.tm_hour)
+        }
+    }
     use std::ffi::{c_char, c_int, CString};
     extern "C" {
         fn snprintf(to: *mut c_char, size: usize, format: *const c_char, ...) -> c_int;
@@ -357,4 +380,13 @@ pub mod oracle {
         };
         (result, end as usize - value.as_ptr() as usize)
     }
+}
+extern "C" fn system(_: u32) -> u64 {
+    1
+}
+extern "C" fn request_exit(_: *mut c_void, _: i32) -> i32 {
+    0
+}
+extern "C" fn futex(_: *mut c_void, _: u64, _: i32, _: u32, _: u64, _: *mut u32) -> i32 {
+    38
 }

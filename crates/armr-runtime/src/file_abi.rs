@@ -5,7 +5,7 @@ use crate::files::Files;
 use std::ffi::CStr;
 
 impl Host {
-    fn filesystem(&self) -> Option<&Files> {
+    pub(crate) fn filesystem(&self) -> Option<&Files> {
         // SAFETY: the host holds the file system for the lifetime of the context.
         unsafe { self.files.as_ref() }
     }

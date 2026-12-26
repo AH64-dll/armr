@@ -7,6 +7,8 @@
 #include "armr_runtime.h"
 
 #include <cstddef>
+#include <initializer_list>
+#include <string_view>
 #include <cstdint>
 #include <vector>
 #include <memory>
@@ -17,6 +19,8 @@ namespace isomr {
 
 class Aarch64ImportRegistry;
 class BionicFileSystem;
+class BionicSync;
+class BionicThreads;
 class BionicThreadState;
 class GuestAddressSpace;
 class GuestHeap;
@@ -27,11 +31,16 @@ class GuestJni;
 class RustHost {
 public:
     RustHost(GuestHeap* heap, GuestAddressSpace* memory,
-             BionicThreadState* threads, BionicFileSystem* files);
+             BionicThreadState* threads, BionicFileSystem* files,
+             ArmrTls* tls = nullptr, ArmrTime* time = nullptr);
     RustHost(const RustHost&) = delete;
     RustHost& operator=(const RustHost&) = delete;
 
     const ArmrRtHost* get() const { return &host_; }
+    void set_process(BionicSync* sync, BionicThreads* manager) {
+        sync_ = sync;
+        manager_ = manager;
+    }
     void set_jni(GuestJni* jni) { jni_ = jni; }
     void set_registry(const Aarch64ImportRegistry* registry) {
         registry_ = registry;
@@ -39,6 +48,8 @@ public:
 
 private:
     struct Access;
+    BionicSync* sync_ = nullptr;
+    BionicThreads* manager_ = nullptr;
     GuestJni* jni_ = nullptr;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
@@ -50,12 +61,21 @@ private:
 class RustModules {
 public:
     RustModules(GuestHeap* heap, GuestAddressSpace* memory,
-                BionicThreadState* threads, BionicFileSystem* files);
+                BionicThreadState* threads, BionicFileSystem* files,
+             ArmrTls* tls = nullptr, ArmrTime* time = nullptr);
 
     // Registers every import the modules implement. The handlers use this
     // object, so it must outlive the registry's last dispatch.
     bool RegisterImports(Aarch64ImportRegistry* registry, std::string* error,
-                         GuestJni* jni = nullptr);
+                         GuestJni* jni = nullptr, BionicSync* sync = nullptr,
+                         BionicThreads* manager = nullptr);
+    int SetEnvironment(const char* key, const char* value) {
+        return armr_rt_env_set(runtime_.get(), key, value);
+    }
+    bool RegisterSubset(Aarch64ImportRegistry* registry, std::string* error,
+                        std::initializer_list<std::string_view> names);
+    std::size_t alternate_stack_count() const;
+    std::size_t action_count() const;
     std::size_t manager_count() const;
     std::size_t asset_count() const;
     bool CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_size,

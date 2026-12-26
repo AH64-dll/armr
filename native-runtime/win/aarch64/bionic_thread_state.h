@@ -1,4 +1,5 @@
 #pragma once
+#include "rust_modules.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,7 @@ public:
     static constexpr std::size_t kStorageSize = 64;
     static constexpr std::size_t kStackGuardOffset = 5 * sizeof(std::uint64_t);
 
-    explicit BionicThreadState(GuestHeap* heap) : heap_(heap) {}
+    explicit BionicThreadState(GuestHeap* heap);
 
     // Runs after a thread's storage is released from the attachment table so
     // owners of per-thread caches (executors, sessions) can drop entries that
@@ -52,34 +53,15 @@ public:
     int SetCurrentJavaThreadName(std::string_view name, std::string* error);
     std::optional<std::string> CurrentThreadName() const;
 
-private:
-    int SetCurrentThreadNameWithLimit(std::string_view name,
-                                      std::size_t maximum_length,
-                                      std::string* error);
-    bool EnsureStackGuardLocked(std::string* error);
-    bool InitializeStorageLocked(std::uint64_t storage, std::string* error);
+    ArmrThreads* get() const { return state_.get(); }
 
-    GuestHeap* heap_ = nullptr;
-    mutable std::mutex mutex_;
-    std::unordered_map<std::uint32_t, std::uint64_t> errno_addresses_;
-    std::unordered_map<std::uint32_t, std::uint32_t> guest_thread_ids_;
-    std::unordered_map<std::uint32_t, int> guest_thread_nice_;
-    struct ThreadNameState {
-        std::string guest_name;
-        std::wstring original_description;
-    };
-    std::unordered_map<std::uint32_t, ThreadNameState> thread_names_;
-    std::uint32_t next_guest_thread_id_ = 1;
-    std::uint64_t stack_guard_ = 0;
+private:
+    std::optional<std::uint64_t> Call(ArmrThreadOp op, std::uint64_t a = 0,
+                                      std::uint64_t b = 0, std::string* error = nullptr) const;
+    std::unique_ptr<ArmrThreads, decltype(&armr_threads_destroy)> state_;
+    RustHost host_;
+    std::mutex mutex_;
     DetachObserver detach_observer_;
 };
-
-bool RegisterBionicErrnoImport(Aarch64ImportRegistry* imports,
-                               BionicThreadState* threads,
-                               std::string* error);
-bool RegisterBionicThreadIdentityImports(Aarch64ImportRegistry* imports,
-                                         GuestAddressSpace* memory,
-                                         BionicThreadState* threads,
-                                         std::string* error);
 
 }  // namespace isomr

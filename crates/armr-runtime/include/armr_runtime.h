@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 5u
+#define ARMR_RT_VERSION 6u
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,8 +31,17 @@ typedef void (*ArmrRtText)(void* context, const char* text, size_t size);
  * thread, also from several at once, and must not throw. `context` must stay
  * valid as long as the handle that was created with it. */
 typedef struct ArmrFiles ArmrFiles;
+typedef struct ArmrThreads ArmrThreads;
+typedef struct ArmrTls ArmrTls;
+typedef struct ArmrTime ArmrTime;
 typedef struct ArmrRtHost {
+    const ArmrThreads* threads;
+    const ArmrTime* time;
+    const ArmrTls* tls;
     void* context;
+    uint64_t (*system_query)(uint32_t key);
+    int (*request_exit)(void*, int);
+    int (*futex)(void*, uint64_t, int, uint32_t, uint64_t, uint32_t*);
     int (*read)(void* context, uint64_t address, uint8_t* to, size_t size);
     int (*write)(void* context, uint64_t address, const uint8_t* from,
                  size_t size);
@@ -77,6 +86,43 @@ uint64_t armr_files_call(const ArmrRtHost* host, const char* operation,
 uint64_t armr_files_info(const ArmrFiles* files, uint32_t which, size_t* cleanup);
 
 typedef struct ArmrRtRuntime ArmrRtRuntime;
+
+/* Keep the handles alive until all calls return. Names and destructor
+ * arrays are copied out, never borrowed across the boundary. */
+int armr_rt_env_set(const ArmrRtRuntime*, const char* key, const char* value);
+ArmrTime* armr_time_create(void*, int (*sleep)(void*, uint64_t, char*, size_t),
+                           int (*now)(void*, int64_t*),
+                           int (*parent)(void*, uint64_t, uint64_t*), int enabled);
+void armr_time_destroy(ArmrTime*);
+int armr_time_lifecycle(const ArmrTime*, const ArmrRtHost*, uint32_t op,
+                        size_t* result, char* error, size_t capacity);
+uint64_t armr_time_begin(const ArmrTime*);
+void armr_time_end(const ArmrTime*, uint64_t generation, void* snapshot);
+size_t armr_time_reads(const ArmrTime*);
+int armr_time_add(void* bucket, uint64_t requested, uint64_t body, void* overflow);
+ArmrThreads* armr_threads_create(void);
+void armr_threads_destroy(ArmrThreads*);
+enum ArmrThreadOp {
+    ARMR_ATTACH, ARMR_ATTACH_AT, ARMR_DETACH, ARMR_STORAGE, ARMR_TID,
+    ARMR_GUARD, ARMR_ATTACHED, ARMR_NICE, ARMR_SET_NICE, ARMR_AFFINITY,
+    ARMR_SET_AFFINITY, ARMR_ERRNO, ARMR_SET_ERRNO
+};
+int armr_threads_call(const ArmrThreads*, const ArmrRtHost*, uint32_t op,
+                      uint64_t a, uint64_t b, uint64_t* out, char*, size_t);
+int armr_thread_rename(const ArmrThreads*, const uint8_t*, size_t, int java);
+size_t armr_thread_name(const ArmrThreads*, uint8_t*, size_t);
+size_t armr_rt_signal_count(const ArmrRtRuntime*, int stacks);
+ArmrTls* armr_tls_create(size_t limit, int trace);
+void armr_tls_destroy(ArmrTls*);
+enum ArmrTlsOp {
+    ARMR_TLS_CREATE, ARMR_TLS_DELETE, ARMR_TLS_GET, ARMR_TLS_SET,
+    ARMR_TLS_DISCARD, ARMR_TLS_COMPLETE, ARMR_TLS_DESTRUCTORS, ARMR_TLS_KEYS,
+    ARMR_TLS_VALUES, ARMR_TLS_CLEAR
+};
+uint64_t armr_tls_call(const ArmrTls*, const ArmrRtHost*, uint32_t op,
+                       uint64_t a, uint64_t b);
+typedef struct ArmrTlsDestructor { uint64_t function, value; } ArmrTlsDestructor;
+size_t armr_tls_pass(const ArmrTls*, const ArmrRtHost*, ArmrTlsDestructor*, size_t);
 typedef struct ArmrRtStreams ArmrRtStreams;
 
 size_t armr_rt_asset_count(const ArmrRtRuntime* runtime, int managers);
@@ -94,7 +140,7 @@ const char* armr_rt_import_name(size_t index, size_t* size);
 ArmrRtRuntime* armr_rt_create(const ArmrRtHost* host);
 void armr_rt_destroy(ArmrRtRuntime* runtime);
 int armr_rt_call(const ArmrRtRuntime* runtime, size_t index,
-                 ArmrRtRegisters* registers, char* error, size_t capacity);
+                 ArmrRtRegisters* registers, uint64_t* sleep_ns, char* error, size_t capacity);
 /* Closes open streams and releases the guest memory the modules hold. */
 int armr_rt_shutdown(const ArmrRtRuntime* runtime, char* error,
                      size_t capacity);
