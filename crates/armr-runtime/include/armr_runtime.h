@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 1u
+#define ARMR_RT_VERSION 2u
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +46,17 @@ typedef struct ArmrRtHost {
     int (*thread_id)(void* context, uint32_t* id);
     void (*describe)(void* context, uint64_t address, size_t size,
                      ArmrRtText text, void* text_context);
+    /* Guest file descriptors. Paths and buffers are guest addresses. A
+     * negative result is a failure that has set the guest's errno. */
+    int (*file_open)(void* context, uint64_t path, uint64_t flags,
+                     uint64_t mode);
+    int (*file_close)(void* context, int descriptor);
+    int64_t (*file_read)(void* context, int descriptor, uint64_t to,
+                         uint64_t size);
+    int64_t (*file_write)(void* context, int descriptor, uint64_t from,
+                          uint64_t size);
+    int64_t (*file_seek)(void* context, int descriptor, int64_t offset,
+                         int origin);
 } ArmrRtHost;
 
 typedef struct ArmrRtRuntime ArmrRtRuntime;
@@ -61,10 +72,15 @@ ArmrRtRuntime* armr_rt_create(const ArmrRtHost* host);
 void armr_rt_destroy(ArmrRtRuntime* runtime);
 int armr_rt_call(const ArmrRtRuntime* runtime, size_t index,
                  ArmrRtRegisters* registers, char* error, size_t capacity);
-/* Releases the guest memory the modules hold. */
+/* Closes open streams and releases the guest memory the modules hold. */
 int armr_rt_shutdown(const ArmrRtRuntime* runtime, char* error,
                      size_t capacity);
 size_t armr_rt_locale_count(const ArmrRtRuntime* runtime);
+size_t armr_rt_stream_count(const ArmrRtRuntime* runtime);
+/* Data symbols (stdin, __sF, ...). `name` becomes null past the last one. */
+int armr_rt_data_symbol(const ArmrRtRuntime* runtime, size_t index,
+                        const char** name, size_t* size, uint64_t* address,
+                        char* error, size_t capacity);
 
 /* printf formatting for other modules. The arguments are in the guest
  * va_list, or when that is 0, follow `named` general-register arguments. */
@@ -72,11 +88,6 @@ int armr_rt_format(const ArmrRtHost* host, const ArmrRtRegisters* registers,
                    size_t named, uint64_t va_list_address, uint64_t format,
                    ArmrRtText text, void* text_context, char* error,
                    size_t capacity);
-/* scanf over host-side text; output pointers start at x2. */
-int armr_rt_scan(const ArmrRtHost* host, const ArmrRtRegisters* registers,
-                 const char* input, size_t input_size, const char* format,
-                 size_t format_size, size_t* consumed, uint64_t* result,
-                 char* error, size_t capacity);
 
 /* Host side of a guest's zlib inflate; returns the zlib status. */
 ArmrRtStreams* armr_rt_inflate_create(void);

@@ -3072,7 +3072,8 @@ int main() {
     isomr::GuestAddressSpace address_space(&heap, 4096, 64);
     isomr::Aarch64ImportRegistry operation_imports(
         kMemoryOperationImportBase, 256);
-    isomr::RustModules operation_functions(&heap, &address_space, nullptr);
+    isomr::RustModules operation_functions(&heap, &address_space, nullptr,
+                                            nullptr);
     std::string operation_error;
     if (!operation_functions.RegisterImports(&operation_imports,
                                              &operation_error) ||
@@ -3604,7 +3605,9 @@ int main() {
         !strchr_unterminated_rejected || !strrchr_unterminated_rejected ||
         !strstr_unterminated_rejected ||
         !strspn_string_rejected || !strspn_accept_rejected ||
-        !bounded_invalid_rejected || heap.allocation_count() != 0)
+        !bounded_invalid_rejected ||
+        !operation_functions.Shutdown(&operation_error) ||
+        heap.allocation_count() != 0)
         return Fail("bionic-memory-operation-rejection");
 
     if (!WriteFixture(file.path(), isomr::test::MakeElf64TimeFixture()))
@@ -7637,7 +7640,7 @@ int main() {
     const bool profile_loaded =
         profile_runtime.Load(file.path(), &profile_error);
     if (!profile_loaded || profile_runtime.module_count() != 1 ||
-        profile_runtime.import_count() != 980 ||
+        profile_runtime.import_count() != isomr::test::kRuntimeImports ||
         profile_runtime.initializer_count() != 0 ||
         profile_runtime.entry_point() == 0) {
         std::fprintf(stderr,
@@ -7884,7 +7887,7 @@ int main() {
                 &substitution_profile_result, &substitution_profile_error);
         const bool sub_shutdown =
             substitution_profile_runtime.Shutdown(&substitution_profile_error);
-        if (!sub_load || sub_imports != 981 || !sub_init || !sub_call ||
+        if (!sub_load || sub_imports != isomr::test::kRuntimeImports + 1 || !sub_init || !sub_call ||
             substitution_profile_result != 141 || !sub_shutdown)
             return Fail("aarch64-profile-code-substitution-call");
     }
@@ -8154,7 +8157,7 @@ int main() {
     trap_profile_arguments[1] =
         0x4700000000ULL + isomr::test::kFixtureImportSlot;
     if (!trap_profile_runtime.Load(file.path(), &trap_profile_error) ||
-        trap_profile_runtime.import_count() != 981 ||
+        trap_profile_runtime.import_count() != isomr::test::kRuntimeImports + 1 ||
         !trap_profile_runtime.RunInitializers(&trap_profile_error) ||
         trap_profile_runtime.Call(trap_profile_runtime.entry_point(),
                                   trap_profile_arguments,
@@ -8436,8 +8439,8 @@ int main() {
     std::fprintf(stderr, "ISOMR_IMPORT_DIAG size=%zu symbols=%zu\n",
                  integrated_runtime.imports().size(),
                  integrated_runtime.imports().symbol_count());
-    if (integrated_runtime.imports().size() != 980 ||
-        integrated_runtime.imports().symbol_count() != 1002 ||
+    if (integrated_runtime.imports().size() != isomr::test::kRuntimeImports ||
+        integrated_runtime.imports().symbol_count() != isomr::test::kRuntimeImports + 22 ||
         !integrated_runtime.imports().sealed() ||
         integrated_runtime.imports().Resolve("isomr_test_data") !=
             integrated_data_symbol ||
@@ -8479,8 +8482,12 @@ int main() {
         !integrated_runtime.imports().Resolve("getpwuid") ||
         integrated_runtime.files().mount_count() != 2 ||
         !integrated_runtime.AttachModules(&modules, &integrated_error) ||
-        !integrated_runtime.AttachCurrentThread(&integrated_error))
+        !integrated_runtime.AttachCurrentThread(&integrated_error)) {
+        std::fprintf(stderr, "ISOMR_ELF64 runtime imports=%zu error=%s\n",
+                     integrated_runtime.imports().size(),
+                     integrated_error.c_str());
         return Fail("bionic-runtime-initialize");
+    }
     const auto integrated_call =
         [&](std::string_view name, std::uint64_t first = 0,
             std::uint64_t second = 0,
@@ -8671,6 +8678,8 @@ int main() {
         integrated_call("dlsym", *global_handle, *missing_symbol) != 0 ||
         integrated_call("dlerror") == 0 ||
         integrated_call("dlerror") != 0 ||
+        integrated_call("dlsym", 0, *import_name) !=
+            integrated_runtime.imports().Resolve("malloc") ||
         integrated_call("dlsym", 1, *import_name) != 0 ||
         integrated_call("dlerror") == 0 ||
         integrated_call("dlerror") != 0)
@@ -18643,7 +18652,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_stream =
         integrated_call("fopen", *integrated_path, *integrated_format);
     if (!integrated_stream || *integrated_stream == 0 ||
-        integrated_runtime.stdio().stream_count() != 1 ||
+        integrated_runtime.rust_modules().stream_count() != 1 ||
         integrated_runtime.files().open_file_count() != 1 ||
         integrated_call("fread", *integrated_allocation, 2, 3,
                         *integrated_stream) != 3 ||
@@ -18667,7 +18676,7 @@ int main() {
                             'S', 'O', 'M', 'R', '-', 'F', 'I', 'L', 'E'} ||
         integrated_call("fflush", *integrated_stream) != 0 ||
         integrated_call("fclose", *integrated_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-content-cleanup");
     // Mode-string parsing accepts bionic suffixes ("re" = read +
@@ -18713,7 +18722,7 @@ int main() {
         integrated_call("fileno", *cloexec_stream) ==
             UINT64_MAX ||
         integrated_call("fclose", *cloexec_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-extended");
     constexpr char kFdOpenMode[] = "r";
@@ -18732,7 +18741,7 @@ int main() {
         integrated_call("fileno", *fdopen_stream) !=
             *fdopen_descriptor ||
         integrated_call("fclose", *fdopen_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-fdopen");
     constexpr char kInvalidMode[] = "q";
@@ -18855,7 +18864,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_cleanup_stream =
         integrated_call("fopen", *integrated_path, *integrated_format);
     if (!integrated_cleanup_stream || *integrated_cleanup_stream == 0 ||
-        integrated_runtime.stdio().stream_count() != 1)
+        integrated_runtime.rust_modules().stream_count() != 1)
         return Fail("bionic-stdio-cleanup-setup");
     const bool integrated_main_destructor_rejected =
         !integrated_runtime.DetachCurrentThread(&integrated_error) &&
@@ -18877,7 +18886,7 @@ int main() {
         if (!shutdown_ok ||
             integrated_runtime.jni().registered_native_count() != 0 ||
             integrated_runtime.mappings().mapping_count() != 0 ||
-            integrated_runtime.stdio().stream_count() != 0 ||
+            integrated_runtime.rust_modules().stream_count() != 0 ||
             integrated_runtime.signals().alternate_stack_count() != 0 ||
             integrated_runtime.signals().action_count() != 0 ||
             integrated_runtime.files().open_file_count() != 0 ||
@@ -18889,7 +18898,7 @@ int main() {
                          (int)shutdown_ok, integrated_error.c_str(),
                          integrated_runtime.jni().registered_native_count(),
                          integrated_runtime.mappings().mapping_count(),
-                         integrated_runtime.stdio().stream_count(),
+                         integrated_runtime.rust_modules().stream_count(),
                          integrated_runtime.signals().alternate_stack_count(),
                          integrated_runtime.signals().action_count(),
                          integrated_runtime.files().open_file_count(),
@@ -18963,9 +18972,7 @@ int main() {
     std::puts("ISOMR_BIONIC_MEMORY bounds=pass realloc-oom=preserve");
     std::puts("ISOMR_BIONIC_MEMORY concurrency=4 allocations=clean");
     std::puts("ISOMR_NATIVE_BIONIC_MEMORY=pass");
-    std::printf("ISOMR_BIONIC_MEMOPS imports=%zu memset=0x%llx guest=0x%llx\n",
-                operation_imports.size(),
-                static_cast<unsigned long long>(memset_import),
+    std::printf("ISOMR_BIONIC_MEMOPS implementation=rust guest=0x%llx\n",
                 static_cast<unsigned long long>(
                     operation_jit.GetRegister(0)));
     std::puts("ISOMR_BIONIC_MEMOPS memcpy=pass memcpy-chk=bounded memmove=pass memcmp=pass memchr=found-missing-zero wmemchr=utf32-found-missing-zero strcpy=terminated-copy");
@@ -19085,7 +19092,7 @@ int main() {
     std::puts("ISOMR_BIONIC_NUMBERS imports=11 strtol-strtoll_l-endptr=pass locale-provenance=checked fp-vector=pass");
     std::puts("ISOMR_BIONIC_RANDOM rand-srand range=31bit repeat=pass");
     std::puts("ISOMR_BIONIC_FORMAT imports=4 snprintf=aarch64-x3-x7-v0-stack+0 full-truncate-size-query=pass vsnprintf=aarch64-va-list truncation=pass __vsprintf_chk=aarch64-x0-x4-va-list-fortified-fit-overflow-reject sscanf=aarch64-x2-x7-stack+0,+8 bounded-preflight integer-string-char-percent-n=pass mismatch=0 input-failure=-1");
-    std::puts("ISOMR_BIONIC_STDIO imports=46 streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass");
+    std::puts("ISOMR_BIONIC_STDIO implementation=rust streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass");
     std::puts("ISOMR_BIONIC_DYNAMIC_LOADER flags=lazy-now scopes=global,module,host export=guest import=cell,data handles=opaque errors=per-thread-clear reject=7 cleanup=pass");
     std::puts("ISOMR_BIONIC_DYNAMIC_LOADER dynamic-sibling=configured-only transactional-rollback-address-reuse initializer=once-same-thread-reentry unlocked quarantine=failed dlsym=visibility-checked process-exit-discard=unique-handle-all-references-active-work-rejected cleanup=pass");
     std::printf("ISOMR_BIONIC_RUNTIME imports=%zu components=27 sealed=pass\n",

@@ -26,7 +26,7 @@ class Inflate {
 public:
     explicit Inflate(BionicRuntime* runtime)
         : host_(&runtime->heap(), &runtime->address_space(),
-                &runtime->thread_state()),
+                &runtime->thread_state(), &runtime->files()),
           streams_(armr_rt_inflate_create()) {}
 
     int Run(std::uint64_t stream) const {

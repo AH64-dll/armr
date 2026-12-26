@@ -17,6 +17,7 @@ mod numbers;
 mod properties;
 mod random;
 mod scan;
+mod stdio;
 mod table;
 #[cfg(all(test, unix))]
 mod testing;
@@ -35,6 +36,7 @@ pub struct Runtime {
     host: Host,
     random: random::Random,
     locales: locales::Locales,
+    stdio: stdio::Stdio,
 }
 
 impl Runtime {
@@ -43,6 +45,7 @@ impl Runtime {
             host,
             random: random::Random::default(),
             locales: locales::Locales::default(),
+            stdio: stdio::Stdio::default(),
         }
     }
 }

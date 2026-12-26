@@ -10,7 +10,6 @@
 #include "bionic_process.h"
 #include "bionic_signals.h"
 #include "bionic_sync.h"
-#include "bionic_stdio.h"
 #include "bionic_thread_state.h"
 #include "bionic_threads.h"
 #include "bionic_time.h"
@@ -67,7 +66,6 @@ public:
     BionicThreadState& thread_state() { return thread_state_; }
     BionicMappings& mappings() { return mappings_; }
     BionicFileSystem& files() { return files_; }
-    BionicStdio& stdio() { return stdio_; }
     BionicSignals& signals() { return signals_; }
     BionicTime& time() { return time_; }
     BionicDynamicLoader& dynamic_loader() { return dynamic_loader_; }
@@ -91,10 +89,9 @@ private:
         kJumps,
         kTime,
         kSync,
-        kStdio,
+        kRustModules,
         kSignals,
         kMappings,
-        kLocales,
         kAssets,
         kJni,
         kProcessIdentity,
@@ -110,7 +107,6 @@ private:
     BionicTime time_;
     BionicFileSystem files_;
     BionicMappings mappings_;
-    BionicStdio stdio_;
     BionicSignals signals_;
     BionicDynamicLoader dynamic_loader_;
     BionicAtExit at_exit_;

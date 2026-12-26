@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -42,6 +42,13 @@ pub struct Host {
     pub thread_id: unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int,
     /// Writes a description of a guest range through the callback.
     pub describe: unsafe extern "C" fn(*mut c_void, u64, usize, Text, *mut c_void),
+    /// Guest file descriptors. Paths and buffers are guest addresses. A
+    /// negative result is a failure that has set the guest's errno.
+    pub file_open: unsafe extern "C" fn(*mut c_void, u64, u64, u64) -> c_int,
+    pub file_close: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    pub file_read: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
+    pub file_write: unsafe extern "C" fn(*mut c_void, c_int, u64, u64) -> i64,
+    pub file_seek: unsafe extern "C" fn(*mut c_void, c_int, i64, c_int) -> i64,
 }
 // SAFETY: the C++ side keeps the context alive while any handle uses it and
 // its services are internally synchronized (see the header).
@@ -90,6 +97,26 @@ impl Host {
         // SAFETY: `id` is valid for one write.
         (unsafe { (self.thread_id)(self.context, &mut id) } != 0).then_some(id)
     }
+    pub fn file_open(&self, path: u64, flags: u64, mode: u64) -> i32 {
+        // SAFETY: plain values.
+        unsafe { (self.file_open)(self.context, path, flags, mode) }
+    }
+    pub fn file_close(&self, descriptor: i32) -> i32 {
+        // SAFETY: plain values.
+        unsafe { (self.file_close)(self.context, descriptor) }
+    }
+    pub fn file_read(&self, descriptor: i32, to: u64, size: u64) -> i64 {
+        // SAFETY: plain values.
+        unsafe { (self.file_read)(self.context, descriptor, to, size) }
+    }
+    pub fn file_write(&self, descriptor: i32, from: u64, size: u64) -> i64 {
+        // SAFETY: plain values.
+        unsafe { (self.file_write)(self.context, descriptor, from, size) }
+    }
+    pub fn file_seek(&self, descriptor: i32, offset: i64, origin: i32) -> i64 {
+        // SAFETY: plain values.
+        unsafe { (self.file_seek)(self.context, descriptor, offset, origin) }
+    }
     pub fn describe(&self, address: u64, size: usize) -> String {
         unsafe extern "C" fn append(out: *mut c_void, text: *const c_char, size: usize) {
             // SAFETY: `out` is the String below; `text` holds `size` bytes.
@@ -129,17 +156,6 @@ unsafe fn guarded(
         }
     }
     0
-}
-
-/// # Safety
-/// `data` is valid for `size` reads, or `size` is 0.
-unsafe fn slice<'a>(data: *const u8, size: usize) -> &'a [u8] {
-    if size == 0 {
-        &[]
-    } else {
-        // SAFETY: by the caller.
-        unsafe { std::slice::from_raw_parts(data, size) }
-    }
 }
 
 #[no_mangle]
@@ -211,7 +227,7 @@ pub unsafe extern "C" fn armr_rt_call(
     }
 }
 
-/// Frees the guest memory the modules hold (locales).
+/// Closes the open streams and frees the guest memory the modules hold.
 ///
 /// # Safety
 /// `runtime` is live and `error` is valid for `capacity` writes.
@@ -225,6 +241,7 @@ pub unsafe extern "C" fn armr_rt_shutdown(
     unsafe {
         guarded(error, capacity, || {
             let runtime = &*runtime;
+            runtime.stdio.shutdown(&runtime.host)?;
             runtime.locales.shutdown(&runtime.host)
         })
     }
@@ -238,6 +255,47 @@ pub unsafe extern "C" fn armr_rt_shutdown(
 pub unsafe extern "C" fn armr_rt_locale_count(runtime: *const Runtime) -> usize {
     // SAFETY: by the caller.
     unsafe { (*runtime).locales.count() }
+}
+
+/// Number of open guest `FILE` streams, without the three standard ones.
+///
+/// # Safety
+/// `runtime` is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_stream_count(runtime: *const Runtime) -> usize {
+    // SAFETY: by the caller.
+    unsafe { (*runtime).stdio.count() }
+}
+
+/// Data symbol `index` of the modules: its name (not terminated), the
+/// length of the name, and its guest address. The name is null past the last
+/// symbol. Gives 0 when the guest memory for them can't be allocated.
+///
+/// # Safety
+/// `runtime` is live and the outputs are valid for one write each.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_data_symbol(
+    runtime: *const Runtime,
+    index: usize,
+    name: *mut *const u8,
+    size: *mut usize,
+    address: *mut u64,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    // SAFETY: by the caller.
+    unsafe {
+        guarded(error, capacity, || {
+            let runtime = &*runtime;
+            *name = std::ptr::null();
+            if let Some((text, guest)) = runtime.stdio.symbol(&runtime.host, index)? {
+                *name = text.as_ptr();
+                *size = text.len();
+                *address = guest;
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Formats a guest `printf`-style call and hands the text to `text`.
@@ -269,44 +327,6 @@ pub unsafe extern "C" fn armr_rt_format(
                 crate::format::va_list(host, format, va_list)?
             };
             text(text_context, output.as_ptr().cast(), output.len());
-            Ok(())
-        })
-    }
-}
-
-/// Guest `scanf` over host-side text. The output pointers are read from
-/// `registers` starting at x2. `consumed` receives the input bytes used and
-/// `result` the value for x0.
-///
-/// # Safety
-/// The pointers are valid for the call; `error` for `capacity` writes.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn armr_rt_scan(
-    host: *const Host,
-    registers: *const Registers,
-    input: *const u8,
-    input_size: usize,
-    format: *const u8,
-    format_size: usize,
-    consumed: *mut usize,
-    result: *mut u64,
-    error: *mut c_char,
-    capacity: usize,
-) -> c_int {
-    // SAFETY: by the caller.
-    unsafe {
-        guarded(error, capacity, || {
-            let scanned = crate::scan::scan(
-                &*host,
-                &*registers,
-                slice(input, input_size),
-                slice(format, format_size),
-            )?;
-            if !consumed.is_null() {
-                *consumed = scanned.consumed;
-            }
-            *result = scanned.result;
             Ok(())
         })
     }

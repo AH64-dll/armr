@@ -88,14 +88,6 @@ pub fn vsprintf_chk(c: &mut Call) -> Outcome {
     }
     finish(c, c.x(0), c.x(2), text, "__vsprintf_chk")
 }
-/// A guest `printf` goes to the host console.
-pub fn printf(c: &mut Call) -> Outcome {
-    use std::io::Write;
-    let text = variadic(c.host, c.registers, 1, c.x(0))?;
-    let mut console = std::io::stdout().lock();
-    let _ = console.write_all(&text).and_then(|()| console.flush());
-    c.ret(text.len() as u64)
-}
 fn allocated(c: &mut Call, text: Vec<u8>, name: &str) -> Outcome {
     let result = c.x(0);
     let Some(buffer) = c.host.allocate(text.len() as u64 + 1, false) else {

@@ -81,6 +81,9 @@ unsafe extern "C" fn release(c: *mut c_void, address: u64) -> c_int {
     let mut state = unsafe { state(c) };
     let before = state.live.len();
     state.live.retain(|&a| a != address);
+    if state.live.is_empty() {
+        state.heap_top = DATA + 4096;
+    }
     c_int::from(state.live.len() < before)
 }
 unsafe extern "C" fn set_errno(c: *mut c_void, value: c_int) -> c_int {
@@ -104,6 +107,50 @@ unsafe extern "C" fn describe(
     unsafe { text(context, c"range".as_ptr(), 5) };
 }
 
+/// The host's own files; guest paths are host paths.
+mod files {
+    use super::*;
+    extern "C" {
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+        #[link_name = "close"]
+        fn c_close(descriptor: c_int) -> c_int;
+        #[link_name = "read"]
+        fn c_read(descriptor: c_int, to: *mut c_void, size: usize) -> isize;
+        #[link_name = "write"]
+        fn c_write(descriptor: c_int, from: *const c_void, size: usize) -> isize;
+        fn lseek(descriptor: c_int, offset: i64, origin: c_int) -> i64;
+    }
+    /// The guest range `address..address + size` as a pointer.
+    fn at(c: *mut c_void, address: u64, size: u64) -> Option<*mut c_void> {
+        let at = offset(address, size as usize)?;
+        // SAFETY: the context is live and its memory never moves.
+        Some(unsafe { state(c).memory.as_mut_ptr().add(at) }.cast())
+    }
+    pub unsafe extern "C" fn open_(c: *mut c_void, path: u64, flags: u64, mode: u64) -> c_int {
+        let Some(path) = at(c, path, 1) else {
+            return -1;
+        };
+        // SAFETY: tests store terminated paths.
+        unsafe { open(path.cast(), flags as c_int, mode as c_int) }
+    }
+    pub unsafe extern "C" fn close(_: *mut c_void, descriptor: c_int) -> c_int {
+        // SAFETY: plain value.
+        unsafe { c_close(descriptor) }
+    }
+    pub unsafe extern "C" fn read(c: *mut c_void, d: c_int, to: u64, size: u64) -> i64 {
+        // SAFETY: `at` checked the range.
+        at(c, to, size).map_or(-1, |to| unsafe { c_read(d, to, size as usize) as i64 })
+    }
+    pub unsafe extern "C" fn write(c: *mut c_void, d: c_int, from: u64, size: u64) -> i64 {
+        // SAFETY: `at` checked the range.
+        at(c, from, size).map_or(-1, |from| unsafe { c_write(d, from, size as usize) as i64 })
+    }
+    pub unsafe extern "C" fn seek(_: *mut c_void, d: c_int, offset: i64, origin: c_int) -> i64 {
+        // SAFETY: plain values.
+        unsafe { lseek(d, offset, origin) }
+    }
+}
+
 impl Guest {
     pub fn new() -> Self {
         let context = Box::into_raw(Box::new(Mutex::new(State {
@@ -124,6 +171,11 @@ impl Guest {
             set_errno,
             thread_id,
             describe,
+            file_open: files::open_,
+            file_close: files::close,
+            file_read: files::read,
+            file_write: files::write,
+            file_seek: files::seek,
         });
         Self {
             runtime,

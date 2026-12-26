@@ -1,4 +1,4 @@
-//! The `scanf` engine: `sscanf`, and `fscanf` through the C++ stdio module.
+//! The `scanf` engine: behind `sscanf` and `fscanf`.
 //! Results are staged and stored only when the whole call succeeded.
 use crate::call::{Call, Outcome};
 use crate::numbers;

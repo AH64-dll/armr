@@ -2,7 +2,6 @@
 
 #include "bionic_memory.h"
 #include "bionic_process.h"
-#include "bionic_stdio.h"
 
 #include <cstdio>
 #include <utility>
@@ -44,13 +43,12 @@ BionicRuntime::BionicRuntime(
       files_(&heap_, &address_space_, &thread_state_, std::move(file_mounts),
              std::move(current_directory)),
       mappings_(&heap_, &thread_state_, &files_),
-      stdio_(&heap_, &address_space_, &files_, &thread_state_),
       signals_(&address_space_, &thread_state_),
       dynamic_loader_(&heap_, &address_space_, &thread_state_,
                       executor_factory,
                       std::move(dlopen_sibling_libraries)),
       at_exit_(),
-      rust_modules_(&heap_, &address_space_, &thread_state_),
+      rust_modules_(&heap_, &address_space_, &thread_state_, &files_),
       sync_(&address_space_),
       tls_(&thread_state_, &address_space_),
       jni_(&heap_, &address_space_, &thread_state_, &files_, jni_backend),
@@ -114,7 +112,6 @@ bool BionicRuntime::Initialize(
                                       &thread_state_, &sync_,
                                       &process_identity_, &threads_,
                                       error) ||
-        !stdio_.RegisterImports(&imports_, error) ||
         !signals_.RegisterImports(&imports_, error) ||
         !dynamic_loader_.RegisterImports(&imports_, error) ||
         !at_exit_.RegisterImports(&imports_, error) ||
@@ -369,10 +366,10 @@ bool BionicRuntime::Shutdown(std::string* error) {
         case ShutdownStage::kSync:
             if (!run_stage(shutdown_stage_, sync_.Shutdown(error)))
                 return false;
-            shutdown_stage_ = ShutdownStage::kStdio;
+            shutdown_stage_ = ShutdownStage::kRustModules;
             break;
-        case ShutdownStage::kStdio:
-            if (!run_stage(shutdown_stage_, stdio_.Shutdown(error)))
+        case ShutdownStage::kRustModules:
+            if (!run_stage(shutdown_stage_, rust_modules_.Shutdown(error)))
                 return false;
             shutdown_stage_ = ShutdownStage::kSignals;
             break;
@@ -383,11 +380,6 @@ bool BionicRuntime::Shutdown(std::string* error) {
             break;
         case ShutdownStage::kMappings:
             if (!run_stage(shutdown_stage_, mappings_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kLocales;
-            break;
-        case ShutdownStage::kLocales:
-            if (!run_stage(shutdown_stage_, rust_modules_.Shutdown(error)))
                 return false;
             shutdown_stage_ = ShutdownStage::kAssets;
             break;

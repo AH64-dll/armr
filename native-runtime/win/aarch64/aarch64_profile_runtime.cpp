@@ -97,6 +97,10 @@ Aarch64ProfileRuntime::~Aarch64ProfileRuntime() {
     pc_sampler_stop_.store(true, std::memory_order_relaxed);
     if (pc_sampler_thread_.joinable()) pc_sampler_thread_.join();
     main_session_.reset();
+    // The cached sessions give their processor back to exclusive_monitor_ and
+    // use runtime_, so they must go before both.
+    executor_sessions_.clear();
+    attached_call_sessions_.clear();
     if (main_attached_ && runtime_ != nullptr) {
         std::string ignored;
         (void)runtime_->DetachCurrentThread(&ignored);

@@ -75,7 +75,6 @@ add_library(ArmrRuntimeCore STATIC
     bionic_memory.cpp
     bionic_mappings.cpp
     bionic_process.cpp
-    bionic_stdio.cpp
     bionic_runtime.cpp
     bionic_signals.cpp
     bionic_sync.cpp

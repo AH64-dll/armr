@@ -1,0 +1,47 @@
+-- Lifecycle of ARMR's own test game: create, resize, draw for
+-- ARMR_TEST_FRAMES frames, one scripted tap, finish.
+
+local HERE = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)[/\\]")
+package.path = HERE .. "/../../../games/?.lua;" .. package.path
+local frame = require("lib.frame")
+
+local W, H = 1280, 720
+local FRAMES = armr.env_int("ARMR_TEST_FRAMES", 180)
+
+function main()
+    local class = armr.new_class("dev/armr/testgame/Game")
+    local function call(name, ...)
+        local result, err = armr.call_export(
+            "Java_dev_armr_testgame_Game_" .. name, {class, ...})
+        if not result then error(name .. ": " .. tostring(err)) end
+        return result
+    end
+
+    call("create", armr.new_string("/data"))
+    call("resize", W, H)
+    armr.show_window()
+
+    local status = frame.run({
+        draw = function() call("draw"); return true end,
+        on_events = function(events)
+            for _, pointer in ipairs(events.pointers) do
+                call("touch", pointer.action,
+                     math.floor(pointer.x * W / pointer.w),
+                     math.floor(pointer.y * H / pointer.h))
+                armr.ack_pointer(pointer)
+            end
+            for _, key in ipairs(events.keys) do call("key", key.code) end
+        end,
+        on_tick = function(count)
+            if count == 60 then
+                call("touch", 0, 320, 180)
+                call("touch", 1, 320, 180)
+            end
+            if count >= FRAMES then armr.request_stop() end
+        end,
+    })
+    if status ~= "stopped" then error("frame loop ended: " .. status) end
+    call("draw")
+    local failures = call("finish")
+    if failures ~= 0 then error(failures .. " checks failed") end
+end

@@ -1,5 +1,6 @@
 #include "rust_modules.h"
 
+#include "bionic_files.h"
 #include "bionic_format.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
@@ -110,6 +111,31 @@ struct RustHost::Access {
         *id = *current;
         return 1;
     }
+    static int FileOpen(void* context, std::uint64_t path,
+                        std::uint64_t flags, std::uint64_t mode) {
+        BionicFileSystem* const files = Self(context).files_;
+        return files != nullptr ? files->Open(path, flags, mode) : -1;
+    }
+    static int FileClose(void* context, int descriptor) {
+        BionicFileSystem* const files = Self(context).files_;
+        return files != nullptr ? files->Close(descriptor) : -1;
+    }
+    static std::int64_t FileRead(void* context, int descriptor,
+                                 std::uint64_t to, std::uint64_t size) {
+        BionicFileSystem* const files = Self(context).files_;
+        return files != nullptr ? files->Read(descriptor, to, size) : -1;
+    }
+    static std::int64_t FileWrite(void* context, int descriptor,
+                                  std::uint64_t from, std::uint64_t size) {
+        BionicFileSystem* const files = Self(context).files_;
+        return files != nullptr ? files->Write(descriptor, from, size) : -1;
+    }
+    static std::int64_t FileSeek(void* context, int descriptor,
+                                 std::int64_t offset, int origin) {
+        BionicFileSystem* const files = Self(context).files_;
+        return files != nullptr ? files->Lseek64(descriptor, offset, origin)
+                                : -1;
+    }
     static void Describe(void* context, std::uint64_t address,
                          std::size_t size, ArmrRtText text,
                          void* text_context) {
@@ -120,8 +146,8 @@ struct RustHost::Access {
 };
 
 RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
-                   BionicThreadState* threads)
-    : heap_(heap), memory_(memory), threads_(threads) {
+                   BionicThreadState* threads, BionicFileSystem* files)
+    : heap_(heap), memory_(memory), threads_(threads), files_(files) {
     host_.context = this;
     host_.read = Access::Read;
     host_.write = Access::Write;
@@ -133,11 +159,17 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.set_errno = Access::SetErrno;
     host_.thread_id = Access::ThreadId;
     host_.describe = Access::Describe;
+    host_.file_open = Access::FileOpen;
+    host_.file_close = Access::FileClose;
+    host_.file_read = Access::FileRead;
+    host_.file_write = Access::FileWrite;
+    host_.file_seek = Access::FileSeek;
 }
 
 RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
-                         BionicThreadState* threads)
-    : host_(heap, memory, threads), runtime_(armr_rt_create(host_.get())) {}
+                         BionicThreadState* threads, BionicFileSystem* files)
+    : host_(heap, memory, threads, files),
+      runtime_(armr_rt_create(host_.get())) {}
 
 bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
                                   std::string* error) {
@@ -164,7 +196,21 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
                 error))
             return false;
     }
-    return true;
+    for (std::size_t index = 0;; ++index) {
+        const char* name = nullptr;
+        std::size_t size = 0;
+        std::uint64_t address = 0;
+        ErrorBuffer message;
+        if (!message.Finish(
+                armr_rt_data_symbol(runtime, index, &name, &size, &address,
+                                    message.data(), message.size()),
+                error))
+            return false;
+        if (name == nullptr) return true;
+        if (!registry->RegisterDataAddress(std::string(name, size), address,
+                                           error))
+            return false;
+    }
 }
 
 bool RustModules::Shutdown(std::string* error) {
@@ -178,7 +224,11 @@ std::size_t RustModules::locale_count() const {
     return armr_rt_locale_count(runtime_.get());
 }
 
-// bionic_format.h: formatting for the log and stdio modules.
+std::size_t RustModules::stream_count() const {
+    return armr_rt_stream_count(runtime_.get());
+}
+
+// bionic_format.h: formatting for the log module.
 
 bool FormatBionicVariadicCall(GuestHeap* heap, GuestAddressSpace* memory,
                               const Registers& registers,
@@ -187,7 +237,7 @@ bool FormatBionicVariadicCall(GuestHeap* heap, GuestAddressSpace* memory,
                               std::string* output, std::string* error) {
     if (memory == nullptr || output == nullptr) return false;
     output->clear();
-    const RustHost host(heap, memory, nullptr);
+    const RustHost host(heap, memory, nullptr, nullptr);
     ErrorBuffer message;
     return message.Finish(
         armr_rt_format(host.get(), Raw(&registers), named_general_arguments,
@@ -206,27 +256,13 @@ bool FormatBionicVaList(GuestAddressSpace* memory,
         return false;
     }
     output->clear();
-    const RustHost host(nullptr, memory, nullptr);
+    const RustHost host(nullptr, memory, nullptr, nullptr);
     const Registers unused{};
     ErrorBuffer message;
     return message.Finish(
         armr_rt_format(host.get(), Raw(&unused), 0, list_address,
                        format_address, AppendText, output, message.data(),
                        message.size()),
-        error);
-}
-
-bool ScanBionicBuffer(GuestAddressSpace* memory, const std::string& input,
-                      const std::string& format, const Registers& registers,
-                      std::size_t* consumed, std::uint64_t* raw_result,
-                      std::string* error) {
-    if (memory == nullptr || raw_result == nullptr) return false;
-    const RustHost host(nullptr, memory, nullptr);
-    ErrorBuffer message;
-    return message.Finish(
-        armr_rt_scan(host.get(), Raw(&registers), input.data(), input.size(),
-                     format.data(), format.size(), consumed, raw_result,
-                     message.data(), message.size()),
         error);
 }
 

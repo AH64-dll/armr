@@ -1194,6 +1194,37 @@ int main() {
     glGetUniformfv(program_name, uniform2_location, actual_uniform2.data());
     if (glGetError() != GL_NO_ERROR || actual_uniform2 != kUniform2fv)
         return Fail("uniform-2fv-driver-state");
+    // Float arguments are numbered apart from the integer location.
+    {
+        isomr::Aarch64ImportRegistry::Registers scalar_registers{};
+        scalar_registers[0] = static_cast<std::uint32_t>(uniform2_location);
+        const std::array<float, 2> scalars{0.25F, -0.75F};
+        for (std::size_t index = 0; index < scalars.size(); ++index)
+            std::memcpy(scalar_registers.vector[index].data(),
+                        &scalars[index], sizeof(float));
+        if (!imports.Dispatch("glUniform2f", &scalar_registers, &error))
+            return Fail("uniform-2f", error);
+        glGetUniformfv(program_name, uniform2_location,
+                       actual_uniform2.data());
+        if (glGetError() != GL_NO_ERROR || actual_uniform2 != scalars)
+            return Fail("uniform-2f-driver-state");
+        glUniform2f(uniform2_location, kUniform2fv[0], kUniform2fv[1]);
+        // glReadPixels must not write past the pixels that were asked for.
+        const std::uint64_t pixels = heap.Allocate(16);
+        std::array<std::uint8_t, 16> bytes{};
+        bytes.fill(0xa5);
+        isomr::Aarch64ImportRegistry::Registers read_registers{};
+        read_registers[2] = 1;
+        read_registers[3] = 1;
+        read_registers[4] = GL_RGBA;
+        read_registers[5] = GL_UNSIGNED_BYTE;
+        read_registers[6] = pixels;
+        if (pixels == 0 || !heap.Write(pixels, bytes.data(), bytes.size()) ||
+            !imports.Dispatch("glReadPixels", &read_registers, &error) ||
+            !heap.Read(pixels, bytes.data(), bytes.size()) ||
+            bytes[4] != 0xa5 || !heap.Release(pixels, &error))
+            return Fail("read-pixels-size", error);
+    }
     uniform_registers[0] = static_cast<std::uint32_t>(-1);
     uniform_registers[2] = 1;
     if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error))
