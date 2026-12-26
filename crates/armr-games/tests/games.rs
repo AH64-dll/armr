@@ -1,5 +1,5 @@
 //! Imports, runs, stops and removes a made-up game with a made-up host.
-use armr_games::{import, remove, run, status, stop, Library, Status};
+use armr_games::{import, remove, Library};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -109,6 +109,7 @@ fn failed_import_keeps_the_old_game() {
 #[cfg(unix)]
 #[test]
 fn run_stop_and_remove() {
+    use armr_games::{run, status, stop, Status};
     let (_folder, library) = library("run", "render_timeout = 77\n");
     let host = library.build_folder();
     fs::create_dir_all(&host).unwrap();
