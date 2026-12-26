@@ -21,6 +21,14 @@ The periodic wake cap and Lua sweep were removed. Check commercial game
 behavior separately with owner-provided files. No commercial game or
 Windows gameplay was tested here.
 
+The workspace passed 277 Rust tests, formatting, inventory and Clippy on
+Linux and for the Windows target. The Android test game adds checks for
+compiler-generated C++ destruction before join, stack attribute round trips,
+condition timeout with the lock reacquired, and semaphore counts. A Linux
+sampling race exposed by the native smoke test required caching the final
+thread CPU reading before its POSIX clock expires. The smoke test now delays
+that read and checks detached creation and automatic storage reclamation.
+
 ## ELF loader and libdl (M5 step 5)
 
 The `rust-elf-loader` branch replaces three C++ implementations with

@@ -137,6 +137,7 @@ struct BionicThreads::ThreadRecord {
     HANDLE cpu_thread_handle = nullptr;
 #else
     host::ThreadCpuClock cpu_thread_handle;
+    std::optional<std::uint64_t> final_cpu_100ns;
 #endif
     std::uint64_t execution_slice_ticks = 0;
     std::shared_ptr<WorkerExecutionTelemetry> execution_telemetry;
@@ -438,6 +439,16 @@ int BionicThreads::WorkerMain(SharedState* shared,
         const std::lock_guard lock(record->mutex);
         record->execution_ok = ok;
         record->error = std::move(error);
+#ifndef _WIN32
+        // A POSIX CPU clock expires with its thread. Capture the final
+        // reading before publishing completion, even for joinable workers.
+        std::uint64_t kernel = 0;
+        std::uint64_t user = 0;
+        if (capture_host_handle &&
+            host::ReadThreadCpuTime100ns(record->cpu_thread_handle, &kernel,
+                                         &user))
+            record->final_cpu_100ns = kernel + user;
+#endif
         record->completed = true;
     }
     {
@@ -742,8 +753,12 @@ bool BionicThreads::TakeWorkerCpuSnapshot(WorkerCpuSnapshot* snapshot) const {
 #ifndef _WIN32
             std::uint64_t kernel_100ns = 0;
             std::uint64_t user_100ns = 0;
-            if (host::ReadThreadCpuTime100ns(record->cpu_thread_handle,
-                                             &kernel_100ns, &user_100ns)) {
+            if (record->completed) {
+                sample.cpu_available = record->final_cpu_100ns.has_value();
+                sample.cpu_100ns = record->final_cpu_100ns.value_or(0);
+            } else if (host::ReadThreadCpuTime100ns(
+                           record->cpu_thread_handle, &kernel_100ns,
+                           &user_100ns)) {
                 sample.cpu_available = true;
                 sample.cpu_100ns = kernel_100ns + user_100ns;
             }

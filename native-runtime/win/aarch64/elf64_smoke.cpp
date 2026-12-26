@@ -7048,6 +7048,27 @@ int main() {
         lifecycle_sessions.load(std::memory_order_relaxed) != 13)
         return Fail("bionic-thread-worker-first-failure-preserved");
 
+    const auto detached_attr = heap.Callocate(1, 56);
+    std::uint64_t detached_handle = 0;
+    if (!detached_attr ||
+        lifecycle_call("pthread_attr_init", detached_attr) != 0 ||
+        lifecycle_call("pthread_attr_setdetachstate", detached_attr, 1) != 0 ||
+        lifecycle_call("pthread_create", lifecycle_output, detached_attr,
+                       lifecycle_start, 42) != 0 ||
+        lifecycle_call("pthread_attr_destroy", detached_attr) != 0 ||
+        !heap.Release(detached_attr, &lifecycle_error) ||
+        !heap.Read(lifecycle_output, &detached_handle, sizeof(detached_handle)) ||
+        detached_handle == 0 ||
+        lifecycle_call("pthread_join", detached_handle) != 22 ||
+        lifecycle_call("pthread_detach", detached_handle) != 22)
+        return Fail("bionic-thread-detached-attribute");
+    const auto detached_deadline = smoke::Ticks() + 2000;
+    while (lifecycle_threads.active_count() && smoke::Ticks() < detached_deadline)
+        std::this_thread::yield();
+    if (lifecycle_threads.thread_count() != 0 ||
+        lifecycle_start_calls.load(std::memory_order_relaxed) != 4)
+        return Fail("bionic-thread-detached-attribute-cleanup");
+
     std::atomic<std::size_t> cpu_workers_ready{0};
     std::atomic<bool> cpu_workers_release{false};
     const auto cpu_executor_factory =
@@ -7092,6 +7113,11 @@ int main() {
     while (cpu_threads.active_count() != 0 &&
            smoke::Ticks() < cpu_completed_deadline)
         std::this_thread::yield();
+#ifndef _WIN32
+    // Let the host thread return. Its POSIX CPU clock can no longer be
+    // queried, but the completion snapshot must remain available.
+    smoke::SleepMs(5);
+#endif
     isomr::BionicThreads::WorkerCpuSnapshot completed_cpu_snapshot;
     cpu_sampling_error.clear();
     if (cpu_threads.active_count() != 0 ||
