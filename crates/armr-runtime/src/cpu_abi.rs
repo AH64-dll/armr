@@ -1,0 +1,398 @@
+//! Dynarmic entry and exit boundaries.
+use super::*;
+use crate::{
+    cpu::{self, Argument, Frame},
+    heap::Heap,
+};
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_stage(
+    heap: &Heap,
+    args: *const Argument,
+    count: usize,
+    base: u64,
+    size: usize,
+    out: *mut Frame,
+    err: *mut c_char,
+    cap: usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: native vector layout is checked at compile time. An empty
+        // vector can return null and does not require a slice conversion.
+        let args = if count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(args, count) }
+        };
+        match Frame::stage(heap, args, base, size) {
+            Ok(frame) => {
+                // SAFETY: the caller owns a writable frame.
+                unsafe { out.write(frame) };
+                1
+            }
+            Err(message) => {
+                // SAFETY: native error buffer holds cap bytes.
+                unsafe { write_message(err, cap, message) };
+                0
+            }
+        }
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_cpu_clear(heap: &Heap, start: u64, end: u64) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| cpu::clear(heap, start, end).into())).unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_category(name: *const c_char, len: usize, x0: u64, x2: u64) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if len == 0 {
+            return 7;
+        }
+        // SAFETY: the sealed registry owns the name for the call.
+        let name = unsafe { std::slice::from_raw_parts(name.cast(), len) };
+        cpu::category(std::str::from_utf8(name).unwrap_or_default(), x0, x2)
+    }))
+    .unwrap_or(7)
+}
+
+use cpu::{Action, Budget, Halt, Pc, Session};
+type Step = unsafe extern "C" fn(*mut c_void, u32, *mut u64) -> i32;
+struct Driver {
+    ctx: *mut c_void,
+    ticks: *mut Budget,
+    step: Step,
+}
+impl Driver {
+    fn call(&mut self, action: Action, out: &mut u64) -> i32 {
+        // SAFETY: synchronous owner-thread adapter. No reference to the
+        // tick counters is held while Dynarmic reenters AddTicks.
+        unsafe { (self.step)(self.ctx, action as u32, out) }
+    }
+}
+impl Session for Driver {
+    fn budget(&mut self) -> &mut Budget {
+        // SAFETY: exclusive access between calls to the native executor.
+        unsafe { &mut *self.ticks }
+    }
+    fn run(&mut self) -> Halt {
+        match self.call(Action::Run, &mut 0) {
+            1 => Halt::Breakpoint,
+            2 => Halt::Yield,
+            _ => Halt::Stop,
+        }
+    }
+    fn resume(&mut self) -> bool {
+        self.call(Action::Resume, &mut 0) > 0
+    }
+    fn inter_slice(&mut self) -> Option<u64> {
+        let mut next = 0;
+        (self.call(Action::InterSlice, &mut next) > 0).then_some(next)
+    }
+}
+#[no_mangle]
+extern "C" fn armr_cpu_drive(
+    ticks: *mut Budget,
+    total: u64,
+    slice: u64,
+    renew: i32,
+    ctx: *mut c_void,
+    step: Step,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut driver = Driver { ctx, ticks, step };
+        cpu::drive(&mut driver, total, slice, renew != 0);
+        1
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_cpu_charge(b: &mut Budget, ticks: u64) {
+    b.charge(ticks);
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_sample(
+    data: *mut Pc,
+    count: usize,
+    key: &[u64; 3],
+    values: &[u64; 10],
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if count == 0 {
+            return;
+        }
+        // SAFETY: owner provides a contiguous, exclusively borrowed array.
+        cpu::sample(
+            unsafe { std::slice::from_raw_parts_mut(data, count) },
+            *key,
+            *values,
+        )
+    }));
+}
+
+#[derive(Default)]
+struct Profile {
+    state: crate::profile::Profile,
+    pool: cpu::pool::Pool<NativeSession>,
+}
+impl std::ops::Deref for Profile {
+    type Target = crate::profile::Profile;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+#[no_mangle]
+extern "C" fn armr_profile_create() -> *mut Profile {
+    catch_unwind(|| Box::into_raw(Box::new(Profile::default()))).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn armr_profile_destroy(p: *mut Profile) {
+    // SAFETY: unique native owner, after all profile callbacks finish.
+    if !p.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(p)) }));
+    }
+}
+#[no_mangle]
+extern "C" fn armr_profile_query(p: &Profile, op: u32) -> usize {
+    catch_unwind(AssertUnwindSafe(|| match op {
+        0 => p.is_loaded().into(),
+        1 => p.owner().into(),
+        2 => p.ready().into(),
+        3 => p.count(),
+        4 => {
+            p.close();
+            1
+        }
+        _ => 0,
+    }))
+    .unwrap_or(0)
+}
+type ProfileCall =
+    unsafe extern "C" fn(*mut c_void, u32, usize, u64, u64, u64, Text, *mut c_void) -> i32;
+
+#[no_mangle]
+unsafe extern "C" fn armr_profile_step(
+    p: &Profile,
+    op: u32,
+    data: *const u64,
+    n: usize,
+    runtime: *const Runtime,
+    ctx: *mut c_void,
+    call: Option<ProfileCall>,
+    emit: Text,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: native owner lends either a configuration or the address vector.
+        let values = if n == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data, n) }
+        };
+        let invoke = |kind, index, address, arg, dso| {
+            let mut ok = false;
+            let detail = text(|out, dest| {
+                // SAFETY: native callback is synchronous and cannot unwind.
+                if let Some(callback) = call {
+                    ok = unsafe { callback(ctx, kind, index, address, arg, dso, out, dest) } != 0
+                }
+            });
+            if ok {
+                Ok(())
+            } else {
+                Err(detail)
+            }
+        };
+        let status = match op {
+            0 if n == 8 => p.begin(values.try_into().unwrap()),
+            1 => p.loaded(values),
+            2 => p.initialize(|i, a| invoke(0, i, a, 0, 0)),
+            3 => p.main(),
+            4 | 5 if !runtime.is_null() => {
+                // SAFETY: the live runtime outlasts every profile operation.
+                crate::profile::finalize(unsafe { &*runtime }, op == 5, |f, tls| {
+                    invoke(if tls { 2 } else { 1 }, 0, f.function, f.argument, f.dso)
+                })
+            }
+            _ => Err("invalid profile operation".into()),
+        };
+        if let Err(message) = status {
+            // SAFETY: message is copied by the caller before returning.
+            unsafe { emit(ctx, message.as_ptr().cast(), message.len()) };
+            0
+        } else {
+            1
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_describe(
+    regs: &cpu::diagnostics::Snapshot,
+    heap: &Heap,
+    graph: &std::sync::RwLock<crate::elf::Graph>,
+    imports: &crate::registry::Registry,
+    kind: u32,
+    address: u64,
+    emit: Text,
+    ctx: *mut c_void,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let text = {
+            let graph = graph.read().unwrap_or_else(|e| e.into_inner());
+            cpu::diagnostics::Report {
+                regs,
+                heap,
+                graph: &graph,
+                imports,
+            }
+            .describe(kind, address)
+        };
+        // SAFETY: native sink copies the string before returning.
+        unsafe { emit(ctx, text.as_ptr().cast(), text.len()) }
+    }));
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_read(
+    heap: &Heap,
+    graph: &std::sync::RwLock<crate::elf::Graph>,
+    a: u64,
+    dst: *mut u8,
+    len: usize,
+    cache: *mut crate::heap::Cache,
+    generation: *mut u64,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if dst.is_null() || len == 0 || len > 16 {
+            return 0;
+        }
+        // SAFETY: Dynarmic provides a writable register and optional disjoint
+        // per-session cache and generation outputs for this transfer.
+        unsafe {
+            cpu::memory::read(
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts_mut(dst, len),
+                cache.as_mut(),
+                generation.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_write(
+    heap: &Heap,
+    graph: &std::sync::RwLock<crate::elf::Graph>,
+    a: u64,
+    src: *const u8,
+    len: usize,
+    cache: *mut crate::heap::Cache,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if src.is_null() || len == 0 || len > 16 {
+            return 0;
+        }
+        // SAFETY: Dynarmic supplies one readable register and a separate
+        // exclusive cache when the fast path is active.
+        unsafe {
+            cpu::memory::write(
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts(src, len),
+                cache.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+
+type Dispose = unsafe extern "C" fn(*mut c_void);
+struct NativeSession(std::ptr::NonNull<c_void>, Dispose);
+// SAFETY: the session is an owning native shared_ptr. Destruction can
+// occur on the shutdown thread. Invocation stays on the guest thread
+// identified by the handle, and each cached slot has exclusive access.
+unsafe impl Send for NativeSession {}
+impl Drop for NativeSession {
+    fn drop(&mut self) {
+        // SAFETY: one matching disposer per successful creation.
+        unsafe { (self.1)(self.0.as_ptr()) }
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_profile_session(
+    p: &Profile,
+    thread: u64,
+    attached: i32,
+    ctx: *mut c_void,
+    create: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void,
+    invoke: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32,
+    dispose: Dispose,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        p.pool.with(thread, attached != 0, |slot, primary| {
+            if slot.is_none() {
+                // SAFETY: synchronous noexcept adapter returns an owned handle or null.
+                let Some(ptr) = std::ptr::NonNull::new(unsafe { create(ctx, primary.into()) })
+                else {
+                    return 0;
+                };
+                *slot = Some(NativeSession(ptr, dispose));
+            }
+            // SAFETY: the slot retains the handle until the callback returns.
+            unsafe { invoke(ctx, slot.as_ref().unwrap().0.as_ptr()) }
+        })
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_profile_forget(p: &Profile, thread: u64, all: i32) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if all != 0 {
+            p.pool.clear()
+        } else {
+            p.pool.detach(thread)
+        }
+    }));
+}
+
+use cpu::pool::Processors;
+#[no_mangle]
+extern "C" fn armr_processors_create(count: usize) -> *mut Processors {
+    catch_unwind(|| Box::into_raw(Box::new(Processors::new(count)))).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn armr_processors_destroy(p: *mut Processors) {
+    if !p.is_null() {
+        // SAFETY: monitor is destroyed after the last session is released.
+        let _ = catch_unwind(|| unsafe { drop(Box::from_raw(p)) });
+    }
+}
+#[no_mangle]
+extern "C" fn armr_processors_acquire(p: &Processors) -> usize {
+    catch_unwind(|| p.acquire())
+        .ok()
+        .flatten()
+        .unwrap_or(usize::MAX)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_processors_release(
+    p: &Processors,
+    id: usize,
+    ctx: *mut c_void,
+    clear: unsafe extern "C" fn(*mut c_void, usize),
+) {
+    // SAFETY: ctx is the live monitor. The synchronous callback cannot unwind.
+    let _ = catch_unwind(|| p.release(id, || unsafe { clear(ctx, id) }));
+}
+
+#[no_mangle]
+extern "C" fn armr_cpu_elapsed(stats: &mut cpu::ImportStats, ns: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| stats.elapsed(ns)));
+}
+#[no_mangle]
+extern "C" fn armr_cpu_sleep(stats: &mut cpu::ImportStats, count: u64, total: u64, maximum: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| stats.sleep(count, total, maximum)));
+}

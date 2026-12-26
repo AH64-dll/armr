@@ -3,6 +3,7 @@
 #include "host_platform.h"
 
 #include "aarch64_guest_session.h"
+#include "armr_cpu.h"
 
 #include "elf64_modules.h"
 #include "guest_heap.h"
@@ -61,13 +62,7 @@ void Aarch64SvcImportTelemetryAccumulator::Accumulate(
         return;
     Aarch64SvcImportTelemetry& entry = storage_->entries[immediate - 1];
     if (entry.invocations == 0) ++storage_->active_count;
-    ++entry.invocations;
-    entry.wall_time_ns += wall_time_ns;
-    entry.max_wall_time_ns = std::max(entry.max_wall_time_ns, wall_time_ns);
-    if (wall_time_ns > 1'000'000ULL) {
-        ++entry.over_1ms_invocations;
-        entry.over_1ms_wall_time_ns += wall_time_ns;
-    }
+    armr_cpu_elapsed(&entry, wall_time_ns);
 }
 
 void Aarch64SvcImportTelemetryAccumulator::
@@ -85,20 +80,7 @@ void Aarch64SvcImportTelemetryAccumulator::
     if (!storage_ || immediate == 0 || immediate > storage_->entries.size())
         return;
     Aarch64SvcImportTelemetry& entry = storage_->entries[immediate - 1];
-    if (!entry.nanosleep_requested_accumulation_valid) return;
-    constexpr std::uint64_t kMaximum =
-        (std::numeric_limits<std::uint64_t>::max)();
-    if (request_count >
-            kMaximum - entry.successful_nanosleep_requests ||
-        requested_total_ns >
-            kMaximum - entry.nanosleep_requested_total_ns) {
-        entry.nanosleep_requested_accumulation_valid = false;
-        return;
-    }
-    entry.successful_nanosleep_requests += request_count;
-    entry.nanosleep_requested_total_ns += requested_total_ns;
-    entry.nanosleep_requested_max_ns =
-        std::max(entry.nanosleep_requested_max_ns, requested_max_ns);
+    armr_cpu_sleep(&entry, request_count, requested_total_ns, requested_max_ns);
 }
 
 std::size_t Aarch64SvcImportTelemetryAccumulator::size() const noexcept {
@@ -149,92 +131,16 @@ void AccumulateAarch64GuestPcTelemetry(
         !telemetry->guest_pc_histogram)
         return;
     ++telemetry->guest_pc_samples;
-    Aarch64GuestPcTelemetry* minimum = nullptr;
-    for (Aarch64GuestPcTelemetry& entry :
-         *telemetry->guest_pc_histogram) {
-        if (entry.samples != 0 && entry.program_counter == program_counter &&
-            entry.link_register == link_register &&
-            entry.parent_link_register == parent_link_register) {
-            entry.register_0_min =
-                std::min(entry.register_0_min, register_0);
-            entry.register_0_max =
-                std::max(entry.register_0_max, register_0);
-            entry.register_1_min =
-                std::min(entry.register_1_min, register_1);
-            entry.register_1_max =
-                std::max(entry.register_1_max, register_1);
-            entry.register_2_min =
-                std::min(entry.register_2_min, register_2);
-            entry.register_2_max =
-                std::max(entry.register_2_max, register_2);
-            entry.register_3_min =
-                std::min(entry.register_3_min, register_3);
-            entry.register_3_max =
-                std::max(entry.register_3_max, register_3);
-            entry.register_8_min =
-                std::min(entry.register_8_min, register_8);
-            entry.register_8_max =
-                std::max(entry.register_8_max, register_8);
-            entry.register_10_min =
-                std::min(entry.register_10_min, register_10);
-            entry.register_10_max =
-                std::max(entry.register_10_max, register_10);
-            entry.register_11_min =
-                std::min(entry.register_11_min, register_11);
-            entry.register_11_max =
-                std::max(entry.register_11_max, register_11);
-            entry.register_19_min =
-                std::min(entry.register_19_min, register_19);
-            entry.register_19_max =
-                std::max(entry.register_19_max, register_19);
-            entry.register_22_min =
-                std::min(entry.register_22_min, register_22);
-            entry.register_22_max =
-                std::max(entry.register_22_max, register_22);
-            entry.register_24_min =
-                std::min(entry.register_24_min, register_24);
-            entry.register_24_max =
-                std::max(entry.register_24_max, register_24);
-            ++entry.samples;
-            return;
-        }
-        if (entry.samples == 0) {
-            entry.program_counter = program_counter;
-            entry.link_register = link_register;
-            entry.parent_link_register = parent_link_register;
-            entry.register_0_min = entry.register_0_max = register_0;
-            entry.register_1_min = entry.register_1_max = register_1;
-            entry.register_2_min = entry.register_2_max = register_2;
-            entry.register_3_min = entry.register_3_max = register_3;
-            entry.register_8_min = entry.register_8_max = register_8;
-            entry.register_10_min = entry.register_10_max = register_10;
-            entry.register_11_min = entry.register_11_max = register_11;
-            entry.register_19_min = entry.register_19_max = register_19;
-            entry.register_22_min = entry.register_22_max = register_22;
-            entry.register_24_min = entry.register_24_max = register_24;
-            entry.samples = 1;
-            return;
-        }
-        if (minimum == nullptr || entry.samples < minimum->samples)
-            minimum = &entry;
-    }
-    const std::uint64_t prior_minimum = minimum->samples;
-    *minimum = {};
-    minimum->program_counter = program_counter;
-    minimum->link_register = link_register;
-    minimum->parent_link_register = parent_link_register;
-    minimum->register_0_min = minimum->register_0_max = register_0;
-    minimum->register_1_min = minimum->register_1_max = register_1;
-    minimum->register_2_min = minimum->register_2_max = register_2;
-    minimum->register_3_min = minimum->register_3_max = register_3;
-    minimum->register_8_min = minimum->register_8_max = register_8;
-    minimum->register_10_min = minimum->register_10_max = register_10;
-    minimum->register_11_min = minimum->register_11_max = register_11;
-    minimum->register_19_min = minimum->register_19_max = register_19;
-    minimum->register_22_min = minimum->register_22_max = register_22;
-    minimum->register_24_min = minimum->register_24_max = register_24;
-    minimum->samples = prior_minimum + 1;
-    minimum->error = prior_minimum;
+    static_assert(sizeof(Aarch64GuestPcTelemetry) == 25 * sizeof(std::uint64_t));
+    static_assert(offsetof(Aarch64GuestPcTelemetry, samples) ==
+                  23 * sizeof(std::uint64_t));
+    const std::array<std::uint64_t, 3> key{
+        program_counter, link_register, parent_link_register};
+    const std::array<std::uint64_t, 10> values{
+        register_0, register_1, register_2, register_3, register_8,
+        register_10, register_11, register_19, register_22, register_24};
+    auto& histogram = *telemetry->guest_pc_histogram;
+    armr_cpu_sample(histogram.data(), histogram.size(), key.data(), values.data());
 }
 
 namespace {
@@ -243,39 +149,18 @@ namespace A64 = Dynarmic::A64;
 
 constexpr std::uint64_t kTerminalAddress = 0x7ffffffff000ULL;
 constexpr std::uint32_t kTerminalBreak = 0xd4200000U;
-constexpr std::uint64_t kAarch64FutexSyscall = 98;
-constexpr std::uint64_t kFutexWaitPrivateOperation = 0x80;
+static_assert(sizeof(Aarch64CallArgument) == sizeof(ArmrArgument));
+static_assert(alignof(Aarch64CallArgument) == alignof(ArmrArgument));
+static_assert(offsetof(Aarch64CallArgument, bits) == offsetof(ArmrArgument, bits));
+static_assert(static_cast<unsigned>(Aarch64CallArgumentKind::kVector128) == 3);
+static_assert(static_cast<unsigned>(Aarch64SvcCategory::kOther) == 7);
 
 Aarch64SvcCategory ClassifySvcCategory(
     std::optional<std::string_view> import_name,
     std::uint64_t x0, std::uint64_t x2) {
     if (!import_name) return Aarch64SvcCategory::kOther;
-    const std::string_view name = *import_name;
-    if (name == "pthread_cond_wait" ||
-        name == "pthread_cond_timedwait")
-        return Aarch64SvcCategory::kConditionWait;
-    if (name == "pthread_mutex_lock" ||
-        name == "pthread_rwlock_rdlock" ||
-        name == "pthread_rwlock_wrlock")
-        return Aarch64SvcCategory::kMutexRwlockBlocking;
-    if (name == "syscall" && x0 == kAarch64FutexSyscall &&
-        x2 == kFutexWaitPrivateOperation)
-        return Aarch64SvcCategory::kFutexWait;
-    if (name == "pthread_once" || name == "pthread_join")
-        return Aarch64SvcCategory::kPthreadOnceJoin;
-    if (name == "qsort" || name == "bsearch")
-        return Aarch64SvcCategory::kQsortBsearch;
-    if (name == "malloc" || name == "calloc" || name == "realloc" ||
-        name == "free" || name == "posix_memalign" ||
-        name == "aligned_alloc" || name == "memalign" ||
-        name == "valloc" || name == "pvalloc" ||
-        name == "malloc_usable_size")
-        return Aarch64SvcCategory::kAllocationFree;
-    if (name.starts_with("__isomr_jni_") ||
-        name.starts_with("__isomr_jvm_") || name.starts_with("gl") ||
-        name.starts_with("egl"))
-        return Aarch64SvcCategory::kJniGles;
-    return Aarch64SvcCategory::kOther;
+    return static_cast<Aarch64SvcCategory>(
+        armr_cpu_category(import_name->data(), import_name->size(), x0, x2));
 }
 
 void SetError(std::string* error, std::string message) {
@@ -286,38 +171,6 @@ std::string HexAddress(std::uint64_t address) {
     std::ostringstream text;
     text << "0x" << std::hex << address;
     return text.str();
-}
-
-const char* InstructionClass(std::uint32_t instruction) {
-    if (instruction == 0xd503205fU) return "wait-for-event";
-    if (instruction == 0xd503207fU) return "wait-for-interrupt";
-    if ((instruction & 0x7c000000U) == 0x14000000U) {
-        const std::uint32_t immediate = instruction & 0x03ffffffU;
-        if (immediate == 0) return "branch-self";
-        return (immediate & 0x02000000U) != 0
-                   ? "branch-backward"
-                   : "branch-forward";
-    }
-    if ((instruction & 0xff000010U) == 0x54000000U ||
-        (instruction & 0x7e000000U) == 0x34000000U) {
-        const std::uint32_t immediate = (instruction >> 5) & 0x7ffffU;
-        if (immediate == 0) return "conditional-branch-self";
-        return (immediate & 0x40000U) != 0
-                   ? "conditional-branch-backward"
-                   : "conditional-branch-forward";
-    }
-    if ((instruction & 0x7e000000U) == 0x36000000U) {
-        const std::uint32_t immediate = (instruction >> 5) & 0x3fffU;
-        if (immediate == 0) return "test-branch-self";
-        return (immediate & 0x2000U) != 0
-                   ? "test-branch-backward"
-                   : "test-branch-forward";
-    }
-    if ((instruction & 0x3f000000U) == 0x08000000U)
-        return (instruction & 0x00400000U) != 0
-                   ? "exclusive-load"
-                   : "exclusive-store";
-    return "other";
 }
 
 const char* ExceptionName(A64::Exception exception) {
@@ -362,28 +215,26 @@ bool ReadCurrentThreadCpuTime(std::uint64_t* result) {
 class Aarch64ExclusiveMonitor::Impl {
 public:
     explicit Impl(std::size_t processor_capacity)
-        : monitor(processor_capacity), used(processor_capacity, false) {}
+        : monitor(processor_capacity),
+          slots(armr_processors_create(processor_capacity), armr_processors_destroy) {
+        if (!slots) throw std::bad_alloc();
+    }
 
     std::optional<std::size_t> Acquire() {
-        const std::lock_guard lock(mutex);
-        for (std::size_t index = 0; index < used.size(); ++index) {
-            if (used[index]) continue;
-            used[index] = true;
-            return index;
-        }
-        return std::nullopt;
+        const auto id = armr_processors_acquire(slots.get());
+        if (id == SIZE_MAX) return std::nullopt;
+        return id;
     }
 
     void Release(std::size_t processor) {
-        const std::lock_guard lock(mutex);
-        if (processor >= used.size() || !used[processor]) return;
-        monitor.ClearProcessor(processor);
-        used[processor] = false;
+        armr_processors_release(slots.get(), processor, &monitor,
+            [](void* raw, std::size_t id) noexcept {
+                static_cast<Dynarmic::ExclusiveMonitor*>(raw)->ClearProcessor(id);
+            });
     }
 
     Dynarmic::ExclusiveMonitor monitor;
-    std::mutex mutex;
-    std::vector<bool> used;
+    std::unique_ptr<ArmrProcessors, decltype(&armr_processors_destroy)> slots;
 };
 
 Aarch64ExclusiveMonitor::Aarch64ExclusiveMonitor(
@@ -830,102 +681,18 @@ public:
             return false;
         }
 
-        struct Spill {
-            std::size_t offset;
-            const Aarch64CallArgument* argument;
-        };
-        std::array<A64::Vector, 8> vector_registers{};
-        std::array<std::uint64_t, 8> general_registers{};
-        std::vector<Spill> spills;
-        spills.reserve(arguments.size());
-        std::size_t general_count = 0;
-        std::size_t vector_count = 0;
-        std::size_t stack_image_size = 0;
-        const auto align_stack = [&](std::size_t alignment) {
-            if (stack_image_size >
-                std::numeric_limits<std::size_t>::max() - (alignment - 1))
-                return false;
-            stack_image_size =
-                (stack_image_size + alignment - 1) & ~(alignment - 1);
-            return true;
-        };
-        for (const Aarch64CallArgument& argument : arguments) {
-            const bool general =
-                argument.kind == Aarch64CallArgumentKind::kGeneral64;
-            const bool vector =
-                argument.kind == Aarch64CallArgumentKind::kFloat32 ||
-                argument.kind == Aarch64CallArgumentKind::kFloat64 ||
-                argument.kind == Aarch64CallArgumentKind::kVector128;
-            if (!general && !vector) {
-                SetError(error, "guest call argument kind is unsupported");
-                return false;
-            }
-            if (general && general_count < general_registers.size()) {
-                general_registers[general_count++] = argument.bits[0];
-                continue;
-            }
-            if (vector && vector_count < vector_registers.size()) {
-                A64::Vector value{};
-                value[0] = argument.kind == Aarch64CallArgumentKind::kFloat32
-                               ? argument.bits[0] & 0xffffffffULL
-                               : argument.bits[0];
-                if (argument.kind == Aarch64CallArgumentKind::kVector128)
-                    value[1] = argument.bits[1];
-                vector_registers[vector_count++] = value;
-                continue;
-            }
-            const std::size_t alignment =
-                argument.kind == Aarch64CallArgumentKind::kVector128 ? 16 : 8;
-            const std::size_t size =
-                argument.kind == Aarch64CallArgumentKind::kVector128 ? 16 : 8;
-            if (!align_stack(alignment) ||
-                stack_image_size > stack_size_ ||
-                size > stack_size_ - stack_image_size) {
-                SetError(error, "guest call stack image is oversized");
-                return false;
-            }
-            spills.push_back({stack_image_size, &argument});
-            stack_image_size += size;
-            if (general) {
-                ++general_count;
-            } else {
-                ++vector_count;
-            }
-        }
-        if (!align_stack(16) || stack_image_size > stack_size_) {
-            SetError(error, "guest call stack image is oversized");
+        ArmrFrame frame{};
+        std::array<char, 128> staging_error{};
+        if (!armr_cpu_stage(
+                heap_->get(),
+                reinterpret_cast<const ArmrArgument*>(arguments.data()),
+                arguments.size(), stack_, stack_size_, &frame, staging_error.data(),
+                staging_error.size())) {
+            SetError(error, staging_error.data());
             return false;
         }
-        std::vector<std::uint8_t> stack_image(stack_image_size, 0);
-        for (const Spill& spill : spills) {
-            const Aarch64CallArgument& argument = *spill.argument;
-            const std::size_t size =
-                argument.kind == Aarch64CallArgumentKind::kFloat32
-                    ? sizeof(std::uint32_t)
-                    : argument.kind == Aarch64CallArgumentKind::kVector128
-                          ? 2 * sizeof(std::uint64_t)
-                          : sizeof(std::uint64_t);
-            std::memcpy(stack_image.data() + spill.offset,
-                        argument.bits.data(), size);
-        }
-        const std::uint64_t stack_top = stack_ + stack_size_;
-        const std::uint64_t entry_stack = stack_top - stack_image_size;
-        // Zero the first 64KB below the entry stack pointer: uninitialized
-        // stack data causes native calls (like the atlas init loop) to read
-        // garbage pointers and fault.
-        {
-            constexpr std::uint64_t kStackZeroBytes = 64U * 1024U;
-            const std::uint64_t zero_start =
-                entry_stack > kStackZeroBytes ? entry_stack - kStackZeroBytes
-                                              : stack_;
-            const std::uint64_t zero_size = entry_stack - zero_start;
-            if (zero_size > 0) {
-                std::vector<std::uint8_t> zeros(
-                    static_cast<std::size_t>(zero_size), 0);
-                WriteMemory(zero_start, zeros.data(),
-                            static_cast<std::size_t>(zero_size));
-            }
-        }
+        const auto entry_stack = frame.sp;
+        const auto stack_top = stack_ + stack_size_;
 
         valid_ = true;
         stopped_ = false;
@@ -939,27 +706,13 @@ public:
         pending_execution_breakpoint_address_ = 0;
         process_exit_cancellation_observed_ = false;
         next_inter_slice_instruction_budget_ = 0;
-        total_ticks_remaining_ = instruction_budget_;
-        slice_ticks_remaining_ =
-            inter_slice_callback_
-                ? std::min(total_ticks_remaining_,
-                           inter_slice_instruction_budget_)
-                : total_ticks_remaining_;
         for (std::size_t index = 0; index < 30; ++index)
-            jit_->SetRegister(index, 0);
+            jit_->SetRegister(index, index < 8 ? frame.x[index] : 0);
         for (std::size_t index = 0; index < 32; ++index)
-            jit_->SetVector(index, {});
-        for (std::size_t index = 0; index < general_registers.size(); ++index)
-            jit_->SetRegister(index, general_registers[index]);
-        for (std::size_t index = 0; index < vector_registers.size(); ++index)
-            jit_->SetVector(index, vector_registers[index]);
+            jit_->SetVector(index, index < 8
+                ? A64::Vector{frame.v[index][0], frame.v[index][1]}
+                : A64::Vector{});
         jit_->SetRegister(30, kTerminalAddress);
-        if (!stack_image.empty() &&
-            !heap_->Write(entry_stack, stack_image.data(), stack_image.size())) {
-            SetError(error, "guest call stack staging failed");
-            jit_->SetSP(stack_top);
-            return false;
-        }
         jit_->SetSP(entry_stack);
         jit_->SetPC(function);
         execution_scope.pc_valid = true;
@@ -973,30 +726,40 @@ public:
         if (trace_call)
             std::fprintf(stderr, "CE enter fn=0x%llx\n",
                          (unsigned long long)function);
-        for (;;) {
-            if (ObserveProcessExitCancellation()) break;
-            if (call_telemetry_active_)
-                ++last_call_telemetry_.jit_run_invocations;
-            if (execution_telemetry_)
-                execution_telemetry_->Publish(
-                    WorkerExecutionPhase::kBeforeRun, true, jit_->GetPC());
-            if (trace_call)
-                std::fprintf(stderr, "CE pre-run fn=0x%llx pc=0x%llx\n",
-                             (unsigned long long)function,
-                             (unsigned long long)jit_->GetPC());
-            halt = jit_->Run();
-            if (trace_call)
-                std::fprintf(stderr,
-                             "CE post-run fn=0x%llx pc=0x%llx halt=%d\n",
-                             (unsigned long long)function,
-                             (unsigned long long)jit_->GetPC(), (int)halt);
-            if (execution_telemetry_)
-                execution_telemetry_->Publish(
-                    WorkerExecutionPhase::kAfterRun, true, jit_->GetPC());
-            if (call_telemetry_active_)
-                last_call_telemetry_.halt_reason =
-                    static_cast<std::uint64_t>(halt);
-            if (pending_execution_breakpoint_address_ != 0) {
+        // Rust drives the run loop. These synchronous operations borrow the
+        // live JIT, its register bank and the owner-thread callbacks.
+        auto step = [&](std::uint32_t action, std::uint64_t* next) -> int {
+            if (action == ARMR_RUN) {
+                if (ObserveProcessExitCancellation()) return ARMR_STOP;
+                if (call_telemetry_active_)
+                    ++last_call_telemetry_.jit_run_invocations;
+                if (execution_telemetry_)
+                    execution_telemetry_->Publish(
+                        WorkerExecutionPhase::kBeforeRun, true, jit_->GetPC());
+                if (trace_call)
+                    std::fprintf(stderr, "CE pre-run fn=0x%llx pc=0x%llx\n",
+                                 (unsigned long long)function,
+                                 (unsigned long long)jit_->GetPC());
+                halt = jit_->Run();
+                if (trace_call)
+                    std::fprintf(stderr,
+                                 "CE post-run fn=0x%llx pc=0x%llx halt=%d\n",
+                                 (unsigned long long)function,
+                                 (unsigned long long)jit_->GetPC(), (int)halt);
+                if (execution_telemetry_)
+                    execution_telemetry_->Publish(
+                        WorkerExecutionPhase::kAfterRun, true, jit_->GetPC());
+                if (call_telemetry_active_)
+                    last_call_telemetry_.halt_reason =
+                        static_cast<std::uint64_t>(halt);
+                if (pending_execution_breakpoint_address_ != 0)
+                    return ARMR_BREAKPOINT;
+                if (inter_slice_callback_ && valid_ && !stopped_ &&
+                    !memory_capture_pending_)
+                    return ARMR_YIELD;
+                return ARMR_STOP;
+            }
+            if (action == ARMR_RESUME) {
                 const std::uint64_t breakpoint_address =
                     pending_execution_breakpoint_address_;
                 pending_execution_breakpoint_address_ = 0;
@@ -1010,7 +773,7 @@ public:
                     valid_ = false;
                     failure_ =
                         "guest execution breakpoint callback disappeared";
-                    break;
+                    return 0;
                 }
                 Aarch64PausedExecutionState state;
                 state.registers = jit_->GetRegisters();
@@ -1048,29 +811,14 @@ public:
                         failure_ =
                             "guest execution breakpoint callback returned an invalid resume state";
                     }
-                    break;
+                    return 0;
                 }
                 for (std::size_t index = 0; index < state.registers.size();
                      ++index)
                     jit_->SetRegister(index, state.registers[index]);
                 jit_->SetSP(state.stack_pointer);
                 jit_->SetPC(state.program_counter);
-                if (total_ticks_remaining_ == 0) break;
-                continue;
-            }
-            const bool slice_expired =
-                inter_slice_callback_ && valid_ && !stopped_ &&
-                !memory_capture_pending_ &&
-                (inter_slice_renews_total_budget_ ||
-                 total_ticks_remaining_ != 0) &&
-                slice_ticks_remaining_ == 0;
-            if (!slice_expired) {
-                if (trace_call)
-                    std::fprintf(stderr,
-                                 "CE loop-break fn=0x%llx pc=0x%llx\n",
-                                 (unsigned long long)function,
-                                 (unsigned long long)jit_->GetPC());
-                break;
+                return 1;
             }
             if (execution_telemetry_)
                 execution_telemetry_->Publish(
@@ -1123,17 +871,33 @@ public:
                                ? "guest inter-slice callback failed"
                                : "guest inter-slice callback failed: " +
                                      callback_error;
-                break;
+                return 0;
             }
-            const std::uint64_t next_slice_instruction_budget =
-                next_inter_slice_instruction_budget_ != 0
-                    ? next_inter_slice_instruction_budget_
-                    : inter_slice_instruction_budget_;
+            *next = next_inter_slice_instruction_budget_;
             next_inter_slice_instruction_budget_ = 0;
-            if (inter_slice_renews_total_budget_)
-                total_ticks_remaining_ = next_slice_instruction_budget;
-            slice_ticks_remaining_ = std::min(
-                total_ticks_remaining_, next_slice_instruction_budget);
+            return 1;
+        };
+        bool threw = false;
+        struct Context {
+            decltype(step)* callback;
+            bool* threw;
+        } context{&step, &threw};
+        const int ran = armr_cpu_drive(
+            &budget_, instruction_budget_,
+            inter_slice_callback_ ? inter_slice_instruction_budget_ : 0,
+            inter_slice_renews_total_budget_, &context,
+            [](void* p, std::uint32_t action, std::uint64_t* next) {
+                auto& ctx = *static_cast<Context*>(p);
+                try {
+                    return (*ctx.callback)(action, next);
+                } catch (...) {
+                    *ctx.threw = true;
+                    return 0;
+                }
+            });
+        if (!ran || threw) {
+            valid_ = false;
+            failure_ = "guest execution driver failed";
         }
         bool call_succeeded = false;
         std::string call_error;
@@ -1216,7 +980,7 @@ public:
         } else if (!valid_ || !stopped_) {
             if (failure_.empty()) {
                 std::uint32_t current_instruction = 0;
-                const char* instruction_class = "unreadable";
+                std::string instruction_class = "unreadable";
                 if (modules_->ReadCode(jit_->GetPC(), &current_instruction,
                                        sizeof(current_instruction)))
                     instruction_class = InstructionClass(current_instruction);
@@ -1284,13 +1048,8 @@ public:
             captured.v0 = jit_->GetVector(0);
             call_succeeded = true;
         }
-        bool cleanup_succeeded = true;
-        if (!stack_image.empty()) {
-            std::fill(stack_image.begin(), stack_image.end(),
-                      std::uint8_t{0});
-            cleanup_succeeded = heap_->Write(
-                entry_stack, stack_image.data(), stack_image.size());
-        }
+        const bool cleanup_succeeded =
+            armr_cpu_clear(heap_->get(), entry_stack, stack_top) != 0;
         jit_->SetSP(stack_top);
         if (!cleanup_succeeded) {
             SetError(error, call_error.empty()
@@ -1334,7 +1093,7 @@ public:
         return jit_ != nullptr ? jit_->GetSP() : 0;
     }
     std::uint64_t InstructionsExecuted() const {
-        return instructions_executed_total_;
+        return budget_.executed;
     }
     std::uint64_t StackBase() const { return stack_; }
     std::uint64_t StackTop() const { return stack_ + stack_size_; }
@@ -1900,19 +1659,10 @@ public:
             last_call_telemetry_.translated_ticks =
                 ticks > UINT64_MAX - current ? UINT64_MAX : current + ticks;
         }
-        instructions_executed_total_ =
-            ticks > UINT64_MAX - instructions_executed_total_
-                ? UINT64_MAX
-                : instructions_executed_total_ + ticks;
-        total_ticks_remaining_ =
-            ticks >= total_ticks_remaining_ ? 0
-                                            : total_ticks_remaining_ - ticks;
-        slice_ticks_remaining_ =
-            ticks >= slice_ticks_remaining_ ? 0
-                                            : slice_ticks_remaining_ - ticks;
+        armr_cpu_charge(&budget_, ticks);
     }
     std::uint64_t GetTicksRemaining() override {
-        return slice_ticks_remaining_;
+        return budget_.slice;
     }
     std::uint64_t GetCNTPCT() override {
         if (full_call_telemetry_active_)
@@ -2154,80 +1904,65 @@ private:
         std::uint64_t program_counter = 0;
     };
 
-    std::string DescribeExceptionTarget(std::uint64_t address) const {
-        if (address == 0) return "null";
-        if ((address & 3U) != 0) return "unaligned";
-        std::uint32_t instruction = 0;
-        if (imports_->ReadCode(address, &instruction, sizeof(instruction)))
-            return "import-cell";
-        if (modules_->ReadCode(address, &instruction, sizeof(instruction)))
-            return "module-code";
-        std::uint8_t byte = 0;
-        if (modules_->Read(address, &byte, sizeof(byte)))
-            return "module-nonexecute";
-        if (heap_->ContainsAddress(address)) return "guest-heap";
-        if (address == kTerminalAddress) return "terminal";
-        return "unmapped";
-    }
-
-    std::string DescribeDataAddress(std::uint64_t address) const {
-        if (address >= stack_ && address < stack_ + stack_size_)
-            return "guest-stack";
-        if (heap_->ContainsAddress(address)) return "guest-heap";
-        std::uint8_t byte = 0;
-        if (modules_->Read(address, &byte, sizeof(byte))) return "module-data";
-        return "unmapped";
-    }
-
-    std::string DescribeModuleAddress(std::uint64_t address) const {
-        for (const Elf64LoadedModule& loaded :
-             modules_->LoadedModulesRootFirst()) {
-            if (loaded.image == nullptr) continue;
-            const std::uint64_t base = loaded.image->guest_base();
-            if (address < base ||
-                address - base >= loaded.image->mapped_size())
-                continue;
-            return loaded.name + "+" + HexAddress(address - base);
+    std::string Describe(std::uint32_t kind, std::uint64_t value) const {
+        ArmrCpuSnapshot snapshot{};
+        snapshot.base = stack_;
+        snapshot.top = stack_ + stack_size_;
+        if (jit_) {
+            const auto regs = jit_->GetRegisters();
+            std::copy_n(regs.begin(), 31, snapshot.x);
+            snapshot.sp = jit_->GetSP();
         }
-        return DescribeDataAddress(address);
+        std::string text;
+        armr_cpu_describe(
+            &snapshot, heap_->get(), modules_->get(), imports_->get(), kind, value,
+            [](void* ctx, const char* data, std::size_t length) {
+                auto& out = *static_cast<std::string*>(ctx);
+                try { out.assign(data, length); } catch (...) { out.clear(); }
+            }, &text);
+        return text.empty() ? "unavailable" : text;
     }
-
-    std::string DescribeCodeAddress(std::uint64_t address) const {
-        for (const Elf64LoadedModule& loaded :
-             modules_->LoadedModulesRootFirst()) {
-            if (loaded.image == nullptr) continue;
-            const std::uint64_t base = loaded.image->guest_base();
-            if (address < base ||
-                address - base >= loaded.image->mapped_size())
-                continue;
-            return loaded.name + "+" + HexAddress(address - base);
-        }
-        return DescribeExceptionTarget(address);
+    std::string DescribeExceptionTarget(std::uint64_t value) const {
+        return Describe(0, value);
     }
-
-    std::string DescribeCodeWindow(std::uint64_t address) const {
-        std::ostringstream description;
-        const std::uint64_t start = address >= 16 ? address - 16 : 0;
-        for (std::size_t index = 0; index < 37; ++index) {
-            std::uint32_t instruction = 0;
-            const std::uint64_t current = start + index * 4;
-            if (!modules_->ReadCode(current, &instruction,
-                                    sizeof(instruction)))
-                continue;
-            if (!description.str().empty()) description << ',';
-            description << (current == address ? '*' : '-') << std::hex
-                        << instruction << std::dec;
-        }
-        return description.str().empty() ? "unavailable"
-                                         : description.str();
+    std::string DescribeDataAddress(std::uint64_t value) const {
+        return Describe(1, value);
     }
-
+    std::string DescribeCodeAddress(std::uint64_t value) const {
+        return Describe(3, value);
+    }
+    std::string DescribeCodeWindow(std::uint64_t value) const {
+        return Describe(4, value);
+    }
     std::string DescribeLiveRegisterMatch(std::uint64_t value) const {
-        for (std::size_t index = 0; index < 31; ++index) {
-            if (jit_->GetRegister(index) == value)
-                return "live-x" + std::to_string(index);
-        }
-        return jit_->GetSP() == value ? "live-sp" : "none";
+        return Describe(5, value);
+    }
+    std::string DescribeHeapRegisters() const {
+        return Describe(6, 0);
+    }
+    std::string DescribeHeapRegisterRanges() const {
+        return Describe(7, 0);
+    }
+    std::string DescribeFrameChain() const {
+        return Describe(8, 0);
+    }
+    std::string DescribeGeneralRegisters() const {
+        return Describe(9, 0);
+    }
+    std::string DescribeRegister19ObjectTail() const {
+        return Describe(10, 0);
+    }
+    std::string DescribeStackWords() const {
+        return Describe(11, 0);
+    }
+    std::string DescribeStackReturnSites() const {
+        return Describe(12, 0);
+    }
+    std::string DescribeFaultRegisters() const {
+        return Describe(13, 0);
+    }
+    std::string InstructionClass(std::uint64_t value) const {
+        return Describe(14, value);
     }
 
     std::string DescribeNullReadChain(std::uint64_t return_address) const {
@@ -2477,327 +2212,11 @@ private:
                candidates;
     }
 
-    std::string DescribeNullBranch(std::uint64_t return_address) const {
-        if (return_address < 4) return "return-address-invalid";
-        std::uint32_t instruction = 0;
-        if (!modules_->ReadCode(return_address - 4, &instruction,
-                                sizeof(instruction)))
-            return "link-predecessor-unavailable";
-        if ((instruction & 0xfffffc1fU) == 0xd63f0000U) {
-            const std::size_t source = (instruction >> 5) & 31U;
-            std::string predecessor = "unavailable";
-            std::uint32_t previous = 0;
-            if (return_address >= 8 &&
-                modules_->ReadCode(return_address - 8, &previous,
-                                   sizeof(previous)))
-                predecessor = DescribeInstruction(previous);
-            return "blr-x" + std::to_string(source) + "-live-" +
-                   DescribeExceptionTarget(jit_->GetRegister(source)) +
-                   "-previous-" + predecessor + "-producer-" +
-                   DescribeRegisterProducer(return_address, source);
-        }
-        return std::string("link-predecessor-") +
-               InstructionClass(instruction);
+    std::string DescribeNullBranch(std::uint64_t address) const {
+        return Describe(15, address);
     }
-
-    std::string DescribeInstruction(std::uint32_t instruction) const {
-        const std::size_t destination = instruction & 31U;
-        const std::size_t base = (instruction >> 5) & 31U;
-        if ((instruction & 0xffe0ffe0U) == 0xaa0003e0U)
-            return "move-x" + std::to_string(destination) + "-from-x" +
-                   std::to_string((instruction >> 16) & 31U);
-        if ((instruction & 0xffc00000U) == 0xf9400000U)
-            return "load-x" + std::to_string(destination) + "-from-x" +
-                   std::to_string(base);
-        if ((instruction & 0xffc00000U) == 0xf9000000U)
-            return "store-x" + std::to_string(destination) + "-to-x" +
-                   std::to_string(base);
-        if ((instruction & 0xff000000U) == 0x91000000U) {
-            std::uint64_t immediate = (instruction >> 10) & 0xfffU;
-            if ((instruction & (1U << 22)) != 0) immediate <<= 12;
-            return "add-x" + std::to_string(destination) + "-from-x" +
-                   std::to_string(base) + "-immediate" +
-                   std::to_string(immediate);
-        }
-        if ((instruction & 0xff000000U) == 0xd1000000U)
-            return "sub-x" + std::to_string(destination) + "-from-x" +
-                   std::to_string(base);
-        return InstructionClass(instruction);
-    }
-
-    std::string DescribeX0Producer(std::uint64_t return_address) const {
-        return DescribeRegisterProducer(return_address, 0);
-    }
-
-    std::string DescribeRegisterProducer(std::uint64_t return_address,
-                                         std::size_t target) const {
-        if (return_address < 8) return "return-address-invalid";
-        std::string chain;
-        for (std::uint64_t distance = 8; distance <= 80; distance += 4) {
-            std::uint32_t instruction = 0;
-            if (!modules_->ReadCode(return_address - distance, &instruction,
-                                    sizeof(instruction)))
-                return "code-unavailable";
-            if ((instruction & 0xffe0ffe0U) == 0xaa0003e0U &&
-                (instruction & 31U) == target) {
-                const std::size_t source = (instruction >> 16) & 31U;
-                chain += "move-x" + std::to_string(source) + "<-";
-                if (source == 31) return chain + "zero-register";
-                target = source;
-                continue;
-            }
-            if ((instruction & 0xffc00000U) == 0xf9400000U &&
-                (instruction & 31U) == target) {
-                const std::size_t base = (instruction >> 5) & 31U;
-                const std::uint64_t offset =
-                    static_cast<std::uint64_t>((instruction >> 10) & 0xfffU) *
-                    8U;
-                const std::uint64_t base_value =
-                    base == 31 ? jit_->GetSP() : jit_->GetRegister(base);
-                std::uint64_t value = 0;
-                if (base_value >
-                        std::numeric_limits<std::uint64_t>::max() - offset ||
-                    !ReadMemory(base_value + offset, &value, sizeof(value)))
-                    return chain + "load-unsigned-from-x" +
-                           std::to_string(base) + "-offset" +
-                           std::to_string(offset) + "-back" +
-                           std::to_string(distance) + "-address-invalid";
-                return chain + "load-unsigned-from-x" +
-                       std::to_string(base) + "-offset" +
-                       std::to_string(offset) + "-back" +
-                       std::to_string(distance) + "-base-" +
-                       DescribeExceptionTarget(base_value) +
-                       (value == 0 ? "-current-field-null"
-                                   : "-current-field-nonnull");
-            }
-            if ((instruction & 0xffe00000U) == 0xf8400000U &&
-                (instruction & 31U) == target)
-                return chain + "load-indexed-field";
-            if ((instruction & 0xff000000U) == 0x91000000U &&
-                (instruction & 31U) == target)
-                return chain + "add-immediate";
-            if ((instruction & 0xff000000U) == 0xd1000000U &&
-                (instruction & 31U) == target)
-                return chain + "sub-immediate";
-            if ((instruction & 0x9f000000U) == 0x10000000U &&
-                (instruction & 31U) == target)
-                return chain + "address-immediate";
-            if ((instruction & 0xff000000U) == 0x58000000U &&
-                (instruction & 31U) == target)
-                return chain + "load-literal";
-            if ((instruction & 0x7f800000U) == 0x52800000U &&
-                (instruction & 31U) == target)
-                return chain + "move-immediate";
-            if (target <= 17 &&
-                (instruction & 0xfc000000U) == 0x94000000U) {
-                std::int64_t displacement = instruction & 0x03ffffffU;
-                if ((displacement & 0x02000000) != 0)
-                    displacement -= 0x04000000;
-                displacement *= 4;
-                const std::uint64_t instruction_address =
-                    return_address - distance;
-                const std::uint64_t function =
-                    displacement < 0
-                        ? instruction_address -
-                              static_cast<std::uint64_t>(-displacement)
-                        : instruction_address +
-                              static_cast<std::uint64_t>(displacement);
-                std::ostringstream description;
-                description << chain;
-                if (target == 0) {
-                    description << "function-return-target0x";
-                } else {
-                    description << "call-clobbered-x" << target
-                                << "-after-target0x";
-                }
-                description << std::hex << function;
-                return description.str();
-            }
-            if (target <= 17 &&
-                (instruction & 0xfffffc1fU) == 0xd63f0000U)
-                return chain + "indirect-function-return";
-        }
-        return chain.empty() ? "unclassified" : chain + "origin-unclassified";
-    }
-
-    std::string DescribeHeapRegisters() const {
-        std::ostringstream description;
-        std::size_t reported = 0;
-        for (std::size_t index = 19; index <= 28 && reported < 8; ++index) {
-            const std::uint64_t address = jit_->GetRegister(index);
-            if (!heap_->ContainsAddress(address)) continue;
-            std::uint32_t nonzero_mask = 0;
-            std::array<std::uint64_t, 24> values{};
-            std::size_t words = 0;
-            for (; words < 24; ++words) {
-                if (!heap_->Read(address + words * sizeof(values[words]),
-                                 &values[words], sizeof(values[words])))
-                    break;
-                if (values[words] != 0) nonzero_mask |= 1U << words;
-            }
-            if (reported != 0) description << ',';
-            description << 'x' << index << "-words" << words << "-nz0x"
-                        << std::hex << nonzero_mask;
-            for (std::size_t word = 0; word < words; ++word)
-                description << "-w" << std::dec << word << "=0x"
-                            << std::hex << values[word];
-            if (index == 19 || index == 20 || index == 24) {
-                for (std::size_t word = 0; word < words; ++word) {
-                    if (!heap_->ContainsAddress(values[word]) ||
-                        heap_->DescribeRange(values[word], 1) ==
-                            "not-active-allocation")
-                        continue;
-                    description << "-w" << std::dec << word << "-pointee-"
-                                << heap_->DescribeRange(values[word], 1);
-                    for (std::size_t head = 0; head < 8; ++head) {
-                        std::uint64_t value = 0;
-                        if (!heap_->Read(values[word] + head * sizeof(value),
-                                         &value, sizeof(value)))
-                            break;
-                        description << "-h" << std::dec << head << "=0x"
-                                    << std::hex << value;
-                    }
-                }
-            }
-            description << std::dec;
-            ++reported;
-        }
-        return reported == 0 ? "none" : description.str();
-    }
-
-    std::string DescribeHeapRegisterRanges() const {
-        std::ostringstream description;
-        std::size_t reported = 0;
-        for (std::size_t index = 19; index <= 28 && reported < 8; ++index) {
-            const std::uint64_t address = jit_->GetRegister(index);
-            if (!heap_->ContainsAddress(address)) continue;
-            if (reported != 0) description << ',';
-            description << 'x' << index << '='
-                        << heap_->DescribeRange(address, 1);
-            ++reported;
-        }
-        return reported == 0 ? "none" : description.str();
-    }
-
-    std::string DescribeFrameChain() const {
-        std::ostringstream description;
-        std::uint64_t frame = jit_->GetRegister(29);
-        std::size_t count = 0;
-        while (count < 12 && (frame & 15U) == 0 && frame >= stack_ &&
-               frame <= stack_ + stack_size_ - 16) {
-            std::array<std::uint64_t, 2> record{};
-            if (!heap_->Read(frame, record.data(), sizeof(record))) break;
-            if (count != 0) description << ',';
-            description << "0x" << std::hex << record[1] << std::dec;
-            ++count;
-            if (record[0] <= frame || record[0] > stack_ + stack_size_ - 16)
-                break;
-            frame = record[0];
-        }
-        return count == 0 ? "none" : description.str();
-    }
-
-    std::string DescribeGeneralRegisters() const {
-        std::ostringstream description;
-        for (std::size_t index = 0; index < 31; ++index) {
-            if (index != 0) description << ',';
-            description << 'x' << std::dec << index << "=0x" << std::hex
-                        << jit_->GetRegister(index) << std::dec;
-        }
-        return description.str();
-    }
-
-    std::string DescribeRegister19ObjectTail() const {
-        if (jit_ == nullptr) return "unavailable";
-        const std::uint64_t object = jit_->GetRegister(19);
-        std::ostringstream description;
-        // Resolve the last-blur callee: callers do ldr x8,[x19];
-        // ldr x8,[x8,#0x18]; blr x8 — report the vtable slot target so
-        // sentinel-returning callees can be named.
-        std::uint64_t vtable = 0;
-        if (heap_->Read(object, &vtable, sizeof(vtable))) {
-            description << "vt=" << DescribeModuleAddress(vtable);
-            std::uint64_t slot = 0;
-            if (modules_->Read(vtable + 0x18, &slot, sizeof(slot)) ||
-                heap_->Read(vtable + 0x18, &slot, sizeof(slot))) {
-                description << " vt3=" << DescribeModuleAddress(slot);
-            }
-            description << " ";
-        }
-        for (std::size_t index = 0; index < 9; ++index) {
-            std::uint64_t value = 0;
-            if (!heap_->Read(object + 0x100 + index * sizeof(value),
-                             &value, sizeof(value)))
-                return "unavailable";
-            if (index != 0) description << ',';
-            description << "+0x" << std::hex
-                        << 0x100 + index * sizeof(value) << "=0x"
-                        << value << std::dec;
-        }
-        return description.str();
-    }
-
-    std::string DescribeStackWords() const {
-        std::ostringstream description;
-        const std::uint64_t stack_pointer = jit_->GetSP();
-        for (std::size_t index = 0; index < 32; ++index) {
-            std::uint64_t value = 0;
-            if (!heap_->Read(stack_pointer + index * sizeof(value), &value,
-                             sizeof(value)))
-                break;
-            if (index != 0) description << ',';
-            description << index << "=0x" << std::hex << value << std::dec;
-        }
-        return description.str().empty() ? "none" : description.str();
-    }
-
-    // Leaf-style frames (stp x29,x30,[sp,#N] without mov x29,sp) leave no fp
-    // chain, so scan the live stack for words that land in a loaded module's
-    // code range: each is a candidate return address, giving a best-effort
-    // call-stack reconstruction for null-object faults.
-    std::string DescribeStackReturnSites() const {
-        std::ostringstream description;
-        const std::uint64_t stack_pointer = jit_->GetSP();
-        std::size_t count = 0;
-        for (std::size_t index = 0; index < 256 && count < 12; ++index) {
-            std::uint64_t value = 0;
-            if (!heap_->Read(stack_pointer + index * sizeof(value), &value,
-                             sizeof(value)))
-                break;
-            std::uint32_t instruction = 0;
-            if (value < 4 ||
-                !modules_->ReadCode(value - 4, &instruction,
-                                    sizeof(instruction)))
-                continue;
-            if (count != 0) description << ',';
-            description << DescribeCodeAddress(value);
-            ++count;
-        }
-        return count == 0 ? "none" : description.str();
-    }
-
-    // Dump the guest general registers that matter for a null-operand
-    // write fault: the arg/temporaries (x0-x8), callee-saved pointers
-    // (x19-x22), frame/link and stack, so the faulted address and the
-    // pointers feeding it are visible in one abort line.
-    std::string DescribeFaultRegisters() const {
-        std::ostringstream description;
-        description << std::hex;
-        for (int index = 0; index <= 8; ++index)
-            description << " x" << index << "=" << jit_->GetRegister(index);
-        for (int index : {19, 20, 21, 22, 28, 29, 30})
-            description << " x" << index << "=" << jit_->GetRegister(index);
-        description << " sp=" << jit_->GetSP();
-        // Dereference each guest-space pointer register so the fault line
-        // shows which object slot actually holds the null that propagated.
-        for (int index : {0, 1, 6, 7, 19, 20, 21, 22, 29}) {
-            const std::uint64_t reg = jit_->GetRegister(index);
-            if (reg == 0) continue;
-            std::uint64_t target = 0;
-            if (heap_->Read(reg, &target, sizeof(target)) && target != 0)
-                description << " *x" << index << "=" << target;
-        }
-        return description.str();
+    std::string DescribeX0Producer(std::uint64_t address) const {
+        return Describe(16, address);
     }
 
     template <typename T>
@@ -2969,277 +2388,36 @@ private:
                     std::size_t size,
                     std::uint64_t* watched_generation = nullptr) const {
         if (watched_generation != nullptr) *watched_generation = 0;
-        if (heap_->ContainsAddress(address))
-            return heap_->Read(address, destination, size,
-                               watched_generation);
-        // Null-page reads (partially-initialized render-path pointers)
-        // read as zeros so the walk continues.
-        if (address < 0x10000ULL) {
-            std::memset(destination, 0, size);
-            return true;
-        }
-        // The call-entry terminal address doubles as the resume-PC slot of a
-        // captured guest context (Unity fibers snapshot LR into a ucontext-
-        // style record). Frame walkers read the saved PC to test for a
-        // syscall-stub signature; on a device that slot holds a real
-        // trampoline address. Reading zeros answers "not a stub" without
-        // faulting the walk. Fetching it still terminates via ReadCode.
-        if (address >= kTerminalAddress &&
-            address - kTerminalAddress < 0x1000ULL) {
-            std::memset(destination, 0, size);
-            return true;
-        }
-        return modules_->Read(address, destination, size);
+        return armr_cpu_read(heap_->get(), modules_->get(), address, destination,
+                             size, nullptr, watched_generation) != 0;
+    }
+    void TraceCompatibilityAccess(unsigned result, bool write,
+                                  std::uint64_t address, std::size_t size) {
+        if (result < 4 || compatibility_logs_ >= 12) return;
+        ++compatibility_logs_;
+        std::fprintf(stderr, "ISOMR_%s address=%llx size=%zu pc=%llx\n",
+                     result == 5 ? "DEMAND_ZERO" :
+                     write ? "NULL_PAGE_WRITE" : "NULL_PAGE_READ",
+                     static_cast<unsigned long long>(address), size,
+                     static_cast<unsigned long long>(jit_ ? jit_->GetPC() : 0));
     }
     bool ReadFastMemory(std::uint64_t address, void* destination,
                         std::size_t size) {
-        if (heap_->ContainsAddress(address)) {
-            const GuestHeap::AccessSpanResult result =
-                heap_->ReadWithAccessSpanCache(
-                    address, destination, size, &read_access_cache_);
-            if (full_call_telemetry_active_) {
-                if (result == GuestHeap::AccessSpanResult::kCacheHit)
-                    ++last_call_telemetry_.heap_read_cache_hits;
-                else if (result == GuestHeap::AccessSpanResult::kValidated)
-                    ++last_call_telemetry_.heap_read_cache_validations;
-            }
-            if (result == GuestHeap::AccessSpanResult::kFailed) {
-                // Committed-but-untracked arena pages (bionic mmap
-                // allocations, freed mapping pages kept committed) have no
-                // blocks_ entry, so the tracked span path refuses them even
-                // though they hold real data. Read it via the untracked
-                // committed path before falling back to zero-fill.
-                if (heap_->ReadCommittedUntracked(address, destination, size))
-                    return true;
-                // Null-page reads (pointers of 0/1 + small offsets in the
-                // partially-initialized render path) also read as zeros —
-                // the same semantics as reading a freshly-zeroed object —
-                // so the worker's walk continues instead of aborting the
-                // session. Bounded log preserves the evidence.
-                if (address < 0x10000ULL) {
-                    static std::size_t null_page_reads = 0;
-                    if (null_page_reads < 12) {
-                        ++null_page_reads;
-                        std::uint64_t r[10] = {0}, fp = 0, sp = 0,
-                                       s_this_a = 0, s_this_b = 0;
-                        if (jit_ != nullptr) {
-                            for (int i = 0; i < 9; ++i)
-                                r[i] = jit_->GetRegister(i);
-                            fp = jit_->GetRegister(29);
-                            sp = jit_->GetSP();
-                            ReadMemory(sp + 0x10, &s_this_a, 8, nullptr);
-                            if (fp != 0)
-                                ReadMemory(fp - 0x18, &s_this_b, 8, nullptr);
-                        }
-                        std::fprintf(
-                            stderr,
-                            "ISOMR_NULL_PAGE_READ address=%llx size=%zu "
-                            "pc=%llx lr=%llx x0=%llx x1=%llx x8=%llx fp=%llx "
-                            "sp=%llx sp10=%llx fp18=%llx\n",
-                            static_cast<unsigned long long>(address), size,
-                            static_cast<unsigned long long>(
-                                jit_ != nullptr ? jit_->GetPC() : 0),
-                            static_cast<unsigned long long>(
-                                jit_ != nullptr ? jit_->GetRegister(30) : 0),
-                            static_cast<unsigned long long>(r[0]),
-                            static_cast<unsigned long long>(r[1]),
-                            static_cast<unsigned long long>(r[8]),
-                            static_cast<unsigned long long>(fp),
-                            static_cast<unsigned long long>(sp),
-                            static_cast<unsigned long long>(s_this_a),
-                            static_cast<unsigned long long>(s_this_b));
-                        std::fflush(stderr);
-                    }
-                    std::memset(destination, 0, size);
-                    return true;
-                }
-                // Demand-zero: uncommitted arena pages read as zeros,
-                // matching Android mmap semantics for fresh anonymous
-                // pages. The wild pointer that produced the access is
-                // still visible in the bounded log.
-                static std::size_t demand_zero_reads = 0;
-                if (demand_zero_reads < 12) {
-                    ++demand_zero_reads;
-                    // Distinguish a genuinely-unreadable page from a
-                    // fast-path cache miss: retry through the uncached
-                    // heap_->Read and report the real stored value, plus
-                    // the committed/protection state so we can tell a
-                    // freed block from a decommitted or deprotected one.
-                    std::uint64_t recheck = 0;
-                    const bool recheck_ok =
-                        heap_ != nullptr &&
-                        heap_->Read(address, &recheck,
-                                    sizeof(recheck) <= size
-                                        ? sizeof(recheck)
-                                        : size);
-                    const bool committed =
-                        heap_ != nullptr &&
-                        heap_->ReadCommittedUntracked(address, &recheck, 1);
-                    const bool readable =
-                        heap_ != nullptr &&
-                        heap_->IsReadableRange(address, size);
-                    const bool writable =
-                        heap_ != nullptr &&
-                        heap_->IsWritableRange(address, size);
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_DEMAND_ZERO read address=%llx size=%zu "
-                        "pc=%llx lr=%llx recheck_ok=%d recheck_val=%llx "
-                        "committed=%d readable=%d writable=%d\n",
-                        static_cast<unsigned long long>(address), size,
-                        static_cast<unsigned long long>(
-                            jit_ != nullptr ? jit_->GetPC() : 0),
-                        static_cast<unsigned long long>(
-                            jit_ != nullptr ? jit_->GetRegister(30) : 0),
-                        recheck_ok ? 1 : 0,
-                        static_cast<unsigned long long>(recheck),
-                        committed ? 1 : 0, readable ? 1 : 0,
-                        writable ? 1 : 0);
-                    std::fflush(stderr);
-                }
-                std::memset(destination, 0, size);
-                return true;
-            }
-            return true;
+        const auto result = armr_cpu_read(heap_->get(), modules_->get(), address,
+                                          destination, size, &read_access_cache_, nullptr);
+        if (full_call_telemetry_active_) {
+            if (result == 2) ++last_call_telemetry_.heap_read_cache_hits;
+            if (result == 1) ++last_call_telemetry_.heap_read_cache_validations;
         }
-        // Null-page reads (partially-initialized render-path pointers like
-        // Image*=1 dereferenced at +0x10) read as zeros so the worker's
-        // walk continues; bounded log preserves the evidence.
-        if (address < 0x10000ULL) {
-            static std::size_t null_page_module_reads = 0;
-            if (null_page_module_reads < 12) {
-                ++null_page_module_reads;
-                std::uint64_t r[10] = {0}, fp = 0, sp = 0, s_this = 0,
-                               s_this_vt = 0;
-                const std::uint64_t crash_pc =
-                    jit_ != nullptr ? jit_->GetPC() : 0;
-                if (jit_ != nullptr) {
-                    for (int i = 0; i < 9; ++i) r[i] = jit_->GetRegister(i);
-                    fp = jit_->GetRegister(29);
-                    sp = jit_->GetSP();
-                    // EnqueueAndroidBuffer stores `this` at [sp+0x10] and
-                    // [x29-0x18]; both name the Dac. Read [sp+0x10] and its
-                    // vtable so the fault identifies the unbuilt member.
-                    if (ReadMemory(sp + 0x10, &s_this, 8, nullptr) &&
-                        s_this != 0)
-                        (void)ReadMemory(s_this, &s_this_vt, 8, nullptr);
-                }
-                // Diagnostic: the usdk TrackingIdProvider null-store crash
-                // (pc ~= game library + 0x4afdee8) happens when the
-                // LocalDatabaseManager session store is empty. Dump the
-                // usdk File-class static globals (game library +
-                // 0x5640630/0x5640638) and the KeyValueStoreManager fields
-                // to see whether the FS bridge init ran.
-                if (crash_pc >= 0x4004afd000ULL &&
-                    crash_pc <= 0x4004b00000ULL && jit_ != nullptr) {
-                    std::uint64_t g630 = 0, g638 = 0;
-                    ReadMemory(0x4005640630ULL, &g630, 8, nullptr);
-                    ReadMemory(0x4005640638ULL, &g638, 8, nullptr);
-                    // x19 = the TrackingIdProvider under construction;
-                    // x19+0x30 = the store getStore wrote (0 on crash).
-                    // x20/x21/x22/x23/x24 may name the provider/manager.
-                    std::uint64_t x19 = jit_->GetRegister(19);
-                    std::uint64_t x20 = jit_->GetRegister(20);
-                    std::uint64_t x23 = jit_->GetRegister(23);
-                    std::uint64_t x24 = jit_->GetRegister(24);
-                    std::uint64_t st30 = 0, mgr58 = 0;
-                    if (x19) ReadMemory(x19 + 0x30, &st30, 8, nullptr);
-                    if (x24) ReadMemory(x24 + 0x58, &mgr58, 8, nullptr);
-                    // Dump the manager's File object (x24+0x60): a tagged
-                    // string {tagbyte/ptr, len} for the db path, plus the
-                    // session-store slot. Also dump the raw 0x40 bytes at
-                    // x24+0x40..+0x78 so the File/path layout is visible.
-                    std::uint64_t raw[8] = {0};
-                    if (x24)
-                        ReadMemory(x24 + 0x40, raw, sizeof(raw), nullptr);
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_USDK_DIAG crash_pc=%llx tid=%lu fs_vt_630=%llx "
-                        "fs_vt_638=%llx x19=%llx x20=%llx x23=%llx x24=%llx "
-                        "store30=%llx mgr58=%llx\n"
-                        "  mgr+40: %016llx %016llx %016llx %016llx "
-                        "%016llx %016llx %016llx %016llx\n",
-                        (unsigned long long)crash_pc,
-                        static_cast<unsigned long>(host::CurrentThreadId()),
-                        (unsigned long long)g630,
-                        (unsigned long long)g638,
-                        (unsigned long long)x19,
-                        (unsigned long long)x20,
-                        (unsigned long long)x23,
-                        (unsigned long long)x24,
-                        (unsigned long long)st30,
-                        (unsigned long long)mgr58,
-                        (unsigned long long)raw[0],
-                        (unsigned long long)raw[1],
-                        (unsigned long long)raw[2],
-                        (unsigned long long)raw[3],
-                        (unsigned long long)raw[4],
-                        (unsigned long long)raw[5],
-                        (unsigned long long)raw[6],
-                        (unsigned long long)raw[7]);
-                    std::fflush(stderr);
-                }
-                std::fprintf(
-                    stderr,
-                    "ISOMR_NULL_PAGE_READ address=%llx size=%zu "
-                    "pc=%llx lr=%llx x0=%llx x1=%llx x8=%llx fp=%llx "
-                    "sp=%llx this=%llx this_vt=%llx\n",
-                    static_cast<unsigned long long>(address), size,
-                    static_cast<unsigned long long>(
-                        jit_ != nullptr ? jit_->GetPC() : 0),
-                    static_cast<unsigned long long>(
-                        jit_ != nullptr ? jit_->GetRegister(30) : 0),
-                    static_cast<unsigned long long>(r[0]),
-                    static_cast<unsigned long long>(r[1]),
-                    static_cast<unsigned long long>(r[8]),
-                    static_cast<unsigned long long>(fp),
-                    static_cast<unsigned long long>(sp),
-                    static_cast<unsigned long long>(s_this),
-                    static_cast<unsigned long long>(s_this_vt));
-                std::fflush(stderr);
-            }
-            std::memset(destination, 0, size);
-            return true;
-        }
-        // The call-entry terminal address doubles as the resume-PC slot of a
-        // captured guest context (Unity fibers snapshot LR into a ucontext-
-        // style record). Frame walkers read the saved PC to test for a
-        // syscall-stub signature; reading zeros answers "not a stub"
-        // without faulting the walk.
-        if (address >= kTerminalAddress &&
-            address - kTerminalAddress < 0x1000ULL) {
-            std::memset(destination, 0, size);
-            return true;
-        }
-        return modules_->Read(address, destination, size);
+        TraceCompatibilityAccess(result, false, address, size);
+        return result != 0;
     }
     bool WriteMemory(std::uint64_t address, const void* source,
                      std::size_t size,
                      std::uint64_t* watched_generation = nullptr) {
         if (watched_generation != nullptr) *watched_generation = 0;
-        // Tracer: who writes the SexyAppFramework global that later holds
-        // the 0x6800 trampoline value GameAppInitialize dereferences.
-        if (address == 0x4000000000ULL + 0x2d38118ULL) {
-            static std::size_t target_store_logs = 0;
-            if (target_store_logs < 8) {
-                ++target_store_logs;
-                std::uint64_t stored = 0;
-                std::memcpy(&stored, source, size < 8 ? size : 8);
-                std::fprintf(stderr,
-                             "ISOMR_GLOBAL_STORE address=%llx value=%llx "
-                             "size=%zu pc=%llx\n",
-                             static_cast<unsigned long long>(address),
-                             static_cast<unsigned long long>(stored),
-                             size,
-                             static_cast<unsigned long long>(
-                                 jit_ != nullptr ? jit_->GetPC() : 0));
-                std::fflush(stderr);
-            }
-        }
-        if (heap_->ContainsAddress(address)) {
-            bool heap_written = false;
-            if (forensic_memory_callbacks_) {
-                heap_written = heap_->WriteFromGuest(
+        if (forensic_memory_callbacks_ && heap_->ContainsAddress(address)) {
+            return heap_->WriteFromGuest(
                 address, source, size,
                 jit_ != nullptr ? jit_->GetPC() : 0,
                 jit_ != nullptr ? jit_->GetRegister(30) : 0,
@@ -3256,135 +2434,20 @@ private:
                 imports_->LastJniDispatchSequenceForCurrentThread()
                     .value_or(0),
                 watched_generation);
-            } else {
-                heap_written =
-                    heap_->WriteUntrackedChecked(address, source, size);
-            }
-            if (!heap_written) {
-                static std::size_t heap_write_refusals = 0;
-                if (heap_write_refusals < 8) {
-                    ++heap_write_refusals;
-                    std::fprintf(stderr,
-                                 "ISOMR_HEAP_WRITE_REFUSED address=%llx "
-                                 "size=%zu pc=%llx\n",
-                                 static_cast<unsigned long long>(address),
-                                 size,
-                                 static_cast<unsigned long long>(
-                                     jit_ != nullptr ? jit_->GetPC() : 0));
-                    std::fflush(stderr);
-                }
-                return false;
-            }
-            return true;
         }
-        // Null-page writes through never-built singletons sink harmlessly;
-        // the null-page zero-read keeps the object's state at zero.
-        if (address < 0x10000ULL) {
-            static std::size_t null_page_writes = 0;
-            if (null_page_writes < 12) {
-                ++null_page_writes;
-                std::uint64_t stored = 0;
-                std::memcpy(&stored, source, size < 8 ? size : 8);
-                std::fprintf(stderr,
-                             "ISOMR_NULL_PAGE_WRITE address=%llx size=%zu "
-                             "value=%llx pc=%llx\n",
-                             static_cast<unsigned long long>(address), size,
-                             static_cast<unsigned long long>(stored),
-                             static_cast<unsigned long long>(
-                                 jit_ != nullptr ? jit_->GetPC() : 0));
-                std::fflush(stderr);
-            }
-            return true;
-        }
-        if (!modules_->Write(address, source, size)) {
-            static std::size_t module_write_refusals = 0;
-            if (module_write_refusals < 8) {
-                ++module_write_refusals;
-                std::fprintf(stderr,
-                             "ISOMR_MODULE_WRITE_REFUSED address=%llx "
-                             "size=%zu pc=%llx\n",
-                             static_cast<unsigned long long>(address),
-                             size,
-                             static_cast<unsigned long long>(
-                                 jit_ != nullptr ? jit_->GetPC() : 0));
-                std::fflush(stderr);
-            }
-            return false;
-        }
-        return true;
+        return armr_cpu_write(heap_->get(), modules_->get(), address, source,
+                              size, nullptr) != 0;
     }
     bool WriteFastMemory(std::uint64_t address, const void* source,
                          std::size_t size) {
-        if (heap_->ContainsAddress(address)) {
-            const GuestHeap::AccessSpanResult result =
-                heap_->WriteWithAccessSpanCache(
-                    address, source, size, &write_access_cache_);
-            if (full_call_telemetry_active_) {
-                if (result == GuestHeap::AccessSpanResult::kCacheHit)
-                    ++last_call_telemetry_.heap_write_cache_hits;
-                else if (result == GuestHeap::AccessSpanResult::kValidated)
-                    ++last_call_telemetry_.heap_write_cache_validations;
-            }
-            if (result == GuestHeap::AccessSpanResult::kFailed) {
-                // Committed-but-untracked arena pages (bionic mmap
-                // allocations, freed mapping pages kept committed) have no
-                // blocks_ entry, so the tracked span path refuses them even
-                // though they are guest-writable by default. Fall back to
-                // the untracked committed writer before reporting a fault.
-                if (heap_->WriteCommittedUntracked(address, source, size))
-                    return true;
-                static std::size_t fast_write_refusals = 0;
-                if (fast_write_refusals < 8) {
-                    ++fast_write_refusals;
-                    std::fprintf(stderr,
-                                 "ISOMR_FAST_WRITE_REFUSED address=%llx "
-                                 "size=%zu pc=%llx\n",
-                                 static_cast<unsigned long long>(address),
-                                 size,
-                                 static_cast<unsigned long long>(
-                                     jit_ != nullptr ? jit_->GetPC() : 0));
-                    std::fflush(stderr);
-                }
-            }
-            return result != GuestHeap::AccessSpanResult::kFailed;
+        const auto result = armr_cpu_write(heap_->get(), modules_->get(), address,
+                                           source, size, &write_access_cache_);
+        if (full_call_telemetry_active_) {
+            if (result == 2) ++last_call_telemetry_.heap_write_cache_hits;
+            if (result == 1) ++last_call_telemetry_.heap_write_cache_validations;
         }
-        // Null-page writes through never-built singletons (Unity's
-        // display-manager path touches obj+0x58/0x80 with obj=null) sink
-        // harmlessly — the matching null-page zero-read keeps the object's
-        // state consistent at zero, which is how the early-out path sees it.
-        if (address < 0x10000ULL) {
-            static std::size_t null_page_writes = 0;
-            if (null_page_writes < 12) {
-                ++null_page_writes;
-                std::uint64_t stored = 0;
-                std::memcpy(&stored, source, size < 8 ? size : 8);
-                std::fprintf(stderr,
-                             "ISOMR_NULL_PAGE_WRITE address=%llx size=%zu "
-                             "value=%llx pc=%llx\n",
-                             static_cast<unsigned long long>(address), size,
-                             static_cast<unsigned long long>(stored),
-                             static_cast<unsigned long long>(
-                                 jit_ != nullptr ? jit_->GetPC() : 0));
-                std::fflush(stderr);
-            }
-            return true;
-        }
-        if (!modules_->Write(address, source, size)) {
-            static std::size_t fast_module_write_refusals = 0;
-            if (fast_module_write_refusals < 8) {
-                ++fast_module_write_refusals;
-                std::fprintf(stderr,
-                             "ISOMR_MODULE_FAST_WRITE_REFUSED address=%llx "
-                             "size=%zu pc=%llx\n",
-                             static_cast<unsigned long long>(address),
-                             size,
-                             static_cast<unsigned long long>(
-                                 jit_ != nullptr ? jit_->GetPC() : 0));
-                std::fflush(stderr);
-            }
-            return false;
-        }
-        return true;
+        TraceCompatibilityAccess(result, true, address, size);
+        return result != 0;
     }
     void StopOrAbort(std::uint64_t address, const char* failure) {
         if (address != kTerminalAddress ||
@@ -3423,9 +2486,7 @@ private:
     std::uint64_t thread_pointer_ = 0;
     std::uint64_t instruction_budget_ = 0;
     Aarch64MemoryCaptureConfig memory_capture_config_{};
-    std::uint64_t total_ticks_remaining_ = 0;
-    std::uint64_t instructions_executed_total_ = 0;
-    std::uint64_t slice_ticks_remaining_ = 0;
+    ArmrBudget budget_{};
     std::uint64_t inter_slice_instruction_budget_ = 0;
     std::uint64_t next_inter_slice_instruction_budget_ = 0;
     Aarch64OwnerThreadInterSliceCallback inter_slice_callback_;
@@ -3463,8 +2524,9 @@ private:
     bool memory_capture_pending_ = false;
     bool forensic_memory_callbacks_ = false;
     bool direct_heap_table_used_ = false;
-    mutable GuestHeap::AccessSpanCache read_access_cache_{};
-    GuestHeap::AccessSpanCache write_access_cache_{};
+    unsigned compatibility_logs_ = 0;
+    ArmrHeapCache read_access_cache_{};
+    ArmrHeapCache write_access_cache_{};
     std::uint64_t memory_capture_match_count_ = 0;
     Aarch64MemoryAccessCapture memory_access_capture_{};
     bool last_read_heap_ = false;

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include "armr_runtime.h"
 #include <bit>
 #include <atomic>
 #include <cstddef>
@@ -142,11 +144,12 @@ public:
     // made (e.g. a void-stub post whose completion the guest awaits).
     std::string RecentGlobalJniCallNotes(std::size_t maximum) const;
 
+    const ArmrRegistry* get() const { return state_.get(); }
     std::uint64_t guest_base() const { return guest_base_; }
-    std::size_t code_size() const { return code_.size(); }
+    std::size_t code_size() const { return handlers_.size()*8; }
     std::size_t size() const { return handlers_.size(); }
     std::size_t symbol_count() const {
-        return handlers_.size() + data_addresses_.size();
+        return armr_registry_count(state_.get());
     }
     bool sealed() const { return sealed_; }
     // Live activity stream for the call viewer: prints one short
@@ -157,38 +160,13 @@ public:
 
 private:
     std::atomic<bool> event_stream_enabled_{false};
-    struct DispatchJournalRecord {
-        std::uint64_t sequence = 0;
-        std::uint64_t thread = 0;
-        std::size_t name_index = 0;
-        std::array<std::uint64_t, 3> arguments{};
-        std::uint64_t result = 0;
-        std::uint64_t platform_register = 0;
-        std::uint64_t link_register = 0;
-        bool complete = false;
-        bool succeeded = false;
-        bool detail_truncated = false;
-        std::array<char, 160> detail{};
-    };
-
-    static constexpr std::size_t kCellSize = 8;
-    static constexpr std::size_t kMaximumCells = 65535;
-    static constexpr std::size_t kDispatchJournalCapacity = 64;
-
+    bool Add(std::uint32_t kind, std::string_view name, std::uint64_t a, std::uint32_t b, std::string* error);
+    std::string History(std::uint32_t kind, std::size_t limit) const;
+    std::unique_ptr<ArmrRegistry, decltype(&armr_registry_destroy)> state_;
     std::uint64_t guest_base_ = 0;
-    std::size_t capacity_ = 0;
-    bool valid_configuration_ = false;
     bool sealed_ = false;
-    bool dispatch_journal_enabled_ = true;
-    std::vector<std::uint8_t> code_;
     std::vector<Handler> handlers_;
     std::vector<std::string> ordered_names_;
-    std::unordered_map<std::string, std::size_t> names_;
-    std::unordered_map<std::string, std::uint64_t> data_addresses_;
-    mutable std::atomic<std::uint64_t> dispatch_journal_sequence_{0};
-    mutable std::mutex dispatch_journal_mutex_;
-    mutable std::array<DispatchJournalRecord, kDispatchJournalCapacity>
-        dispatch_journal_{};
 };
 
 }  // namespace isomr

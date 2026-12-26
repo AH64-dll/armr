@@ -640,6 +640,36 @@ impl Heap {
     pub fn contains(&self, a: u64) -> bool {
         a.wrapping_sub(self.base) < self.size as u64
     }
+    // Keep protection, backing and the copy under the same read lock.
+    // A split load may straddle a backed page and a demand-zero page.
+    pub fn cpu_load(&self, a: u64, out: &mut [u8], cache: &mut Cache) -> u32 {
+        let s = self.read();
+        let Some(r) = s.span(a, out.len()) else {
+            return 0;
+        };
+        let status = s.validate(&r, false, Some(cache));
+        if status != 0 && s.arena.read(r.start, out) {
+            return status;
+        }
+        if !s.allowed(&r, READ) {
+            return 0;
+        }
+        if s.arena.read(r.start, out) {
+            return 3;
+        }
+        let mut pos = r.start;
+        for chunk in out.chunks_mut(PAGE) {
+            let first = chunk.len().min(PAGE - pos % PAGE);
+            let (left, right) = chunk.split_at_mut(first);
+            for part in [left, right] {
+                if !s.arena.read(pos, part) {
+                    part.fill(0);
+                }
+                pos += part.len();
+            }
+        }
+        5
+    }
     pub fn load(
         &self,
         a: u64,

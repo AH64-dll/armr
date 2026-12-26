@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "worker_execution_telemetry.h"
+#include "armr_cpu.h"
 
 namespace isomr {
 
@@ -93,17 +94,11 @@ struct Aarch64SvcCategoryTelemetry {
     std::uint64_t wall_time_ns = 0;
 };
 
-struct Aarch64SvcImportTelemetry {
+struct Aarch64SvcImportTelemetry : ArmrImportStats {
+    Aarch64SvcImportTelemetry() : ArmrImportStats{} {
+        nanosleep_requested_accumulation_valid = 1;
+    }
     std::string name;
-    std::uint64_t invocations = 0;
-    std::uint64_t wall_time_ns = 0;
-    std::uint64_t max_wall_time_ns = 0;
-    std::uint64_t over_1ms_invocations = 0;
-    std::uint64_t over_1ms_wall_time_ns = 0;
-    std::uint64_t successful_nanosleep_requests = 0;
-    std::uint64_t nanosleep_requested_total_ns = 0;
-    std::uint64_t nanosleep_requested_max_ns = 0;
-    bool nanosleep_requested_accumulation_valid = true;
 };
 
 struct Aarch64GuestPcTelemetry {
@@ -350,6 +345,8 @@ public:
 
 private:
     class Impl;
+    friend class Aarch64ProfileRuntime;
+    unsigned diagnostics_ = 0;
     explicit Aarch64GuestSession(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };

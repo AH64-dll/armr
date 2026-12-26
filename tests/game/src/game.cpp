@@ -536,6 +536,20 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     Check("sound-start", StartSound());
 }
 
+// Exercise both AAPCS64 argument banks and interleaved stack spills.
+JNIEXPORT jlong JNICALL armr_test_arguments(
+    JNIEnv* env, jlong a, jdouble b, jlong c, jfloat d, jlong e, jdouble f,
+    jlong g, jfloat h, jlong i, jdouble j, jlong k, jfloat l, jlong m,
+    jdouble n, jlong o, jfloat p, jdouble q, jlong r, jfloat s) {
+    const bool ok = env && a == 1 && b == 2.5 && c == 3 && d == 4.5f &&
+                    e == 5 && f == 6.5 && g == 7 && h == 8.5f &&
+                    i == 9 && j == 10.5 && k == 11 && l == 12.5f &&
+                    m == 13 && n == 14.5 && o == 15 && p == 16.5f &&
+                    q == 17.5 && r == 18 && s == 19.5f;
+    Check("mixed-register-stack-call", ok);
+    return ok ? 42 : 0;
+}
+
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_resize(JNIEnv*, jclass,
                                                           jint w, jint h) {
     width = w;
