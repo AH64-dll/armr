@@ -1,0 +1,443 @@
+// A small Android game made for testing ARMR. It is built with the Android NDK
+// like any other game, so running it covers the whole path a real title takes:
+// loading, JNI, libc, C++ runtime, files, threads, OpenGL ES, sound and touch.
+//
+// Every check prints one line, "CHECK <name> pass|fail", to /data/report.txt.
+// tests/game/run.sh reads that file; it also contains "DONE" when the game
+// got through its last frame.
+
+#include <GLES2/gl2.h>
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+#include <android/log.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+FILE* report = nullptr;
+int failures = 0;
+
+void Check(const char* name, bool ok) {
+    if (!ok) ++failures;
+    __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "armrtest",
+                        "CHECK %s %s", name, ok ? "pass" : "fail");
+    if (report != nullptr) {
+        fprintf(report, "CHECK %s %s\n", name, ok ? "pass" : "fail");
+        fflush(report);
+    }
+}
+
+// A constructor that must run before JNI_OnLoad.
+struct Early {
+    std::map<std::string, int> values{{"one", 1}, {"two", 2}};
+} early;
+
+thread_local int per_thread = 7;
+
+// ---- libc and the C++ runtime ---------------------------------------------
+
+void CheckLibc() {
+    char text[128];
+    snprintf(text, sizeof(text), "%05d|%-6s|%.3f|%#llx|%g|%zu", 42, "ab",
+             3.14159, 0xabcdefULL, 1e-7, sizeof(void*));
+    Check("printf", strcmp(text, "00042|ab    |3.142|0xabcdef|1e-07|8") == 0);
+
+    int number = 0;
+    float real = 0;
+    char word[16] = {};
+    Check("scanf", sscanf("12 3.5 hello", "%d %f %15s", &number, &real,
+                          word) == 3 &&
+                       number == 12 && real == 3.5F &&
+                       strcmp(word, "hello") == 0);
+    Check("strtod", strtod("0x1.8p3", nullptr) == 12.0 &&
+                        strtod("1e400", nullptr) == HUGE_VAL);
+    volatile double angle = 0.5;
+    const double s = sin(angle), c = cos(angle);
+    Check("math", fabs(s * s + c * c - 1) < 1e-15 &&
+                      fabs(powf(2.0F, 0.5F) - 1.41421356F) < 1e-6F);
+
+    std::vector<int> values;
+    for (int index = 0; index < 5000; ++index)
+        values.push_back((index * 7919) % 5003);
+    qsort(values.data(), values.size(), sizeof(int),
+          [](const void* a, const void* b) {
+              return *static_cast<const int*>(a) - *static_cast<const int*>(b);
+          });
+    Check("qsort", std::is_sorted(values.begin(), values.end()));
+
+    // Large blocks: grow, keep the content, give back.
+    char* block = static_cast<char*>(malloc(1 << 20));
+    memset(block, 0x5a, 1 << 20);
+    block = static_cast<char*>(realloc(block, 8 << 20));
+    Check("realloc", block != nullptr && block[0] == 0x5a &&
+                         block[(1 << 20) - 1] == 0x5a);
+    free(block);
+    void* map = mmap(nullptr, 65536, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    Check("mmap", map != MAP_FAILED && *static_cast<int*>(map) == 0 &&
+                      munmap(map, 65536) == 0);
+}
+
+void CheckCpp() {
+    Check("static-init", early.values.at("two") == 2);
+    bool caught = false;
+    try {
+        std::vector<int>().at(3) = 1;
+    } catch (const std::out_of_range&) {
+        caught = true;
+    }
+    Check("exceptions", caught);
+    std::ostringstream stream;
+    stream << 1.5 << ' ' << 42 << ' ' << std::string("x");
+    Check("iostream", stream.str() == "1.5 42 x");
+    struct Base { virtual ~Base() = default; };
+    struct Derived : Base {};
+    const std::unique_ptr<Base> object = std::make_unique<Derived>();
+    Check("rtti", dynamic_cast<Derived*>(object.get()) != nullptr);
+    Check("dlsym", dlsym(RTLD_DEFAULT, "malloc") != nullptr);
+}
+
+void CheckThreads() {
+    std::mutex mutex;
+    std::condition_variable changed;
+    int turn = 0;
+    std::atomic<int> total{0};
+    std::vector<std::thread> threads;
+    for (int id = 0; id < 4; ++id) {
+        threads.emplace_back([&, id] {
+            per_thread += id;
+            for (int round = 0; round < 50; ++round) {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&] { return turn % 4 == id; });
+                ++turn;
+                changed.notify_all();
+            }
+            total += per_thread;
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    Check("threads", turn == 200);
+    Check("thread-local", total == 4 * 7 + 6 && per_thread == 7);
+
+    sem_t semaphore;
+    sem_init(&semaphore, 0, 0);
+    timespec deadline{};
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 20'000'000;
+    if (deadline.tv_nsec >= 1'000'000'000) {
+        deadline.tv_nsec -= 1'000'000'000;
+        ++deadline.tv_sec;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const int waited = sem_timedwait(&semaphore, &deadline);
+    const auto took = std::chrono::steady_clock::now() - start;
+    Check("timed-wait", waited == -1 && errno == ETIMEDOUT &&
+                            took >= std::chrono::milliseconds(15));
+    sem_destroy(&semaphore);
+}
+
+// Private and shared mappings of slot1.bin, and a file mapped over a part of
+// a reserved range, as engines do with their asset archives.
+void CheckFileMappings() {
+    const char* const path = "/data/save/slot1.bin";
+    const int file = open(path, O_RDWR);
+    const auto map = [file](void* at, size_t size, int protection, int flags) {
+        const int source = (flags & MAP_ANONYMOUS) != 0 ? -1 : file;
+        void* const got = mmap(at, size, protection, flags, source, 0);
+        return got == MAP_FAILED ? nullptr : static_cast<int*>(got);
+    };
+    int* const copy = map(nullptr, 4000, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+    bool ok = copy != nullptr && copy[777] == 777 && copy[1000] == 0;
+    if (ok) copy[777] = -1;
+    int value = 0;
+    ok = ok && pread(file, &value, 4, 4 * 777) == 4 && value == 777;
+    Check("mmap-private", ok && munmap(copy, 4000) == 0);
+
+    int* const shared = map(nullptr, 4000, PROT_READ | PROT_WRITE, MAP_SHARED);
+    if (shared != nullptr) shared[5] = 555;
+    ok = shared != nullptr && msync(shared, 4000, MS_SYNC) == 0 &&
+         pread(file, &value, 4, 4 * 5) == 4 && value == 555;
+    Check("mmap-shared", ok && munmap(shared, 4000) == 0);
+
+    constexpr size_t kPage = 4096;
+    int* const range = map(nullptr, 16 * kPage, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE);
+    int* const middle = range + 4 * kPage / sizeof(int);
+    ok = range != nullptr &&
+         map(middle, kPage, PROT_READ, MAP_PRIVATE | MAP_FIXED) == middle &&
+         middle[777] == 777 && middle[5] == 555;
+    Check("mmap-fixed", ok && munmap(range, 16 * kPage) == 0);
+    close(file);
+}
+
+void CheckFiles() {
+    mkdir("/data/save", 0700);
+    FILE* file = fopen("/data/save/slot1.bin", "wb");
+    bool ok = file != nullptr;
+    if (ok) {
+        for (int index = 0; index < 1000; ++index)
+            ok = ok && fwrite(&index, sizeof(index), 1, file) == 1;
+        ok = fclose(file) == 0 && ok;
+    }
+    const int descriptor = open("/data/save/slot1.bin", O_RDONLY);
+    int value = -1;
+    struct stat info {};
+    ok = ok && descriptor >= 0 && fstat(descriptor, &info) == 0 &&
+         info.st_size == 4000 &&
+         pread(descriptor, &value, sizeof(value), 4 * 777) == 4 &&
+         value == 777;
+    if (descriptor >= 0) close(descriptor);
+    Check("save-file", ok);
+    CheckFileMappings();
+
+    char line[64] = {};
+    file = fopen("/app/assets/hello.txt", "r");
+    ok = file != nullptr && fgets(line, sizeof(line), file) != nullptr;
+    if (file != nullptr) fclose(file);
+    Check("asset", ok && strcmp(line, "hello from the package\n") == 0);
+}
+
+// ---- sound ----------------------------------------------------------------
+
+SLObjectItf engine_object, mix_object, player_object;
+SLPlayItf play;
+SLAndroidSimpleBufferQueueItf queue;
+std::atomic<int> buffers_played{0};
+int16_t tone[2][882];
+
+void OnBufferDone(SLAndroidSimpleBufferQueueItf done, void*) {
+    const int played = ++buffers_played;
+    (*done)->Enqueue(done, tone[played % 2], sizeof(tone[0]));
+}
+
+bool StartSound() {
+    for (int index = 0; index < 1764; ++index)
+        tone[index / 882][index % 882] = static_cast<int16_t>(
+            6000 * sin(index * 2 * M_PI * 440 / 44100));
+    SLEngineItf engine;
+    if (slCreateEngine(&engine_object, 0, nullptr, 0, nullptr, nullptr) !=
+            SL_RESULT_SUCCESS ||
+        (*engine_object)->Realize(engine_object, SL_BOOLEAN_FALSE) !=
+            SL_RESULT_SUCCESS ||
+        (*engine_object)->GetInterface(engine_object, SL_IID_ENGINE,
+                                       &engine) != SL_RESULT_SUCCESS ||
+        (*engine)->CreateOutputMix(engine, &mix_object, 0, nullptr, nullptr) !=
+            SL_RESULT_SUCCESS ||
+        (*mix_object)->Realize(mix_object, SL_BOOLEAN_FALSE) !=
+            SL_RESULT_SUCCESS)
+        return false;
+    SLDataLocator_AndroidSimpleBufferQueue in_place = {
+        SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
+    SLDataFormat_PCM format = {SL_DATAFORMAT_PCM,
+                               1,
+                               SL_SAMPLINGRATE_44_1,
+                               SL_PCMSAMPLEFORMAT_FIXED_16,
+                               SL_PCMSAMPLEFORMAT_FIXED_16,
+                               SL_SPEAKER_FRONT_CENTER,
+                               SL_BYTEORDER_LITTLEENDIAN};
+    SLDataSource source = {&in_place, &format};
+    SLDataLocator_OutputMix out_place = {SL_DATALOCATOR_OUTPUTMIX, mix_object};
+    SLDataSink sink = {&out_place, nullptr};
+    const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE};
+    const SLboolean needed[] = {SL_BOOLEAN_TRUE};
+    return (*engine)->CreateAudioPlayer(engine, &player_object, &source, &sink,
+                                        1, ids, needed) == SL_RESULT_SUCCESS &&
+           (*player_object)->Realize(player_object, SL_BOOLEAN_FALSE) ==
+               SL_RESULT_SUCCESS &&
+           (*player_object)->GetInterface(player_object, SL_IID_PLAY, &play) ==
+               SL_RESULT_SUCCESS &&
+           (*player_object)
+                   ->GetInterface(player_object,
+                                  SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue) ==
+               SL_RESULT_SUCCESS &&
+           (*queue)->RegisterCallback(queue, OnBufferDone, nullptr) ==
+               SL_RESULT_SUCCESS &&
+           (*queue)->Enqueue(queue, tone[0], sizeof(tone[0])) ==
+               SL_RESULT_SUCCESS &&
+           (*queue)->Enqueue(queue, tone[1], sizeof(tone[1])) ==
+               SL_RESULT_SUCCESS &&
+           (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) ==
+               SL_RESULT_SUCCESS;
+}
+
+// ---- drawing --------------------------------------------------------------
+
+int width = 0, height = 0, frame = 0;
+GLuint program = 0, vertices = 0, texture = 0;
+GLint offset_place = -1, tint_place = -1;
+float player_x = 0, player_y = 0;
+int touches = 0, keys = 0;
+
+GLuint Compile(GLenum kind, const char* source) {
+    const GLuint shader = glCreateShader(kind);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    return ok != 0 ? shader : 0;
+}
+
+bool SetUpDrawing() {
+    const GLuint vertex = Compile(GL_VERTEX_SHADER, R"(
+        attribute vec2 place;
+        uniform vec2 offset;
+        varying vec2 spot;
+        void main() {
+            spot = place * 0.5 + 0.5;
+            gl_Position = vec4(place * 0.2 + offset, 0.0, 1.0);
+        })");
+    const GLuint fragment = Compile(GL_FRAGMENT_SHADER, R"(
+        precision mediump float;
+        varying vec2 spot;
+        uniform vec4 tint;
+        uniform sampler2D picture;
+        void main() { gl_FragColor = texture2D(picture, spot) * tint; })");
+    if (vertex == 0 || fragment == 0) return false;
+    program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glBindAttribLocation(program, 0, "place");
+    glLinkProgram(program);
+    GLint ok = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    offset_place = glGetUniformLocation(program, "offset");
+    tint_place = glGetUniformLocation(program, "tint");
+
+    const float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glGenBuffers(1, &vertices);
+    glBindBuffer(GL_ARRAY_BUFFER, vertices);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+    const std::vector<uint8_t> white(16 * 16 * 4, 255);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, white.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    return ok != 0 && glGetError() == GL_NO_ERROR;
+}
+
+void DrawSquare(float x, float y, float r, float g, float b) {
+    glUniform2f(offset_place, x, y);
+    glUniform4f(tint_place, r, g, b, 1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+bool PixelIs(float x, float y, int r, int g, int b) {
+    uint8_t pixel[4] = {};
+    glReadPixels(static_cast<int>((x + 1) / 2 * width),
+                 static_cast<int>((y + 1) / 2 * height), 1, 1, GL_RGBA,
+                 GL_UNSIGNED_BYTE, pixel);
+    const bool same = abs(pixel[0] - r) < 3 && abs(pixel[1] - g) < 3 &&
+                      abs(pixel[2] - b) < 3;
+    if (!same)
+        __android_log_print(ANDROID_LOG_ERROR, "armrtest",
+                            "PIXEL %.2f,%.2f is %d,%d,%d; error %x", x, y,
+                            pixel[0], pixel[1], pixel[2], glGetError());
+    return same;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK)
+        return JNI_ERR;
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
+                                                          jstring data_dir) {
+    const char* path = env->GetStringUTFChars(data_dir, nullptr);
+    report = fopen((std::string(path) + "/report.txt").c_str(), "w");
+    env->ReleaseStringUTFChars(data_dir, path);
+    Check("jni-string", report != nullptr);
+    CheckLibc();
+    CheckCpp();
+    CheckThreads();
+    CheckFiles();
+    Check("sound-start", StartSound());
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_resize(JNIEnv*, jclass,
+                                                          jint w, jint h) {
+    width = w;
+    height = h;
+    Check("shaders", SetUpDrawing());
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_touch(JNIEnv*, jclass,
+                                                         jint action, jint x,
+                                                         jint y) {
+    ++touches;
+    player_x = 2.0F * x / width - 1;
+    player_y = 1 - 2.0F * y / height;
+    __android_log_print(ANDROID_LOG_INFO, "armrtest", "TOUCH %d %d %d", action,
+                        x, y);
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_key(JNIEnv*, jclass, jint) {
+    ++keys;
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_draw(JNIEnv*, jclass) {
+    ++frame;
+    glViewport(0, 0, width, height);
+    glClearColor(0.0F, 0.2F, 0.4F, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(program);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindBuffer(GL_ARRAY_BUFFER, vertices);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    DrawSquare(0.7F * sinf(frame * 0.05F), 0.7F, 1, 0.6F, 0);
+    DrawSquare(player_x, player_y, 0, 1, 0);
+    if (frame == 2) {
+        Check("draw", PixelIs(player_x, player_y, 0, 255, 0) &&
+                          PixelIs(-0.95F, -0.95F, 0, 51, 102) &&
+                          glGetError() == GL_NO_ERROR);
+    }
+}
+
+// The last call: what only shows after running for a while.
+JNIEXPORT jint JNICALL Java_dev_armr_testgame_Game_finish(JNIEnv*, jclass) {
+    Check("touch", touches >= 2 && PixelIs(player_x, player_y, 0, 255, 0));
+    Check("sound-plays", buffers_played > 10);
+    if (play != nullptr) (*play)->SetPlayState(play, SL_PLAYSTATE_STOPPED);
+    if (player_object != nullptr) (*player_object)->Destroy(player_object);
+    if (mix_object != nullptr) (*mix_object)->Destroy(mix_object);
+    if (engine_object != nullptr) (*engine_object)->Destroy(engine_object);
+    fprintf(report, "FRAMES %d TOUCHES %d KEYS %d SOUND %d\nDONE\n", frame,
+            touches, keys, buffers_played.load());
+    fclose(report);
+    report = nullptr;
+    return failures;
+}
+
+}  // extern "C"

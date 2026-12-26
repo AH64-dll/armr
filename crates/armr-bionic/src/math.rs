@@ -53,85 +53,93 @@ pub(crate) const NAMES: &[&str] = &[
     "difftime",
     "drand48",
 ];
+/// A libm function that only maps register values to a register value.
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Double(fn(f64) -> f64),
+    Float(fn(f32) -> f32),
+    Double2(fn(f64, f64) -> f64),
+    Float2(fn(f32, f32) -> f32),
+}
+/// The pure libm function `name`; None when it uses pointers or integers.
+pub fn operation(name: &str) -> Option<Operation> {
+    use Operation::*;
+    Some(match name {
+        "acos" => Double(f64::acos),
+        "asin" => Double(f64::asin),
+        "atan" => Double(f64::atan),
+        "cos" => Double(f64::cos),
+        "cosh" => Double(f64::cosh),
+        "exp" => Double(f64::exp),
+        "exp2" => Double(f64::exp2),
+        "log" => Double(f64::ln),
+        "log10" => Double(f64::log10),
+        "log2" => Double(f64::log2),
+        "logb" => Double(logb),
+        "sin" => Double(f64::sin),
+        "sinh" => Double(f64::sinh),
+        "tan" => Double(f64::tan),
+        "tanh" => Double(f64::tanh),
+        "acosf" => Float(f32::acos),
+        "asinf" => Float(f32::asin),
+        "atanf" => Float(f32::atan),
+        "cbrtf" => Float(f32::cbrt),
+        "cosf" => Float(f32::cos),
+        "exp2f" => Float(f32::exp2),
+        "expf" => Float(f32::exp),
+        "log10f" => Float(f32::log10),
+        "log2f" => Float(f32::log2),
+        "logf" => Float(f32::ln),
+        "nearbyintf" => Float(f32::round_ties_even),
+        "sinf" => Float(f32::sin),
+        "sqrtf" => Float(f32::sqrt),
+        "tanf" => Float(f32::tan),
+        "atan2" => Double2(f64::atan2),
+        "fmod" => Double2(|a, b| a % b),
+        "hypot" => Double2(f64::hypot),
+        "pow" => Double2(f64::powf),
+        "atan2f" => Float2(f32::atan2),
+        "fmodf" => Float2(|a, b| a % b),
+        "hypotf" => Float2(f32::hypot),
+        "powf" => Float2(f32::powf),
+        _ => return None,
+    })
+}
+pub fn logb(a: f64) -> f64 {
+    match crate::fpbits::F64.normalized(a.to_bits()) {
+        Some((_, exponent)) => exponent as f64,
+        None if a == 0.0 => f64::NEG_INFINITY,
+        None => a.abs(),
+    }
+}
+/// Fraction and whole part, both with the sign of `a`.
+pub fn modf(a: f64) -> (f64, f64) {
+    let whole = a.trunc();
+    if a.is_nan() {
+        (a, whole)
+    } else if a == whole {
+        (0.0f64.copysign(a), whole)
+    } else {
+        (a - whole, whole)
+    }
+}
+pub fn modff(a: f32) -> (f32, f32) {
+    let whole = a.trunc();
+    if a.is_nan() {
+        (a, whole)
+    } else if a == whole {
+        (0.0f32.copysign(a), whole)
+    } else {
+        (a - whole, whole)
+    }
+}
 #[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
 mod typed {
+    use super::{modf, modff, operation, Operation};
+    use crate::fpbits::{F32, F64};
     use crate::{DispatchError, GuestMemory};
     use armr_cpu::owned::Registers;
     use armr_memory::AddressSpace;
-    struct Binary {
-        fraction: u32,
-        bias: i64,
-        exponent: u32,
-    }
-    const F64: Binary = Binary {
-        fraction: 52,
-        bias: 1023,
-        exponent: 11,
-    };
-    const F32: Binary = Binary {
-        fraction: 23,
-        bias: 127,
-        exponent: 8,
-    };
-    impl Binary {
-        fn frac_mask(&self) -> u64 {
-            (1 << self.fraction) - 1
-        }
-        fn exp_max(&self) -> u64 {
-            (1 << self.exponent) - 1
-        }
-        fn sign(&self, bits: u64) -> u64 {
-            bits & (1 << (self.fraction + self.exponent))
-        }
-        fn normalized(&self, bits: u64) -> Option<(u64, i64)> {
-            let e = (bits >> self.fraction) & self.exp_max();
-            let f = bits & self.frac_mask();
-            if e == self.exp_max() || (e == 0 && f == 0) {
-                return None;
-            }
-            if e != 0 {
-                Some((f | (1 << self.fraction), e as i64 - self.bias))
-            } else {
-                let sh = self.fraction + 1 - (64 - f.leading_zeros());
-                Some((f << sh, 1 - self.bias - i64::from(sh)))
-            }
-        }
-        // Integer-only significand normalization and one tie-even rounding
-        // step at the final target width, including subnormal boundaries.
-        fn scale(&self, bits: u64, n: i64) -> u64 {
-            let Some((sig, exponent)) = self.normalized(bits) else {
-                return bits;
-            };
-            let e = i128::from(exponent) + i128::from(n) + i128::from(self.bias);
-            let sign = self.sign(bits);
-            if e >= i128::from(self.exp_max()) {
-                return sign | (self.exp_max() << self.fraction);
-            }
-            if e > 0 {
-                return sign | ((e as u64) << self.fraction) | (sig & self.frac_mask());
-            }
-            let shift = 1 - e;
-            if shift > i128::from(self.fraction + 1) {
-                return sign;
-            }
-            let sh = shift as u32;
-            let q = sig >> sh;
-            let remainder = sig & ((1 << sh) - 1);
-            let half = 1 << (sh - 1);
-            sign | (q + u64::from(remainder > half || (remainder == half && q & 1 != 0)))
-        }
-        fn frexp(&self, bits: u64) -> (u64, i32) {
-            match self.normalized(bits) {
-                Some((sig, e)) => (
-                    self.sign(bits)
-                        | (((self.bias - 1) as u64) << self.fraction)
-                        | (sig & self.frac_mask()),
-                    (e + 1) as i32,
-                ),
-                None => (bits, 0),
-            }
-        }
-    }
     /// Capture output allocation identity before computation. Cross-region
     /// ranges use conservative generation fallback, while pure arithmetic and
     /// same-allocation pointers survive unrelated sibling-thread mappings.
@@ -255,50 +263,14 @@ mod typed {
         let p = r.x[0];
         let d = Prepared::double;
         let f = Prepared::float;
+        match operation(name) {
+            Some(Operation::Double(run)) => return Ok(d(run(a))),
+            Some(Operation::Float(run)) => return Ok(f(run(x))),
+            Some(Operation::Double2(run)) => return Ok(d(run(a, b))),
+            Some(Operation::Float2(run)) => return Ok(f(run(x, y))),
+            None => {}
+        }
         Ok(match name {
-            "acos" => d(a.acos()),
-            "asin" => d(a.asin()),
-            "atan" => d(a.atan()),
-            "cos" => d(a.cos()),
-            "cosh" => d(a.cosh()),
-            "exp" => d(a.exp()),
-            "exp2" => d(a.exp2()),
-            "log" => d(a.ln()),
-            "log10" => d(a.log10()),
-            "log2" => d(a.log2()),
-            "logb" => d(if a == 0.0 {
-                f64::NEG_INFINITY
-            } else if !a.is_finite() {
-                a.abs()
-            } else {
-                F64.normalized(a.to_bits()).unwrap().1 as f64
-            }),
-            "sin" => d(a.sin()),
-            "sinh" => d(a.sinh()),
-            "tan" => d(a.tan()),
-            "tanh" => d(a.tanh()),
-            "acosf" => f(x.acos()),
-            "asinf" => f(x.asin()),
-            "atanf" => f(x.atan()),
-            "cbrtf" => f(x.cbrt()),
-            "cosf" => f(x.cos()),
-            "exp2f" => f(x.exp2()),
-            "expf" => f(x.exp()),
-            "log10f" => f(x.log10()),
-            "log2f" => f(x.log2()),
-            "logf" => f(x.ln()),
-            "nearbyintf" => f(x.round_ties_even()),
-            "sinf" => f(x.sin()),
-            "sqrtf" => f(x.sqrt()),
-            "tanf" => f(x.tan()),
-            "atan2" => d(a.atan2(b)),
-            "fmod" => d(a % b),
-            "hypot" => d(a.hypot(b)),
-            "pow" => d(a.powf(b)),
-            "atan2f" => f(x.atan2(y)),
-            "fmodf" => f(x % y),
-            "hypotf" => f(x.hypot(y)),
-            "powf" => f(x.powf(y)),
             "sincos" => Prepared::void()
                 .write(p, &a.sin().to_le_bytes())
                 .write(r.x[1], &a.cos().to_le_bytes()),
@@ -326,25 +298,11 @@ mod typed {
                 },
             ) as u32)),
             "modf" => {
-                let whole = a.trunc();
-                let frac = if a.is_nan() {
-                    a
-                } else if a == whole {
-                    0.0f64.copysign(a)
-                } else {
-                    a - whole
-                };
+                let (frac, whole) = modf(a);
                 d(frac).write(p, &whole.to_le_bytes())
             }
             "modff" => {
-                let whole = x.trunc();
-                let frac = if x.is_nan() {
-                    x
-                } else if x == whole {
-                    0.0f32.copysign(x)
-                } else {
-                    x - whole
-                };
+                let (frac, whole) = modff(x);
                 f(frac).write(p, &whole.to_le_bytes())
             }
             "nan" => d(f64::NAN),

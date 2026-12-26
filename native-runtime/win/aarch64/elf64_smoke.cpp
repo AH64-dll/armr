@@ -1,12 +1,9 @@
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <winioctl.h>
+#include "rust_modules.h"
+#include "smoke_host.h"
 
 #include "aarch64_guest_session.h"
 #include "aarch64_profile_runtime.h"
 #include "bionic_memory.h"
-#include "bionic_memory_ops.h"
 #include "bionic_runtime.h"
 #include "candy_rapidjson_host.h"
 #include "candy_webp_host.h"
@@ -77,132 +74,14 @@ std::uint8_t* FakeWebP103Decode(
     return output;
 }
 
-bool WriteFixture(const std::wstring& path,
-                  const std::vector<std::uint8_t>& bytes) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const bool ok = bytes.size() <= MAXDWORD &&
-                    WriteFile(file, bytes.data(),
-                              static_cast<DWORD>(bytes.size()), &written,
-                              nullptr) != FALSE &&
-                    written == bytes.size();
-    CloseHandle(file);
-    return ok;
-}
-
-bool ReadFixture(const std::wstring& path,
-                 const std::vector<std::uint8_t>& expected) {
-    HANDLE file = CreateFileW(
-        path.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size{};
-    std::vector<std::uint8_t> actual(expected.size());
-    DWORD read = 0;
-    const bool ok =
-        GetFileSizeEx(file, &size) != FALSE &&
-        size.QuadPart == static_cast<LONGLONG>(expected.size()) &&
-        expected.size() <= MAXDWORD &&
-        (expected.empty() ||
-         (ReadFile(file, actual.data(), static_cast<DWORD>(actual.size()),
-                   &read, nullptr) != FALSE &&
-          read == actual.size())) &&
-        actual == expected;
-    CloseHandle(file);
-    return ok;
-}
-
-struct MountPointReparseBuffer {
-    ULONG reparse_tag = 0;
-    USHORT reparse_data_length = 0;
-    USHORT reserved = 0;
-    USHORT substitute_name_offset = 0;
-    USHORT substitute_name_length = 0;
-    USHORT print_name_offset = 0;
-    USHORT print_name_length = 0;
-    wchar_t path_buffer[1]{};
-};
-
-static_assert(offsetof(MountPointReparseBuffer, path_buffer) == 16);
-
-bool CreateDirectoryJunction(const std::wstring& link,
-                             const std::wstring& target) {
-    if (!CreateDirectoryW(link.c_str(), nullptr)) return false;
-    HANDLE handle = CreateFileW(
-        link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        RemoveDirectoryW(link.c_str());
-        return false;
-    }
-
-    const std::wstring substitute_name = L"\\??\\" + target;
-    const std::size_t substitute_bytes =
-        substitute_name.size() * sizeof(wchar_t);
-    const std::size_t print_bytes = target.size() * sizeof(wchar_t);
-    const std::size_t path_bytes =
-        substitute_bytes + sizeof(wchar_t) +
-        print_bytes + sizeof(wchar_t);
-    constexpr std::size_t kMountPointFieldsSize =
-        sizeof(USHORT) * 4;
-    if (path_bytes >
-        (std::numeric_limits<USHORT>::max)() -
-            kMountPointFieldsSize) {
-        CloseHandle(handle);
-        RemoveDirectoryW(link.c_str());
-        return false;
-    }
-
-    const std::size_t header_size =
-        offsetof(MountPointReparseBuffer, path_buffer);
-    std::vector<std::uint8_t> buffer(header_size + path_bytes);
-    auto* reparse =
-        reinterpret_cast<MountPointReparseBuffer*>(buffer.data());
-    reparse->reparse_tag = IO_REPARSE_TAG_MOUNT_POINT;
-    reparse->reparse_data_length = static_cast<USHORT>(
-        kMountPointFieldsSize + path_bytes);
-    reparse->substitute_name_length =
-        static_cast<USHORT>(substitute_bytes);
-    reparse->print_name_offset = static_cast<USHORT>(
-        substitute_bytes + sizeof(wchar_t));
-    reparse->print_name_length = static_cast<USHORT>(print_bytes);
-    std::memcpy(reparse->path_buffer, substitute_name.c_str(),
-                substitute_bytes + sizeof(wchar_t));
-    std::memcpy(
-        reinterpret_cast<std::uint8_t*>(reparse->path_buffer) +
-            reparse->print_name_offset,
-        target.c_str(), print_bytes + sizeof(wchar_t));
-
-    DWORD returned = 0;
-    const bool created =
-        buffer.size() <= MAXDWORD &&
-        DeviceIoControl(
-            handle, FSCTL_SET_REPARSE_POINT, buffer.data(),
-            static_cast<DWORD>(buffer.size()), nullptr, 0, &returned,
-            nullptr) != FALSE;
-    CloseHandle(handle);
-    if (!created) RemoveDirectoryW(link.c_str());
-    return created;
-}
-
-std::optional<std::wstring> TemporaryFixturePath() {
-    std::array<wchar_t, MAX_PATH + 1> directory{};
-    const DWORD length = GetTempPathW(static_cast<DWORD>(directory.size()),
-                                      directory.data());
-    if (length == 0 || length >= directory.size()) return std::nullopt;
-    std::array<wchar_t, MAX_PATH + 1> path{};
-    if (GetTempFileNameW(directory.data(), L"iso", 0, path.data()) == 0)
-        return std::nullopt;
-    return std::wstring(path.data());
-}
+using smoke::ReadFixture;
+using smoke::TemporaryFixturePath;
+using smoke::WriteFixture;
 
 class FixtureFile {
 public:
     explicit FixtureFile(std::wstring path) : path_(std::move(path)) {}
-    ~FixtureFile() { DeleteFileW(path_.c_str()); }
+    ~FixtureFile() { smoke::RemoveFile(path_); }
     const std::wstring& path() const { return path_; }
 
 private:
@@ -213,8 +92,8 @@ class FixtureDirectory {
 public:
     static std::optional<FixtureDirectory> Create() {
         const std::optional<std::wstring> candidate = TemporaryFixturePath();
-        if (!candidate || !DeleteFileW(candidate->c_str()) ||
-            !CreateDirectoryW(candidate->c_str(), nullptr))
+        if (!candidate || !smoke::RemoveFile(*candidate) ||
+            !smoke::MakeDirectory(*candidate))
             return std::nullopt;
         return FixtureDirectory(*candidate);
     }
@@ -226,38 +105,48 @@ public:
     FixtureDirectory& operator=(FixtureDirectory&&) = delete;
     ~FixtureDirectory() {
         if (path_.empty()) return;
-        DeleteFileW((path_ + L"\\assets\\asset.bin").c_str());
-        RemoveDirectoryW((path_ + L"\\assets").c_str());
-        DeleteFileW((path_ + L"\\data\\state.bin").c_str());
-        DeleteFileW((path_ + L"\\data\\writable.bin").c_str());
-        DeleteFileW((path_ + L"\\data\\reuse-target.bin").c_str());
-        DeleteFileW((path_ + L"\\data\\created\\remove.bin").c_str());
-        DeleteFileW((path_ + L"\\data\\created\\caf\u00e9.bin").c_str());
-        DeleteFileW(
-            (path_ + L"\\data\\created\\nonempty\\keep.bin").c_str());
-        RemoveDirectoryW((path_ + L"\\data\\created\\empty").c_str());
-        RemoveDirectoryW((path_ + L"\\data\\created\\nonempty").c_str());
-        RemoveDirectoryW(
-            (path_ + L"\\data\\outside-link").c_str());
-        RemoveDirectoryW((path_ + L"\\data\\created").c_str());
-        RemoveDirectoryW((path_ + L"\\data").c_str());
+        smoke::RemoveFile(path_ + SMOKE_SEP L"assets" SMOKE_SEP L"asset.bin");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"assets");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"state.bin");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"writable.bin");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"reuse-target.bin");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created" SMOKE_SEP L"remove.bin");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created" SMOKE_SEP L"caf\u00e9.bin");
+        smoke::RemoveFile(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created" SMOKE_SEP L"nonempty" SMOKE_SEP L"keep.bin");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created" SMOKE_SEP L"empty");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created" SMOKE_SEP L"nonempty");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"data" SMOKE_SEP L"outside-link");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"data" SMOKE_SEP L"created");
+        smoke::RemoveFolder(path_ + SMOKE_SEP L"data");
         for (const wchar_t* name : {L"consumer.so", L"libprovider.so",
                                     L"unsafe.so", L"cycle-a.so",
                                     L"cycle-b.so", L"asset.bin",
                                     L"victim.bin", L"new.bin",
                                     L"telemetry #.so"})
-            DeleteFileW((path_ + L"\\" + name).c_str());
-        RemoveDirectoryW(path_.c_str());
+            smoke::RemoveFile(path_ + SMOKE_SEP + name);
+        smoke::RemoveFolder(path_);
     }
     const std::wstring& path() const { return path_; }
     std::wstring File(const wchar_t* name) const {
-        return path_ + L"\\" + name;
+        return path_ + SMOKE_SEP + name;
     }
 
 private:
     explicit FixtureDirectory(std::wstring path) : path_(std::move(path)) {}
     std::wstring path_;
 };
+
+// Sampling another thread's host instruction pointer exists only on Windows.
+bool HostResidencyExpected(
+    isomr::BionicThreads::WorkerHostResidency residency) {
+    using Residency = isomr::BionicThreads::WorkerHostResidency;
+#ifdef _WIN32
+    return residency != Residency::kUnavailable &&
+           residency != Residency::kSampleFailed;
+#else
+    return residency == Residency::kUnavailable;
+#endif
+}
 
 class Callbacks final : public A64::UserCallbacks {
 public:
@@ -618,11 +507,11 @@ int TestAarch64ProfileWorkerLifetimeSlices() {
     error.clear();
     const int cancel_create = runtime.bionic()->threads().Create(
         cancel_output, 0, infinite_loop, 0);
-    const ULONGLONG cancel_deadline = GetTickCount64() + 2000;
+    const std::uint64_t cancel_deadline = smoke::Ticks() + 2000;
     while (cancel_create == 0 &&
            runtime.bionic()->threads().active_count() == 0 &&
-           GetTickCount64() < cancel_deadline)
-        SwitchToThread();
+           smoke::Ticks() < cancel_deadline)
+        smoke::YieldThread();
     isomr::BionicThreads::ProcessExitWorkerCleanup cleanup;
     const bool cancelled =
         cancel_create == 0 &&
@@ -845,15 +734,15 @@ int main() {
     const std::wstring asset_directory =
         graph_directory->File(L"assets");
     const std::wstring managed_asset_path =
-        asset_directory + L"\\asset.bin";
+        asset_directory + SMOKE_SEP L"asset.bin";
     const std::wstring data_directory = graph_directory->File(L"data");
-    const std::wstring data_asset_path = data_directory + L"\\state.bin";
+    const std::wstring data_asset_path = data_directory + SMOKE_SEP L"state.bin";
     const std::wstring read_only_mapping_data_path =
-        data_directory + L"\\mapping-read-only.bin";
+        data_directory + SMOKE_SEP L"mapping-read-only.bin";
     const std::wstring locked_mapping_data_path =
-        data_directory + L"\\mapping-locked.bin";
+        data_directory + SMOKE_SEP L"mapping-locked.bin";
     const std::wstring outside_link_directory =
-        data_directory + L"\\outside-link";
+        data_directory + SMOKE_SEP L"outside-link";
     const std::wstring outside_victim_path =
         outside_directory->File(L"victim.bin");
     const std::wstring outside_created_path =
@@ -862,15 +751,15 @@ int main() {
         'I', 'S', 'O', 'M', 'R', '-', 'F', 'I', 'L', 'E'};
     const std::vector<std::uint8_t> outside_bytes{
         'O', 'U', 'T', 'S', 'I', 'D', 'E'};
-    if (!CreateDirectoryW(asset_directory.c_str(), nullptr) ||
-        !CreateDirectoryW(data_directory.c_str(), nullptr) ||
+    if (!smoke::MakeDirectory(asset_directory) ||
+        !smoke::MakeDirectory(data_directory) ||
         !WriteFixture(consumer_path, isomr::test::MakeElf64ConsumerFixture()) ||
         !WriteFixture(provider_path, isomr::test::MakeElf64ProviderFixture()) ||
         !WriteFixture(asset_path, asset_bytes) ||
         !WriteFixture(managed_asset_path, asset_bytes) ||
         !WriteFixture(data_asset_path, asset_bytes) ||
         !WriteFixture(outside_victim_path, outside_bytes) ||
-        !CreateDirectoryJunction(outside_link_directory,
+        !smoke::CreateDirectoryLink(outside_link_directory,
                                  outside_directory->path()))
         return Fail("graph-fixture-write");
 
@@ -3182,10 +3071,12 @@ int main() {
         0x620000000000ULL;
     isomr::GuestAddressSpace address_space(&heap, 4096, 64);
     isomr::Aarch64ImportRegistry operation_imports(
-        kMemoryOperationImportBase, 32);
+        kMemoryOperationImportBase, 1024);
+    isomr::RustModules operation_functions(&heap, &address_space, nullptr,
+                                            nullptr);
     std::string operation_error;
-    if (!isomr::RegisterBionicMemoryOperationImports(
-            &operation_imports, &address_space, &operation_error) ||
+    if (!operation_functions.RegisterImports(&operation_imports,
+                                             &operation_error) ||
         !operation_imports.Seal(&operation_error))
         return Fail("bionic-memory-operation-register");
     isomr::Elf64ModuleSet operation_modules(
@@ -3714,7 +3605,9 @@ int main() {
         !strchr_unterminated_rejected || !strrchr_unterminated_rejected ||
         !strstr_unterminated_rejected ||
         !strspn_string_rejected || !strspn_accept_rejected ||
-        !bounded_invalid_rejected || heap.allocation_count() != 0)
+        !bounded_invalid_rejected ||
+        !operation_functions.Shutdown(&operation_error) ||
+        heap.allocation_count() != 0)
         return Fail("bionic-memory-operation-rejection");
 
     if (!WriteFixture(file.path(), isomr::test::MakeElf64TimeFixture()))
@@ -3794,7 +3687,7 @@ int main() {
         monotonic_first.nanoseconds >= 1000000000LL)
         return Fail("bionic-time-guest-execution");
 
-    Sleep(2);
+    smoke::SleepMs(2);
     isomr::Aarch64ImportRegistry::Registers time_registers{};
     time_registers[0] = 1;
     time_registers[1] = time_address;
@@ -3929,24 +3822,16 @@ int main() {
         return Fail("bionic-localtime-epoch-dispatch");
     const std::uint64_t localtime_result = time_registers[0];
     isomr::BionicTm epoch_tm{};
-    FILETIME epoch_file{};
-    ULARGE_INTEGER epoch_ticks{};
-    epoch_ticks.QuadPart = 116444736000000000ULL;
-    epoch_file.dwLowDateTime = epoch_ticks.LowPart;
-    epoch_file.dwHighDateTime = epoch_ticks.HighPart;
-    SYSTEMTIME epoch_utc{};
-    SYSTEMTIME epoch_local{};
+    smoke::LocalTime epoch_local;
     if (!heap.Read(localtime_result, &epoch_tm, sizeof(epoch_tm)) ||
-        FileTimeToSystemTime(&epoch_file, &epoch_utc) == FALSE ||
-        SystemTimeToTzSpecificLocalTimeEx(nullptr, &epoch_utc,
-                                          &epoch_local) == FALSE ||
-        epoch_tm.seconds != epoch_local.wSecond ||
-        epoch_tm.minutes != epoch_local.wMinute ||
-        epoch_tm.hours != epoch_local.wHour ||
-        epoch_tm.month_day != epoch_local.wDay ||
-        epoch_tm.month != static_cast<std::int32_t>(epoch_local.wMonth) - 1 ||
-        epoch_tm.year != static_cast<std::int32_t>(epoch_local.wYear) - 1900 ||
-        epoch_tm.week_day != epoch_local.wDayOfWeek || epoch_tm.zone != 0)
+        !smoke::HostLocalTime(kEpoch, &epoch_local) ||
+        epoch_tm.seconds != epoch_local.second ||
+        epoch_tm.minutes != epoch_local.minute ||
+        epoch_tm.hours != epoch_local.hour ||
+        epoch_tm.month_day != epoch_local.month_day ||
+        epoch_tm.month != epoch_local.month ||
+        epoch_tm.year != epoch_local.year ||
+        epoch_tm.week_day != epoch_local.week_day || epoch_tm.zone != 0)
         return Fail("bionic-localtime-epoch-fields");
 
     constexpr std::int64_t kKnownTime = 946684800;
@@ -3955,36 +3840,19 @@ int main() {
     time_registers = {};
     time_registers[0] = time_address;
     isomr::BionicTm known_tm{};
-    FILETIME known_file{};
-    ULARGE_INTEGER known_ticks{};
-    known_ticks.QuadPart =
-        116444736000000000ULL +
-        static_cast<std::uint64_t>(kKnownTime) * 10000000ULL;
-    known_file.dwLowDateTime = known_ticks.LowPart;
-    known_file.dwHighDateTime = known_ticks.HighPart;
-    SYSTEMTIME known_utc{};
-    SYSTEMTIME known_local{};
-    FILETIME known_local_file{};
+    smoke::LocalTime known_local;
     if (!time_imports.Dispatch("localtime", &time_registers, &time_error) ||
         time_registers[0] != localtime_result ||
         !heap.Read(localtime_result, &known_tm, sizeof(known_tm)) ||
-        FileTimeToSystemTime(&known_file, &known_utc) == FALSE ||
-        SystemTimeToTzSpecificLocalTimeEx(nullptr, &known_utc,
-                                          &known_local) == FALSE ||
-        SystemTimeToFileTime(&known_local, &known_local_file) == FALSE ||
-        known_tm.seconds != known_local.wSecond ||
-        known_tm.minutes != known_local.wMinute ||
-        known_tm.hours != known_local.wHour ||
-        known_tm.month_day != known_local.wDay ||
-        known_tm.month != static_cast<std::int32_t>(known_local.wMonth) - 1 ||
-        known_tm.year != static_cast<std::int32_t>(known_local.wYear) - 1900 ||
-        known_tm.week_day != known_local.wDayOfWeek ||
-        known_tm.utc_offset !=
-            (static_cast<std::int64_t>(
-                 static_cast<std::uint64_t>(known_local_file.dwHighDateTime)
-                     << 32 | known_local_file.dwLowDateTime) -
-             static_cast<std::int64_t>(known_ticks.QuadPart)) /
-                10000000LL ||
+        !smoke::HostLocalTime(kKnownTime, &known_local) ||
+        known_tm.seconds != known_local.second ||
+        known_tm.minutes != known_local.minute ||
+        known_tm.hours != known_local.hour ||
+        known_tm.month_day != known_local.month_day ||
+        known_tm.month != known_local.month ||
+        known_tm.year != known_local.year ||
+        known_tm.week_day != known_local.week_day ||
+        known_tm.utc_offset != known_local.utc_offset ||
         known_tm.year_day < 0 || known_tm.year_day > 365 ||
         known_tm.daylight_saving < -1 || known_tm.daylight_saving > 1)
         return Fail("bionic-localtime-overwrite");
@@ -4041,7 +3909,10 @@ int main() {
         mktime_errno != 14)
         return Fail("bionic-mktime-invalid-errno");
     mktime_tm = known_tm;
+    // A 64-bit time_t holds year INT32_MAX itself; the 23rd month moves the
+    // normalized year past what struct tm can hold on every host.
     mktime_tm.year = INT32_MAX;
+    mktime_tm.month = 23;
     if (!heap.Write(time_address, &mktime_tm, sizeof(mktime_tm)))
         return Fail("bionic-mktime-range-write");
     time_registers = {};
@@ -4108,7 +3979,7 @@ int main() {
             }
             localtime_ready.fetch_add(1, std::memory_order_release);
             while (!localtime_release.load(std::memory_order_acquire))
-                SwitchToThread();
+                smoke::YieldThread();
             if (ok) ok = bionic_time.DetachCurrentThread(&error);
             if (ok) ok = thread_state.DetachCurrentThread(&error);
             if (!ok) localtime_workers_ok.store(false,
@@ -4117,7 +3988,7 @@ int main() {
     }
     while (localtime_ready.load(std::memory_order_acquire) !=
            localtime_workers.size())
-        SwitchToThread();
+        smoke::YieldThread();
     const bool localtime_isolated =
         localtime_results[0] != 0 && localtime_results[1] != 0 &&
         localtime_results[0] != localtime_results[1] &&
@@ -4631,8 +4502,8 @@ int main() {
         telemetry_close_finished.store(true, std::memory_order_release);
     });
     while (!telemetry_close_started.load(std::memory_order_acquire))
-        SwitchToThread();
-    Sleep(1);
+        smoke::YieldThread();
+    smoke::SleepMs(1);
     const bool telemetry_close_waited =
         !telemetry_close_finished.load(std::memory_order_acquire);
     {
@@ -5084,9 +4955,9 @@ int main() {
         sync_call("pthread_cond_signal", condition_address) != 0 ||
         sync_call("pthread_mutex_unlock", mutex_address) != 0)
         return Fail("bionic-condition-signal");
-    const ULONGLONG signal_deadline = GetTickCount64() + 2000;
+    const std::uint64_t signal_deadline = smoke::Ticks() + 2000;
     while (condition_woke.load(std::memory_order_relaxed) == 0 &&
-           GetTickCount64() < signal_deadline)
+           smoke::Ticks() < signal_deadline)
         std::this_thread::yield();
     if (condition_woke.load(std::memory_order_relaxed) != 1) {
         (void)sync_call("pthread_cond_broadcast", condition_address);
@@ -5114,10 +4985,10 @@ int main() {
     });
     while (!shutdown_waiter_ready.load(std::memory_order_acquire))
         std::this_thread::yield();
-    const ULONGLONG shutdown_wake_deadline = GetTickCount64() + 2000;
+    const std::uint64_t shutdown_wake_deadline = smoke::Ticks() + 2000;
     std::size_t shutdown_wake_count = 0;
     while (shutdown_wake_count == 0 &&
-           GetTickCount64() < shutdown_wake_deadline) {
+           smoke::Ticks() < shutdown_wake_deadline) {
         shutdown_wake_count =
             sync.WakeAllConditionWaitersForLifecycleShutdown();
         if (shutdown_wake_count == 0) std::this_thread::yield();
@@ -7035,9 +6906,9 @@ int main() {
         lifecycle_parallel_release.store(true, std::memory_order_release);
         return Fail("bionic-thread-parallel-handles");
     }
-    const ULONGLONG parallel_deadline = GetTickCount64() + 2000;
+    const std::uint64_t parallel_deadline = smoke::Ticks() + 2000;
     while (lifecycle_parallel_ready.load(std::memory_order_acquire) != 2 &&
-           GetTickCount64() < parallel_deadline)
+           smoke::Ticks() < parallel_deadline)
         std::this_thread::yield();
     const std::string lifecycle_active_description =
         lifecycle_threads.DescribeThreads();
@@ -7067,10 +6938,10 @@ int main() {
                    sizeof(parallel_joined_result)) ||
         parallel_joined_result != 101)
         return Fail("bionic-thread-parallel-result");
-    const ULONGLONG detach_deadline = GetTickCount64() + 2000;
+    const std::uint64_t detach_deadline = smoke::Ticks() + 2000;
     while ((lifecycle_threads.thread_count() != 0 ||
             lifecycle_threads.active_count() != 0) &&
-           GetTickCount64() < detach_deadline)
+           smoke::Ticks() < detach_deadline)
         std::this_thread::yield();
     if (lifecycle_threads.thread_count() != 0 ||
         lifecycle_threads.active_count() != 0 ||
@@ -7092,9 +6963,9 @@ int main() {
         failed_detached_thread == 0 ||
         lifecycle_call("pthread_detach", failed_detached_thread) != 0)
         return Fail("bionic-thread-worker-failure-detach");
-    const ULONGLONG failed_worker_deadline = GetTickCount64() + 2000;
+    const std::uint64_t failed_worker_deadline = smoke::Ticks() + 2000;
     while (lifecycle_threads.active_count() != 0 &&
-           GetTickCount64() < failed_worker_deadline)
+           smoke::Ticks() < failed_worker_deadline)
         std::this_thread::yield();
     if (lifecycle_threads.active_count() != 0 ||
         lifecycle_threads.thread_count() != 0 ||
@@ -7112,9 +6983,9 @@ int main() {
         failed_detached_thread == 0 ||
         lifecycle_call("pthread_detach", failed_detached_thread) != 0)
         return Fail("bionic-thread-worker-second-failure-detach");
-    const ULONGLONG second_failed_worker_deadline = GetTickCount64() + 2000;
+    const std::uint64_t second_failed_worker_deadline = smoke::Ticks() + 2000;
     while (lifecycle_threads.active_count() != 0 &&
-           GetTickCount64() < second_failed_worker_deadline)
+           smoke::Ticks() < second_failed_worker_deadline)
         std::this_thread::yield();
     completed_worker_failure.clear();
     if (lifecycle_threads.active_count() != 0 ||
@@ -7148,13 +7019,13 @@ int main() {
     isomr::BionicThreads::WorkerCpuSnapshot disabled_cpu_snapshot;
     disabled_cpu_snapshot.total = 99;
     std::string cpu_sampling_error;
-    DWORD cpu_handle_baseline = 0;
+    std::uint32_t cpu_handle_baseline = 0;
     if (cpu_threads.TakeWorkerCpuSnapshot(&disabled_cpu_snapshot) ||
         disabled_cpu_snapshot.total != 99 ||
         !cpu_threads.ConfigureWorkerCpuSampling(
             isomr::BionicThreads::WorkerCpuSamplingMode::kEnabled,
             &cpu_sampling_error) ||
-        !GetProcessHandleCount(GetCurrentProcess(), &cpu_handle_baseline))
+        !smoke::OpenHandleCount(&cpu_handle_baseline))
         return Fail("bionic-thread-cpu-default-enable");
 
     constexpr std::size_t kCpuBoundedWorkers =
@@ -7164,9 +7035,9 @@ int main() {
     if (cpu_output == 0 ||
         cpu_threads.Create(cpu_output, 0, lifecycle_start, 0) != 0)
         return Fail("bionic-thread-cpu-completed-create");
-    const ULONGLONG cpu_completed_deadline = GetTickCount64() + 2000;
+    const std::uint64_t cpu_completed_deadline = smoke::Ticks() + 2000;
     while (cpu_threads.active_count() != 0 &&
-           GetTickCount64() < cpu_completed_deadline)
+           smoke::Ticks() < cpu_completed_deadline)
         std::this_thread::yield();
     isomr::BionicThreads::WorkerCpuSnapshot completed_cpu_snapshot;
     cpu_sampling_error.clear();
@@ -7214,10 +7085,10 @@ int main() {
             return Fail("bionic-thread-cpu-bounded-create");
         }
     }
-    const ULONGLONG cpu_ready_deadline = GetTickCount64() + 3000;
+    const std::uint64_t cpu_ready_deadline = smoke::Ticks() + 3000;
     while (cpu_workers_ready.load(std::memory_order_acquire) !=
                kCpuBoundedWorkers &&
-           GetTickCount64() < cpu_ready_deadline)
+           smoke::Ticks() < cpu_ready_deadline)
         std::this_thread::yield();
     isomr::BionicThreads::WorkerCpuSnapshot first_cpu_snapshot;
     if (cpu_workers_ready.load(std::memory_order_acquire) !=
@@ -7244,8 +7115,8 @@ int main() {
         }
     }
     bool cpu_advanced = false;
-    const ULONGLONG cpu_advance_deadline = GetTickCount64() + 3000;
-    while (!cpu_advanced && GetTickCount64() < cpu_advance_deadline) {
+    const std::uint64_t cpu_advance_deadline = smoke::Ticks() + 3000;
+    while (!cpu_advanced && smoke::Ticks() < cpu_advance_deadline) {
         isomr::BionicThreads::WorkerCpuSnapshot next_cpu_snapshot;
         if (!cpu_threads.TakeWorkerCpuSnapshot(&next_cpu_snapshot) ||
             next_cpu_snapshot.records.size() !=
@@ -7315,17 +7186,17 @@ int main() {
             return Fail("bionic-thread-cpu-join");
         }
     }
-    const ULONGLONG cpu_cleanup_deadline = GetTickCount64() + 2000;
+    const std::uint64_t cpu_cleanup_deadline = smoke::Ticks() + 2000;
     while ((cpu_threads.thread_count() != 0 ||
             cpu_threads.active_count() != 0) &&
-           GetTickCount64() < cpu_cleanup_deadline)
+           smoke::Ticks() < cpu_cleanup_deadline)
         std::this_thread::yield();
     cpu_sampler_stop.store(true, std::memory_order_release);
     cpu_sampler.join();
-    DWORD cpu_handle_final = 0;
+    std::uint32_t cpu_handle_final = 0;
     if (!cpu_sampler_ok.load(std::memory_order_acquire) ||
         cpu_threads.thread_count() != 0 || cpu_threads.active_count() != 0 ||
-        !GetProcessHandleCount(GetCurrentProcess(), &cpu_handle_final) ||
+        !smoke::OpenHandleCount(&cpu_handle_final) ||
         cpu_handle_final != cpu_handle_baseline ||
         !heap.Release(cpu_output, &lifecycle_error))
         return Fail("bionic-thread-cpu-lifetime-handle-cleanup");
@@ -7447,9 +7318,9 @@ int main() {
             return Fail("bionic-thread-execution-create");
         }
     }
-    const ULONGLONG execution_ready_deadline = GetTickCount64() + 3000;
+    const std::uint64_t execution_ready_deadline = smoke::Ticks() + 3000;
     while (execution_workers_ready.load(std::memory_order_acquire) != 3 &&
-           GetTickCount64() < execution_ready_deadline)
+           smoke::Ticks() < execution_ready_deadline)
         std::this_thread::yield();
     std::shared_ptr<isomr::WorkerExecutionTelemetry> telemetry0;
     std::shared_ptr<isomr::WorkerExecutionTelemetry> telemetry1;
@@ -7479,14 +7350,8 @@ int main() {
             isomr::BionicThreads::WorkerPcGroupState::kAvailable ||
         equal_execution.records[0].pc_group !=
             equal_execution.records[1].pc_group ||
-        equal_execution.records[0].host_residency ==
-            isomr::BionicThreads::WorkerHostResidency::kUnavailable ||
-        equal_execution.records[0].host_residency ==
-            isomr::BionicThreads::WorkerHostResidency::kSampleFailed ||
-        equal_execution.records[1].host_residency ==
-            isomr::BionicThreads::WorkerHostResidency::kUnavailable ||
-        equal_execution.records[1].host_residency ==
-            isomr::BionicThreads::WorkerHostResidency::kSampleFailed)
+        !HostResidencyExpected(equal_execution.records[0].host_residency) ||
+        !HostResidencyExpected(equal_execution.records[1].host_residency))
         return Fail("bionic-thread-execution-equal-pc-group");
     std::uint64_t local_execution_pc = 0;
     isomr::BionicThreads::WorkerExecutionRecord unavailable_execution_record;
@@ -7654,10 +7519,10 @@ int main() {
     const bool process_exit_worker_created =
         process_exit_threads.Create(
             process_exit_output, 0, *process_exit_import_call, 0) == 0;
-    const ULONGLONG process_exit_wait_deadline = GetTickCount64() + 2000;
+    const std::uint64_t process_exit_wait_deadline = smoke::Ticks() + 2000;
     bool process_exit_waiter_blocked = false;
     while (process_exit_worker_created &&
-           GetTickCount64() < process_exit_wait_deadline) {
+           smoke::Ticks() < process_exit_wait_deadline) {
         if (process_exit_import_entered.load(
                 std::memory_order_acquire) != 0 &&
             process_exit_sync.MutexTryLock(process_exit_mutex) == 0) {
@@ -7775,7 +7640,7 @@ int main() {
     const bool profile_loaded =
         profile_runtime.Load(file.path(), &profile_error);
     if (!profile_loaded || profile_runtime.module_count() != 1 ||
-        profile_runtime.import_count() != 980 ||
+        profile_runtime.import_count() != isomr::test::kRuntimeImports ||
         profile_runtime.initializer_count() != 0 ||
         profile_runtime.entry_point() == 0) {
         std::fprintf(stderr,
@@ -8022,7 +7887,7 @@ int main() {
                 &substitution_profile_result, &substitution_profile_error);
         const bool sub_shutdown =
             substitution_profile_runtime.Shutdown(&substitution_profile_error);
-        if (!sub_load || sub_imports != 981 || !sub_init || !sub_call ||
+        if (!sub_load || sub_imports != isomr::test::kRuntimeImports + 1 || !sub_init || !sub_call ||
             substitution_profile_result != 141 || !sub_shutdown)
             return Fail("aarch64-profile-code-substitution-call");
     }
@@ -8292,7 +8157,7 @@ int main() {
     trap_profile_arguments[1] =
         0x4700000000ULL + isomr::test::kFixtureImportSlot;
     if (!trap_profile_runtime.Load(file.path(), &trap_profile_error) ||
-        trap_profile_runtime.import_count() != 981 ||
+        trap_profile_runtime.import_count() != isomr::test::kRuntimeImports + 1 ||
         !trap_profile_runtime.RunInitializers(&trap_profile_error) ||
         trap_profile_runtime.Call(trap_profile_runtime.entry_point(),
                                   trap_profile_arguments,
@@ -8574,8 +8439,8 @@ int main() {
     std::fprintf(stderr, "ISOMR_IMPORT_DIAG size=%zu symbols=%zu\n",
                  integrated_runtime.imports().size(),
                  integrated_runtime.imports().symbol_count());
-    if (integrated_runtime.imports().size() != 980 ||
-        integrated_runtime.imports().symbol_count() != 1002 ||
+    if (integrated_runtime.imports().size() != isomr::test::kRuntimeImports ||
+        integrated_runtime.imports().symbol_count() != isomr::test::kRuntimeImports + 22 ||
         !integrated_runtime.imports().sealed() ||
         integrated_runtime.imports().Resolve("isomr_test_data") !=
             integrated_data_symbol ||
@@ -8617,8 +8482,12 @@ int main() {
         !integrated_runtime.imports().Resolve("getpwuid") ||
         integrated_runtime.files().mount_count() != 2 ||
         !integrated_runtime.AttachModules(&modules, &integrated_error) ||
-        !integrated_runtime.AttachCurrentThread(&integrated_error))
+        !integrated_runtime.AttachCurrentThread(&integrated_error)) {
+        std::fprintf(stderr, "ISOMR_ELF64 runtime imports=%zu error=%s\n",
+                     integrated_runtime.imports().size(),
+                     integrated_error.c_str());
         return Fail("bionic-runtime-initialize");
+    }
     const auto integrated_call =
         [&](std::string_view name, std::uint64_t first = 0,
             std::uint64_t second = 0,
@@ -8809,6 +8678,8 @@ int main() {
         integrated_call("dlsym", *global_handle, *missing_symbol) != 0 ||
         integrated_call("dlerror") == 0 ||
         integrated_call("dlerror") != 0 ||
+        integrated_call("dlsym", 0, *import_name) !=
+            integrated_runtime.imports().Resolve("malloc") ||
         integrated_call("dlsym", 1, *import_name) != 0 ||
         integrated_call("dlerror") == 0 ||
         integrated_call("dlerror") != 0)
@@ -8914,42 +8785,37 @@ int main() {
         integrated_call("__cxa_atexit", 0x2220, 22, 2) != 0 ||
         integrated_call("__cxa_atexit", 0, 0, 0) != UINT64_MAX)
         return Fail("bionic-atexit-register");
-    const std::vector<isomr::BionicFinalizer> integrated_finalizers =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (integrated_finalizers.size() != 2 ||
-        integrated_finalizers[0].function != 0x2220 ||
-        integrated_finalizers[0].argument != 22 ||
-        integrated_finalizers[1].function != 0x1110 ||
-        integrated_finalizers[1].argument != 11 ||
-        integrated_runtime.at_exit().size() != 2 ||
-        !integrated_runtime.at_exit().CompleteFinalizer())
+    isomr::RustModules& finalizers = integrated_runtime.rust_modules();
+    // Whether the next finalizer is `function(argument)`; asking twice must
+    // give the same one, as after a failed call.
+    const auto next_finalizer = [&](std::uint64_t function,
+                                    std::uint64_t argument) {
+        const auto first = finalizers.NextFinalizer();
+        const auto again = finalizers.NextFinalizer();
+        return first && again && first->function == function &&
+               first->argument == argument && again->function == function;
+    };
+    const auto complete_finalizer = [&] {
+        const auto next = finalizers.NextFinalizer();
+        return next && finalizers.CompleteFinalizer(*next);
+    };
+    if (!next_finalizer(0x2220, 22) || finalizers.finalizer_count() != 2 ||
+        !complete_finalizer())
         return Fail("bionic-atexit-order");
-    const std::vector<isomr::BionicFinalizer> remaining_finalizers =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (remaining_finalizers.size() != 1 ||
-        remaining_finalizers[0].function != 0x1110 ||
-        remaining_finalizers[0].argument != 11 ||
-        integrated_runtime.at_exit().size() != 1 ||
-        !integrated_runtime.at_exit().CompleteFinalizer() ||
-        integrated_runtime.at_exit().size() != 0 ||
-        !integrated_runtime.at_exit().DrainFinalizerPass().empty() ||
-        integrated_runtime.at_exit().CompleteFinalizer())
+    if (!next_finalizer(0x1110, 11) || finalizers.finalizer_count() != 1 ||
+        !complete_finalizer() || finalizers.finalizer_count() != 0 ||
+        complete_finalizer())
         return Fail("bionic-atexit-retry-suffix");
     if (integrated_call("__cxa_atexit", 0x3330, 33, 3) != 0 ||
         integrated_call("__cxa_atexit", 0x4440, 44, 4) != 0)
         return Fail("bionic-atexit-process-exit-register");
-    const std::vector<isomr::BionicFinalizer> discard_pending =
-        integrated_runtime.at_exit().DrainFinalizerPass();
-    if (discard_pending.size() != 2 ||
-        discard_pending[0].function != 0x4440 ||
-        !integrated_runtime.at_exit().CompleteFinalizer() ||
+    // One registered while the others run waits for them.
+    if (!next_finalizer(0x4440, 44) || !complete_finalizer() ||
         integrated_call("__cxa_atexit", 0x5550, 55, 5) != 0 ||
-        integrated_runtime.at_exit().size() != 2 ||
-        integrated_runtime.at_exit().DiscardForProcessExit() != 2 ||
-        integrated_runtime.at_exit().size() != 0 ||
-        !integrated_runtime.at_exit().DrainFinalizerPass().empty() ||
-        integrated_runtime.at_exit().CompleteFinalizer() ||
-        integrated_runtime.at_exit().DiscardForProcessExit() != 0)
+        !next_finalizer(0x3330, 33) || finalizers.finalizer_count() != 2 ||
+        finalizers.DiscardFinalizers() != 2 ||
+        finalizers.finalizer_count() != 0 || complete_finalizer() ||
+        finalizers.DiscardFinalizers() != 0)
         return Fail("bionic-atexit-process-exit-discard");
     const std::optional<std::uint64_t> integrated_process_errno =
         integrated_call("__errno");
@@ -8961,7 +8827,7 @@ int main() {
         integrated_call("getauxval", 6) != 4096 ||
         integrated_call("getauxval", 17) != 100 ||
         integrated_call("getauxval", 0xffffffffULL) != 0 ||
-        integrated_call("getpid") != GetCurrentProcessId() ||
+        integrated_call("getpid") != smoke::ProcessId() ||
         integrated_call("getuid") != 10000 ||
         integrated_call("geteuid") != 10000 ||
         integrated_call("getgid") != 10000 ||
@@ -8974,13 +8840,12 @@ int main() {
         getauxval_errno != 2)
         return Fail("bionic-process-getauxval");
     std::int32_t sysconf_errno = 0;
-    MEMORYSTATUSEX host_memory_status{};
-    host_memory_status.dwLength = sizeof(host_memory_status);
-    if (!GlobalMemoryStatusEx(&host_memory_status))
+    isomr::host::MemoryStatus host_memory_status;
+    if (!isomr::host::QueryMemoryStatus(&host_memory_status))
         return Fail("bionic-process-sysconf-host-memory");
     const std::uint64_t expected_physical_pages =
         std::min<std::uint64_t>(
-            host_memory_status.ullTotalPhys / 4096,
+            host_memory_status.total_physical / 4096,
             static_cast<std::uint64_t>(
                 std::numeric_limits<std::int64_t>::max()));
     if (!integrated_runtime.thread_state().SetCurrentErrno(
@@ -9023,7 +8888,7 @@ int main() {
     std::uint64_t mapping_value = 0;
     if (!integrated_mapping || *integrated_mapping == UINT64_MAX ||
         (*integrated_mapping & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         !integrated_runtime.heap().Read(*integrated_mapping,
                                         mapping_probe.data(),
                                         mapping_probe.size()) ||
@@ -9049,7 +8914,7 @@ int main() {
                                          &kMappingValue,
                                          sizeof(kMappingValue)) ||
         integrated_call("munmap", *integrated_mapping, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_runtime.heap().Read(*integrated_mapping, &mapping_value,
                                        sizeof(mapping_value)))
         return Fail("bionic-mappings-anonymous");
@@ -9081,7 +8946,7 @@ int main() {
                         UINT64_MAX, 0);
     if (!large_reservation || *large_reservation == UINT64_MAX ||
         (*large_reservation & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation ||
         integrated_runtime.heap().Read(*large_reservation, &mapping_value,
@@ -9099,7 +8964,7 @@ int main() {
         return Fail("bionic-mappings-large-prot-none");
     const std::uint64_t committed_pair = *large_reservation + 4096;
     if (integrated_call("mprotect", committed_pair, 8192, 3) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation + 8192 ||
         !integrated_runtime.heap().Read(committed_pair, mapping_probe.data(),
@@ -9124,13 +8989,13 @@ int main() {
                                          sizeof(kMappingValue)) ||
         integrated_call("madvise", committed_pair, 4096, 99) != UINT64_MAX ||
         integrated_call("mprotect", committed_pair, 8192, 0) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         integrated_runtime.heap().Read(committed_pair, &mapping_value,
                                        sizeof(mapping_value)) ||
         integrated_runtime.heap().Write(committed_pair, &kMappingValue,
                                         sizeof(kMappingValue)) ||
         integrated_call("mprotect", committed_pair, 8192, 1) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         !integrated_runtime.heap().Read(committed_pair + 4096,
                                         &mapping_value,
                                         sizeof(mapping_value)) ||
@@ -9140,7 +9005,7 @@ int main() {
                                         sizeof(kMappingValue)))
         return Fail("bionic-mappings-partial-protection");
     if (integrated_call("munmap", committed_pair, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 3 ||
+        integrated_runtime.rust_modules().mapping_count() != 3 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation + 4096 ||
         integrated_runtime.heap().Read(committed_pair, &mapping_value,
@@ -9152,7 +9017,7 @@ int main() {
         integrated_call("mprotect", committed_pair, 4096, 3) != UINT64_MAX ||
         integrated_call("munmap", *large_reservation,
                         kUnityReservationLength) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_runtime.heap().committed_bytes() !=
             committed_before_reservation)
         return Fail("bionic-mappings-partial-unmap");
@@ -9260,7 +9125,7 @@ int main() {
         !integrated_runtime.heap().Write(*integrated_allocation + 80,
                                          &remote_iovec,
                                          sizeof(remote_iovec)) ||
-        integrated_call("syscall", 270, GetCurrentProcessId(),
+        integrated_call("syscall", 270, smoke::ProcessId(),
                         *integrated_allocation + 64, 1,
                         *integrated_allocation + 80, 1, 0) !=
             kProcessVmSource.size() ||
@@ -9268,24 +9133,24 @@ int main() {
                                         process_vm_destination.data(),
                                         process_vm_destination.size()) ||
         process_vm_destination != kProcessVmSource ||
-        integrated_call("syscall", 270, GetCurrentProcessId() + 1ULL,
+        integrated_call("syscall", 270, smoke::ProcessId() + 1ULL,
                         *integrated_allocation + 64, 1,
                         *integrated_allocation + 80, 1, 0) != UINT64_MAX ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &process_vm_errno, &integrated_error) ||
         process_vm_errno != 3 ||
-        integrated_call("syscall", 270, GetCurrentProcessId(),
+        integrated_call("syscall", 270, smoke::ProcessId(),
                         *integrated_allocation + 64, 1,
                         *integrated_allocation + 80, 1, 1) != UINT64_MAX ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &process_vm_errno, &integrated_error) ||
         process_vm_errno != 22 ||
-        integrated_call("syscall", 270, GetCurrentProcessId(), 1, 1,
+        integrated_call("syscall", 270, smoke::ProcessId(), 1, 1,
                         *integrated_allocation + 80, 1, 0) != UINT64_MAX ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &process_vm_errno, &integrated_error) ||
         process_vm_errno != 14 ||
-        integrated_call("syscall", 270, GetCurrentProcessId(), 0, 0, 0, 0,
+        integrated_call("syscall", 270, smoke::ProcessId(), 0, 0, 0, 0,
                         0) != 0)
         return Fail("bionic-process-process-vm-readv");
     const isomr::BionicSignalStack requested_signal_stack{
@@ -9805,7 +9670,7 @@ int main() {
     if (!integrated_runtime.imports().Dispatch("__android_log_print",
                                                &log_registers,
                                                &integrated_error) ||
-        log_registers[0] != 9 || integrated_runtime.log().call_count() != 1)
+        log_registers[0] != 9 || integrated_runtime.rust_modules().log_count() != 1)
         return Fail("bionic-log-print");
     constexpr char kLogWriteMessage[] = "native-write";
     if (!integrated_runtime.heap().Write(*integrated_format + 176,
@@ -9819,7 +9684,7 @@ int main() {
     if (!integrated_runtime.imports().Dispatch("__android_log_write",
                                                &log_registers,
                                                &integrated_error) ||
-        log_registers[0] != 1 || integrated_runtime.log().call_count() != 2)
+        log_registers[0] != 1 || integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-write");
     log_registers[0] = 4;
     log_registers[1] = 1;
@@ -9827,7 +9692,7 @@ int main() {
     if (integrated_runtime.imports().Dispatch("__android_log_print",
                                               &log_registers,
                                               &integrated_error) ||
-        integrated_runtime.log().call_count() != 2)
+        integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-provenance");
     log_registers[0] = 4;
     log_registers[1] = *integrated_format + 144;
@@ -9835,7 +9700,7 @@ int main() {
     if (integrated_runtime.imports().Dispatch("__android_log_write",
                                               &log_registers,
                                               &integrated_error) ||
-        integrated_runtime.log().call_count() != 2)
+        integrated_runtime.rust_modules().log_count() != 2)
         return Fail("bionic-log-write-provenance");
     isomr::Aarch64ImportRegistry::Registers math_registers{};
     const float half_pi = 1.57079632679f;
@@ -9930,7 +9795,7 @@ int main() {
         integrated_call("uselocale", UINT64_MAX) != *integrated_locale ||
         integrated_call("freelocale", *integrated_locale) != 0 ||
         integrated_call("newlocale", 0, *integrated_path, 0) != 0 ||
-        integrated_runtime.locales().locale_count() != 0)
+        integrated_runtime.rust_modules().locale_count() != 0)
         return Fail("bionic-locales");
     constexpr std::array<std::uint8_t, 4> kUtf8Probe{0xf0, 0x9f, 0x8d, 0xac};
     std::uint32_t wide_probe = 0;
@@ -17685,7 +17550,7 @@ int main() {
                                          sizeof(thread_priority_list)))
         return Fail("guest-jni-process-thread-priority-setup");
     const int original_thread_priority =
-        GetThreadPriority(GetCurrentThread());
+        smoke::ThreadPriorityNow();
     const std::optional<std::uint64_t> priority_result =
         integrated_call("__isomr_jni_call_static_void_method_v",
                         *integrated_main_environment,
@@ -17693,16 +17558,16 @@ int main() {
                         *integrated_set_thread_priority,
                         *integrated_format + 352);
     const int mapped_thread_priority =
-        GetThreadPriority(GetCurrentThread());
+        smoke::ThreadPriorityNow();
     const bool priority_restored =
-        SetThreadPriority(GetCurrentThread(), original_thread_priority) !=
-        FALSE;
+        smoke::RestoreThreadPriority(original_thread_priority);
     thread_priority_arguments[0] = 0;
     if (!integrated_runtime.heap().Write(
             *integrated_format + 288, thread_priority_arguments.data(),
             sizeof(thread_priority_arguments)) ||
         priority_result != 0 ||
-        mapped_thread_priority != THREAD_PRIORITY_NORMAL ||
+        !smoke::PriorityIs(mapped_thread_priority, original_thread_priority,
+                           smoke::kNormalPriority) ||
         !priority_restored ||
         integrated_call("__isomr_jni_call_static_void_method_v",
                         *integrated_main_environment,
@@ -17739,7 +17604,7 @@ int main() {
                 std::this_thread::yield();
             if (!stop.stop_requested()) {
                 priority_worker_observation.store(
-                    GetThreadPriority(GetCurrentThread()),
+                    smoke::ThreadPriorityNow(),
                     std::memory_order_release);
                 while (!priority_worker_release.load(
                            std::memory_order_acquire) &&
@@ -17791,10 +17656,9 @@ int main() {
             ? integrated_call("getpriority", 0,
                               target_guest_thread_id)
             : std::nullopt;
-    DWORD_PTR process_affinity = 0;
-    DWORD_PTR system_affinity = 0;
-    const bool queried_process_affinity = GetProcessAffinityMask(
-        GetCurrentProcess(), &process_affinity, &system_affinity) != FALSE;
+    const std::uint64_t process_affinity =
+        isomr::host::ProcessAffinityMask();
+    const bool queried_process_affinity = process_affinity != 0;
     const std::uint32_t affinity_candidates =
         static_cast<std::uint32_t>(process_affinity);
     const std::uint32_t requested_affinity =
@@ -17843,7 +17707,7 @@ int main() {
         cross_thread_priority_result != 0 ||
         cross_thread_priority_read != 10 ||
         priority_worker_observation.load(std::memory_order_acquire) !=
-            THREAD_PRIORITY_LOWEST ||
+            smoke::kNice10Priority ||
         cross_thread_setpriority_result != 0 ||
         cross_thread_setpriority_read != 1 ||
         !queried_process_affinity || !wrote_affinity ||
@@ -17958,7 +17822,7 @@ int main() {
     constexpr std::uint64_t kGuestFailure =
         std::numeric_limits<std::uint64_t>::max();
     const std::wstring created_data_directory =
-        data_directory + L"\\created";
+        data_directory + SMOKE_SEP L"created";
     std::int32_t integrated_file_errno = 0;
     std::array<char, 5> integrated_current_directory{};
     if (integrated_call("getcwd", *integrated_path, 64) !=
@@ -18015,7 +17879,7 @@ int main() {
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &integrated_file_errno, &integrated_error) ||
         integrated_file_errno != 13 ||
-        GetFileAttributesW(data_directory.c_str()) == INVALID_FILE_ATTRIBUTES)
+        !smoke::Exists(data_directory))
         return Fail("bionic-files-mount-root-capability");
     isomr::BionicStatFs64 integrated_data_statfs{};
     if (!integrated_runtime.heap().Read(
@@ -18039,10 +17903,8 @@ int main() {
     if (!write_integrated_path("/data/created") ||
         integrated_call("mkdir", *integrated_path, 0777) != 0)
         return Fail("bionic-files-mkdir-create");
-    const DWORD created_data_attributes =
-        GetFileAttributesW(created_data_directory.c_str());
-    if (created_data_attributes == INVALID_FILE_ATTRIBUTES ||
-        (created_data_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+    if (!isomr::host::IsDirectory(
+            isomr::host::PathToUtf8(created_data_directory)) ||
         integrated_call("mkdir", *integrated_path, 0777) != kGuestFailure ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &integrated_file_errno, &integrated_error) ||
@@ -18054,18 +17916,18 @@ int main() {
         integrated_file_errno != 13)
         return Fail("bionic-files-mkdir-capability");
     const std::wstring removed_data_file =
-        created_data_directory + L"\\remove.bin";
+        created_data_directory + SMOKE_SEP L"remove.bin";
     const std::wstring removed_data_directory =
-        created_data_directory + L"\\empty";
+        created_data_directory + SMOKE_SEP L"empty";
     const std::wstring nonempty_data_directory =
-        created_data_directory + L"\\nonempty";
+        created_data_directory + SMOKE_SEP L"nonempty";
     const std::wstring nonempty_data_file =
-        nonempty_data_directory + L"\\keep.bin";
+        nonempty_data_directory + SMOKE_SEP L"keep.bin";
     const std::wstring utf8_data_file =
-        created_data_directory + L"\\caf\u00e9.bin";
+        created_data_directory + SMOKE_SEP L"caf\u00e9.bin";
     if (!WriteFixture(removed_data_file, asset_bytes) ||
-        !CreateDirectoryW(removed_data_directory.c_str(), nullptr) ||
-        !CreateDirectoryW(nonempty_data_directory.c_str(), nullptr) ||
+        !smoke::MakeDirectory(removed_data_directory) ||
+        !smoke::MakeDirectory(nonempty_data_directory) ||
         !WriteFixture(nonempty_data_file, asset_bytes) ||
         !WriteFixture(utf8_data_file, asset_bytes))
         return Fail("bionic-files-remove-fixture");
@@ -18197,7 +18059,7 @@ int main() {
             &integrated_file_errno, &integrated_error) ||
         integrated_file_errno != 9)
         return Fail("bionic-files-directory-close-stale");
-    if (!DeleteFileW(utf8_data_file.c_str()) ||
+    if (!smoke::RemoveFile(utf8_data_file) ||
         !write_integrated_path("/app/asset.bin") ||
         integrated_call("opendir", *integrated_path) != 0 ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
@@ -18220,8 +18082,7 @@ int main() {
         return Fail("bionic-files-directory-rejection");
     if (!write_integrated_path("/data/created/remove.bin") ||
         integrated_call("unlink", *integrated_path) != 0 ||
-        GetFileAttributesW(removed_data_file.c_str()) !=
-            INVALID_FILE_ATTRIBUTES ||
+        smoke::Exists(removed_data_file) ||
         integrated_call("unlink", *integrated_path) != kGuestFailure ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &integrated_file_errno, &integrated_error) ||
@@ -18232,8 +18093,7 @@ int main() {
             &integrated_file_errno, &integrated_error) ||
         integrated_file_errno != 21 ||
         integrated_call("remove", *integrated_path) != 0 ||
-        GetFileAttributesW(removed_data_directory.c_str()) !=
-            INVALID_FILE_ATTRIBUTES)
+        smoke::Exists(removed_data_directory))
         return Fail("bionic-files-remove-file-directory");
     if (!write_integrated_path("/data/created/nonempty") ||
         integrated_call("remove", *integrated_path) != kGuestFailure ||
@@ -18250,8 +18110,7 @@ int main() {
         !integrated_runtime.thread_state().ReadCurrentErrno(
             &integrated_file_errno, &integrated_error) ||
         integrated_file_errno != 13 ||
-        GetFileAttributesW(asset_path.c_str()) ==
-            INVALID_FILE_ATTRIBUTES ||
+        !smoke::Exists(asset_path) ||
         !write_integrated_path("/data/created/../escape") ||
         integrated_call("remove", *integrated_path) != kGuestFailure ||
         !integrated_runtime.thread_state().ReadCurrentErrno(
@@ -18304,8 +18163,7 @@ int main() {
             &integrated_file_errno, &integrated_error) ||
         integrated_file_errno != 13 ||
         integrated_runtime.files().open_file_count() != 0 ||
-        GetFileAttributesW(outside_created_path.c_str()) !=
-            INVALID_FILE_ATTRIBUTES)
+        smoke::Exists(outside_created_path))
         return Fail(
             "bionic-files-contained-create-no-side-effect");
     constexpr std::array<char, 6> kWritableContents{'n', 'a', 't', 'i', 'v',
@@ -18348,7 +18206,7 @@ int main() {
     if (!integrated_shared_mapping ||
         *integrated_shared_mapping == UINT64_MAX ||
         (*integrated_shared_mapping & 4095) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 1 ||
+        integrated_runtime.rust_modules().mapping_count() != 1 ||
         !integrated_runtime.heap().Read(*integrated_shared_mapping,
                                         integrated_mapping_prefix.data(),
                                         integrated_mapping_prefix.size()) ||
@@ -18389,7 +18247,7 @@ int main() {
         integrated_call("ftruncate", *integrated_reused_descriptor, 4096) !=
             0 ||
         integrated_call("munmap", *integrated_shared_mapping, 4096) != 0 ||
-        integrated_runtime.mappings().mapping_count() != 0 ||
+        integrated_runtime.rust_modules().mapping_count() != 0 ||
         integrated_call("pread", *integrated_reused_descriptor,
                         *integrated_allocation + 64,
                         sizeof(integrated_mapping_value), 128) !=
@@ -18789,7 +18647,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_stream =
         integrated_call("fopen", *integrated_path, *integrated_format);
     if (!integrated_stream || *integrated_stream == 0 ||
-        integrated_runtime.stdio().stream_count() != 1 ||
+        integrated_runtime.rust_modules().stream_count() != 1 ||
         integrated_runtime.files().open_file_count() != 1 ||
         integrated_call("fread", *integrated_allocation, 2, 3,
                         *integrated_stream) != 3 ||
@@ -18813,7 +18671,7 @@ int main() {
                             'S', 'O', 'M', 'R', '-', 'F', 'I', 'L', 'E'} ||
         integrated_call("fflush", *integrated_stream) != 0 ||
         integrated_call("fclose", *integrated_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-content-cleanup");
     // Mode-string parsing accepts bionic suffixes ("re" = read +
@@ -18859,7 +18717,7 @@ int main() {
         integrated_call("fileno", *cloexec_stream) ==
             UINT64_MAX ||
         integrated_call("fclose", *cloexec_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-extended");
     constexpr char kFdOpenMode[] = "r";
@@ -18878,7 +18736,7 @@ int main() {
         integrated_call("fileno", *fdopen_stream) !=
             *fdopen_descriptor ||
         integrated_call("fclose", *fdopen_stream) != 0 ||
-        integrated_runtime.stdio().stream_count() != 0 ||
+        integrated_runtime.rust_modules().stream_count() != 0 ||
         integrated_runtime.files().open_file_count() != 0)
         return Fail("bionic-stdio-fdopen");
     constexpr char kInvalidMode[] = "q";
@@ -18991,7 +18849,7 @@ int main() {
         integrated_call("mmap", 0, 4096, 3, 34, UINT64_MAX, 0);
     if (!integrated_cleanup_mapping ||
         *integrated_cleanup_mapping == UINT64_MAX ||
-        integrated_runtime.mappings().mapping_count() != 3)
+        integrated_runtime.rust_modules().mapping_count() != 3)
         return Fail("bionic-mappings-cleanup-setup");
     if (!integrated_runtime.heap().Write(*integrated_format,
                                          kReadBinaryMode,
@@ -19001,7 +18859,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_cleanup_stream =
         integrated_call("fopen", *integrated_path, *integrated_format);
     if (!integrated_cleanup_stream || *integrated_cleanup_stream == 0 ||
-        integrated_runtime.stdio().stream_count() != 1)
+        integrated_runtime.rust_modules().stream_count() != 1)
         return Fail("bionic-stdio-cleanup-setup");
     const bool integrated_main_destructor_rejected =
         !integrated_runtime.DetachCurrentThread(&integrated_error) &&
@@ -19022,8 +18880,8 @@ int main() {
             integrated_runtime.Shutdown(&integrated_error);
         if (!shutdown_ok ||
             integrated_runtime.jni().registered_native_count() != 0 ||
-            integrated_runtime.mappings().mapping_count() != 0 ||
-            integrated_runtime.stdio().stream_count() != 0 ||
+            integrated_runtime.rust_modules().mapping_count() != 0 ||
+            integrated_runtime.rust_modules().stream_count() != 0 ||
             integrated_runtime.signals().alternate_stack_count() != 0 ||
             integrated_runtime.signals().action_count() != 0 ||
             integrated_runtime.files().open_file_count() != 0 ||
@@ -19034,8 +18892,8 @@ int main() {
                          "actions=%zu files=%zu allocs=%zu\n",
                          (int)shutdown_ok, integrated_error.c_str(),
                          integrated_runtime.jni().registered_native_count(),
-                         integrated_runtime.mappings().mapping_count(),
-                         integrated_runtime.stdio().stream_count(),
+                         integrated_runtime.rust_modules().mapping_count(),
+                         integrated_runtime.rust_modules().stream_count(),
                          integrated_runtime.signals().alternate_stack_count(),
                          integrated_runtime.signals().action_count(),
                          integrated_runtime.files().open_file_count(),
@@ -19109,9 +18967,7 @@ int main() {
     std::puts("ISOMR_BIONIC_MEMORY bounds=pass realloc-oom=preserve");
     std::puts("ISOMR_BIONIC_MEMORY concurrency=4 allocations=clean");
     std::puts("ISOMR_NATIVE_BIONIC_MEMORY=pass");
-    std::printf("ISOMR_BIONIC_MEMOPS imports=%zu memset=0x%llx guest=0x%llx\n",
-                operation_imports.size(),
-                static_cast<unsigned long long>(memset_import),
+    std::printf("ISOMR_BIONIC_MEMOPS implementation=rust guest=0x%llx\n",
                 static_cast<unsigned long long>(
                     operation_jit.GetRegister(0)));
     std::puts("ISOMR_BIONIC_MEMOPS memcpy=pass memcpy-chk=bounded memmove=pass memcmp=pass memchr=found-missing-zero wmemchr=utf32-found-missing-zero strcpy=terminated-copy");
@@ -19231,7 +19087,7 @@ int main() {
     std::puts("ISOMR_BIONIC_NUMBERS imports=11 strtol-strtoll_l-endptr=pass locale-provenance=checked fp-vector=pass");
     std::puts("ISOMR_BIONIC_RANDOM rand-srand range=31bit repeat=pass");
     std::puts("ISOMR_BIONIC_FORMAT imports=4 snprintf=aarch64-x3-x7-v0-stack+0 full-truncate-size-query=pass vsnprintf=aarch64-va-list truncation=pass __vsprintf_chk=aarch64-x0-x4-va-list-fortified-fit-overflow-reject sscanf=aarch64-x2-x7-stack+0,+8 bounded-preflight integer-string-char-percent-n=pass mismatch=0 input-failure=-1");
-    std::puts("ISOMR_BIONIC_STDIO imports=46 streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass");
+    std::puts("ISOMR_BIONIC_STDIO implementation=rust streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass");
     std::puts("ISOMR_BIONIC_DYNAMIC_LOADER flags=lazy-now scopes=global,module,host export=guest import=cell,data handles=opaque errors=per-thread-clear reject=7 cleanup=pass");
     std::puts("ISOMR_BIONIC_DYNAMIC_LOADER dynamic-sibling=configured-only transactional-rollback-address-reuse initializer=once-same-thread-reentry unlocked quarantine=failed dlsym=visibility-checked process-exit-discard=unique-handle-all-references-active-work-rejected cleanup=pass");
     std::printf("ISOMR_BIONIC_RUNTIME imports=%zu components=27 sealed=pass\n",

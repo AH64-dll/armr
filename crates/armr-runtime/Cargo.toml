@@ -1,0 +1,14 @@
+[package]
+name = "armr-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Rust modules of the live ARMR game runtime, linked into the C++ host"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+armr-bionic = { path = "../armr-bionic" }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }

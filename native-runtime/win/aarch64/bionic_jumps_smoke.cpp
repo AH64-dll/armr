@@ -5,6 +5,7 @@
 #include "bionic_jumps.h"
 #include "bionic_jumps_fixture.h"
 #include "bionic_runtime.h"
+#include "elf64_fixture.h"
 #include "import_registry.h"
 
 #include <array>
@@ -85,10 +86,10 @@ int main() {
     if (!profile.Load(fixture.path(), &error) ||
         !profile.RunInitializers(&error) || profile.bionic() == nullptr)
         return Fail("runtime-load", error);
-    if (profile.import_count() != 980) {
+    if (profile.import_count() != isomr::test::kRuntimeImports) {
         std::fprintf(stderr,
-                     "ISOMR_BIONIC_JUMPS imports=%zu expected=980\n",
-                     profile.import_count());
+                     "ISOMR_BIONIC_JUMPS imports=%zu expected=%zu\n",
+                     profile.import_count(), isomr::test::kRuntimeImports);
         for (std::size_t i = 1; i <= profile.bionic()->imports().size();
              ++i) {
             const auto name =

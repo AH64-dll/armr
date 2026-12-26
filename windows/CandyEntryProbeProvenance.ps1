@@ -3,6 +3,9 @@ param()
 
 $script:ArmrCandyProbeDefaultInputPaths = @(
     "native-runtime/win/aarch64",
+    "crates/armr-runtime",
+    "crates/armr-bionic",
+    "Cargo.lock",
     "windows/Build-ArmrAarch64.ps1",
     "windows/Resolve-NativeJdk.ps1",
     "java-stubs/isomr/Probe.java")
@@ -23,6 +26,8 @@ function Get-ArmrCandyEntryProbeInputFiles {
         ".hpp",
         ".java",
         ".ps1",
+        ".rs",
+        ".toml",
         ".txt")
     $files = New-Object System.Collections.Generic.List[string]
     $repoPath = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')

@@ -1,18 +1,12 @@
 #pragma once
 
-#include "bionic_atexit.h"
 #include "bionic_assets.h"
 #include "bionic_files.h"
 #include "bionic_dynamic_loader.h"
-#include "bionic_locales.h"
-#include "bionic_log.h"
 #include "bionic_jumps.h"
-#include "bionic_mappings.h"
 #include "bionic_process.h"
-#include "bionic_random.h"
 #include "bionic_signals.h"
 #include "bionic_sync.h"
-#include "bionic_stdio.h"
 #include "bionic_thread_state.h"
 #include "bionic_threads.h"
 #include "bionic_time.h"
@@ -23,6 +17,7 @@
 #include "import_registry.h"
 #include "native_gles.h"
 #include "native_opensles.h"
+#include "rust_modules.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -66,19 +61,15 @@ public:
     GuestHeap& heap() { return heap_; }
     GuestAddressSpace& address_space() { return address_space_; }
     BionicThreadState& thread_state() { return thread_state_; }
-    BionicMappings& mappings() { return mappings_; }
     BionicFileSystem& files() { return files_; }
-    BionicStdio& stdio() { return stdio_; }
     BionicSignals& signals() { return signals_; }
     BionicTime& time() { return time_; }
     BionicDynamicLoader& dynamic_loader() { return dynamic_loader_; }
-    BionicAtExit& at_exit() { return at_exit_; }
-    BionicLocales& locales() { return locales_; }
+    RustModules& rust_modules() { return rust_modules_; }
     BionicSync& sync() { return sync_; }
     BionicTls& tls() { return tls_; }
     GuestJni& jni() { return jni_; }
     BionicAssets& assets() { return assets_; }
-    BionicLog& log() { return log_; }
     BionicJumps& jumps() { return jumps_; }
     BionicThreads& threads() { return threads_; }
     NativeGles& gles() { return gles_; }
@@ -92,10 +83,8 @@ private:
         kJumps,
         kTime,
         kSync,
-        kStdio,
+        kRustModules,
         kSignals,
-        kMappings,
-        kLocales,
         kAssets,
         kJni,
         kProcessIdentity,
@@ -110,18 +99,13 @@ private:
     BionicProcessIdentity process_identity_;
     BionicTime time_;
     BionicFileSystem files_;
-    BionicMappings mappings_;
-    BionicStdio stdio_;
     BionicSignals signals_;
     BionicDynamicLoader dynamic_loader_;
-    BionicAtExit at_exit_;
-    BionicLocales locales_;
-    BionicRandom random_;
+    RustModules rust_modules_;
     BionicSync sync_;
     BionicTls tls_;
     GuestJni jni_;
     BionicAssets assets_;
-    BionicLog log_;
     BionicJumps jumps_;
     NativeGles gles_;
     Aarch64ImportRegistry imports_;

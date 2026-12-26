@@ -1,5 +1,10 @@
 //! Checked bounded byte formatting using guest AAPCS64 register/stack or
 //! va_list arguments, without native variadic calls or raw host pointers.
+//! `render_guest` is shared with the live runtime (crates/armr-runtime).
+#[cfg_attr(
+    not(any(feature = "native-jit-fixture", feature = "thread-runtime")),
+    allow(dead_code)
+)]
 pub(crate) const NAMES: &[&str] = &[
     "snprintf",
     "sprintf",
@@ -8,11 +13,9 @@ pub(crate) const NAMES: &[&str] = &[
     "__vsnprintf_chk",
     "__vsprintf_chk",
 ];
-#[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
-mod typed {
+mod render {
+    use crate::cnumfmt::{digits, float};
     use crate::{DispatchError, Errno, GuestMemory};
-    use armr_cpu::owned::Registers;
-    use armr_memory::AddressSpace;
     const MAX: usize = 64 * 1024;
     const FIELD: usize = 4096;
     fn fault() -> DispatchError {
@@ -133,13 +136,65 @@ mod typed {
         *stack = a.checked_add(8).ok_or_else(fault)?;
         Ok(a)
     }
+    /// The argument registers and stack pointer of the calling guest code.
+    pub struct Frame {
+        pub general: [u64; 8],
+        pub vector: [u64; 8],
+        pub sp: u64,
+        /// False when the guest changed the FP control register, which makes
+        /// floating conversions unsupported.
+        pub default_fp_mode: bool,
+    }
+    /// Where the conversions' arguments are.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Arguments {
+        /// After `named` general-register arguments of a variadic call.
+        Variadic { named: usize },
+        /// In the AArch64 `va_list` at this address.
+        VaList(u64),
+    }
+    pub struct Rendered {
+        pub text: Vec<u8>,
+        /// The advanced va_list to store back: address and image.
+        pub va_list: Option<(u64, [u8; 32])>,
+    }
+    pub fn render_guest(
+        mem: &impl GuestMemory,
+        frame: &Frame,
+        format: u64,
+        arguments: Arguments,
+    ) -> Result<Rendered, DispatchError> {
+        let source = match arguments {
+            Arguments::Variadic { named } => Source::Direct {
+                gr: named,
+                vr: 0,
+                stack: frame.sp,
+            },
+            Arguments::VaList(addr) => Source::List {
+                addr,
+                va: Va::read(mem, addr)?,
+            },
+        };
+        let fmt = string(mem, format, MAX, true)?;
+        let mut args = Args {
+            mem,
+            r: frame,
+            source,
+        };
+        let text = render(&fmt, &mut args)?;
+        let va_list = match args.source {
+            Source::List { addr, va } => Some((addr, va.wire())),
+            Source::Direct { .. } => None,
+        };
+        Ok(Rendered { text, va_list })
+    }
     enum Source {
         Direct { gr: usize, vr: usize, stack: u64 },
         List { addr: u64, va: Va },
     }
     struct Args<'a, M> {
         mem: &'a M,
-        r: &'a Registers,
+        r: &'a Frame,
         source: Source,
     }
     impl<M: GuestMemory> Args<'_, M> {
@@ -148,12 +203,12 @@ mod typed {
                 Source::List { va, .. } => va.next(fp)?,
                 Source::Direct { gr, vr, stack } => {
                     if fp && *vr < 8 {
-                        let v = self.r.v[*vr][0];
+                        let v = self.r.vector[*vr];
                         *vr += 1;
                         return Ok(v);
                     }
                     if !fp && *gr < 8 {
-                        let v = self.r.x[*gr];
+                        let v = self.r.general[*gr];
                         *gr += 1;
                         return Ok(v);
                     }
@@ -200,24 +255,6 @@ mod typed {
             *i += 1;
         }
         Ok(n)
-    }
-    fn digits(mut n: u64, base: u64, upper: bool) -> Vec<u8> {
-        let table = if upper {
-            b"0123456789ABCDEF"
-        } else {
-            b"0123456789abcdef"
-        };
-        let mut b = [0; 64];
-        let mut i = 64;
-        loop {
-            i -= 1;
-            b[i] = table[(n % base) as usize];
-            n /= base;
-            if n == 0 {
-                break;
-            }
-        }
-        b[i..].to_vec()
     }
     fn sign(negative: bool, f: &Flags) -> &'static [u8] {
         if negative {
@@ -314,84 +351,6 @@ mod typed {
             body = zeros;
         }
         pad(out, prefix, &body, width, f, p.is_none())
-    }
-    fn trim(mut s: String) -> String {
-        if s.contains('.') {
-            while s.ends_with('0') {
-                s.pop();
-            }
-            if s.ends_with('.') {
-                s.pop();
-            }
-        }
-        s
-    }
-    fn scientific(x: f64, p: usize) -> Result<(String, i32), DispatchError> {
-        let s = format!("{:.*e}", p, x);
-        let (m, e) = s.rsplit_once('e').ok_or_else(unsupported)?;
-        Ok((m.into(), e.parse().map_err(|_| unsupported())?))
-    }
-    fn exponent(m: String, e: i32, upper: bool) -> String {
-        format!(
-            "{}{}{}{:02}",
-            m,
-            if upper { 'E' } else { 'e' },
-            if e < 0 { '-' } else { '+' },
-            e.unsigned_abs()
-        )
-    }
-    fn float(x: f64, conv: u8, p: Option<usize>, alt: bool) -> Result<String, DispatchError> {
-        let x = x.abs();
-        let upper = conv.is_ascii_uppercase();
-        if x.is_nan() {
-            return Ok(if upper { "NAN" } else { "nan" }.into());
-        }
-        if x.is_infinite() {
-            return Ok(if upper { "INF" } else { "inf" }.into());
-        }
-        match conv.to_ascii_lowercase() {
-            b'f' => {
-                let p = p.unwrap_or(6);
-                let mut s = format!("{:.*}", p, x);
-                if alt && p == 0 {
-                    s.push('.')
-                }
-                Ok(s)
-            }
-            b'e' => {
-                let p = p.unwrap_or(6);
-                let (mut m, e) = scientific(x, p)?;
-                if alt && p == 0 {
-                    m.push('.')
-                }
-                Ok(exponent(m, e, upper))
-            }
-            b'g' => {
-                let p = p.unwrap_or(6).max(1);
-                let (mut m, e) = scientific(x, p - 1)?;
-                if e < -4 || e >= p as i32 {
-                    if alt && p == 1 {
-                        m.push('.')
-                    } else if !alt {
-                        m = trim(m)
-                    }
-                    Ok(exponent(m, e, upper))
-                } else {
-                    let n = (p as i32 - (e + 1)).max(0) as usize;
-                    if n > FIELD {
-                        return Err(limit());
-                    }
-                    let mut s = format!("{:.*}", n, x);
-                    if alt && n == 0 {
-                        s.push('.')
-                    } else if !alt {
-                        s = trim(s)
-                    }
-                    Ok(s)
-                }
-            }
-            _ => Err(unsupported()),
-        }
     }
     fn render<M: GuestMemory>(fmt: &[u8], a: &mut Args<'_, M>) -> Result<Vec<u8>, DispatchError> {
         let mut out = Vec::new();
@@ -520,27 +479,37 @@ mod typed {
                         pad(&mut out, b"0x", &z, width, &f, p.is_none())?
                     }
                 }
-                b'f' | b'F' | b'e' | b'E' | b'g' | b'G' if matches!(len, Len::Default | Len::L) => {
-                    if a.r.fpcr != 0 {
+                b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A'
+                    if matches!(len, Len::Default | Len::L) =>
+                {
+                    if !a.r.default_fp_mode {
                         return Err(DispatchError::UnsupportedFpMode);
                     }
                     let x = f64::from_bits(a.next(true)?);
-                    let b = float(x, conv, p, f.alt)?;
-                    pad(
-                        &mut out,
-                        sign(x.is_sign_negative(), &f),
-                        b.as_bytes(),
-                        width,
-                        &f,
-                        x.is_finite(),
-                    )?
+                    let b = float(x, conv, p, f.alt).ok_or_else(limit)?;
+                    let mut prefix = sign(x.is_sign_negative(), &f).to_vec();
+                    let mut body = b.as_bytes();
+                    // Zero padding goes between "0x" and the digits.
+                    if matches!(conv, b'a' | b'A') && x.is_finite() {
+                        prefix.extend_from_slice(&body[..2]);
+                        body = &body[2..];
+                    }
+                    pad(&mut out, &prefix, body, width, &f, x.is_finite())?
                 }
-                // %n, positional, %m, wide char, long double, hex FP unsupported.
+                // %n, positional, %m, wide char, long double unsupported.
                 _ => return Err(unsupported()),
             }
         }
         Ok(out)
     }
+}
+pub use render::{render_guest, Arguments, Frame, Rendered};
+#[cfg(any(feature = "native-jit-fixture", feature = "thread-runtime"))]
+mod typed {
+    use super::{render_guest, Arguments, Frame};
+    use crate::{DispatchError, GuestMemory};
+    use armr_cpu::owned::Registers;
+    use armr_memory::AddressSpace;
     pub(crate) struct Prepared {
         dst: u64,
         bytes: Vec<u8>,
@@ -552,27 +521,28 @@ mod typed {
         r: &Registers,
         mem: &impl GuestMemory,
     ) -> Result<Prepared, DispatchError> {
-        let d = |gr| Source::Direct {
-            gr,
-            vr: 0,
-            stack: r.sp,
-        };
-        let v = |addr| Va::read(mem, addr).map(|va| Source::List { addr, va });
+        let d = |named| Arguments::Variadic { named };
+        let v = Arguments::VaList;
         let (size, obj, fmt, source) = match name {
             "snprintf" => (Some(r.x[1]), None, r.x[2], d(3)),
             "sprintf" => (None, None, r.x[1], d(2)),
-            "vsnprintf" => (Some(r.x[1]), None, r.x[2], v(r.x[3])?),
-            "vsprintf" => (None, None, r.x[1], v(r.x[2])?),
-            "__vsnprintf_chk" => (Some(r.x[1]), Some(r.x[3]), r.x[4], v(r.x[5])?),
-            "__vsprintf_chk" => (None, Some(r.x[2]), r.x[3], v(r.x[4])?),
+            "vsnprintf" => (Some(r.x[1]), None, r.x[2], v(r.x[3])),
+            "vsprintf" => (None, None, r.x[1], v(r.x[2])),
+            "__vsnprintf_chk" => (Some(r.x[1]), Some(r.x[3]), r.x[4], v(r.x[5])),
+            "__vsprintf_chk" => (None, Some(r.x[2]), r.x[3], v(r.x[4])),
             _ => return Err(DispatchError::UnknownImport),
         };
         if size.zip(obj).is_some_and(|(n, o)| n > o) {
             return Err(DispatchError::Fortify);
         }
-        let fmt = string(mem, fmt, MAX, true)?;
-        let mut a = Args { mem, r, source };
-        let mut bytes = render(&fmt, &mut a)?;
+        let frame = Frame {
+            general: std::array::from_fn(|i| r.x[i]),
+            vector: std::array::from_fn(|i| r.v[i][0]),
+            sp: r.sp,
+            default_fp_mode: r.fpcr == 0,
+        };
+        let rendered = render_guest(mem, &frame, fmt, source)?;
+        let (mut bytes, va) = (rendered.text, rendered.va_list);
         let count = bytes.len() as u64;
         if size.is_none() && obj.is_some_and(|n| count + 1 > n) {
             return Err(DispatchError::Fortify);
@@ -584,10 +554,6 @@ mod typed {
             bytes.truncate(write.saturating_sub(1).min(count) as usize);
             bytes.push(0)
         }
-        let va = match a.source {
-            Source::List { addr, va } => Some((addr, va.wire())),
-            _ => None,
-        };
         Ok(Prepared {
             dst: r.x[0],
             bytes,
@@ -608,10 +574,12 @@ mod typed {
                 let end = self
                     .dst
                     .checked_add(self.bytes.len() as u64)
-                    .ok_or_else(fault)?;
-                let vend = a.checked_add(b.len() as u64).ok_or_else(fault)?;
+                    .ok_or(DispatchError::GuestMemory(crate::Errno::FAULT))?;
+                let vend = a
+                    .checked_add(b.len() as u64)
+                    .ok_or(DispatchError::GuestMemory(crate::Errno::FAULT))?;
                 if !self.bytes.is_empty() && self.dst < vend && *a < end {
-                    return Err(unsupported());
+                    return Err(DispatchError::FormatUnsupported);
                 }
             }
             GuestMemory::write(m, self.dst, &self.bytes).map_err(DispatchError::GuestMemory)?;

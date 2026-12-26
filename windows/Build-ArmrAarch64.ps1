@@ -216,9 +216,22 @@ $angle = Resolve-AngleRoot -Requested $AngleRoot `
     -ResolvedBoostInclude $boost
 $jdk = Resolve-ArmrNativeJdk -Requested $JavaHome
 $vcvars64 = Resolve-MsvcEnvironment
-foreach ($tool in @("cmake.exe", "ninja.exe")) {
+foreach ($tool in @("cmake.exe", "ninja.exe", "cargo.exe")) {
     if ($null -eq (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "$tool is required for the native AArch64 execution build."
+    }
+}
+# CMake builds the Rust runtime modules (crates/armr-runtime) for the MSVC ABI,
+# whatever rustup's default host is.
+if (Get-Command rustup.exe -ErrorAction SilentlyContinue) {
+    Push-Location -LiteralPath $repoRoot
+    try {
+        & rustup.exe target add x86_64-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) {
+            throw "rustup could not install the x86_64-pc-windows-msvc target."
+        }
+    } finally {
+        Pop-Location
     }
 }
 
@@ -334,37 +347,34 @@ if (-not $candyProbeProvenanceStatus.Current) {
         $candyProbeProvenanceStatus.Reason
 }
 
-# Real sound: the Rust audio output library (crates/armr-audio-host), loaded
-# by the runtime from the executable's directory. Optional: without it, or
-# without an output device, games keep the old silent, timed playback.
+# Two more Rust outputs next to the runtime: the sound library
+# (crates/armr-audio-host), which the runtime loads from its own folder, and
+# armr.exe (crates/armr-cli), which imports, runs and stops games.
 $audioHostOutput = Join-Path $buildDir "armr_audio_host.dll"
-$cargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
-if ($cargoCommand) {
-    # rustup and Cargo read rust-toolchain.toml and .cargo\config.toml from the
-    # current directory, so build from the repository root. The explicit target
-    # directory overrides CARGO_TARGET_DIR, which would leave a stale DLL here.
-    Push-Location -LiteralPath $repoRoot
-    try {
-        & $cargoCommand.Source build --locked --release -p armr-audio-host `
-            --target-dir (Join-Path $repoRoot "target")
-        $cargoExitCode = $LASTEXITCODE
-    } finally {
-        Pop-Location
-    }
-    if ($cargoExitCode -ne 0) {
-        throw "Rust audio host build failed with exit code $cargoExitCode."
-    }
-    Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr_audio_host.dll") `
-        -Destination $audioHostOutput -Force
-} else {
-    Write-Warning ("cargo.exe was not found, so games will run without sound. " +
-        "Install Rust from https://rustup.rs and run this script again.")
-    $audioHostOutput = "(not built: cargo.exe missing)"
+$armrOutput = Join-Path $buildDir "armr.exe"
+# rustup and Cargo read rust-toolchain.toml and .cargo\config.toml from the
+# current directory, so build from the repository root. The explicit target
+# directory overrides CARGO_TARGET_DIR, which would leave stale files here.
+Push-Location -LiteralPath $repoRoot
+try {
+    & cargo.exe build --locked --release -p armr-audio-host -p armr-cli `
+        --target-dir (Join-Path $repoRoot "target")
+    $cargoExitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
 }
+if ($cargoExitCode -ne 0) {
+    throw "Rust audio host and armr build failed with exit code $cargoExitCode."
+}
+Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr_audio_host.dll") `
+    -Destination $audioHostOutput -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr.exe") `
+    -Destination $armrOutput -Force
 
 [pscustomobject]@{
     Build = "ok"
     AudioHostOutput = $audioHostOutput
+    ArmrOutput = $armrOutput
     Aarch64Output = $output
     Elf64Output = $elfOutput
     BionicJumpsOutput = $jumpsOutput

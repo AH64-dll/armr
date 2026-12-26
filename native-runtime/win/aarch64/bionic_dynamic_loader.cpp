@@ -489,12 +489,23 @@ bool BionicDynamicLoader::Dlsym(std::uint64_t handle,
     const std::lock_guard lock(mutex_);
     *result = 0;
     const auto found = handles_.find(handle);
+    // RTLD_DEFAULT is 0 on 64-bit Android and searches every library.
+    // RTLD_NEXT is -1; games use it to reach the system's version of a
+    // function they define themselves, so it searches the system libraries.
+    constexpr std::uint64_t kDefaultHandle = 0;
+    constexpr std::uint64_t kNextHandle = ~std::uint64_t{0};
+    const bool pseudo_handle =
+        handle == kDefaultHandle || handle == kNextHandle;
     if (shutdown_ || modules_ == nullptr || imports_ == nullptr ||
-        !imports_->sealed() || found == handles_.end())
+        !imports_->sealed() || (found == handles_.end() && !pseudo_handle))
         return SetPendingErrorLocked("dlsym handle is not owned", error);
 
     std::optional<std::uint64_t> address;
-    const Handle& selected = found->second;
+    Handle pseudo{};
+    pseudo.kind = handle == kDefaultHandle ? HandleKind::Global
+                                           : HandleKind::HostDependency;
+    const Handle& selected =
+        found != handles_.end() ? found->second : pseudo;
     const std::optional<std::uint32_t> guest_thread =
         threads_->CurrentGuestThreadId();
     const auto module_visible =

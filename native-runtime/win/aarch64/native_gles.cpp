@@ -828,6 +828,9 @@ std::size_t RequestedPresentCaptureEvery() {
 #include "native_gles_posix_helpers.inc"
 #endif  // _WIN32
 
+// Float argument `index` of a call. Floats are counted on their own, not
+// together with the integer arguments: in glUniform2f(location, x, y) the
+// location is in x0, x is float argument 0 and y is float argument 1.
 float FloatArgument(const Aarch64ImportRegistry::Registers& registers,
                     std::size_t index) {
     float value = 0.0F;
@@ -842,6 +845,52 @@ float FloatArgument(const Aarch64ImportRegistry::Registers& registers,
 // 3D-upload registrations inside RegisterDeferredGlesImports.
 static std::size_t GlPixelComponentCount(std::uint32_t format);
 static std::size_t GlPixelComponentSize(std::uint32_t type);
+
+// Bytes per pixel that glReadPixels writes; 0 for an unknown combination.
+static std::size_t GlReadPixelSize(std::uint32_t format, std::uint32_t type) {
+    switch (type) {
+        case 0x8033:  // GL_UNSIGNED_SHORT_4_4_4_4
+        case 0x8034:  // GL_UNSIGNED_SHORT_5_5_5_1
+        case 0x8363:  // GL_UNSIGNED_SHORT_5_6_5
+            return 2;
+        case 0x8368:  // GL_UNSIGNED_INT_2_10_10_10_REV
+        case 0x8c3b:  // GL_UNSIGNED_INT_10F_11F_11F_REV
+        case 0x8c3e:  // GL_UNSIGNED_INT_5_9_9_9_REV
+        case 0x84fa:  // GL_UNSIGNED_INT_24_8
+            return 4;
+        default:
+            break;
+    }
+    std::size_t components = GlPixelComponentCount(format);
+    switch (format) {
+        case 0x8d94:  // GL_RED_INTEGER
+        case 0x1902:  // GL_DEPTH_COMPONENT
+            components = 1;
+            break;
+        case 0x8228:  // GL_RG_INTEGER
+            components = 2;
+            break;
+        case 0x8d98:  // GL_RGB_INTEGER
+            components = 3;
+            break;
+        case 0x8d99:  // GL_RGBA_INTEGER
+            components = 4;
+            break;
+        default:
+            break;
+    }
+    switch (type) {
+        case 0x1400:  // GL_BYTE
+            return components;
+        case 0x1402:  // GL_SHORT
+        case 0x8d61:  // GL_HALF_FLOAT_OES
+            return components * 2;
+        case 0x1404:  // GL_INT
+            return components * 4;
+        default:
+            return components * GlPixelComponentSize(type);
+    }
+}
 
 std::atomic<double> NativeGles::process_present_pacing_fps_{0.0};
 std::atomic<std::int32_t> NativeGles::process_initial_surface_width_{0};
@@ -2505,7 +2554,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                           std::string* dispatch_error) {
                 const float value = FloatArgument(*registers, 0);
                 const GLboolean invert =
-                    static_cast<GLboolean>((*registers)[1] & 0xffU);
+                    static_cast<GLboolean>((*registers)[0] & 0xffU);
                 (*registers)[0] = 0;
                 if (!gate("glSampleCoverage", dispatch_error)) return false;
                 glSampleCoverage(value, invert);
@@ -2533,7 +2582,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                           std::string* dispatch_error) {
                 const GLenum target = static_cast<GLenum>((*registers)[0]);
                 const GLenum pname = static_cast<GLenum>((*registers)[1]);
-                const float param = FloatArgument(*registers, 2);
+                const float param = FloatArgument(*registers, 0);
                 (*registers)[0] = 0;
                 if (!gate("glTexParameterf", dispatch_error)) return false;
                 glTexParameterf(target, pname, param);
@@ -4980,10 +5029,9 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 if (!gate("glClearBufferfi", dispatch_error)) return false;
                 const GLenum buffer = static_cast<GLenum>((*registers)[0]);
                 const GLint drawbuffer = static_cast<GLint>((*registers)[1]);
-                GLfloat depth = 0.0f;
-                std::memcpy(&depth, &(*registers)[2], sizeof(depth));
-                glClearBufferfi(buffer, drawbuffer, depth,
-                                static_cast<GLint>((*registers)[3]));
+                glClearBufferfi(buffer, drawbuffer,
+                                FloatArgument(*registers, 0),
+                                static_cast<GLint>((*registers)[2]));
                 (*registers)[0] = 0;
                 return CheckGlCall("glClearBufferfi", dispatch_error);
             },
@@ -6295,17 +6343,53 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                              "glReadPixels size exceeds the supported bound");
                     return false;
                 }
-                std::vector<std::uint8_t> host(
-                    static_cast<std::size_t>(width) *
-                    static_cast<std::size_t>(height) * 4U);
                 if (!gate("glReadPixels", dispatch_error)) return false;
+                GLint pack_buffer = 0;
+                glGetIntegerv(0x88ed,  // GL_PIXEL_PACK_BUFFER_BINDING
+                              &pack_buffer);
+                (void)glGetError();  // Unknown to an ES 2 context.
+                if (pack_buffer != 0) {
+                    // `pixels` is an offset into the bound buffer.
+                    glReadPixels(x, y, width, height, format, type,
+                                 reinterpret_cast<void*>(
+                                     static_cast<std::uintptr_t>(pixels)));
+                    return CheckGlCall("glReadPixels", dispatch_error);
+                }
+                const std::size_t pixel_size = GlReadPixelSize(format, type);
+                if (pixel_size == 0) {
+                    SetError(dispatch_error,
+                             "glReadPixels format is unsupported");
+                    return false;
+                }
+                // Rows start at multiples of the pack alignment. Only the
+                // pixels go to the guest, never the padding after them.
+                GLint alignment = 4;
+                glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+                const std::size_t row =
+                    static_cast<std::size_t>(width) * pixel_size;
+                const std::size_t align =
+                    static_cast<std::size_t>(std::max(alignment, 1));
+                const std::size_t stride = (row + align - 1) / align * align;
+                if (stride * static_cast<std::size_t>(height) >
+                    kMaxBufferData) {
+                    SetError(dispatch_error,
+                             "glReadPixels size exceeds the supported bound");
+                    return false;
+                }
+                std::vector<std::uint8_t> host(
+                    stride * static_cast<std::size_t>(height));
                 glReadPixels(x, y, width, height, format, type, host.data());
                 if (!CheckGlCall("glReadPixels", dispatch_error)) return false;
-                if (pixels != 0 &&
-                    !memory_->Write(pixels, host.data(), host.size())) {
-                    SetError(dispatch_error,
-                             "glReadPixels output is unwritable");
-                    return false;
+                for (std::size_t line = 0;
+                     pixels != 0 && row != 0 &&
+                     line < static_cast<std::size_t>(height);
+                     ++line) {
+                    if (!memory_->Write(pixels + line * stride,
+                                        host.data() + line * stride, row)) {
+                        SetError(dispatch_error,
+                                 "glReadPixels output is unwritable");
+                        return false;
+                    }
                 }
                 return true;
             },
@@ -6659,8 +6743,8 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLint location = static_cast<GLint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
-                const float y = FloatArgument(*registers, 2);
+                const float x = FloatArgument(*registers, 0);
+                const float y = FloatArgument(*registers, 1);
                 (*registers)[0] = 0;
                 if (!gate("glUniform2f", dispatch_error)) return false;
                 glUniform2f(location, x, y);
@@ -6715,9 +6799,9 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLint location = static_cast<GLint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
-                const float y = FloatArgument(*registers, 2);
-                const float z = FloatArgument(*registers, 3);
+                const float x = FloatArgument(*registers, 0);
+                const float y = FloatArgument(*registers, 1);
+                const float z = FloatArgument(*registers, 2);
                 (*registers)[0] = 0;
                 if (!gate("glUniform3f", dispatch_error)) return false;
                 glUniform3f(location, x, y, z);
@@ -6909,7 +6993,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLuint index = static_cast<GLuint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
+                const float x = FloatArgument(*registers, 0);
                 (*registers)[0] = 0;
                 if (!gate("glVertexAttrib1f", dispatch_error)) return false;
                 glVertexAttrib1f(index, x);
@@ -6942,8 +7026,8 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLuint index = static_cast<GLuint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
-                const float y = FloatArgument(*registers, 2);
+                const float x = FloatArgument(*registers, 0);
+                const float y = FloatArgument(*registers, 1);
                 (*registers)[0] = 0;
                 if (!gate("glVertexAttrib2f", dispatch_error)) return false;
                 glVertexAttrib2f(index, x, y);
@@ -6956,9 +7040,9 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLuint index = static_cast<GLuint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
-                const float y = FloatArgument(*registers, 2);
-                const float z = FloatArgument(*registers, 3);
+                const float x = FloatArgument(*registers, 0);
+                const float y = FloatArgument(*registers, 1);
+                const float z = FloatArgument(*registers, 2);
                 (*registers)[0] = 0;
                 if (!gate("glVertexAttrib3f", dispatch_error)) return false;
                 glVertexAttrib3f(index, x, y, z);
@@ -6971,10 +7055,10 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             [this, gate](Aarch64ImportRegistry::Registers* registers,
                           std::string* dispatch_error) {
                 const GLuint index = static_cast<GLuint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 1);
-                const float y = FloatArgument(*registers, 2);
-                const float z = FloatArgument(*registers, 3);
-                const float w = FloatArgument(*registers, 4);
+                const float x = FloatArgument(*registers, 0);
+                const float y = FloatArgument(*registers, 1);
+                const float z = FloatArgument(*registers, 2);
+                const float w = FloatArgument(*registers, 3);
                 (*registers)[0] = 0;
                 if (!gate("glVertexAttrib4f", dispatch_error)) return false;
                 glVertexAttrib4f(index, x, y, z, w);

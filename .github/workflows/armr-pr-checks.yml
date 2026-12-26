@@ -57,6 +57,10 @@ jobs:
           persist-credentials: false
       - name: Build the runtime core, run the host tests
         run: xtask/linux_core.sh --provision
+      - name: Build and run the ARM64 test game
+        run: |
+          tests/game/build.sh
+          env -u DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 tests/game/run.sh
       - name: Upload the Linux runtime build
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

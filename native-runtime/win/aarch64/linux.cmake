@@ -13,7 +13,7 @@
 #   ArmrNativeGlesSmoke     guest GLES on the system EGL/GLES in an SDL2
 #                           window (runs under xvfb-run when no display)
 #   ArmrCtrEntryProbe       the profile-driven game host (--game <id>);
-#                           linux/start-game.sh runs it
+#                           `armr run` starts it
 #
 # Graphics use the system EGL and OpenGL ES (Mesa or the GPU vendor's
 # driver) and an SDL2 window instead of ANGLE and Win32. Not yet on Linux:
@@ -62,26 +62,16 @@ add_executable(ArmrAarch64Smoke aarch64_smoke.cpp)
 target_compile_features(ArmrAarch64Smoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
+include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
-    bionic_atexit.cpp
     bionic_assets.cpp
     bionic_dynamic_loader.cpp
     bionic_files.cpp
-    bionic_format.cpp
-    bionic_locales.cpp
-    bionic_log.cpp
     bionic_jumps.cpp
-    bionic_math.cpp
-    bionic_numbers.cpp
     bionic_memory.cpp
-    bionic_mappings.cpp
-    bionic_memory_ops.cpp
     bionic_process.cpp
-    bionic_properties.cpp
-    bionic_random.cpp
-    bionic_stdio.cpp
     bionic_runtime.cpp
     bionic_signals.cpp
     bionic_sync.cpp
@@ -93,6 +83,7 @@ add_library(ArmrRuntimeCore STATIC
     candy_vorbis_host.cpp
     candy_rapidjson_host.cpp
     pvz_inflate_host.cpp
+    rust_modules.cpp
     candy_entry_bridge.cpp
     elf64_loader.cpp
     elf64_modules.cpp
@@ -120,6 +111,7 @@ target_include_directories(ArmrRuntimeCore SYSTEM PRIVATE
 # SDL, so the X11 macros never reach the runtime's other sources.
 target_compile_definitions(ArmrRuntimeCore PUBLIC EGL_NO_X11)
 target_link_libraries(ArmrRuntimeCore PUBLIC
+    ArmrRustRuntime
     dynarmic PkgConfig::ISOMR_LUAJIT PkgConfig::ISOMR_VORBISFILE
     PkgConfig::ISOMR_EGL PkgConfig::ISOMR_GLES PkgConfig::ISOMR_SDL2
     Threads::Threads ${CMAKE_DL_LIBS})
@@ -135,6 +127,11 @@ target_link_libraries(ArmrHostPlatformSmoke PRIVATE ArmrRuntimeCore)
 
 add_executable(ArmrNativeGlesSmoke native_gles_smoke.cpp)
 target_link_libraries(ArmrNativeGlesSmoke PRIVATE ArmrRuntimeCore)
+
+# The same large test Windows runs: ELF loading, guest memory, libc, threads,
+# JNI and the import registry against hand-made AArch64 fixtures.
+add_executable(ArmrElf64Smoke elf64_smoke.cpp elf64_fixture.cpp)
+target_link_libraries(ArmrElf64Smoke PRIVATE ArmrRuntimeCore)
 
 # The profile-driven game host: ArmrCtrEntryProbe --game <id>.
 add_executable(ArmrCtrEntryProbe ctr_entry_probe.cpp ctr_entry_bridge.cpp)
@@ -155,6 +152,13 @@ add_test(NAME host-platform COMMAND ArmrHostPlatformSmoke)
 add_test(NAME native-gles COMMAND sh -c
     "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$0\"; else exec xvfb-run -a \"$0\"; fi"
     $<TARGET_FILE:ArmrNativeGlesSmoke>)
+# main() holds about 1 MiB of locals; give it the stack the Windows build has.
+add_test(NAME elf64 COMMAND sh -c
+    "ulimit -s unlimited 2>/dev/null || ulimit -s 131072; if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$0\"; else exec xvfb-run -a \"$0\"; fi"
+    $<TARGET_FILE:ArmrElf64Smoke>)
+set_tests_properties(elf64 PROPERTIES
+    PASS_REGULAR_EXPRESSION "ISOMR_NATIVE_BIONIC_RUNTIME=pass"
+    ENVIRONMENT "ISOMR_ALLOW_SOFTWARE_GLES=1")
 set_tests_properties(aarch64 PROPERTIES
     PASS_REGULAR_EXPRESSION "ISOMR_AARCH64_EXECUTION=pass")
 set_tests_properties(bionic-waitable-timer PROPERTIES

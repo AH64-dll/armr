@@ -8,6 +8,7 @@ license = "MIT"
 name = "armr"
 path = "src/main.rs"
 [dependencies]
+armr-games = { path = "../armr-games" }
 armr-package = { path = "../armr-package" }
 armr-types = { path = "../armr-types" }
 armr-session = { path = "../armr-session", optional = true, features = ["native-fixture"] }

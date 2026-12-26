@@ -4,6 +4,33 @@
 **Integration:** `rust-migration` (isolated WIP; owner now permits fast-forward reviewed verified additive checkpoints to main)
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## Rust inside the runtime, the `armr` command, a test game (2026-12-26 UTC)
+
+**Status: pull request #4, branch `rust-in-runtime`; not merged.** Plan
+revision 3.0.
+
+- **`crates/armr-runtime`** is linked into the game host and implements 262
+  of its 999 imports: libm, numbers, memory and strings, `printf`/`scanf`, stdio,
+  locales, random numbers, properties, log, mappings, static destructors, and
+  inflate. The C++ files are deleted.
+- **`tests/game`**: an own arm64 game that runs in CI. Faults it found, fixed
+  for both systems: `fwrite`/`fprintf`/`fputs` never reached files;
+  `glUniform2f/3f`, `glVertexAttrib1f-4f`, `glTexParameterf` read the wrong
+  registers; `glReadPixels` wrote 4 bytes per pixel in every format;
+  `dlsym(RTLD_DEFAULT)` was refused; a crash at exit; missing `puts`,
+  `getline`, `freopen` and others.
+- **Mappings** also gained what the C++ version refused: private file
+  mappings, `MAP_FIXED` inside a mapping, `mmap64`, `msync`. Changes to a
+  shared mapping are no longer lost when it is made read-only before
+  `munmap`, and files no longer grow to the mapped size.
+- **`armr`** (`crates/armr-games`) replaces `linux/import-game.py` and
+  `linux/start-game.sh`.
+- **Checked on Linux:** six test programs, the Rust workspace tests, and the
+  test game in a container (software GL) and on a Fedora desktop with a Radeon
+  760M. **Checked for Windows:** Clippy for the MSVC target here; the build
+  and gate in CI.
+- **Not checked:** any commercial game, on either system.
+
 ## M2 first step: Linux runtime core builds and its host tests pass (2026-12-25 UTC)
 
 **Status: in a second pull request, stacked on the M0 one; not merged.**

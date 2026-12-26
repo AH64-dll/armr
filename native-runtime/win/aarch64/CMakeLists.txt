@@ -152,26 +152,16 @@ add_executable(ArmrAarch64Smoke aarch64_smoke.cpp)
 target_compile_features(ArmrAarch64Smoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
+include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrElf64Loader STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
-    bionic_atexit.cpp
     bionic_assets.cpp
     bionic_dynamic_loader.cpp
     bionic_files.cpp
-    bionic_format.cpp
-    bionic_locales.cpp
-    bionic_log.cpp
     bionic_jumps.cpp
-    bionic_math.cpp
-    bionic_numbers.cpp
     bionic_memory.cpp
-    bionic_mappings.cpp
-    bionic_memory_ops.cpp
     bionic_process.cpp
-    bionic_properties.cpp
-    bionic_random.cpp
-    bionic_stdio.cpp
     bionic_runtime.cpp
     bionic_signals.cpp
     bionic_sync.cpp
@@ -183,6 +173,7 @@ add_library(ArmrElf64Loader STATIC
     candy_vorbis_host.cpp
     candy_rapidjson_host.cpp
     pvz_inflate_host.cpp
+    rust_modules.cpp
     candy_entry_bridge.cpp
     elf64_loader.cpp
     elf64_modules.cpp
@@ -209,6 +200,7 @@ target_include_directories(ArmrElf64Loader PUBLIC
 target_include_directories(ArmrElf64Loader SYSTEM PRIVATE
     "${ISOMR_RAPIDJSON110_INCLUDE_DIR}" "${ISOMR_LUAJIT_INCLUDE}")
 target_link_libraries(ArmrElf64Loader PUBLIC
+    ArmrRustRuntime
     Bcrypt Gdi32 Gdiplus Mincore Ole32 User32 Dwmapi dynarmic
     Vorbis::vorbisfile
     "${ISOMR_ANGLE_EGL_IMPLIB}" "${ISOMR_ANGLE_GLES_IMPLIB}"

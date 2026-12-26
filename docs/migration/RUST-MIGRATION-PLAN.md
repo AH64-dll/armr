@@ -1,19 +1,36 @@
 # ARMR: Rust migration and limits plan
 
-**Revision:** 2.0 (2026-12-25). Replaces revision 1.1, which stays readable in
-git history (`git show 7cbc53f:docs/migration/RUST-MIGRATION-PLAN.md`).
-**Starting point:** `main` at `7cbc53f` (C14R), identical to `rust-migration`.
+**Revision:** 3.0 (2026-12-26). Revisions 1.1 and 2.0 stay readable in git
+history.
+**Order of work:** Rust first, tested on Linux. Windows is kept working by
+its CI gate and by reading the code; playing on Windows comes later.
 **Changes land by pull request into `main`; the owner merges.**
 
 ## 0. Where things stand
 
-| Goal | Before this revision | After this revision's first pull request |
-| --- | --- | --- |
-| Sound | Silent. OpenSL buffers were timed and thrown away. | Real output through a Rust library (WASAPI on Windows, ALSA/PulseAudio/PipeWire on Linux). Falls back to the old silent pacing when the library or a device is missing. **Needs a Windows test with a real game.** |
-| Speed | PvZ about 8 fps, 5 to 6 min first load. | Frame loop no longer adds a fixed 16 ms after slow frames. A log line (`ISOMR_PRESENT_COST`) now measures the GDI present fallback so the next speed step is chosen from numbers. Bigger wins are milestone M3. |
-| Google Play services | Unknown GMS calls fail closed. | Shared, truthful "Play services not installed" answers (`games/lib/play-services-absent.compat`). Sign-in, billing and Play Integrity stay unavailable; section 7 says why. |
-| Linux | Rust crates build and test; the game runtime is Windows-only. | Measured port inventory ([LINUX-PORT.md](LINUX-PORT.md)); the sound library and its runtime glue already build on Linux. The runtime port is milestone M2. |
-| Rust ownership | 48k lines of Rust that run only self-written test fixtures. | First Rust component inside the real runtime (sound). Section 3 sets the order for the rest. |
+| Part | State |
+| --- | --- |
+| Rust in the running game host | Done and default, the C++ deleted: libm, number parsing, memory and string functions, `printf`/`scanf`, stdio streams, locales, random numbers, properties, the Android log, `mmap` and its relatives, C++ static destructors, zlib inflate, sound output. |
+| `armr` command | Done in Rust: `list`, `import`, `run`, `stop`, `remove`. It replaced the Linux scripts. On Windows it is built and unit-tested by CI; the PowerShell scripts and `Armr.cmd` stay until it has been used there. |
+| Linux | The runtime builds, its six test programs pass, and an own ARM64 test game (`tests/game/`) is imported, run and stopped in CI and on a desktop with an AMD GPU. **No commercial game has run on Linux yet;** that needs the owner's files. |
+| Windows | Full build and zero-payload gate in CI. No game run since the Rust modules went in. |
+| Still C++ | About 81,000 lines: the ELF loader, CPU sessions, heap, files, time, threads, synchronization, JNI, OpenGL ES, OpenSL, scripts, and the Windows shell. Section 4, M5 has the order. |
+
+What changed in revision 3.0, and why:
+
+1. **An own test game replaces "a real game run" as the check for each
+   step.** Game files can't be in the repository, so revision 2.0 left every
+   step waiting for the owner. `tests/game/` is a small arm64 game, built with
+   the NDK, that uses files, threads, C++ exceptions, OpenGL ES, touch and
+   sound, and reports what failed. It found more than ten faults on its first
+   runs, among them `fprintf` to files, float uniforms and `dlsym`.
+2. **No switchable fallback for each Rust module.** Two versions of one libc
+   function would both need tests. The proof is the C++ version's own tests,
+   comparison with the host C library, and the test game; then the C++ file
+   goes, and git history is the way back.
+3. **The Rust modules are one static library**, not a DLL each. They need
+   guest memory and registers, not isolation. Only sound stays a separate
+   library, because the game must run without it.
 
 ## 1. Review of revision 1.1
 
@@ -72,19 +89,21 @@ crates' safety style (checked guest memory, no panics across FFI).
 
 The C++ runtime is the product until a Rust part replaces a C++ part inside
 it. Each replacement goes through a small C ABI seam (as `armr_audio_host`
-does), ships behind a fallback, and is verified with a real game before the
-C++ path is deleted.
+does), passes the tests of the C++ code it replaces and the test game, and
+then the C++ file is deleted. [ARCHITECTURE.md](../ARCHITECTURE.md) and
+`crates/armr-runtime/src/abi.rs` describe the seam.
 
 The Rust crates from checkpoints C1 to C14 are reused this way:
 
 | Existing crate | Becomes |
 | --- | --- |
-| `armr-package` (APK/ZIP inspection, staging) | The importer behind the Rust `armr` CLI on both OSes (M4), replacing `Import-ArmrGame.ps1` |
+| `armr-package` (APK/ZIP inspection, staging) | Inspection commands. The importer is the smaller `armr-games` (M4): it replaces files only after a complete import |
 | `armr-elf`, `armr-memory` (checked loader and memory) | Candidate replacement for `elf64_loader`/`elf64_modules`, checked by differential tests against the C++ loader on real game libraries (M5) |
 | `armr-bionic` (format, numbers, math, time, files, futex) | Leaf functions move into the runtime one family at a time, starting with pure ones (`printf` family, `strtod`, math) (M5) |
 | `armr-jni`, `armr-android`, `armr-native-activity` | Reference implementations and tests for the C++ JNI model; migration after M5's leaf work |
 | `armr-gfx`, `armr-input`, `armr-audio` | Contracts and tests; `armr-audio-host` (new) is the real audio output |
-| `armr-cli`, `armr-launcher`, `armr-session` | The cross-platform `armr` command and launcher (M4) |
+| `armr-cli` | The `armr` command (M4, done) |
+| `armr-launcher`, `armr-session` | A launcher window, later (M4) |
 
 The fixture SHA allowlists stay for the fixture tests. A module that enters
 the real runtime gets real-game acceptance checks instead.
@@ -94,7 +113,7 @@ the real runtime gets real-game acceptance checks instead.
 Sizes: S is a few focused days of work, M one to two weeks, L several weeks.
 They are relative sizes for planning, not promises.
 
-### M0. Sound, pacing, Play services answers, CI (this pull request): done, owner test pending
+### M0. Sound, pacing, Play services answers, CI: merged, owner test pending
 
 * `crates/armr-audio-host`: PCM decoding (8/16/24/32-bit integer, float,
   either byte order), per-player rings, linear resampling to the device
@@ -154,11 +173,9 @@ subsystem per pull request; no Win32 stubs on Linux.
 Acceptance: the zero-payload smoke tests pass on Linux CI; on the owner's
 Linux PC, PvZ reaches its menu with sound and input.
 
-Progress: P1, P2, the core of P3, P4, a standalone P5 window and the P6
-game host and scripts are done in the second pull request (branch
-`linux-runtime-port`); five host tests pass on Linux. What remains is the
-owner's PvZ run on Linux and the fixes it shows, the Unity render-thread
-present, the game-window shell and the Candy host. Status and test list are kept in
+Progress: P1 to P7 are done apart from the parts below. Left: the owner's
+PvZ run on Linux and the fixes it shows, the Unity render-thread present, the
+game-window shell and the Candy host. Status and test list are kept in
 [LINUX-PORT.md](LINUX-PORT.md).
 
 ### M3. Speed (M, measured first)
@@ -190,24 +207,40 @@ after (`ISOMR_PRESENT_COST`, `ISOMR_CTR_FRAMES`, first-frame time):
 Acceptance: PvZ menu to level at a steady 30 fps or better on the owner's
 PC, first load under one minute, no change in game behavior.
 
-### M4. Rust `armr` command and launcher on both OSes (M)
+### M4. Rust `armr` command on both OSes: Linux done, Windows not used yet
 
-`armr import <game> <package>`, `armr list`, `armr run <game>`, `armr stop`,
-built from `armr-cli`, `armr-package` and `armr-launcher`. It replaces the
-PowerShell import/start scripts and works the same on Linux. The ImGui
-launcher can stay until the Rust launcher has the same features.
+`armr list | import | run | stop | remove`, in `crates/armr-games` and
+`crates/armr-cli`. Both build scripts put `armr` next to the game host. An
+import that fails leaves the old game in place, saves are kept unless
+`remove --saves` asks, and archive entries can't leave the game folder.
 
-Acceptance: import, run, stop and remove for all three games on Windows and
-Linux with the same commands.
+Left: use it for a game on Windows, then point `Armr.cmd` at it and delete
+`Import-ArmrGame.ps1` and `Start-ArmrGame.ps1`; a launcher window in Rust.
 
-### M5. Rust takes over runtime modules (L, ongoing)
+Acceptance: import, run, stop and remove for all three games on both
+systems with the same commands.
 
-One family per pull request, each with a differential test against the C++
-code it replaces and a game run: (1) pure libc leaf functions from
-`armr-bionic`; (2) the ELF loader and relocation from `armr-elf`, checked on
-the real game libraries; (3) file and path emulation; (4) threads and
-synchronization; (5) the JNI model. Delete the C++ version only after a
-release with the Rust one as default.
+### M5. Rust takes over the runtime (L, in progress)
+
+One family per pull request, in this order, each built on what Rust owns
+already. A step is done when the C++ file is gone and the Linux suite, the
+test game and the Windows gate pass.
+
+| Step | C++ files | Lines | Notes |
+| --- | --- | ---: | --- |
+| 1. libc leaves, stdio, log, mappings, destructors | done | 6,800 | `crates/armr-runtime` |
+| 2. Files and assets | `bionic_files`, `bionic_assets` | 5,900 | Then stdio and mappings stop crossing the seam. Stream file mappings instead of copying whole files |
+| 3. Time, process, signals, TLS | `bionic_time`, `bionic_process`, `bionic_signals`, `bionic_tls`, `bionic_thread_state` | 4,800 | |
+| 4. Guest memory | `guest_heap`, `guest_address_space`, `bionic_memory` | 4,000 | On the JIT's hot path: measure before and after |
+| 5. ELF loader and `dlopen` | `elf64_loader`, `elf64_modules`, `bionic_dynamic_loader` | 3,000 | Start from `armr-elf` |
+| 6. Threads and synchronization | `bionic_threads`, `bionic_sync` | 4,200 | Replace polling waits (M3 step 5) |
+| 7. Import registry and CPU sessions | `import_registry`, `aarch64_*` | 8,200 | Dynarmic stays C++ behind a small C layer |
+| 8. JNI | `guest_jni` | 18,000 | Split by Java class first |
+| 9. OpenGL ES and OpenSL | `native_gles`, `native_opensles` | 15,000 | A table of entry points checked against the headers; M6 goes here |
+| 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
+
+Known gaps that these steps close: thread-local C++ destructors run at
+shutdown, not at thread exit; private file mappings are copied whole.
 
 ### M6. Audio breadth (M)
 
@@ -250,8 +283,10 @@ boundary, a fallback when the library is missing.
 ## 6. Testing and evidence
 
 * Every pull request: Rust format, Clippy and tests on Linux and Windows
-  runners; the full Windows runtime build and zero-payload gate; Linux
-  runtime smoke tests once M2 lands.
+  runners; the full Windows runtime build and zero-payload gate; the Linux
+  runtime build and its six test programs.
+* The test game runs on every pull request with a virtual display:
+  `tests/game/build.sh`, then `tests/game/run.sh`.
 * Things CI cannot show (audible sound, a visible window, frame rate, a real
   game) are checked by the owner with the steps in each milestone and
   [USER-SMOKE.md](USER-SMOKE.md). Results name the game version, OS and
@@ -283,7 +318,7 @@ What ARMR can and cannot do:
 | Linux port changes Windows behavior | One subsystem per pull request; Windows CI job must stay green |
 | Direct present shows a black window on some GPUs | GDI fallback kept, chosen at startup by a visibility check |
 | Exact-version game scripts break with game updates | Unchanged from today; profiles name exact versions |
-| Rust module replacement changes guest-visible behavior | Differential tests against the C++ code plus a game run before switching |
+| Rust module replacement changes guest-visible behavior | The C++ code's own tests, comparison with the host C library, and the test game; the owner's games before a release |
 
 ## 9. Workflow
 

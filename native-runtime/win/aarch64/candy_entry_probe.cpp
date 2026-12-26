@@ -596,7 +596,7 @@ bool Cleanup(isomr::Aarch64ProfileRuntime* runtime,
     ok = ReleaseIfPresent(jni, handles.activity, &first_error) && ok;
     ok = ReleaseIfPresent(jni, handles.platform_proxy_class, &first_error) && ok;
     const std::size_t pending_finalizers =
-        guest_process_exit ? runtime->bionic()->at_exit().size() : 0;
+        guest_process_exit ? runtime->bionic()->rust_modules().finalizer_count() : 0;
     const std::size_t pending_dynamic_handles =
         guest_process_exit
             ? runtime->bionic()->dynamic_loader().handle_count()

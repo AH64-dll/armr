@@ -33,7 +33,7 @@ std::optional<std::wstring> CanonicalExistingPath(const std::wstring& path,
 #ifndef _WIN32
     char resolved[PATH_MAX] = {0};
     if (realpath(host::PathToUtf8(path).c_str(), resolved) == nullptr) {
-        *error = std::string("cannot canonicalize ELF module path (") +
+        *error = std::string("cannot open ELF module path (") +
                  std::strerror(errno) + ")";
         return std::nullopt;
     }
@@ -73,11 +73,15 @@ std::optional<std::wstring> CanonicalExistingPath(const std::wstring& path,
 #endif
 }
 
-std::wstring Lowercase(std::wstring value) {
+// A path in the form in which two spellings of one file compare equal:
+// Windows file names ignore case, Linux file names do not.
+std::wstring PathKey(std::wstring value) {
+#ifdef _WIN32
     std::transform(value.begin(), value.end(), value.begin(),
                    [](wchar_t character) {
                        return static_cast<wchar_t>(std::towlower(character));
                    });
+#endif
     return value;
 }
 
@@ -179,7 +183,7 @@ Elf64ModuleLoadResult Elf64ModuleSet::LoadRoot(const std::wstring& path,
     const std::optional<std::wstring> canonical =
         CanonicalExistingPath(path, &error);
     if (!canonical) return {nullptr, std::move(error), 0};
-    allowed_directory_ = Lowercase(ParentPath(*canonical));
+    allowed_directory_ = PathKey(ParentPath(*canonical));
     if (allowed_directory_.empty())
         return {nullptr, "root ELF module has no parent directory", 0};
 
@@ -384,7 +388,7 @@ const Elf64Image* Elf64ModuleSet::FindModuleByBasenameUnlocked(
     std::string ignored;
     const std::optional<std::wstring> wide = SafeDependencyName(name, &ignored);
     if (!wide) return nullptr;
-    const std::wstring wanted = Lowercase(*wide);
+    const std::wstring wanted = PathKey(*wide);
     for (const auto& entry : modules_) {
         const std::size_t separator = entry.first.find_last_of(L"\\/");
         const std::wstring_view basename =
@@ -499,8 +503,8 @@ Elf64Image* Elf64ModuleSet::LoadModule(const std::wstring& path,
     const std::optional<std::string> module_name =
         Utf8Basename(*canonical, error);
     if (!module_name) return nullptr;
-    const std::wstring key = Lowercase(*canonical);
-    if (Lowercase(ParentPath(*canonical)) != allowed_directory_) {
+    const std::wstring key = PathKey(*canonical);
+    if (PathKey(ParentPath(*canonical)) != allowed_directory_) {
         *error = "ELF dependency resolved outside the root module directory";
         return nullptr;
     }

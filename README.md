@@ -27,9 +27,8 @@ Games need their `arm64-v8a` build. A game uses several CPU cores while it
 runs; run one at a time.
 
 **Sound (new, being tested):** games that use OpenSL ES (PvZ and Cut the
-Rope) now play sound through `armr_audio_host.dll`, a small Rust library the
-build script makes when Rust is installed. Without it, or without an audio
-device, they run silently as before. Candy Crush still runs with OpenSL
+Rope) now play sound through `armr_audio_host.dll`, a small Rust library.
+Without an audio device they run silently as before. Candy Crush still runs with OpenSL
 turned off in its profile.
 
 <p align="center">
@@ -100,8 +99,9 @@ script that drives its lifecycle. Details: [docs/ARCHITECTURE.md](docs/ARCHITECT
 - **Slow.** Startup takes minutes and some games hitch during play. The plan
   for speed is milestone M3 in the
   [migration plan](docs/migration/RUST-MIGRATION-PLAN.md).
-- **Windows only, for now.** The Rust parts build on Linux; the game runtime
-  port to Linux is planned and measured in
+- **Linux is new.** The runtime builds there and runs ARMR's own test game;
+  the games above have not been tried on it yet. See
+  [docs/BUILDING.md](docs/BUILDING.md) and
   [docs/migration/LINUX-PORT.md](docs/migration/LINUX-PORT.md).
 
 ## Repository layout
@@ -112,6 +112,8 @@ native-runtime/win/ui/        the Win32 game window
 launcher/                     ImGui game picker
 games/                        per-game profiles, JNI policies, Lua scripts
 windows/                      build, test, import and launch scripts
+crates/                       the parts written in Rust, and the armr command
+tests/game/                   an own Android game that tests the runtime
 docs/                         architecture, building, adding games, policy
 ```
 

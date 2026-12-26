@@ -23,20 +23,12 @@ $heapSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_heap.cpp"
 $functionTableSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_function_table.cpp"
 $jniSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_jni.cpp"
 $bionicMemorySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory.cpp"
-$atexitSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_atexit.cpp"
 $addressSpaceSource = Join-Path $repoRoot "native-runtime\win\aarch64\guest_address_space.cpp"
-$memoryOperationSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_memory_ops.cpp"
+$rustModulesSource = Join-Path $repoRoot "native-runtime\win\aarch64\rust_modules.cpp"
 $processSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_process.cpp"
-$propertySource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_properties.cpp"
-$randomSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_random.cpp"
-$stdioSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_stdio.cpp"
 $timeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_time.cpp"
 $threadStateSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_thread_state.cpp"
 $fileSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_files.cpp"
-$formatSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_format.cpp"
-$localeSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_locales.cpp"
-$mathSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_math.cpp"
-$numberSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_numbers.cpp"
 $syncSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_sync.cpp"
 $tlsSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_tls.cpp"
 $threadLifecycleSource = Join-Path $repoRoot "native-runtime\win\aarch64\bionic_threads.cpp"
@@ -425,7 +417,7 @@ if (-not $ctrProbeText.Contains(
         'config.guest_current_directory = "/data";')) {
     throw "Retained experimental CTR lacks writable /data or cwd /data."
 }
-if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $atexitSource, $addressSpaceSource, $memoryOperationSource, $processSource, $propertySource, $randomSource, $stdioSource, $timeSource, $threadStateSource, $fileSource, $formatSource, $localeSource, $mathSource, $numberSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
+if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSessionSource, $profileRuntimeSource, $elfSource, $moduleSource, $importSource, $heapSource, $functionTableSource, $jniSource, $bionicMemorySource, $addressSpaceSource, $rustModulesSource, $processSource, $timeSource, $threadStateSource, $fileSource, $syncSource, $tlsSource, $threadLifecycleSource, $bionicRuntimeSource, $bionicJumpsSource, $bionicJumpsHeader, $bionicJumpsFixture, $bionicJumpsSmoke, $waitableTimerSource, $nativeGlesSource, $nativeGlesHeader, $nativeGlesSmoke, $nativeOpenSlSource, $nativeOpenSlHeader, $elfSmoke, $elfProbe, $profileProbe, $threadSource, $desktopJniSource, $desktopJniHeader, $guestJniBackendHeader, $desktopJniSmoke, $probeSource) `
         -Pattern 'wsl\.exe|mingw|x86_64-w64|\.runtime[\\/]|candycrush|cut.the.rope').Count -gt 0) {
     throw "Native AArch64 gate contains a forbidden legacy or payload dependency."
 }
@@ -1658,7 +1650,7 @@ if ($elfExitCode -ne 0 -or
     $elfResult -notcontains "ISOMR_BIONIC_MEMORY bounds=pass realloc-oom=preserve" -or
     $elfResult -notcontains "ISOMR_BIONIC_MEMORY concurrency=4 allocations=clean" -or
     $elfResult -notcontains "ISOMR_NATIVE_BIONIC_MEMORY=pass" -or
-    $elfResult -notcontains "ISOMR_BIONIC_MEMOPS imports=24 memset=0x620000000018 guest=0x2a2a2a2a2a2a2a2a" -or
+    $elfResult -notcontains "ISOMR_BIONIC_MEMOPS implementation=rust guest=0x2a2a2a2a2a2a2a2a" -or
     $elfResult -notcontains "ISOMR_BIONIC_MEMOPS memcpy=pass memcpy-chk=bounded memmove=pass memcmp=pass memchr=found-missing-zero wmemchr=utf32-found-missing-zero strcpy=terminated-copy" -or
     $elfResult -notcontains "ISOMR_BIONIC_STRINGS strlen=14 strlen-chk=bounded strnlen=terminated-bounded-zero strchr=found-missing-terminator strrchr=last-terminator strpbrk=found-missing-empty strspn=prefix-all-missing-empty strstr=found-missing-empty strcmp=equal/order strncmp=prefix-zero-order strcasecmp=ascii-equal-order-reject" -or
     $elfResult -notcontains "ISOMR_BIONIC_MEMOPS reject=6 bounds=pass freed=pass string=pass" -or
@@ -1784,10 +1776,10 @@ if ($elfExitCode -ne 0 -or
     $elfResult -notcontains "ISOMR_BIONIC_NUMBERS imports=11 strtol-strtoll_l-endptr=pass locale-provenance=checked fp-vector=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_RANDOM rand-srand range=31bit repeat=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_FORMAT imports=4 snprintf=aarch64-x3-x7-v0-stack+0 full-truncate-size-query=pass vsnprintf=aarch64-va-list truncation=pass __vsprintf_chk=aarch64-x0-x4-va-list-fortified-fit-overflow-reject sscanf=aarch64-x2-x7-stack+0,+8 bounded-preflight integer-string-char-percent-n=pass mismatch=0 input-failure=-1" -or
-    $elfResult -notcontains "ISOMR_BIONIC_STDIO imports=46 streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass" -or
+    $elfResult -notcontains "ISOMR_BIONIC_STDIO implementation=rust streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER flags=lazy-now scopes=global,module,host export=guest import=cell,data handles=opaque errors=per-thread-clear reject=7 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER dynamic-sibling=configured-only transactional-rollback-address-reuse initializer=once-same-thread-reentry unlocked quarantine=failed dlsym=visibility-checked process-exit-discard=unique-handle-all-references-active-work-rejected cleanup=pass" -or
-    $elfResult -notcontains "ISOMR_BIONIC_RUNTIME imports=980 components=27 sealed=pass" -or
+    $elfResult -notcontains "ISOMR_BIONIC_RUNTIME imports=999 components=27 sealed=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME heap-files-time-thread-sync-tls-jumps-jni-gles-opensl=shared" -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME cleanup=pass main-destructor=reject reinitialize=reject" -or
     $elfResult -notcontains "ISOMR_NATIVE_BIONIC_RUNTIME=pass") {
