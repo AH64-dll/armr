@@ -50,7 +50,6 @@ BionicRuntime::BionicRuntime(
       sync_(&address_space_),
       tls_(&thread_state_, &address_space_),
       jni_(&heap_, &address_space_, &thread_state_, &files_, jni_backend),
-      assets_(&heap_, &address_space_, &files_, &jni_),
       jumps_(&address_space_, &thread_state_),
       gles_(&heap_, &address_space_),
       imports_(import_base, import_capacity, import_journal_enabled),
@@ -109,7 +108,7 @@ bool BionicRuntime::Initialize(
                                       error) ||
         !signals_.RegisterImports(&imports_, error) ||
         !dynamic_loader_.RegisterImports(&imports_, error) ||
-        !rust_modules_.RegisterImports(&imports_, error) ||
+        !rust_modules_.RegisterImports(&imports_, error, &jni_) ||
         !RegisterBionicErrnoImport(&imports_, &thread_state_, error) ||
         !RegisterBionicThreadIdentityImports(&imports_, &address_space_,
                                              &thread_state_, error) ||
@@ -119,7 +118,6 @@ bool BionicRuntime::Initialize(
         !jumps_.RegisterImports(&imports_, error) ||
         !gles_.RegisterImports(&imports_, error) ||
         !jni_.RegisterImports(&imports_, error) ||
-        !assets_.RegisterImports(&imports_, error) ||
         !opensl_.RegisterImports(&imports_, error))
         return false;
     // Core libc data symbols the guest binds through undefined GLOB_DAT
@@ -369,11 +367,6 @@ bool BionicRuntime::Shutdown(std::string* error) {
             break;
         case ShutdownStage::kSignals:
             if (!run_stage(shutdown_stage_, signals_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kAssets;
-            break;
-        case ShutdownStage::kAssets:
-            if (!run_stage(shutdown_stage_, assets_.Shutdown(error)))
                 return false;
             shutdown_stage_ = ShutdownStage::kJni;
             break;

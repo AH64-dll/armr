@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// First fields of the C++ `Aarch64ImportRegistry::Registers`; the C++ side
 /// checks the offsets with static assertions.
@@ -67,6 +67,7 @@ pub struct Host {
     pub file_pwrite: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64) -> i64,
     /// Drops the record locks of open files and of these handles.
     pub release_file_locks: unsafe extern "C" fn(*mut c_void, *const u64, usize) -> c_int,
+    pub valid_asset_manager: unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int,
     /// Writes the current thread's latest JNI calls through the callback.
     pub jni_notes: unsafe extern "C" fn(*mut c_void, usize, Text, *mut c_void),
 }
@@ -181,6 +182,10 @@ impl Host {
         // SAFETY: plain values and what `text` provides.
         text(|append, out| unsafe { (self.describe)(self.context, address, size, append, out) })
     }
+    pub fn valid_asset_manager(&self, env: u64, object: u64) -> bool {
+        // SAFETY: the host validates both opaque guest references.
+        unsafe { (self.valid_asset_manager)(self.context, env, object) != 0 }
+    }
     pub fn jni_notes(&self, limit: usize) -> String {
         // SAFETY: as above.
         text(|append, out| unsafe { (self.jni_notes)(self.context, limit, append, out) })
@@ -216,6 +221,12 @@ unsafe fn guarded(
         Ok(Err(message)) => message,
         Err(_) => "internal error in a Rust runtime module".into(),
     };
+    // SAFETY: the caller supplies the error buffer.
+    unsafe { write_message(error, capacity, &message) };
+    0
+}
+
+unsafe fn write_message(error: *mut c_char, capacity: usize, message: &str) {
     if !error.is_null() && capacity > 0 {
         let size = message.len().min(capacity - 1);
         // SAFETY: `size + 1 <= capacity`.
@@ -224,7 +235,6 @@ unsafe fn guarded(
             *error.add(size) = 0;
         }
     }
-    0
 }
 
 #[no_mangle]
@@ -264,7 +274,8 @@ pub unsafe extern "C" fn armr_rt_create(host: *const Host) -> *mut Runtime {
 pub unsafe extern "C" fn armr_rt_destroy(runtime: *mut Runtime) {
     if !runtime.is_null() {
         // SAFETY: by the caller.
-        drop(unsafe { Box::from_raw(runtime) });
+        let runtime = unsafe { Box::from_raw(runtime) };
+        let _ = catch_unwind(AssertUnwindSafe(|| runtime.assets.shutdown(&runtime.host)));
     }
 }
 
@@ -287,11 +298,17 @@ pub unsafe extern "C" fn armr_rt_call(
         guarded(error, capacity, || {
             let runtime = &*runtime;
             let import = IMPORTS.get(index).ok_or("unknown Rust import index")?;
-            (import.run)(&mut Call {
+            let mut call = Call {
+                trace: None,
                 registers: &mut *registers,
                 host: &runtime.host,
                 runtime,
-            })
+            };
+            (import.run)(&mut call)?;
+            if let Some(trace) = call.trace {
+                write_message(error, capacity, &trace);
+            }
+            Ok(())
         })
     }
 }
@@ -310,6 +327,7 @@ pub unsafe extern "C" fn armr_rt_shutdown(
     unsafe {
         guarded(error, capacity, || {
             let runtime = &*runtime;
+            runtime.assets.shutdown(&runtime.host)?;
             runtime.stdio.shutdown(&runtime.host)?;
             runtime.mappings.shutdown(&runtime.host)?;
             runtime.locales.shutdown(&runtime.host)
@@ -471,4 +489,36 @@ pub unsafe extern "C" fn armr_rt_inflate(
     let (streams, host) = unsafe { (&*streams, &*host) };
     catch_unwind(AssertUnwindSafe(|| streams.inflate(host, stream)))
         .unwrap_or(crate::inflate::STREAM_ERROR)
+}
+
+/// # Safety
+/// The runtime is live.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_asset_count(runtime: *const Runtime, managers: c_int) -> usize {
+    // SAFETY: by the caller.
+    unsafe { &*runtime }.assets.count(managers != 0)
+}
+
+/// # Safety
+/// The runtime is live. The callback must synchronously copy the guest range
+/// without reentering the asset manager. The error buffer holds capacity bytes.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_copy_asset(
+    runtime: *const Runtime,
+    handle: u64,
+    limit: usize,
+    receive: unsafe extern "C" fn(*mut c_void, u64, usize) -> c_int,
+    out: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    // SAFETY: the caller keeps the runtime, output and callback live.
+    unsafe {
+        guarded(error, capacity, || {
+            let rt = &*runtime;
+            rt.assets.copy(&rt.host, handle, limit, |addr, len| {
+                receive(out, addr, len) != 0
+            })
+        })
+    }
 }

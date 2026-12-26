@@ -156,7 +156,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrElf64Loader STATIC
     aarch64_guest_session.cpp
     aarch64_profile_runtime.cpp
-    bionic_assets.cpp
     bionic_dynamic_loader.cpp
     bionic_files.cpp
     bionic_jumps.cpp

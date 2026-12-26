@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 3u
+#define ARMR_RT_VERSION 4u
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +79,7 @@ typedef struct ArmrRtHost {
     /* Drops the record locks of open files and of these handles. */
     int (*release_file_locks)(void* context, const uint64_t* files,
                               size_t count);
+    int (*valid_asset_manager)(void* context, uint64_t env, uint64_t object);
     /* The current thread's latest JNI calls, for diagnostics. */
     void (*jni_notes)(void* context, size_t limit, ArmrRtText text,
                       void* text_context);
@@ -86,6 +87,12 @@ typedef struct ArmrRtHost {
 
 typedef struct ArmrRtRuntime ArmrRtRuntime;
 typedef struct ArmrRtStreams ArmrRtStreams;
+
+size_t armr_rt_asset_count(const ArmrRtRuntime* runtime, int managers);
+typedef int (*ArmrRtCopyAsset)(void* out, uint64_t address, size_t length);
+int armr_rt_copy_asset(const ArmrRtRuntime* runtime, uint64_t handle,
+                       size_t limit, ArmrRtCopyAsset receive, void* out,
+                       char* error, size_t capacity);
 
 uint32_t armr_rt_version(void);
 

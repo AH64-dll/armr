@@ -10,6 +10,7 @@ pub const TRANSFER: u64 = 64 << 20;
 pub type Outcome = Result<(), String>;
 
 pub struct Call<'a> {
+    pub trace: Option<String>,
     pub registers: &'a mut Registers,
     pub host: &'a Host,
     pub runtime: &'a Runtime,

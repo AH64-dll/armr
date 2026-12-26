@@ -1,7 +1,7 @@
 //! Every import these modules implement, by its Android name.
 use crate::{
-    atexit, format, locales, log, mappings, math, memory, numbers, properties, random, scan, stdio,
-    Import,
+    assets, atexit, format, locales, log, mappings, math, memory, numbers, properties, random,
+    scan, stdio, Import,
 };
 
 macro_rules! imports {
@@ -11,6 +11,14 @@ macro_rules! imports {
 }
 
 pub static IMPORTS: &[Import] = imports! {
+    "AAssetManager_fromJava" => assets::from_java,
+    "AAssetManager_open" => assets::open,
+    "AAsset_close" => assets::close,
+    "AAsset_getBuffer" => assets::buffer,
+    "AAsset_getLength64" => assets::length,
+    "AAsset_getRemainingLength64" => assets::remaining,
+    "AAsset_read" => assets::read,
+    "AAsset_seek64" => assets::seek,
     "__android_log_assert" => log::assert,
     "__android_log_buf_print" => log::buf_print,
     "__android_log_buf_write" => log::buf_write,

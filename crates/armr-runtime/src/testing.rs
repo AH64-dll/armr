@@ -142,6 +142,10 @@ unsafe extern "C" fn map_discard(c: *mut c_void, a: u64, n: u64) -> c_int {
 unsafe extern "C" fn release_file_locks(_: *mut c_void, _: *const u64, _: usize) -> c_int {
     1
 }
+extern "C" fn valid_manager(_: *mut c_void, env: u64, object: u64) -> c_int {
+    i32::from(env == 1 && object == 2)
+}
+
 unsafe extern "C" fn jni_notes(
     _: *mut c_void,
     _: usize,
@@ -253,6 +257,7 @@ impl Guest {
             file_pwrite: files::pwrite_,
             release_file_locks,
             jni_notes,
+            valid_asset_manager: valid_manager,
             file_open: files::open_,
             file_close: files::close,
             file_read: files::read,

@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #[allow(unsafe_code)]
 pub mod abi;
+mod assets;
 mod atexit;
 mod call;
 mod format;
@@ -37,6 +38,7 @@ pub struct Import {
 /// State of one guest process.
 pub struct Runtime {
     host: Host,
+    assets: assets::Assets,
     at_exit: atexit::AtExit,
     log: log::Log,
     mappings: mappings::Mappings,
@@ -49,6 +51,7 @@ impl Runtime {
     pub fn new(host: Host) -> Self {
         Self {
             host,
+            assets: assets::Assets::default(),
             at_exit: atexit::AtExit::default(),
             log: log::Log::default(),
             mappings: mappings::Mappings::default(),

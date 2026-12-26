@@ -4,6 +4,7 @@
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
+#include "guest_jni.h"
 #include "import_registry.h"
 
 #include <array>
@@ -49,12 +50,12 @@ public:
     std::size_t size() const { return text_.size(); }
     // Passes on the outcome of the call and, when it failed, its message.
     bool Finish(int outcome, std::string* error) const {
-        if (outcome == 0 && error != nullptr) *error = text_.data();
+        if (error != nullptr && (outcome == 0 || text_[0] != '\0')) *error = text_.data();
         return outcome != 0;
     }
 
 private:
-    std::array<char, 512> text_;
+    std::array<char, 512> text_{};
 };
 
 ArmrRtRegisters* Raw(Registers* registers) {
@@ -66,6 +67,12 @@ ArmrRtRegisters* Raw(Registers* registers) {
 struct RustHost::Access {
     static RustHost& Self(void* context) {
         return *static_cast<RustHost*>(context);
+    }
+    static int ValidAssetManager(void* context, std::uint64_t env,
+                                 std::uint64_t object) {
+        GuestJni* const jni = Self(context).jni_;
+        return jni != nullptr && jni->IsCurrentEnvironmentReference(env) &&
+               jni->IsObjectReferenceOfType(object, "Landroid/content/res/AssetManager;");
     }
     static int Read(void* context, std::uint64_t address, std::uint8_t* to,
                     std::size_t size) {
@@ -273,6 +280,7 @@ RustHost::RustHost(GuestHeap* heap, GuestAddressSpace* memory,
     host_.file_pread = Access::FilePread;
     host_.file_pwrite = Access::FilePwrite;
     host_.release_file_locks = Access::ReleaseFileLocks;
+    host_.valid_asset_manager = Access::ValidAssetManager;
     host_.jni_notes = Access::JniNotes;
 }
 
@@ -282,7 +290,7 @@ RustModules::RustModules(GuestHeap* heap, GuestAddressSpace* memory,
       runtime_(armr_rt_create(host_.get())) {}
 
 bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
-                                  std::string* error) {
+                                  std::string* error, GuestJni* jni) {
     if (registry == nullptr) return false;
     if (armr_rt_version() != ARMR_RT_VERSION) {
         if (error != nullptr)
@@ -290,6 +298,7 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
         return false;
     }
     host_.set_registry(registry);
+    host_.set_jni(jni);
     const ArmrRtRuntime* const runtime = runtime_.get();
     for (std::size_t index = 0; index < armr_rt_import_count(); ++index) {
         std::size_t size = 0;
@@ -322,6 +331,46 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
                                            error))
             return false;
     }
+}
+
+std::size_t RustModules::manager_count() const {
+    return armr_rt_asset_count(runtime_.get(), 1);
+}
+
+std::size_t RustModules::asset_count() const {
+    return armr_rt_asset_count(runtime_.get(), 0);
+}
+
+bool RustModules::CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_size,
+                                      std::vector<std::uint8_t>* output,
+                                      std::string* error) {
+    if (output == nullptr || maximum_size == 0) {
+        if (error != nullptr) *error = "local asset copy configuration is invalid";
+        return false;
+    }
+    output->clear();
+    struct Destination {
+        const ArmrRtHost* host;
+        std::vector<std::uint8_t>* bytes;
+    } destination{host_.get(), output};
+    // Rust holds the asset lock until the guest bytes have been copied.
+    const auto receive = [](void* out, std::uint64_t address, std::size_t size) -> int {
+        auto& target = *static_cast<Destination*>(out);
+        try {
+            target.bytes->resize(size);
+            if (size == 0 || target.host->read(target.host->context, address,
+                                               target.bytes->data(), size))
+                return 1;
+        } catch (...) {
+            // No C++ exception may cross the Rust boundary.
+        }
+        target.bytes->clear();
+        return 0;
+    };
+    ErrorBuffer message;
+    return message.Finish(
+        armr_rt_copy_asset(runtime_.get(), asset, maximum_size, receive,
+                           &destination, message.data(), message.size()), error);
 }
 
 bool RustModules::Shutdown(std::string* error) {
