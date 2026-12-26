@@ -116,6 +116,12 @@ fn sleep(c: &mut Call, micros: bool) -> Outcome {
     }
     c.ret(0)
 }
+// The dispatch contract distinguishes an invalid clock number (guest
+// EINVAL) from a broken output pointer (diagnostic plus guest EFAULT).
+fn bad_output(c: &Call, kind: &str) -> Outcome {
+    c.host.set_errno(14);
+    Err(format!("bionic {kind} output is invalid"))
+}
 pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
     let (a, b) = (c.x(0), c.x(1));
     let clock = match name {
@@ -140,14 +146,17 @@ pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
         "clock" => return c.ret((now.seconds * 1_000_000 + ns / 1000) as u64),
         "time" => {
             if a != 0 && !c.host.write(a, &bytes[..8]) {
-                return fail(c, 14);
+                return bad_output(c, "time");
             }
             return c.ret(now.seconds as u64);
         }
         "gettimeofday" => {
             bytes[8..].copy_from_slice(&(ns / 1000).to_le_bytes());
-            if (a != 0 && !c.host.write(a, &bytes)) || (b != 0 && !c.host.write(b, &[0; 8])) {
-                return fail(c, 14);
+            if a != 0 && !c.host.write(a, &bytes) {
+                return bad_output(c, "timeval");
+            }
+            if b != 0 && !c.host.write(b, &[0; 8]) {
+                return bad_output(c, "timezone");
             }
         }
         _ => {
@@ -159,9 +168,28 @@ pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
                 bytes[8..].copy_from_slice(&1000i64.to_le_bytes());
             }
             if b == 0 || !c.host.write(b, &bytes) {
-                return fail(c, 14);
+                return bad_output(c, "timespec");
             }
         }
     }
     c.ret(0)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn invalid_clock_destinations_keep_the_dispatch_diagnostic() {
+    let g = crate::testing::Guest::new();
+    for (name, args) in [
+        ("clock_gettime", [1, 0]),
+        ("clock_getres", [0, 1]),
+        ("time", [1, 0]),
+        ("gettimeofday", [0, 1]),
+    ] {
+        assert!(g
+            .try_call(name, &args)
+            .unwrap_err()
+            .contains("output is invalid"));
+        assert_eq!(g.errno(), 14);
+    }
+    assert_eq!(g.call("clock_getres", &[1, 0]), 0);
 }
