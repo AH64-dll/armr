@@ -707,7 +707,12 @@ pub fn dispatch(c: &mut crate::Call, name: &str) -> crate::Outcome {
             }
             s.alloc(d, b, Kind::Normal, 0)
         }
-        "memalign" | "aligned_alloc" => s.alloc(b, a, Kind::Normal, 0),
+        "memalign" | "aligned_alloc" if !a.is_power_of_two() => {
+            drop(s);
+            c.host.set_errno(22);
+            return c.ret(0);
+        }
+        "memalign" | "aligned_alloc" => s.alloc(b, a.max(16), Kind::Normal, 0),
         _ => return Err("unknown allocator import".into()),
     };
     if address == 0 {
@@ -716,7 +721,12 @@ pub fn dispatch(c: &mut crate::Call, name: &str) -> crate::Outcome {
                 "ISOMR_HEAP_FAIL import={name} lr={:x} {}",
                 c.registers.saved[11],
                 s.failure_text()
-            ))
+            ));
+            // errno storage may itself be on the guest heap.
+            drop(s);
+            if name != "posix_memalign" {
+                c.host.set_errno(12);
+            }
         }
         return c.ret(if name == "posix_memalign" { 12 } else { 0 });
     }

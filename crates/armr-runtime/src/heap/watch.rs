@@ -108,7 +108,19 @@ impl Watches {
         } else {
             origin.name.to_owned()
         };
-        let event=format!("seq{}-origin{name}-jni-note{}-write-offset{}-write-size{}-before0x{before:x}-after0x{after:x}-guest-pc0x{pc:x}-guest-lr0x{lr:x}-guest-tp0x{tp:x}-guest-sp0x{sp:x}-dispatch-seq{}-last-jni-dispatch-seq{}-thread0x{:x}",self.sequence,origin.note,r.start-x,r.len(),origin.dispatch,origin.jni_seq,origin.thread);
+        let event = format!(
+            "seq{}-origin{name}-jni-note{}-write-offset{}-write-size{}\
+             -before0x{before:x}-after0x{after:x}-guest-pc0x{pc:x}\
+             -guest-lr0x{lr:x}-guest-tp0x{tp:x}-guest-sp0x{sp:x}\
+             -dispatch-seq{}-last-jni-dispatch-seq{}-thread0x{:x}",
+            self.sequence,
+            origin.note,
+            r.start - x,
+            r.len(),
+            origin.dispatch,
+            origin.jni_seq,
+            origin.thread
+        );
         self.sequence = self.sequence.saturating_add(1);
         let w = self.live.get_mut(&x)?;
         if w.events.len() == 16 {
@@ -146,7 +158,14 @@ impl State {
             p = next;
         }
         let w = self.watches.live.get_mut(&x).unwrap();
-        w.allocation=format!("-watch-allocation-seq{}-watch-allocation-lr0x{lr:x}-watch-allocation-fp0x{fp:x}-watch-allocation-sp0x{sp:x}-watch-allocation-dispatch-seq{}-watch-allocation-last-jni-dispatch-seq{}-watch-allocation-last-jni-{}-watch-allocation-jni-note-{}-watch-allocation-recent-imports-{}-watch-allocation-frame-lrs{frames}",self.watches.sequence,o.dispatch,o.jni_seq,o.jni,o.note,o.recent);
+        w.allocation = format!(
+            "-watch-allocation-seq{}-watch-allocation-lr0x{lr:x}\
+             -watch-allocation-fp0x{fp:x}-watch-allocation-sp0x{sp:x}\
+             -watch-allocation-dispatch-seq{}-watch-allocation-last-jni-dispatch-seq{}\
+             -watch-allocation-last-jni-{}-watch-allocation-jni-note-{}\
+             -watch-allocation-recent-imports-{}-watch-allocation-frame-lrs{frames}",
+            self.watches.sequence, o.dispatch, o.jni_seq, o.jni, o.note, o.recent
+        );
         self.watches.sequence = self.watches.sequence.saturating_add(1);
     }
     pub fn describe(&self, address: u64, size: usize) -> String {
@@ -154,7 +173,12 @@ impl State {
         let Some((x, b)) = self.block(pos).filter(|(_, b)| size <= b.end - pos) else {
             return "not-active-allocation".into();
         };
-        let mut text=format!("active-allocation-heap-offset{pos}-allocation-offset{x}-allocation-size{}-range-offset{}-range-size{size}",b.end-x,pos-x);
+        let mut text = format!(
+            "active-allocation-heap-offset{pos}-allocation-offset{x}\
+             -allocation-size{}-range-offset{}-range-size{size}",
+            b.end - x,
+            pos - x
+        );
         if let Some(w) = self.watches.live.get(&x) {
             text.push_str(&format!(
                 "-{}{}-watch-events{}-watch-overflow{}",

@@ -15,6 +15,40 @@ The ARM64 test game checks zeroed allocation, failed resize preservation
 and both successful and invalid alignment. Unit tests cover fragmented
 allocation, quarantine coalescing, access permissions and JIT slots.
 
+### Linux guest-memory timings
+
+Medians in ns per operation on the same x86-64 cloud Linux host. The
+baseline is `79fbdb6` and the Rust build is `f0248a3`. The driver used
+the public GuestHeap and GuestAddressSpace methods, linked to the
+RelWithDebInfo native core and release Rust archive. Each run was pinned
+to the first available CPU and used one warmup and nine measured batches.
+Packed mode disables the allocator's 64-byte slack and free quarantine.
+
+| Operation | C++ default | Rust default | C++ packed | Rust packed |
+| --- | ---: | ---: | ---: | ---: |
+| Cached read, 8 bytes | 29.93 | 29.47 | 29.98 | 30.14 |
+| Cached write, 8 bytes | 39.12 | 32.81 | 37.90 | 30.81 |
+| Checked heap read, 8 bytes | 208.80 | 79.37 | 181.65 | 76.25 |
+| Address-space read, 8 bytes | 177.94 | 26.62 | 177.05 | 26.76 |
+| Scattered address-space read, 8 bytes | 267.47 | 31.64 | 255.11 | 27.00 |
+| Allocate and release | 1621.10 | 590.84 | 1779.81 | 240.70 |
+
+To repeat, reserve 64 MiB at guest base `0x40000000`, allocate 16,384
+blocks of 128 bytes, then a zeroed 64 KiB buffer. Cycle through that
+buffer at offset `8 * (i & 8191)` for one million operations per cached
+batch and 500,000 per checked or address-space batch. Use 200,000 reads
+of block `(i * 8191) & 16383` for scattered access. Allocate and immediately
+free `32 + (i & 127)` bytes 10,000 times per batch. Check every operation,
+then drain the quarantine and verify the complete partition.
+
+The default C++ run failed that final check after timing because free
+extents remained unmerged or unindexed. The packed baseline and both
+Rust runs passed. Address-space reads check committed backing and page
+permissions directly. Checked heap reads also look up allocation metadata.
+Cached read times overlap across runs. These measurements cover native
+callbacks, not frame rates or direct JIT loads. Allocation times varied
+widely on the shared CPU.
+
 ## Time, process, signals, TLS and thread state (M5 step 3)
 
 The `rust-process-state` branch moves 68 more guest imports into
