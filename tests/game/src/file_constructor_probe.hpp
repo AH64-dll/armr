@@ -1,7 +1,8 @@
-// Self-authored, OS-independent guest JNI paths. No host filesystem access.
+// Self-authored guest JNI checks using path strings and the test game's own mount.
 #pragma once
 #include <cstring>
 #include <jni.h>
+#include <sys/stat.h>
 
 namespace armr_testgame {
 inline void CheckFileConstructors(JNIEnv* env, void (*check)(const char*, bool)) {
@@ -60,6 +61,45 @@ inline void CheckFileConstructors(JNIEnv* env, void (*check)(const char*, bool))
     env->ExceptionClear();
     check("jni-file-constructor-null-exception",
           !bad && pending && thrown && !env->ExceptionCheck() && env->IsInstanceOf(thrown, npe));
+    env->PopLocalFrame(nullptr);
+}
+// This fixture is for the ARMR test game's mounted asset, not the JVM oracle.
+inline void CheckMountedFiles(JNIEnv* env, void (*check)(const char*, bool)) {
+    if (env->PushLocalFrame(20) != JNI_OK) {
+        check("jni-mounted-files-frame", false);
+        return;
+    }
+    const auto cls = env->FindClass("java/io/File");
+    const auto ctor = cls ? env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V") : nullptr;
+    const auto exists = cls ? env->GetMethodID(cls, "exists", "()Z") : nullptr;
+    const auto file = cls ? env->GetMethodID(cls, "isFile", "()Z") : nullptr;
+    const auto directory = cls ? env->GetMethodID(cls, "isDirectory", "()Z") : nullptr;
+    const auto length = cls ? env->GetMethodID(cls, "length", "()J") : nullptr;
+    if (!(ctor && exists && file && directory && length) || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        check("jni-mounted-files-setup", false);
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    const auto probe = [&](const char* path, bool want_exists, bool want_file,
+                           bool want_directory, jlong size) {
+        auto name = env->NewStringUTF(path);
+        auto object = name ? env->NewObject(cls, ctor, name) : nullptr;
+        if (!object || env->ExceptionCheck()) return false;
+        return bool(env->CallBooleanMethod(object, exists)) == want_exists &&
+               bool(env->CallBooleanMethod(object, file)) == want_file &&
+               bool(env->CallBooleanMethod(object, directory)) == want_directory &&
+               env->CallLongMethod(object, length) == size && !env->ExceptionCheck();
+    };
+    constexpr auto asset = "/app/assets/hello.txt";
+    struct stat info {};
+    check("jni-mounted-file", ::stat(asset, &info) == 0 && info.st_size > 0 &&
+          probe(asset, true, true, false, info.st_size));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    check("jni-mounted-directory", probe("/app/assets", true, false, true, 0));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    check("jni-mounted-missing", probe("/app/assets/missing", false, false, false, 0));
+    if (env->ExceptionCheck()) env->ExceptionClear();
     env->PopLocalFrame(nullptr);
 }
 }  // namespace armr_testgame

@@ -42,6 +42,7 @@
 #include <thread>
 #include <vector>
 
+#include "context_dir_probe.hpp"
 #include "file_constructor_probe.hpp"
 
 namespace {
@@ -628,6 +629,7 @@ void CheckJniLocals(JNIEnv* env) {
 
 void CheckJniArrays(JNIEnv* env) {
     armr_testgame::CheckFileConstructors(env, Check);
+    armr_testgame::CheckMountedFiles(env, Check);
     // One element beyond the old fixed 1 MiB critical scratch buffer.
     constexpr jsize length = 131073;
     jlongArray numbers = env->NewLongArray(length);
@@ -883,6 +885,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     env->CallVoidMethod(a, apply);
     Check("jni-preferences-remove", !env->CallBooleanMethod(first, contains, other));
     env->PopLocalFrame(nullptr);
+    armr_testgame::CheckContextDirs(env, context, Check);
 }
 
 // Exercise File values that originate in an actual guest Context rather than

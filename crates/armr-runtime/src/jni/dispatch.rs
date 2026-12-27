@@ -125,16 +125,24 @@ impl Call<'_> {
         {
             return self.preferences(kind, class, name, sig, arg);
         }
+        if kind == 0 && super::context_dir::is_context(class) {
+            if let Some(dir) = super::context_dir::Dir::lookup(name, sig) {
+                return super::context_dir::invoke(self, dir, arg);
+            }
+        }
         if class == "java/io/File" {
-            if let Some(op) = super::file_path::Op::lookup(kind, name, sig) {
+            let file_path = || {
                 let receiver = self.object(self.receiver)?;
                 if normalize(text(&receiver.payload.name)) != class {
                     return Err("invalid JNI File receiver");
                 }
-                return op.run(
-                    self.store.text(receiver.identity),
-                    self.files.and_then(Files::guest_cwd),
-                );
+                Ok(self.store.text(receiver.identity))
+            };
+            if let Some(op) = super::file_path::Op::lookup(kind, name, sig) {
+                return op.run(file_path()?, self.files.and_then(Files::guest_cwd));
+            }
+            if let Some(query) = super::file_query::Query::lookup(kind, name, sig) {
+                return Ok(Bits(query.get(self.files, file_path()?)));
             }
         }
         match (kind, class, name, sig) {

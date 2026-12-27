@@ -598,6 +598,12 @@ bool GuestJni::ConfigureCompatibility(GuestJniCompatibilityConfig config,
                  "guest JNI compatibility configuration is incomplete or invalid");
         return false;
     }
+    // Install once at launch. Dispatch must never derive an app-specific
+    // directory from ambient host state or from a stale previous package.
+    if (!armr_java_configure_package(refs_.get(), JniText(config.package_name))) {
+        SetError(error, "guest JNI compatibility package identifier is invalid");
+        return false;
+    }
     compatibility_ = std::move(config);
     return true;
 }
@@ -3148,107 +3154,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 SetError(call_error,
                          "guest JNI reflected Method accessor signature is unsupported");
                 return false;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getFilesDir" &&
-                signature == "()Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getFilesDir receiver is invalid");
-                    return false;
-                }
-                const std::string path =
-                    "/data/data/" + compatibility_.package_name + "/files";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getExternalFilesDir" &&
-                signature == "(Ljava/lang/String;)Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getExternalFilesDir receiver is invalid");
-                    return false;
-                }
-                std::uint64_t directory_type = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &directory_type, call_error))
-                    return false;
-                if (directory_type != 0) {
-                    const std::optional<std::string_view> argument_type =
-                        ObjectTypeLocked(directory_type);
-                    if (!argument_type ||
-                        !IsStringTypeName(*argument_type)) {
-                        SetError(call_error,
-                                 "guest JNI Context.getExternalFilesDir type is invalid");
-                        return false;
-                    }
-                }
-                const std::string path =
-                    "/data/Android/data/" + compatibility_.package_name +
-                    "/files";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                (method->second.name == "getCacheDir" ||
-                 method->second.name == "getExternalCacheDir") &&
-                signature == "()Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getCacheDir receiver is invalid");
-                    return false;
-                }
-                const std::string path =
-                    "/data/data/" + compatibility_.package_name + "/cache";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
             }
             if (backend_ == nullptr &&
                 normalized_method_class == "android/content/Context" &&

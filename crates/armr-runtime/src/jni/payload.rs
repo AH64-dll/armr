@@ -12,10 +12,15 @@ pub struct Store {
     pub strings: super::strings::Copies,
     pub events: HashMap<u64, super::motion_event::Event>,
     pub preferences: std::sync::Mutex<super::preferences::Preferences>,
+    /// Per-VM launch identity, never a host account or a global default.
+    pub(super) package: super::context_dir::Package,
     pub handles: Handles<Payload>,
     values: HashMap<u64, Vec<u8>>,
 }
 impl Store {
+    pub fn configure_package(&mut self, value: &[u8]) -> bool {
+        self.package.configure(value)
+    }
     pub fn put(
         &mut self,
         kind: usize,
@@ -72,6 +77,7 @@ impl Store {
         if !self.handles.reset() {
             return false;
         }
+        self.package = Default::default();
         self.values.clear();
         self.events.clear();
         self.preferences = Default::default();

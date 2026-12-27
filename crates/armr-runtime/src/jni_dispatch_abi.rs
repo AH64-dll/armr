@@ -10,6 +10,22 @@ use crate::{
         payload::Store,
     },
 };
+#[no_mangle]
+unsafe extern "C" fn armr_java_configure_package(
+    store: *mut Store,
+    name: super::jni_abi::Name,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if store.is_null() || name.len > 1024 {
+            return 0;
+        }
+        // SAFETY: host invokes under its JNI lock before initializing the VM.
+        unsafe { name.bytes() }.is_some_and(|value| unsafe { &mut *store }.configure_package(value))
+            as i32
+    }))
+    .unwrap_or(0)
+}
+
 #[repr(C)]
 struct Request {
     method: u64,
