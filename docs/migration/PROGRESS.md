@@ -58,8 +58,17 @@ ABI 16 moves class and object contents into Rust. StringBuilder and
 StringBuffer append through shared object identities. Test coverage
 includes an empty string, a non-ASCII UTF-16 character, embedded zero,
 writes through a global alias and recovery from an array after the last
-standalone reference is deleted. Backend calls and most Java method
-dispatch still need migration.
+standalone reference is deleted. Local verification passed 309 Rust
+tests, seven Linux programs and 68 ARM64 checks. Software GLES reported
+181 frames, 921,600 lit pixels at frame 120, two touches and 142 audio
+callbacks.
+
+ABI 17 starts routing framework methods through Rust member dispatch.
+Integer and Long use signed conversions on the correct call paths.
+Uri.encode handles zero and surrogate pairs. Intent reads the supplied
+default for missing extras. File and StatFs use the mounted filesystem
+instead of returning a constant capacity for every long method. Backend
+calls and most Java method dispatch still need migration.
 
 ## Import registry and CPU sessions (M5 step 7)
 

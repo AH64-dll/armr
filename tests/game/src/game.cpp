@@ -745,6 +745,59 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
     return ok ? 42 : 0;
 }
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(
+    JNIEnv* env, jclass, jobject file, jobject volume, jobject intent) {
+    auto longs = env->FindClass("java/lang/Long");
+    auto box = env->GetStaticMethodID(longs, "valueOf", "(J)Ljava/lang/Long;");
+    auto unbox = env->GetMethodID(longs, "longValue", "()J");
+    auto narrow = env->GetMethodID(longs, "intValue", "()I");
+    const jlong n = -0x100000003LL;
+    auto value = env->CallStaticObjectMethod(longs, box, n);
+    Check("jni-boxed-long", value && env->CallLongMethod(value, unbox) == n &&
+          env->CallIntMethod(value, narrow) == -3);
+
+    auto ints = env->FindClass("java/lang/Integer");
+    auto integer = env->CallStaticObjectMethod(
+        ints, env->GetStaticMethodID(ints, "valueOf", "(I)Ljava/lang/Integer;"), -57);
+    auto decimal = static_cast<jstring>(env->CallObjectMethod(
+        integer, env->GetMethodID(ints, "toString", "()Ljava/lang/String;")));
+    const char* digits = decimal ? env->GetStringUTFChars(decimal, nullptr) : nullptr;
+    Check("jni-boxed-int", digits && strcmp(digits, "-57") == 0 &&
+          env->CallLongMethod(integer, env->GetMethodID(ints, "longValue", "()J")) == -57);
+    if (digits) env->ReleaseStringUTFChars(decimal, digits);
+
+    auto uri = env->FindClass("android/net/Uri");
+    auto encode = env->GetStaticMethodID(uri, "encode",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    const jchar units[] = {0, 0xd83d, 0xde00, '/', ' ', '%'};
+    auto encoded = static_cast<jstring>(env->CallStaticObjectMethod(
+        uri, encode, env->NewString(units, 6), env->NewStringUTF("/")));
+    const char* bytes = encoded ? env->GetStringUTFChars(encoded, nullptr) : nullptr;
+    Check("jni-uri-utf8", bytes && strcmp(bytes, "%00%F0%9F%98%80/%20%25") == 0);
+    if (bytes) env->ReleaseStringUTFChars(encoded, bytes);
+
+    const auto read = [env](jobject object, const char* name) {
+        auto cls = env->GetObjectClass(object);
+        auto id = env->GetMethodID(cls, name, "()J");
+        return env->CallLongMethod(object, id);
+    };
+    const jlong total = read(file, "getTotalSpace");
+    const jlong size = read(volume, "getBlockSizeLong");
+    const jlong blocks = read(volume, "getBlockCountLong");
+    Check("jni-volume", total > 0 && size > 0 && blocks == total / size &&
+          read(volume, "getTotalBytes") == total &&
+          read(file, "getUsableSpace") <= total);
+
+    auto cls = env->GetObjectClass(intent);
+    auto key = env->NewStringUTF("absent");
+    auto get_int = env->GetMethodID(cls, "getIntExtra", "(Ljava/lang/String;I)I");
+    auto get_long = env->GetMethodID(cls, "getLongExtra", "(Ljava/lang/String;J)J");
+    auto get_bool = env->GetMethodID(cls, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
+    Check("jni-intent-defaults", env->CallIntMethod(intent, get_int, key, -1) == -1 &&
+          env->CallLongMethod(intent, get_long, key, n) == n &&
+          env->CallBooleanMethod(intent, get_bool, key, JNI_TRUE) == JNI_TRUE);
+}
+
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkBuilder(
     JNIEnv* env, jclass, jobject builder) {
     auto cls = env->GetObjectClass(builder);

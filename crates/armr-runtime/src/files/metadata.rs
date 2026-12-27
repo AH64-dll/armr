@@ -149,3 +149,19 @@ impl Files {
         metadata.is_file().then(|| metadata.len())
     }
 }
+
+impl Files {
+    pub fn mounted_volume(&self, path: &str) -> Option<crate::jni::storage::Volume> {
+        if !path.starts_with('/') || path.len() > self.max_path as usize || path.contains('\0') {
+            return None;
+        }
+        let mount = self.location(path).ok()?.mount;
+        let stats = fs2::statvfs(&mount.root).ok()?;
+        Some(crate::jni::storage::Volume {
+            total: stats.total_space(),
+            free: stats.free_space(),
+            available: stats.available_space(),
+            unit: stats.allocation_granularity().max(1),
+        })
+    }
+}

@@ -104,6 +104,18 @@ the text. Native dispatchers copy the data they need while under the JNI
 lock. The StringBuilder and StringBuffer append handlers encode Java
 characters as UTF-16 units in modified UTF-8, including embedded zero.
 
+ABI 17 dispatches selected framework methods in `jni/dispatch.rs`. It
+looks up the member ID, matches the class, signature and JNI call kind,
+and reads general arguments through the guest address space. Unmatched
+calls continue through the remaining host handlers. Matched calls report
+invalid arguments to the guest-call boundary.
+
+The Integer and Long handlers preserve signed values and Java narrowing
+rules. Uri.encode converts Java UTF-16 to UTF-8 before percent encoding.
+Intent getters without extras return the supplied default. File and
+StatFs report the mounted volume's byte and block counts using statvfs.
+An empty compatibility path selects the guest data mount.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

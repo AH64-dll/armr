@@ -6,6 +6,7 @@
 #include "armr_policy.h"
 #include "armr_refs.h"
 #include "armr_members.h"
+#include "armr_java.h"
 #include <stdexcept>
 #include <utility>
 #include "import_registry.h"
@@ -620,6 +621,9 @@ public:
     bool IsObjectReferenceOfType(std::uint64_t reference,
                                  std::string_view type) const;
 
+    std::optional<bool> TryJavaCallLocked(ArmrJavaCall kind,
+                                         Aarch64ImportRegistry::Registers* registers,
+                                         std::string* error);
     bool ApplyCompatOverride(const char* kind, const std::string& class_type,
                              const std::string& name,
                              const std::string& signature, void* registers,

@@ -141,8 +141,12 @@ fn framework_method_results_match_fields() {
         Some(1_f32.to_bits())
     );
 }
+pub mod dispatch;
 pub mod handles;
 pub mod members;
+mod numbers;
 pub mod objects;
 pub mod payload;
+pub mod storage;
 pub mod string_builder;
+mod uri;

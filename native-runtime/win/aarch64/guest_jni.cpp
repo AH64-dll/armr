@@ -5512,73 +5512,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                (method->second.name == "longValue" ||
-                 method->second.name == "intValue") &&
-                (signature == "()J" || signature == "()I")) {
-                // Unbox a compat Long/Integer: the decimal value lives in
-                // the reference's string storage (see Long.valueOf).
-                // mutex_ is already held by the enclosing dispatch lambda.
-                const auto local_boxed =
-                    FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-                const auto global_boxed =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> decimal =
-                    local_boxed != object_references_.end() &&
-                            !local_boxed->second.string_value.empty()
-                        ? std::make_optional(local_boxed->second.string_value)
-                        : global_boxed != global_object_references_.end() &&
-                                  !global_boxed->second.string_value.empty()
-                              ? std::make_optional(global_boxed->second.string_value)
-                              : std::nullopt;
-                if (!decimal) {
-                    SetError(call_error,
-                             "guest JNI unbox receiver has no stored value");
-                    return false;
-                }
-                const std::int64_t value = std::strtoll(
-                    decimal->c_str(), nullptr, 10);
-                (*registers)[0] = signature == "()J"
-                                      ? static_cast<std::uint64_t>(value)
-                                      : static_cast<std::uint64_t>(
-                                            static_cast<std::int32_t>(value));
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "toString" &&
-                signature == "()Ljava/lang/String;") {
-                // Boxed Long/Integer toString: mirror of the unbox path.
-                // Only a Long/Integer receiver is served here; other object
-                // types (StringBuilder, Throwable, ...) fall through to the
-                // later toString handlers rather than hard-failing.
-                const std::optional<std::string_view> boxed_type =
-                    ObjectTypeLocked((*registers)[1]);
-                const bool is_boxed =
-                    boxed_type &&
-                    (ReceiverClassMatches(*boxed_type, "java/lang/Long") ||
-                     ReceiverClassMatches(*boxed_type, "java/lang/Integer"));
-                if (!is_boxed) {
-                    // Not a boxed number — let later toString handlers try.
-                } else {
-                const auto local_boxed =
-                    FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-                const auto global_boxed =
-                    global_object_references_.find((*registers)[1]);
-                std::string decimal = "0";
-                if (local_boxed != object_references_.end() &&
-                    !local_boxed->second.string_value.empty())
-                    decimal = local_boxed->second.string_value;
-                else if (global_boxed != global_object_references_.end() &&
-                         !global_boxed->second.string_value.empty())
-                    decimal = global_boxed->second.string_value;
-                std::uint64_t string_reference = 0;
-                if (!CreateCompatibilityStringReferenceLocked(
-                        decimal, &string_reference, call_error))
-                    return false;
-                (*registers)[0] = string_reference;
-                return true;
-                }
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_OBJECT, registers, call_error))
+                return *handled;
             if (backend_ == nullptr &&
                 (normalized_method_class == "java/lang/StringBuilder" ||
                  normalized_method_class == "java/lang/StringBuffer" ||
@@ -6620,26 +6556,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = found ? 1 : 0;
                 return true;
             }
-            // Intent.getBooleanExtra(name, default) on an Intent with no
-            // extras map returns the caller's default, matching the
-            // documented contract rather than the JNI zero default.
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/Intent" &&
-                method->second.name == "getBooleanExtra" &&
-                method->second.signature == "(Ljava/lang/String;Z)Z") {
-                std::uint64_t name_ref = 0;
-                std::uint64_t default_value = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &name_ref,
-                                              call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &default_value, call_error, 1))
-                    return false;
-                (*registers)[0] = default_value != 0 ? 1 : 0;
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_BOOLEAN, registers, call_error))
+                return *handled;
             if (backend_ == nullptr) {
                 // No Java backend runs the target; an unimplemented boolean
                 // method returns the JNI zero default (false) rather than
@@ -6690,54 +6609,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return true;
             }
             const auto method = method_references_.find((*registers)[2]);
-            static std::size_t long_call_logs = 0;
-            if (long_call_logs < 12 && method != method_references_.end()) {
-                ++long_call_logs;
-                std::fprintf(stderr, "ISOMR_JNI_LONG_CALL cls=%s name=%s%s\n",
-                             method->second.class_type.c_str(),
-                             method->second.name.c_str(),
-                             method->second.signature.c_str());
-                std::fflush(stderr);
-            }
-            if (method != method_references_.end()) {
-                const std::string normalized_class =
-                    NormalizeCompatibilityType(method->second.class_type);
-                // Storage-space queries: java/io/File free/usable/total and
-                // android/os/StatFs(V) byte/block accessors. Unity's device
-                // init aborts with "Not enough storage space" when these
-                // report the small asset-size default, so report a generous
-                // free volume.
-                if (normalized_class == "java/io/File" ||
-                    normalized_class == "android/os/StatFs" ||
-                    normalized_class == "android/os/StatFsV") {
-                    if (method->second.name == "getBlockSize" ||
-                        method->second.name == "getBlockSizeLong") {
-                        (*registers)[0] = 4096ULL;
-                        return true;
-                    }
-                    (*registers)[0] = 16ULL * 1024 * 1024 * 1024;
-                    return true;
-                }
-            }
-            // Intent.getLongExtra(name, default) on an Intent with no
-            // extras map returns the caller's default.
-            if (backend_ == nullptr && method != method_references_.end() &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/Intent" &&
-                method->second.name == "getLongExtra" &&
-                method->second.signature == "(Ljava/lang/String;J)J") {
-                std::uint64_t name_ref = 0;
-                std::uint64_t default_value = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &name_ref,
-                                              call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &default_value, call_error, 1))
-                    return false;
-                (*registers)[0] = default_value;
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_LONG, registers, call_error))
+                return *handled;
             if (backend_ == nullptr && method != method_references_.end() &&
                 ApplyCompatOverride("long", method->second.class_type,
                                     method->second.name, method->second.signature,
@@ -7246,39 +7120,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return true;
                 }
             }
-            // Intent.getIntExtra(name, default) on an Intent with no extras
-            // map returns the caller's default, not zero. CTR registers a
-            // sticky-broadcast receiver and reads extras off the result;
-            // returning 0 instead of the documented default breaks its
-            // bootstrap branch.
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/Intent" &&
-                method->second.name == "getIntExtra" &&
-                method->second.signature == "(Ljava/lang/String;I)I") {
-                std::uint64_t name_ref = 0;
-                std::uint64_t default_value = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &name_ref,
-                                              call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &default_value, call_error, 1))
-                    return false;
-                std::optional<std::string> extra_name = std::nullopt;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_ref);
-                if (local_name != object_references_.end() &&
-                    IsStringTypeName(local_name->second.type))
-                    extra_name = std::make_optional(local_name->second.string_value);
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-int-intent-extra-" +
-                        (extra_name ? *extra_name : std::string("?")) +
-                        "-def" + std::to_string(default_value);
-                (*registers)[0] = static_cast<std::uint32_t>(default_value);
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_INT, registers, call_error))
+                return *handled;
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) !=
                     "java/io/InputStream") {
@@ -9830,124 +9674,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                ReceiverClassMatches(*class_type, "java/lang/Long") &&
-                method->second.name == "valueOf" &&
-                signature == "(J)Ljava/lang/Long;") {
-                // Boxed Long: keep the value in the reference's string
-                // storage so Long.longValue/toString can read it back.
-                std::uint64_t boxed = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &boxed,
-                                              call_error, 0))
-                    return false;
-                const std::string decimal = std::to_string(
-                    static_cast<std::int64_t>(boxed));
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Ljava/lang/Long;", decimal, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, "Ljava/lang/Long;", decimal,
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/net/Uri" &&
-                method->second.name == "encode" &&
-                signature.starts_with("(Ljava/lang/String;") &&
-                signature.ends_with(")Ljava/lang/String;")) {
-                // Uri.encode percent-encodes a string. Unity routes the
-                // SharedPreferences key through it, so returning null here
-                // produces a null key downstream. Read the source string and
-                // re-emit it with Android's unreserved set left verbatim.
-                std::uint64_t source_reference = 0;
-                std::uint64_t allow_reference = 0;
-                const bool two_args =
-                    signature == "(Ljava/lang/String;Ljava/lang/String;)"
-                                 "Ljava/lang/String;";
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &source_reference, call_error) ||
-                    (two_args &&
-                     !ReadGuestGeneralArgument(address_space_,
-                                               (*registers)[3],
-                                               &allow_reference, call_error,
-                                               1)))
-                    return false;
-                const auto resolve_string =
-                    [this](std::uint64_t ref) -> std::optional<std::string> {
-                    const auto is_string = [](const std::string& type) {
-                        return NormalizeCompatibilityType(type) ==
-                               "java/lang/String";
-                    };
-                    const auto local = object_references_.find(ref);
-                    if (local != object_references_.end() &&
-                        is_string(local->second.type))
-                        return std::make_optional(local->second.string_value);
-                    const auto global = global_object_references_.find(ref);
-                    if (global != global_object_references_.end() &&
-                        is_string(global->second.type))
-                        return std::make_optional(global->second.string_value);
-                    return std::nullopt;
-                };
-                std::optional<std::string> source = resolve_string(source_reference);
-                const std::optional<std::string_view> source_type =
-                    ObjectTypeLocked(source_reference);
-                std::fprintf(
-                    stderr,
-                    "ISOMR_URI_ENCODE src_ref=0x%llx resolved=%d type=%s "
-                    "src='%s'\n",
-                    static_cast<unsigned long long>(source_reference),
-                    source ? 1 : 0,
-                    source_type ? std::string(*source_type).c_str() : "none",
-                    source ? source->c_str() : "<null>");
-                std::fflush(stderr);
-                if (!source) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                std::optional<std::string> allow =
-                    two_args ? resolve_string(allow_reference) : std::nullopt;
-                static constexpr char kHex[] = "0123456789ABCDEF";
-                std::string encoded;
-                encoded.reserve(source->size());
-                for (const unsigned char c : *source) {
-                    const bool unreserved =
-                        (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                        (c >= '0' && c <= '9') ||
-                        (c == '_' || c == '-' || c == '!' || c == '.' ||
-                         c == '~' || c == '\'' || c == '(' || c == ')' ||
-                         c == '*');
-                    const bool allowed =
-                        unreserved ||
-                        (allow &&
-                         allow->find(static_cast<char>(c)) !=
-                             std::string::npos);
-                    if (allowed) {
-                        encoded.push_back(static_cast<char>(c));
-                    } else {
-                        encoded.push_back('%');
-                        encoded.push_back(kHex[c >> 4]);
-                        encoded.push_back(kHex[c & 0xf]);
-                    }
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kString,
-                    "Ljava/lang/String;", encoded, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", encoded, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_STATIC_OBJECT, registers, call_error))
+                return *handled;
             if (class_type == "bitter/jnibridge/JNIBridge" &&
                 method->second.name == "newInterfaceProxy" &&
                 signature == "(J[Ljava/lang/Class;)Ljava/lang/Object;") {
@@ -12932,6 +12661,46 @@ std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
         std::fprintf(stdout, "ISOMR_COMPAT_OVERRIDES count=%zu path=%s\n",
                      count, path.c_str());
     return count;
+}
+
+std::optional<bool> GuestJni::TryJavaCallLocked(
+    ArmrJavaCall kind, Aarch64ImportRegistry::Registers* registers,
+    std::string* error) {
+    if (backend_) return std::nullopt;
+    std::uint64_t bits = 0;
+    std::string text;
+    const auto reply = armr_java_call(
+        refs_.get(), method_references_.store.get(), address_space_->get(),
+        files_ ? files_->get() : nullptr,
+        {(*registers)[2], (*registers)[1], (*registers)[3],
+         static_cast<std::uint32_t>(kind)},
+        &bits, &text, ReceiveJniText);
+    switch (reply) {
+        case 0:
+            return std::nullopt;
+        case 1:
+            (*registers)[0] = bits;
+            return true;
+        case 2:
+            return CreateCompatibilityStringReferenceLocked(
+                text, &(*registers)[0], error);
+        case 3:
+        case 4: {
+            const std::string type = reply == 3 ? "Ljava/lang/Integer;"
+                                                : "Ljava/lang/Long;";
+            const auto ref = AllocateCompatibilityReference(
+                heap_, CompatibilityReferenceKind::kObject, type, text, error);
+            if (!ref) return false;
+            object_references_.emplace(
+                ref, ObjectReference{ref, 0, type, text, 0});
+            TrackLocalReferenceLocked(ref);
+            (*registers)[0] = ref;
+            return true;
+        }
+        default:
+            SetError(error, text.empty() ? "JNI class dispatch failed" : text);
+            return false;
+    }
 }
 
 bool GuestJni::ApplyCompatOverride(
