@@ -11,7 +11,7 @@ pub struct Payload {
 pub struct Store {
     pub strings: super::strings::Copies,
     pub events: HashMap<u64, super::motion_event::Event>,
-    pub(super) bundles: std::sync::Mutex<super::bundle::Bundles>,
+    pub(crate) bundles: std::sync::Mutex<super::bundle::Bundles>,
     pub preferences: std::sync::Mutex<super::preferences::Preferences>,
     /// Per-VM launch identity, never a host account or a global default.
     pub(super) package: super::context_dir::Package,

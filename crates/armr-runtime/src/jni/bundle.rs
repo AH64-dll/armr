@@ -10,7 +10,7 @@ enum Scalar {
     Long(u64),
     Bool(bool),
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Fields {
     named: HashMap<Vec<u8>, Scalar>,
     // Android allows null keys; keep null distinct from the empty string.
@@ -28,10 +28,20 @@ impl Fields {
     }
 }
 #[derive(Default)]
-pub(super) struct Bundles(HashMap<u64, Fields>);
+pub(crate) struct Bundles(HashMap<u64, Fields>);
 impl Bundles {
     pub fn discard(&mut self, id: u64) {
         self.0.remove(&id);
+    }
+    pub(crate) fn snapshot(&mut self, source: u64, dest: u64) -> bool {
+        if self.0.contains_key(&dest) {
+            return false;
+        }
+        let Some(copy) = self.0.get(&source).cloned() else {
+            return false;
+        };
+        self.0.insert(dest, copy);
+        true
     }
     fn set(&mut self, id: u64, key: Option<&[u8]>, value: Scalar) {
         let fields = self.0.entry(id).or_default();
@@ -130,6 +140,61 @@ impl Op {
     }
 }
 impl Call<'_> {
+    pub(super) fn intent_extras(
+        &self,
+        kind: u32,
+        name: &str,
+        sig: &str,
+        arg: impl Fn(usize) -> Result<u64, &'static str>,
+    ) -> Result<Reply, &'static str> {
+        use ValueType::*;
+        // Android primitive overloads; do not treat an unknown overload as
+        // a successful mutation. This is not Parcel or Java-object storage.
+        let op = match (kind, name, sig) {
+            (0, "getExtras", "()Landroid/os/Bundle;") => None,
+            (0, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;") => Some(Op::Put(Int)),
+            (0, "putExtra", "(Ljava/lang/String;J)Landroid/content/Intent;") => Some(Op::Put(Long)),
+            (0, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;") => Some(Op::Put(Bool)),
+            (1, "getIntExtra", "(Ljava/lang/String;I)I") => Some(Op::Get(Int, true)),
+            (2, "getLongExtra", "(Ljava/lang/String;J)J") => Some(Op::Get(Long, true)),
+            (3, "getBooleanExtra", "(Ljava/lang/String;Z)Z") => Some(Op::Get(Bool, true)),
+            (3, "hasExtra", "(Ljava/lang/String;)Z") => Some(Op::Has),
+            (6, "removeExtra", "(Ljava/lang/String;)V") => Some(Op::Remove),
+            (0, "putExtra", s)
+                if s.starts_with("(Ljava/lang/String;")
+                    && s.ends_with(")Landroid/content/Intent;") =>
+            {
+                return Err("unsupported Intent extra value type")
+            }
+            _ => return Ok(Reply::Unmatched),
+        };
+        let receiver = self.object(self.receiver)?;
+        if !assignable(
+            std::str::from_utf8(&receiver.payload.name).map_err(|_| "invalid Intent type")?,
+            "android/content/Intent",
+        ) {
+            return Err("invalid Intent receiver");
+        }
+        let id = receiver.identity;
+        let Some(op) = op else {
+            let store = self
+                .store
+                .bundles
+                .lock()
+                .map_err(|_| "extras store unavailable")?;
+            return Ok(if store.0.contains_key(&id) {
+                Reply::ExtrasSnapshot(id)
+            } else {
+                Reply::Bits(0)
+            });
+        };
+        let reply = self.scalar_value(id, &op, arg)?;
+        Ok(if matches!(op, Op::Put(_)) {
+            Reply::LocalAlias(self.receiver)
+        } else {
+            reply
+        })
+    }
     pub(super) fn bundle(
         &self,
         kind: u32,
@@ -146,7 +211,14 @@ impl Call<'_> {
         if !assignable(ty, class) {
             return Err("invalid Bundle receiver");
         }
-        let id = receiver.identity;
+        self.scalar_value(receiver.identity, &op, arg)
+    }
+    fn scalar_value(
+        &self,
+        id: u64,
+        op: &Op,
+        arg: impl Fn(usize) -> Result<u64, &'static str>,
+    ) -> Result<Reply, &'static str> {
         let key = if matches!(op, Op::Size | Op::Empty | Op::Clear) {
             None
         } else {
@@ -310,6 +382,97 @@ mod tests {
         assert!(store.handles.remove(GLOBAL_OBJECT, 11, false));
         assert!(store.reclaim(10));
         assert!(store.bundles.lock().unwrap().0.is_empty());
+    }
+    #[test]
+    fn intent_extras_are_owned_and_snapshots_are_independent() {
+        use crate::jni::{
+            handles::{Entry, GLOBAL_OBJECT},
+            locals::Locals,
+            payload::{Payload, Store},
+        };
+        let mut store = Store::default();
+        for (id, ty) in [(1, "Landroid/content/Intent;"), (2, "Landroid/os/Bundle;")] {
+            store
+                .put(
+                    GLOBAL_OBJECT,
+                    id,
+                    Entry {
+                        identity: id,
+                        backend: 0,
+                        payload: Payload {
+                            method: 0,
+                            name: ty.as_bytes().into(),
+                        },
+                    },
+                    b"",
+                )
+                .unwrap();
+        }
+        let locals = Locals::default();
+        let call = Call {
+            store: &store,
+            thread: 1,
+            locals: &locals,
+            files: None,
+            receiver: 1,
+            args: 0,
+        };
+        let args = |i| match i {
+            0 => Ok(0),
+            1 => Ok(u64::MAX),
+            _ => Err("invalid argument"),
+        };
+        assert!(matches!(
+            call.intent_extras(0, "getExtras", "()Landroid/os/Bundle;", args),
+            Ok(Reply::Bits(0))
+        ));
+        assert!(matches!(
+            call.intent_extras(
+                0,
+                "putExtra",
+                "(Ljava/lang/String;J)Landroid/content/Intent;",
+                args
+            ),
+            Ok(Reply::LocalAlias(1))
+        ));
+        assert!(matches!(
+            call.intent_extras(3, "hasExtra", "(Ljava/lang/String;)Z", args),
+            Ok(Reply::Bits(1))
+        ));
+        assert!(matches!(
+            call.intent_extras(2, "getLongExtra", "(Ljava/lang/String;J)J", |_| Ok(0)),
+            Ok(Reply::Bits(u64::MAX))
+        ));
+        assert!(matches!(
+            call.intent_extras(0, "getExtras", "()Landroid/os/Bundle;", args),
+            Ok(Reply::ExtrasSnapshot(1))
+        ));
+        assert!(store.bundles.lock().unwrap().snapshot(1, 2));
+        assert!(!store.bundles.lock().unwrap().snapshot(1, 2));
+        assert!(matches!(
+            call.intent_extras(6, "removeExtra", "(Ljava/lang/String;)V", args),
+            Ok(Reply::Bits(0))
+        ));
+        assert!(matches!(
+            call.intent_extras(0, "getExtras", "()Landroid/os/Bundle;", args),
+            Ok(Reply::Bits(0))
+        ));
+        assert_eq!(
+            store.bundles.lock().unwrap().read(2, None),
+            Some(Scalar::Long(u64::MAX))
+        );
+        assert!(call
+            .intent_extras(
+                0,
+                "putExtra",
+                "(Ljava/lang/String;Ljava/io/Serializable;)Landroid/content/Intent;",
+                args
+            )
+            .is_err());
+        assert!(matches!(
+            call.intent_extras(3, "getIntExtra", "(Ljava/lang/String;I)I", args),
+            Ok(Reply::Unmatched)
+        ));
     }
     #[test]
     fn rejects_wrong_kind_and_overloads() {

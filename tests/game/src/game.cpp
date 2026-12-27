@@ -841,6 +841,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     JNIEnv* env, jclass, jobject context) {
     CheckOfflineAvailability(env, context, Check);
     CheckBundleScalars(env, Check);
+    CheckIntentExtras(env, Check);
     if (env->PushLocalFrame(32) != JNI_OK) {
         Check("jni-preferences-frame", false);
         return;

@@ -35,6 +35,21 @@ inline void CheckFileConstructors(JNIEnv* env, void (*check)(const char*, bool))
         if (bytes) env->ReleaseStringUTFChars(str, bytes);
         return same;
     };
+    // V, A and direct table calls share the same implementation; exercise
+    // repeated public A/direct dispatch without allocating result objects.
+    auto string_class = env->FindClass("java/lang/String");
+    auto len = string_class ? env->GetMethodID(string_class, "length", "()I") : nullptr;
+    bool stable = len != nullptr;
+    // The C++ JNI wrapper forwards variadics to V. Use the raw function
+    // table to exercise the distinct direct C ABI entry point.
+    for (int i = 0; stable && i < 32; ++i) {
+        stable = env->functions->CallIntMethod(env, parent, len) == 15 &&
+                 env->CallIntMethodA(parent, len, nullptr) == 15 &&
+                 !env->ExceptionCheck();
+    }
+    check("jni-adapter-repeated-scalars", stable);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+
     const auto base = env->NewObject(cls, single, parent);
     check("jni-file-constructor-string", is_path(base, "/data/fixture"));
     if (env->ExceptionCheck()) env->ExceptionClear();

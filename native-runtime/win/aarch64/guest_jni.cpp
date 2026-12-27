@@ -2056,73 +2056,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked(source);
-            if (!identity) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef source is invalid");
-                return false;
-            }
-            const auto local_class = class_references_.find(source);
-            const auto global_class = global_class_references_.find(source);
-            if (local_class != class_references_.end() ||
-                global_class != global_class_references_.end()) {
-                const std::string& type =
-                    local_class != class_references_.end()
-                        ? local_class->second.type
-                        : global_class->second.type;
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kClass, type, {},
-                    call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI local class reference allocation failed");
-                    return false;
-                }
-                class_references_.emplace(
-                    reference, ClassReference{*identity, type, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            const auto local_object = object_references_.find(source);
-            const auto global_object =
-                global_object_references_.find(source);
-            if (local_object == object_references_.end() &&
-                global_object == global_object_references_.end()) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef provenance is invalid");
-                return false;
-            }
-            const std::uint64_t method =
-                local_object != object_references_.end()
-                    ? local_object->second.method_reference
-                    : global_object->second.method_reference;
-            const std::string& type =
-                local_object != object_references_.end()
-                    ? local_object->second.type
-                    : global_object->second.type;
-            const std::string& string_value =
-                local_object != object_references_.end()
-                    ? local_object->second.string_value
-                    : global_object->second.string_value;
-            const CompatibilityReferenceKind kind =
-                IsStringTypeName(type)
-                    ? CompatibilityReferenceKind::kString
-                    : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, kind, type, string_value, call_error);
-            if (reference == 0) {
-                SetError(call_error,
-                         "guest JNI local object reference allocation failed");
-                return false;
-            }
-            object_references_.emplace(
-                reference,
-                ObjectReference{*identity, method, type, string_value, 0});
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
+            return CopyLocalReferenceLocked(source, &(*registers)[0], call_error);
         };
     const auto get_object_class =
         [this](Aarch64ImportRegistry::Registers* registers,
@@ -4825,41 +4759,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             TrackLocalReferenceLocked(reference);
             (*registers)[0] = reference;
             return true;
-        };
-    const auto call_object_method_a =
-        [this, call_object_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_object_method_v(&sub, call_error);
-            // The V handler writes the jobject result into registers[0]; the
-            // copy above means that landed in sub[0], so propagate it back or
-            // the caller reads the untouched env pointer as the return value.
-            if (result) (*registers)[0] = sub[0];
-            return result;
         };
     const auto call_boolean_method_v =
         [this](Aarch64ImportRegistry::Registers* registers,
@@ -9835,105 +9734,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          " is not yet supported");
             return false;
         };
-    const auto call_static_void_method_a =
-        [this, call_static_void_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_void_method_v(&sub, call_error);
-            if (result) (*registers)[0] = sub[0];
-            return result;
-        };
-    // CallStaticObjectMethodA passes a jvalue[] array instead of an AArch64
-    // va_list. Synthesize a va_list whose overflow stack points at the jvalue
-    // array (general_offset == 0 selects stack reads), then reuse the shared
-    // CallStaticObjectMethodV logic.
-    const auto call_static_object_method_a =
-        [this, call_static_object_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_object_method_v(&sub, call_error);
-            // The V handler writes the jobject result into registers[0]; the
-            // copy above means that landed in sub[0], so propagate it back or
-            // the caller reads the untouched env pointer as the return value.
-            if (result) (*registers)[0] = sub[0];
-            if (!result) {
-                const int env_ok =
-                    IsCurrentEnvironment((*registers)[0]) ? 1 : 0;
-                const std::uint64_t cur_env_dbg =
-                    CurrentEnvironmentAddress().value_or(0);
-                const std::lock_guard lock(mutex_);
-                const auto method_dbg =
-                    method_references_.find((*registers)[2]);
-                std::fprintf(stderr,
-                             "ISOMR_JNI_SOBJECT_A_FAIL tid=%u this=%p ts=%p env=%llx env_ok=%d cur_env=%llx cls=%llx mid=%llx jargs=%llx scratch=%llx m=%s.%s\n",
-                             (unsigned)host::CurrentThreadId(),
-                             (void*)this,
-                             (void*)thread_state_,
-                             (unsigned long long)(*registers)[0],
-                             env_ok,
-                             (unsigned long long)cur_env_dbg,
-                             (unsigned long long)(*registers)[1],
-                             (unsigned long long)(*registers)[2],
-                             (unsigned long long)(*registers)[3],
-                             (unsigned long long)scratch,
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.class_type.c_str()
-                                 : "?",
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.name.c_str()
-                                 : "?");
-                std::fflush(stderr);
-            }
-            return result;
-        };
     const auto call_static_boolean_method_v =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -10156,144 +9956,62 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          " is not yet supported");
             return false;
         };
-    // CallStaticBooleanMethodA passes a jvalue[] array instead of an AArch64
-    // va_list. Synthesize a va_list whose overflow stack points at the jvalue
-    // array (general_offset == 0 selects stack reads), reuse the shared V
-    // logic, then copy the boolean result back to registers[0].
-    const auto call_static_boolean_method_a =
-        [this, call_static_boolean_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_boolean_method_v(&sub, call_error);
-            if (result) (*registers)[0] = sub[0];
-            return result;
-        };
-    // CallXxxMethodA adapters: registers[3] is a guest jvalue[] array, not a
-    // va_list. Synthesize a va_list whose overflow stack aliases the array
-    // (general_offset == 0 selects stack reads) and reuse the V logic.
-    const auto adapt_to_a =
-        [this](const auto& v_handler, std::string_view label) {
-            return [this, v_handler, label](
+    // Rust owns one scoped guest frame for A/direct calls. No JNI mutex
+    // or guest-heap guard spans the V handler: nested calls allocate their
+    // own frames and a caller's jvalue[]/overflow stack is only borrowed.
+    const auto adapt_arguments =
+        [this](const auto& v_handler, std::string_view label, bool variadic) {
+            return [this, v_handler, label, variadic](
                        Aarch64ImportRegistry::Registers* registers,
                        std::string* call_error) {
-                if (registers == nullptr ||
-                    !IsCurrentEnvironment((*registers)[0])) {
+                if (registers == nullptr || !IsCurrentEnvironment((*registers)[0])) {
                     SetError(call_error, "guest JNI " + std::string(label) +
                                              " environment is invalid");
                     return false;
                 }
-                Aarch64VaList synthesized{};
-                synthesized.stack = (*registers)[3];
-                const std::uint64_t scratch =
-                    heap_->Callocate(1, sizeof(synthesized));
-                if (scratch == 0 ||
-                    !address_space_->Write(scratch, &synthesized,
-                                           sizeof(synthesized))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument frame failed");
-                    return false;
+                ArmrJavaSavedArgs saved;
+                if (variadic) {
+                    std::copy_n(registers->general.begin() + 3, 5, saved.general);
+                    static_assert(sizeof(saved.vector) == sizeof(registers->vector));
+                    std::memcpy(saved.vector, registers->vector.data(), sizeof(saved.vector));
                 }
-                Aarch64ImportRegistry::Registers sub = *registers;
-                sub[3] = scratch;
-                const bool result = v_handler(&sub, call_error);
-                // Float/double returns land in vector[0]; integer and
-                // reference results land in general[0]. Propagate both.
-                if (result) {
+                auto invoke = [&](std::uint64_t frame) -> int {
+                    auto sub = *registers;
+                    sub[3] = frame;
+                    if (!v_handler(&sub, call_error)) return 0;
                     (*registers)[0] = sub[0];
                     registers->vector[0] = sub.vector[0];
+                    return 1;
+                };
+                const auto trampoline = [](void* user, std::uint64_t frame) noexcept -> int {
+                    try {
+                        return (*static_cast<decltype(invoke)*>(user))(frame);
+                    } catch (...) {
+                        // Do not let a C++ exception cross the Rust C ABI.
+                        return -2;
+                    }
+                };
+                const int status = armr_java_with_args(
+                    heap_->get(), variadic ? registers->stack_pointer : (*registers)[3],
+                    variadic ? &saved : nullptr, &invoke, trampoline);
+                if (status < 0) {
+                    SetError(call_error, "guest JNI " + std::string(label) +
+                                (status == -2 ? " V handler threw" : " argument frame failed"));
+                    return false;
                 }
-                return result;
+                return status != 0;
             };
         };
-    // Direct variadic CallXxxMethod adapters: trailing args arrive in x3-x7
-    // (general) and v0-v7 (vector), with overflow on the caller stack.
-    // Materialize both register tails into fake AAPCS64 save areas and point
-    // a synthesized va_list at them.
-    const auto adapt_to_direct =
-        [this](const auto& v_handler, std::string_view label) {
-            return [this, v_handler, label](
-                       Aarch64ImportRegistry::Registers* registers,
-                       std::string* call_error) {
-                if (registers == nullptr ||
-                    !IsCurrentEnvironment((*registers)[0])) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " environment is invalid");
-                    return false;
-                }
-                const std::array<std::uint64_t, 5> saved{
-                    (*registers)[3], (*registers)[4], (*registers)[5],
-                    (*registers)[6], (*registers)[7]};
-                const std::uint64_t area =
-                    heap_->Callocate(1, sizeof(saved));
-                if (area == 0 ||
-                    !address_space_->Write(area, saved.data(),
-                                           sizeof(saved))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument save area failed");
-                    return false;
-                }
-                const std::uint64_t vector_area =
-                    heap_->Callocate(1, sizeof(registers->vector));
-                if (vector_area == 0 ||
-                    !address_space_->Write(vector_area,
-                                           registers->vector.data(),
-                                           sizeof(registers->vector))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " vector save area failed");
-                    return false;
-                }
-                Aarch64VaList synthesized{};
-                synthesized.stack = registers->stack_pointer;
-                synthesized.general_top = area + sizeof(saved);
-                synthesized.vector_top =
-                    vector_area + sizeof(registers->vector);
-                synthesized.general_offset =
-                    -static_cast<std::int32_t>(sizeof(saved));
-                synthesized.vector_offset =
-                    -static_cast<std::int32_t>(sizeof(registers->vector));
-                const std::uint64_t scratch =
-                    heap_->Callocate(1, sizeof(synthesized));
-                if (scratch == 0 ||
-                    !address_space_->Write(scratch, &synthesized,
-                                           sizeof(synthesized))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument frame failed");
-                    return false;
-                }
-                Aarch64ImportRegistry::Registers sub = *registers;
-                sub[3] = scratch;
-                const bool result = v_handler(&sub, call_error);
-                if (result) {
-                    (*registers)[0] = sub[0];
-                    registers->vector[0] = sub.vector[0];
-                }
-                return result;
-            };
-        };
+    const auto adapt_to_direct = [&](const auto& handler, std::string_view label) {
+        return adapt_arguments(handler, label, true);
+    };
+    const auto adapt_to_a = [&](const auto& handler, std::string_view label) {
+        return adapt_arguments(handler, label, false);
+    };
+    const auto call_object_method_a = adapt_to_a(call_object_method_v, "CallObjectMethodA");
+    const auto call_static_object_method_a = adapt_to_a(call_static_object_method_v, "CallStaticObjectMethodA");
+    const auto call_static_void_method_a = adapt_to_a(call_static_void_method_v, "CallStaticVoidMethodA");
+    const auto call_static_boolean_method_a = adapt_to_a(call_static_boolean_method_v, "CallStaticBooleanMethodA");
     const auto call_object_method =
         adapt_to_direct(call_object_method_v, "CallObjectMethod");
     const auto call_boolean_method =
@@ -10998,6 +10716,77 @@ std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
     return count;
 }
 
+bool GuestJni::CopyLocalReferenceLocked(std::uint64_t source, std::uint64_t* out,
+                                        std::string* call_error) {
+    const std::optional<std::uint64_t> identity =
+        ReferenceIdentityLocked(source);
+    if (!identity) {
+        SetError(call_error,
+                 "guest JNI NewLocalRef source is invalid");
+        return false;
+    }
+    const auto local_class = FindOwnedLocalClassReferenceLocked(source);
+    const auto global_class = global_class_references_.find(source);
+    if (local_class != class_references_.end() ||
+        global_class != global_class_references_.end()) {
+        const std::string& type =
+            local_class != class_references_.end()
+                ? local_class->second.type
+                : global_class->second.type;
+        const std::uint64_t reference = AllocateCompatibilityReference(
+            heap_, CompatibilityReferenceKind::kClass, type, {},
+            call_error);
+        if (reference == 0) {
+            SetError(call_error,
+                     "guest JNI local class reference allocation failed");
+            return false;
+        }
+        class_references_.emplace(
+            reference, ClassReference{*identity, type, 0});
+        TrackLocalReferenceLocked(reference);
+        *out = reference;
+        return true;
+    }
+    const auto local_object = FindOwnedLocalObjectReferenceLocked(source);
+    const auto global_object =
+        global_object_references_.find(source);
+    if (local_object == object_references_.end() &&
+        global_object == global_object_references_.end()) {
+        SetError(call_error,
+                 "guest JNI NewLocalRef provenance is invalid");
+        return false;
+    }
+    const std::uint64_t method =
+        local_object != object_references_.end()
+            ? local_object->second.method_reference
+            : global_object->second.method_reference;
+    const std::string& type =
+        local_object != object_references_.end()
+            ? local_object->second.type
+            : global_object->second.type;
+    const std::string& string_value =
+        local_object != object_references_.end()
+            ? local_object->second.string_value
+            : global_object->second.string_value;
+    const CompatibilityReferenceKind kind =
+        IsStringTypeName(type)
+            ? CompatibilityReferenceKind::kString
+            : CompatibilityReferenceKind::kObject;
+    const std::uint64_t reference = AllocateCompatibilityReference(
+        heap_, kind, type, string_value, call_error);
+    if (reference == 0) {
+        SetError(call_error,
+                 "guest JNI local object reference allocation failed");
+        return false;
+    }
+    object_references_.emplace(
+        reference,
+        ObjectReference{*identity, method, type, string_value, 0});
+    TrackLocalReferenceLocked(reference);
+    *out = reference;
+    return true;
+}
+
 std::optional<bool> GuestJni::TryJavaCallLocked(
     ArmrJavaCall kind, Aarch64ImportRegistry::Registers* registers,
     std::string* error) {
@@ -11024,9 +10813,13 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
         case 2:
             return CreateCompatibilityStringReferenceLocked(
                 text, &(*registers)[0], error);
+        case ARMR_REPLY_LOCAL_ALIAS:
+            return CopyLocalReferenceLocked(bits, &(*registers)[0], error);
+        case ARMR_REPLY_BUNDLE_SNAPSHOT:
         case 3:
         case 4: {
             if (reply == 4) type = "[I";
+            if (reply == ARMR_REPLY_BUNDLE_SNAPSHOT) type = "Landroid/os/Bundle;";
             const auto value = reply == 4 ? std::string_view{} : std::string_view(text);
             const auto ref = AllocateCompatibilityReference(
                 heap_, CompatibilityReferenceKind::kObject, type, value, error);
@@ -11034,6 +10827,11 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
             object_references_.emplace(
                 ref, ObjectReference{ref, 0, type, std::string(value), 0});
             TrackLocalReferenceLocked(ref);
+            if (reply == ARMR_REPLY_BUNDLE_SNAPSHOT && !armr_bundle_snapshot(refs_.get(), bits, ref)) {
+                DeleteLocalReferenceLocked(ref, error);
+                SetError(error, "JNI Bundle snapshot failed");
+                return false;
+            }
             if (reply == 4 && !armr_arrays_input(arrays_.get(), ref, 4,
                                                 text.data(), text.size(), 0)) {
                 DeleteLocalReferenceLocked(ref, error);
@@ -11043,7 +10841,7 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
             (*registers)[0] = ref;
             return true;
         }
-        case 5:
+        case ARMR_REPLY_THROW:
             if (!armr_local_throw(locals_.get(), Attachment(),
                                   JniText(type), JniText(text), 0)) {
                 SetError(error, "guest JNI pending exception creation failed");

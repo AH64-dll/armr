@@ -14,6 +14,7 @@ mod environment;
 mod file_constructor;
 mod file_path;
 mod file_query;
+mod frame;
 mod intent;
 mod layout_params;
 pub mod locals;

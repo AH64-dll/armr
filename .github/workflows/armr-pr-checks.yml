@@ -57,15 +57,32 @@ jobs:
           persist-credentials: false
       - name: Build the runtime core, run the host tests
         run: xtask/linux_core.sh --provision
-      - name: Build and run the ARM64 test game
+      - name: Package the actual Linux CLI, native host and audio library
+        run: xtask/package_linux_ci.sh native-runtime/linux/build "$RUNNER_TEMP/armr-linux-runtime.tar.gz"
+      - name: Verify the unpacked runtime and run the ARM64 test game from it
         run: |
+          set -euo pipefail
+          check_dir=$(mktemp -d)
+          trap 'rm -rf -- "$check_dir"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$check_dir"
+          export ARMR_BUILD_DIR="$check_dir/armr-linux-runtime"
+          (cd "$ARMR_BUILD_DIR" && sha256sum --check SHA256SUMS)
+          test "$(cat "$ARMR_BUILD_DIR/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
           tests/game/build.sh
-          env -u DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 tests/game/run.sh
-      - name: Upload the Linux runtime build
-        if: always()
+          xvfb-run -a env -u WAYLAND_DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 \
+            python3 tests/game/verify_host.py --build-dir "$ARMR_BUILD_DIR"
+      - name: Upload the tested Linux runtime
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-linux-runtime
+          path: ${{ runner.temp }}/armr-linux-runtime.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - name: Preserve Linux diagnostics for failed or manual runs
+        if: failure() || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-linux-build-diagnostics
           path: |
             native-runtime/linux/build/Armr*
             native-runtime/linux/build/libArmrRuntimeCore.a
@@ -99,6 +116,16 @@ jobs:
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
+      - name: Build and exercise the project's real ARM64 test game on Windows
+        # Reuse the published runner's installed Windows NDK. No downloaded
+        # game, Google account or physical input/audio device is needed.
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          python tests/game/build.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/game/verify_host.py --build-dir native-runtime/win/build/aarch64
+          exit $LASTEXITCODE
       - name: On failure, list DLLs the built programs can't find
         if: failure()
         shell: pwsh

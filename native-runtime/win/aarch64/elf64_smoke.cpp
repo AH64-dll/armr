@@ -17310,6 +17310,23 @@ int main() {
                         *integrated_main_environment, reflected_string))
         return Fail("guest-jni-reflected-method-behavior");
 
+    // Exercise the registered JNI wrappers, not just the Rust frame encoder.
+    // String.length creates no JNI references: a change in live guest heap
+    // count here means a temporary call frame escaped its dispatch.
+    const auto live_before_jni_calls = integrated_runtime.heap().allocation_count();
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        if (integrated_call("__isomr_jni_call_int_method",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method) != 5 ||
+            integrated_call("__isomr_jni_call_int_method_a",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method, 0) != 5)
+            return Fail("guest-jni-adapter-scalar-loop");
+    }
+    if (integrated_runtime.heap().allocation_count() != live_before_jni_calls)
+        return Fail("guest-jni-adapter-frame-lifetime");
+    std::puts("ISOMR_GUEST_JNI argument-frames=64 direct=32 array=32 live-allocation-delta=0");
+
     const std::size_t reflected_owner_object_count =
         integrated_runtime.jni().object_reference_count();
     const std::size_t reflected_owner_class_count =

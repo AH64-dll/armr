@@ -622,6 +622,8 @@ public:
     bool IsObjectReferenceOfType(std::uint64_t reference,
                                  std::string_view type) const;
 
+    bool CopyLocalReferenceLocked(std::uint64_t source, std::uint64_t* out,
+                                  std::string* error);
     std::optional<bool> TryJavaCallLocked(ArmrJavaCall kind,
                                          Aarch64ImportRegistry::Registers* registers,
                                          std::string* error);

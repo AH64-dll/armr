@@ -30,6 +30,59 @@ int Fail(const char* stage, const std::string& error = {}) {
     return 1;
 }
 
+// Test the Android import itself against a 1x2 driver framebuffer. The
+// caller provides the known expected colors for its two rows.
+bool CheckGuestPackedPixels(isomr::GuestHeap& heap, isomr::Aarch64ImportRegistry& imports,
+                            const std::uint8_t* colors, std::string& error) {
+    constexpr GLenum row = 0x0d02, sy = 0x0d03, sx = 0x0d04, pbo = 0x88eb;
+    std::array<std::uint8_t,48> initial{}, expected{}, actual{};
+    initial.fill(0xa5);
+    auto check = [&](const std::uint8_t* bytes, std::size_t offset) {
+        expected = initial;
+        std::memcpy(expected.data()+offset+20, colors, 4);
+        std::memcpy(expected.data()+offset+36, colors+4, 4);
+        return !std::memcmp(bytes, expected.data(), expected.size());
+    };
+    const auto store = [&](GLenum name, GLint value) {
+        // A complete owner context drives the guest import. The public
+        // deferred-only offscreen harness may set the same driver state.
+        if (imports.Resolve("glPixelStorei")) {
+            isomr::Aarch64ImportRegistry::Registers r{}; r[0] = name; r[1] = static_cast<std::uint32_t>(value);
+            return imports.Dispatch("glPixelStorei", &r, &error);
+        }
+        glPixelStorei(name, value); return glGetError() == GL_NO_ERROR;
+    };
+    const auto read = [&](std::uint64_t address) {
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[2] = 1; r[3] = 2; r[4] = GL_RGBA; r[5] = GL_UNSIGNED_BYTE; r[6] = address;
+        return imports.Dispatch("glReadPixels", &r, &error);
+    };
+    const auto guest = heap.Allocate(initial.size());
+    if (!guest || !heap.Write(guest, initial.data(), initial.size()) ||
+        !store(GL_PACK_ALIGNMENT, 8) || !store(row, 3) || !store(sy, 1) || !store(sx, 1) ||
+        !read(guest) || !heap.Read(guest, actual.data(), actual.size()) ||
+        !check(actual.data(), 0)) return false;
+    using Map = void* (GL_APIENTRY *)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+    using Unmap = GLboolean (GL_APIENTRY *)(GLenum);
+    auto map = reinterpret_cast<Map>(eglGetProcAddress("glMapBufferRange"));
+    auto unmap = reinterpret_cast<Unmap>(eglGetProcAddress("glUnmapBuffer"));
+    if (!map || !unmap) return false;
+    GLuint buffer = 0; glGenBuffers(1, &buffer); glBindBuffer(pbo, buffer);
+    for (const std::uint64_t offset : {0U, 4U}) {
+        glBufferData(pbo, initial.size(), initial.data(), GL_STREAM_DRAW);
+        if (!read(offset)) return false;
+        const auto ptr = static_cast<const std::uint8_t*>(map(pbo, 0, initial.size(), 1));
+        if (!ptr) return false;
+        const bool equal = check(ptr, static_cast<std::size_t>(offset));
+        if (!unmap(pbo) || !equal) return false;
+    }
+    glBindBuffer(pbo, 0); glDeleteBuffers(1, &buffer);
+    if (!store(GL_PACK_ALIGNMENT, 4) || !store(row, 0) || !store(sy, 0) || !store(sx, 0) ||
+        !heap.Release(guest, &error) || glGetError()) return false;
+    std::puts("ISOMR_NATIVE_GLES read-pixels=guest-rows-only pack-buffer-offsets=0,4");
+    return true;
+}
+
 // A two-layer RGBA8 texture exercises the actual registered Android imports.
 // Deliberately non-default strides, skips and alignment; each verified
 // color is independent from the Rust byte-size calculation.
@@ -76,7 +129,8 @@ bool CheckTexture3dUnpack(isomr::GuestHeap& heap,
         return glGetError() == GL_NO_ERROR &&
                !std::memcmp(actual.data(), want, actual.size());
     };
-    if (!matches(0, colors.data()) || !matches(1, colors.data()+8)) return false;
+    if (!matches(0, colors.data()) || !matches(1, colors.data()+8) ||
+        !CheckGuestPackedPixels(heap, imports, colors.data()+8, error)) return false;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(row_length, 0);
     glPixelStorei(image_height, 0); glPixelStorei(skip_px, 0);
     glPixelStorei(skip_rows, 0); glPixelStorei(skip_images, 0);
@@ -2057,9 +2111,14 @@ int main() {
     registers[0] = GL_PACK_ALIGNMENT;
     registers[1] = 3;
     error.clear();
-    if (imports.Dispatch("glPixelStorei", &registers, &error) ||
-        error.find("alignment is invalid") == std::string::npos)
+    if (!imports.Dispatch("glPixelStorei", &registers, &error) ||
+        !imports.Dispatch("glGetError", &registers, &error) ||
+        registers[0] != GL_INVALID_VALUE ||
+        !imports.Dispatch("glGetError", &registers, &error) ||
+        registers[0] != GL_NO_ERROR)
         return Fail("pixel-store-value", error);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack_alignment);
+    if (pack_alignment != 1) return Fail("pixel-store-invalid-preserved");
     registers = {};
     registers[0] = GL_UNPACK_ALIGNMENT;
     registers[1] = 1;

@@ -601,6 +601,18 @@ bool EnsureWindowClass(std::string* error) {
 }
 #endif  // _WIN32
 
+// Optional GLES3/extension state is zero only when an ES2 driver cannot
+// recognize its pname. All other driver errors remain guest-visible.
+bool PixelState(GLenum pname, GLint& out, bool optional, std::uint32_t& pending) {
+    GLint value = 0;
+    glGetIntegerv(pname, &value);
+    const GLenum e = glGetError();
+    if (e == GL_NO_ERROR) { out = value; return true; }
+    if (optional && e == GL_INVALID_ENUM) { out = 0; return true; }
+    if (pending == 0) pending = e;
+    return false;
+}
+
 void ClearGlErrors() {
     while (glGetError() != GL_NO_ERROR) {
     }
@@ -844,57 +856,6 @@ float FloatArgument(const Aarch64ImportRegistry::Registers& registers,
 }
 
 }  // namespace
-
-// Defined next to the texture upload implementation below; used by the ES3
-// 3D-upload registrations inside RegisterDeferredGlesImports.
-static std::size_t GlPixelComponentCount(std::uint32_t format);
-static std::size_t GlPixelComponentSize(std::uint32_t type);
-
-// Bytes per pixel that glReadPixels writes; 0 for an unknown combination.
-static std::size_t GlReadPixelSize(std::uint32_t format, std::uint32_t type) {
-    switch (type) {
-        case 0x8033:  // GL_UNSIGNED_SHORT_4_4_4_4
-        case 0x8034:  // GL_UNSIGNED_SHORT_5_5_5_1
-        case 0x8363:  // GL_UNSIGNED_SHORT_5_6_5
-            return 2;
-        case 0x8368:  // GL_UNSIGNED_INT_2_10_10_10_REV
-        case 0x8c3b:  // GL_UNSIGNED_INT_10F_11F_11F_REV
-        case 0x8c3e:  // GL_UNSIGNED_INT_5_9_9_9_REV
-        case 0x84fa:  // GL_UNSIGNED_INT_24_8
-            return 4;
-        default:
-            break;
-    }
-    std::size_t components = GlPixelComponentCount(format);
-    switch (format) {
-        case 0x8d94:  // GL_RED_INTEGER
-        case 0x1902:  // GL_DEPTH_COMPONENT
-            components = 1;
-            break;
-        case 0x8228:  // GL_RG_INTEGER
-            components = 2;
-            break;
-        case 0x8d98:  // GL_RGB_INTEGER
-            components = 3;
-            break;
-        case 0x8d99:  // GL_RGBA_INTEGER
-            components = 4;
-            break;
-        default:
-            break;
-    }
-    switch (type) {
-        case 0x1400:  // GL_BYTE
-            return components;
-        case 0x1402:  // GL_SHORT
-        case 0x8d61:  // GL_HALF_FLOAT_OES
-            return components * 2;
-        case 0x1404:  // GL_INT
-            return components * 4;
-        default:
-            return components * GlPixelComponentSize(type);
-    }
-}
 
 std::atomic<double> NativeGles::process_present_pacing_fps_{0.0};
 std::atomic<std::int32_t> NativeGles::process_initial_surface_width_{0};
@@ -4094,26 +4055,8 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                GLsizei depth, GLenum format, GLenum type, std::uint64_t pixels,
                std::vector<std::uint8_t>& host, const void*& ptr,
                std::string* error) -> Upload3d {
-            // ES2 drivers can expose a subset of 3D texture, subimage
-            // and PBO extensions. An unsupported optional state cannot have
-            // been set on this context. Any other error stays observable.
-            const auto query = [this](GLenum pname, GLint& out, bool optional) {
-                GLint value = 0;
-                glGetIntegerv(pname, &value);
-                const GLenum err = glGetError();
-                if (err == GL_NO_ERROR) {
-                    out = value;
-                    return true;
-                }
-                if (optional && err == GL_INVALID_ENUM) {
-                    out = 0;
-                    return true;
-                }
-                if (pending_guest_gl_error_ == 0) pending_guest_gl_error_ = err;
-                return false;
-            };
             GLint buffer = 0;
-            if (!query(0x88ef, buffer, true)) // GL_PIXEL_UNPACK_BUFFER_BINDING
+            if (!PixelState(0x88ef, buffer, true, pending_guest_gl_error_)) // GL_PIXEL_UNPACK_BUFFER_BINDING
                 return Upload3d::guest_error;
             if (buffer != 0) {
                 // The host driver bounds-checks an offset against the bound
@@ -4130,12 +4073,12 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             if (pixels == 0 && nullable) return Upload3d::ready;
             ArmrUnpack3dV1 state{width, height, depth, format, type,
                                  0, 0, 0, 0, 0, 0};
-            if (!query(GL_UNPACK_ALIGNMENT, state.alignment, false) ||
-                !query(0x0cf2, state.row_length, true) ||
-                !query(0x806e, state.image_height, true) ||
-                !query(0x0cf4, state.skip_pixels, true) ||
-                !query(0x0cf3, state.skip_rows, true) ||
-                !query(0x806d, state.skip_images, true))
+            if (!PixelState(GL_UNPACK_ALIGNMENT, state.alignment, false, pending_guest_gl_error_) ||
+                !PixelState(0x0cf2, state.row_length, true, pending_guest_gl_error_) ||
+                !PixelState(0x806e, state.image_height, true, pending_guest_gl_error_) ||
+                !PixelState(0x0cf4, state.skip_pixels, true, pending_guest_gl_error_) ||
+                !PixelState(0x0cf3, state.skip_rows, true, pending_guest_gl_error_) ||
+                !PixelState(0x806d, state.skip_images, true, pending_guest_gl_error_))
                 return Upload3d::guest_error;
             const auto bytes = armr_gles_unpack3d_bytes_v1(state);
             if (bytes == UINT64_MAX) {
@@ -6361,62 +6304,44 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 const GLenum type = static_cast<GLenum>((*registers)[5]);
                 const std::uint64_t pixels = (*registers)[6];
                 (*registers)[0] = 0;
-                if (width < 0 || height < 0 ||
-                    static_cast<std::uint64_t>(width) *
-                            static_cast<std::uint64_t>(height) * 4U >
-                        kMaxBufferData) {
-                    SetError(dispatch_error,
-                             "glReadPixels size exceeds the supported bound");
-                    return false;
-                }
                 if (!gate("glReadPixels", dispatch_error)) return false;
-                GLint pack_buffer = 0;
-                glGetIntegerv(0x88ed,  // GL_PIXEL_PACK_BUFFER_BINDING
-                              &pack_buffer);
-                (void)glGetError();  // Unknown to an ES 2 context.
-                if (pack_buffer != 0) {
-                    // `pixels` is an offset into the bound buffer.
-                    glReadPixels(x, y, width, height, format, type,
-                                 reinterpret_cast<void*>(
-                                     static_cast<std::uintptr_t>(pixels)));
-                    return CheckGlCall("glReadPixels", dispatch_error);
-                }
-                const std::size_t pixel_size = GlReadPixelSize(format, type);
-                if (pixel_size == 0) {
-                    SetError(dispatch_error,
-                             "glReadPixels format is unsupported");
+                GLint buffer = 0;
+                if (!PixelState(0x88ed, buffer, true, pending_guest_gl_error_))
+                    return true; // GL_PIXEL_PACK_BUFFER_BINDING
+                ArmrUnpack3dV1 shape{width, height, 1, format, type, 4, 0, 0, 0, 0, 0};
+                if (!buffer &&
+                    (!PixelState(GL_PACK_ALIGNMENT, shape.alignment, false, pending_guest_gl_error_) ||
+                     !PixelState(0x0d02, shape.row_length, true, pending_guest_gl_error_) ||
+                     !PixelState(0x0d03, shape.skip_rows, true, pending_guest_gl_error_) ||
+                     !PixelState(0x0d04, shape.skip_pixels, true, pending_guest_gl_error_)))
+                    return true;
+                struct ReadCall { GLint x, y; GLsizei w, h; GLenum fmt, type;
+                                  GuestAddressSpace* mem; };
+                ReadCall call{x, y, width, height, format, type, memory_};
+                const auto driver = [](void* ctx, std::uint8_t* host, std::uint64_t offset,
+                                       std::uint32_t pbo) -> std::uint32_t {
+                    const auto& c = *static_cast<ReadCall*>(ctx);
+                    void* dst = pbo ? reinterpret_cast<void*>(static_cast<std::uintptr_t>(offset))
+                                    : static_cast<void*>(host);
+                    glReadPixels(c.x, c.y, c.w, c.h, c.fmt, c.type, dst);
+                    return glGetError();
+                };
+                const auto guest = [](void* ctx, std::uint64_t addr, const std::uint8_t* src,
+                                      std::size_t n) noexcept -> std::int32_t {
+                    auto* mem = static_cast<ReadCall*>(ctx)->mem;
+                    try {
+                        // Use the regular memory API, including heap-watch diagnostics.
+                        return src ? mem->Write(addr, src, n) : mem->IsWritableRange(addr, n);
+                    } catch (...) { return 0; } // never unwind into the Rust ABI
+                };
+                const auto status = armr_gles_read_pixels_v1(shape, pixels, buffer != 0,
+                                                             &call, driver, guest);
+                if (status == ARMR_GLES_BAD_GUEST_MEMORY) {
+                    SetError(dispatch_error, "glReadPixels output is unwritable");
                     return false;
                 }
-                // Rows start at multiples of the pack alignment. Only the
-                // pixels go to the guest, never the padding after them.
-                GLint alignment = 4;
-                glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
-                const std::size_t row =
-                    static_cast<std::size_t>(width) * pixel_size;
-                const std::size_t align =
-                    static_cast<std::size_t>(std::max(alignment, 1));
-                const std::size_t stride = (row + align - 1) / align * align;
-                if (stride * static_cast<std::size_t>(height) >
-                    kMaxBufferData) {
-                    SetError(dispatch_error,
-                             "glReadPixels size exceeds the supported bound");
-                    return false;
-                }
-                std::vector<std::uint8_t> host(
-                    stride * static_cast<std::size_t>(height));
-                glReadPixels(x, y, width, height, format, type, host.data());
-                if (!CheckGlCall("glReadPixels", dispatch_error)) return false;
-                for (std::size_t line = 0;
-                     pixels != 0 && row != 0 &&
-                     line < static_cast<std::size_t>(height);
-                     ++line) {
-                    if (!memory_->Write(pixels + line * stride,
-                                        host.data() + line * stride, row)) {
-                        SetError(dispatch_error,
-                                 "glReadPixels output is unwritable");
-                        return false;
-                    }
-                }
+                if (status != GL_NO_ERROR && pending_guest_gl_error_ == 0)
+                    pending_guest_gl_error_ = status;
                 return true;
             },
             error))
@@ -10764,21 +10689,15 @@ bool NativeGles::DrawElements(std::uint32_t mode, std::int32_t count,
 
 bool NativeGles::PixelStore(std::uint32_t name, std::int32_t value,
                             std::string* error) {
-    constexpr std::uint32_t kGlPackAlignment = 0x0d05;
     constexpr std::uint32_t kGlUnpackAlignment = 0x0cf5;
     if (!initialized_ || shutdown_ || !is_current()) {
         SetError(error,
                  "glPixelStorei requires the owned current native GPU context");
         return false;
     }
-    // The alignment pnames only accept {1,2,4,8}; other pixel-store pnames
-    // (UNPACK_ROW_LENGTH, skip counts, image height, ...) take any non-negative
-    // value. Forward every pname to the host and record its error rather than
-    // failing the dispatch, so ES3/extension probes soft-fail like real GLES2.
-    if ((name == kGlPackAlignment || name == kGlUnpackAlignment) &&
-        value != 1 && value != 2 && value != 4 && value != 8) {
-        SetError(error, "native GLES glPixelStorei alignment is invalid");
-        return false;
+    if (const auto e = armr_gles_store_value_error_v1(name, value); e != 0) {
+        if (pending_guest_gl_error_ == 0) pending_guest_gl_error_ = e;
+        return true;
     }
     ClearGlErrors();
     glPixelStorei(static_cast<GLenum>(name), static_cast<GLint>(value));
@@ -10786,7 +10705,7 @@ bool NativeGles::PixelStore(std::uint32_t name, std::int32_t value,
     if (store_error != GL_NO_ERROR) {
         // Record the error for the caller's glGetError and report success;
         // an unsupported pname is a soft failure, not a dispatch abort.
-        pending_guest_gl_error_ = store_error;
+        if (pending_guest_gl_error_ == 0) pending_guest_gl_error_ = store_error;
         return true;
     }
     if (name == kGlUnpackAlignment) unpack_alignment_ = value;

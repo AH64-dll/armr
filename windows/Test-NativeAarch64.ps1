@@ -1808,6 +1808,13 @@ if ($nativeGlesExitCode -ne 0 -or
     throw "Native GLES evidence is incomplete (exit $nativeGlesExitCode)."
 }
 
+# Same native-only and real desktop-JVM comparison executed by Linux CTest.
+$jniFrameworkBuild = Join-Path $repoRoot "native-runtime\win\build\aarch64"
+ctest --test-dir $jniFrameworkBuild -C Release --output-on-failure --no-tests=error -R '^jni-framework-offline$'
+if ($LASTEXITCODE -ne 0) {
+    throw "Native offline/JVM JNI framework evidence is incomplete."
+}
+
 $desktopJniResult = & $desktopJniOutput $jdk.Jvm $probeClasses 2>&1
 $desktopJniExitCode = $LASTEXITCODE
 $desktopJniResult | Write-Output

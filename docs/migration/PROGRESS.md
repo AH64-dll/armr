@@ -18,6 +18,16 @@ Base: `b975769920673ff494e764fac477bb9c814e005d`, the reviewed JNI stack (#11) m
 
 CI is specific to each exact head; see each PR’s Checks tab before merging. The live C++ engine still owns substantial parts of JNI, GLES/OpenSL, scripts and the launcher. The tested Rust changes preserve the working path. No proprietary games, SDK payloads, tokens or personal data are in these checkpoints. The next gates are an integrated owned Linux ARM64 game, Windows native checks and a reproducible owner-device/game matrix; software Mesa or a virtual audio sink cannot close the hardware gates.
 
+### Integration and continuation checkpoint
+
+The combined tree is on [astra-resume-20261227](https://github.com/AH64-dll/armr/tree/astra-resume-20261227). [#17](https://github.com/AH64-dll/armr/pull/17) adds an actual owned Android guest to the Windows gate and runs the Linux guest from an unpacked, hash-checked CI archive. This is source/CI on the owner’s fork, not a public release.
+
+- The first combined source passed 356 Linux Rust workspace tests, formatting and Clippy. The next source, including Intent extras, scoped JNI argument frames, GLES readback and the new build recipe, passed 361/361. Its API 24 Android ARM64 test ELF built with the official NDK r27d. Those figures are not a game-performance or Windows claim.
+- Integration caught an ABI-tag collision. A guest Java exception remains tag 5; fluent local aliases and Bundle snapshots have distinct tags 6 and 7. C++ consumes named tags. Tests distinguish a real exception from successful fluent calls.
+- The Linux native runtime, command and audio module build locally. On this restricted host, four of eight stock native tests passed and four stopped explicitly at `SDL could not start video: x11 not available`; standard Xvfb cannot bind a display socket here. The normal hosted Linux native job, not a substitute renderer, is the display acceptance gate. Earlier component-head jobs passed; verify the exact combined head before merging.
+- The next checks exercise the actual JNI register bridge both with and without a real desktop JVM, and the **owned** Android guest through the actual CLI/host on both operating systems. An older Windows zero-payload gate does not establish that this new guest gate or a commercial game works.
+- Further work remains on VM/thread lifetimes, more JNI and GLES method families, OpenSL/AAudio, the game script/launcher, device-specific timing and physical output. Online Google features are blocked on real compatible Java/DEX and a legitimate services provider; a missing-services answer is not a service implementation.
+
 ## JNI (M5 step 8, in progress)
 
 `rust-guest-jni` stacks on #10. ABI 11 links `armr-jni` into the host.

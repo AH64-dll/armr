@@ -3,7 +3,7 @@
 use super::{
     arrays::Memory,
     handles::{Entry, GLOBAL_OBJECT, LOCAL_OBJECT},
-    input_device, intent, java_string,
+    input_device, java_string,
     locals::Locals,
     members::Member,
     numbers,
@@ -21,6 +21,8 @@ pub enum Reply {
     String(Vec<u8>),
     Object(&'static str, Vec<u8>),
     IntArray(Vec<u32>),
+    LocalAlias(u64),
+    ExtrasSnapshot(u64),
 }
 type Result<T> = std::result::Result<T, &'static str>;
 pub struct Call<'a> {
@@ -250,23 +252,7 @@ impl Call<'_> {
                     _ => Bits(n as u64),
                 })
             }
-            (1..=3, "android/content/Intent", _, _)
-                if intent::default_extra(name, sig, 0).is_some()
-                    && sig.ends_with(match kind {
-                        1 => 'I',
-                        2 => 'J',
-                        _ => 'Z',
-                    }) =>
-            {
-                let receiver = self.object(self.receiver)?;
-                if normalize(text(&receiver.payload.name)) != class {
-                    return Err("invalid Intent receiver");
-                }
-                arg(0)?;
-                Ok(Bits(
-                    intent::default_extra(name, sig, arg(1)?).ok_or("invalid Intent default")?,
-                ))
-            }
+            (0..=3 | 6, "android/content/Intent", _, _) => self.intent_extras(kind, name, sig, arg),
             (1 | 2, "java/io/File" | "android/os/StatFs" | "android/os/StatFsV", _, _)
                 if sig == if kind == 1 { "()I" } else { "()J" } =>
             {
