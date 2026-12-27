@@ -56,6 +56,7 @@ private:
         kPlay,
         kBufferQueue,
         kConfiguration,
+        kVolume,
     };
     struct Player;
     struct Interface {
@@ -102,6 +103,7 @@ private:
     bool PlaySetState(Aarch64ImportRegistry::Registers*, std::string*);
     bool PlayGetState(Aarch64ImportRegistry::Registers*, std::string*);
     bool PlayGetPosition(Aarch64ImportRegistry::Registers*, std::string*);
+    bool VolumeMethod(std::size_t slot, Aarch64ImportRegistry::Registers*);
     bool ConfigurationSet(Aarch64ImportRegistry::Registers*, std::string*);
     bool ConfigurationGet(Aarch64ImportRegistry::Registers*, std::string*);
     bool WriteResultPointer(std::uint64_t output, std::uint64_t value,
@@ -122,6 +124,7 @@ private:
     std::uint64_t play_iid_ = 0;
     std::uint64_t buffer_queue_iid_ = 0;
     std::uint64_t android_simple_buffer_queue_iid_ = 0;
+    std::uint64_t volume_iid_ = 0;
     std::uint64_t configuration_iid_ = 0;
     mutable std::mutex mutex_;
     std::unordered_map<std::uint64_t, Object> objects_;

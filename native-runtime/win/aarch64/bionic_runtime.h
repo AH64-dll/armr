@@ -15,6 +15,7 @@
 #include "import_registry.h"
 #include "native_gles.h"
 #include "native_opensles.h"
+#include "native_aaudio.h"
 #include "rust_modules.h"
 
 #include <cstddef>
@@ -103,6 +104,7 @@ private:
     Aarch64ImportRegistry imports_;
     BionicThreads threads_;
     NativeOpenSl opensl_;
+    NativeAAudio aaudio_;
     bool initialization_attempted_ = false;
     bool initialized_ = false;
     ShutdownStage shutdown_stage_ = ShutdownStage::kOpenSl;

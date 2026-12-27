@@ -118,6 +118,7 @@ Aarch64ProfileRuntime::Aarch64ProfileRuntime(
     : profile_(armr_profile_create(), armr_profile_destroy),
       config_(std::move(config)) {
     if (!profile_) throw std::bad_alloc();
+    if (NativeAAudio::Available()) config_.host_dependencies.insert("libaaudio.so");
 }
 
 bool Aarch64ProfileRuntime::Step(ArmrProfileStep op, std::string* error,

@@ -65,7 +65,8 @@ BionicRuntime::BionicRuntime(
                    (void)jni_.AttachCurrentThread(&ignored);
                    return false;
                }),
-      opensl_(&heap_, &address_space_, opensl_mode, &threads_) {
+      opensl_(&heap_, &address_space_, opensl_mode, &threads_),
+      aaudio_(&address_space_) {
     std::fprintf(stderr,
                  "ISOMR_BIONIC_RUNTIME_CTOR this=%p heap=%p space=%p "
                  "base=%llx\n",
@@ -100,7 +101,8 @@ bool BionicRuntime::Initialize(
         !jumps_.RegisterImports(&imports_, error) ||
         !gles_.RegisterImports(&imports_, error) ||
         !jni_.RegisterImports(&imports_, error) ||
-        !opensl_.RegisterImports(&imports_, error))
+        !opensl_.RegisterImports(&imports_, error) ||
+        !aaudio_.RegisterImports(&imports_, error))
         return false;
     // Core libc data symbols the guest binds through undefined GLOB_DAT
     // relocations. These are objects, not functions, so they must resolve to
@@ -323,6 +325,7 @@ bool BionicRuntime::Shutdown(std::string* error) {
     for (;;) {
         switch (shutdown_stage_) {
         case ShutdownStage::kOpenSl:
+            aaudio_.Shutdown();
             if (!run_stage(shutdown_stage_, opensl_.Shutdown(error)))
                 return false;
             shutdown_stage_ = ShutdownStage::kJumps;
