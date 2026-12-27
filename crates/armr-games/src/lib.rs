@@ -39,7 +39,10 @@ impl Library {
     /// current directory or this program.
     pub fn find() -> Result<Self> {
         if let Some(root) = std::env::var_os("ARMR_HOME").filter(|v| !v.is_empty()) {
-            return Ok(Self::at(root));
+            // Host processes run inside the library, not necessarily in the
+            // caller's working directory. Anchor this override before resolving
+            // profile placeholders or changing a child's working directory.
+            return Ok(Self::at(std::path::absolute(root).context("ARMR_HOME")?));
         }
         let program = std::env::current_exe().ok();
         let starts = [std::env::current_dir().ok(), program];
