@@ -16,6 +16,34 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
 
+def guest_diagnostic(data, log):
+    """Return only check IDs/counters from this run's self-authored guest.
+
+    Report files may be absent on a failing host. Find and deduplicate the
+    same bounded machine-readable records in console output too, even if
+    several megabytes of GLES dispatch messages were written afterwards.
+    """
+    checks = {}
+    counters = None
+    for path in (log, data / "report.txt"):
+        if not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            for raw in stream:
+                # Prefix/suffix are controlled by our guest, not a game payload.
+                line = raw[:2048].decode("ascii", errors="replace").strip()
+                m = re.fullmatch(r"(?:I/armrtest: )?CHECK ([A-Za-z0-9_-]{1,100}) (pass|FAIL|fail)", line)
+                if m:
+                    failed = m[2].lower() != "pass"
+                    checks[m[1]] = checks.get(m[1], False) or failed
+                elif re.fullmatch(r"(?:I/armrtest: )?FRAMES \d+ TOUCHES \d+ KEYS \d+ SOUND \d+", line):
+                    counters = line.removeprefix("I/armrtest: ")
+    failed = sorted(name for name, bad in checks.items() if bad)
+    return (f"Owned guest recorded {len(checks)} distinct checks. Failed: "
+            f"{', '.join(failed) if failed else '(no failed check IDs recorded)'}. "
+            f"{counters or 'No frame counters recorded.'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -47,7 +75,8 @@ def main():
                 stream.seek(max(0, log.stat().st_size - 65536))
                 msg = stream.read().decode("utf-8", errors="replace")
             if p.returncode != 0:
-                raise RuntimeError(f"armr {' '.join(map(str, args[:3]))}: exit {p.returncode}\n{msg[-6000:]}")
+                details = guest_diagnostic(home / "build/data", log) if tuple(args[:2]) == ("run", "testgame") else ""
+                raise RuntimeError(f"armr {' '.join(map(str, args[:3]))}: exit {p.returncode}\n{details}\n{msg[-6000:]}")
             return msg
 
         run("import", "testgame", package)
