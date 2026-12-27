@@ -4,6 +4,20 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## 2026-12-27: continuing from plan revision 3.0
+
+Base: `b975769920673ff494e764fac477bb9c814e005d`, the reviewed JNI stack (#11) merged into #10, not into main. The owner retains merge authority. The following pull requests are independent review checkpoints; their existence does not signify that the Rust migration or compatibility milestones are complete.
+
+| Checkpoint | Reproducible evidence | Remaining gate |
+| --- | --- | --- |
+| [#12: PCM playback](https://github.com/AH64-dll/armr/pull/12) | Old mixer dropped a one-frame buffer. With the fix, production C ABI through CPAL/virtual ALSA emitted exactly the two expected stereo samples; the owned Linux test-game job passed on initial head `1e64bb8`. | Physical audio, whole-game pacing, further audio APIs |
+| [#13: CLI paths and imports](https://github.com/AH64-dll/armr/pull/13) | The real CLI now handles relative install/build roots after changing directory. Failed forced replacement preserves the original payload and existing saves; actual CLI checked on Linux. | Full Windows game run, interrupted-process recovery remains a manual operation |
+| [#14: Play services when offline](https://github.com/AH64-dll/armr/pull/14) | Generic JNI zero is not evidence of availability: the null backend reports SERVICE_MISSING for checked signatures even without the auxiliary profiles directory. The desktop JVM and explicit profiles retain precedence. | A truthful absent-service reply is not Google sign-in, billing, certification or a Java/DEX runtime |
+| [#15: graphics](https://github.com/AH64-dll/armr/pull/15) | Reuse a completed GDI framebuffer transfer for capture/metrics instead of issuing another read. Software Mesa independently matched all RGBA bytes of 921,600 pixels including alpha. | Physical GPU/GDI presentation and commercial-game FPS on each OS |
+| [#16: Android JNI File](https://github.com/AH64-dll/armr/pull/16) | Rust handles supported path queries and constructors, guest CWD and null-parent/exception semantics. Rust unit and OpenJDK reference checks; owned native game assertions included. | Complete JNI/framework lifecycle/dispatch and arbitrary APKs are not supported by these cases |
+
+CI is specific to each exact head; see each PR’s Checks tab before merging. The live C++ engine still owns substantial parts of JNI, GLES/OpenSL, scripts and the launcher. The tested Rust changes preserve the working path. No proprietary games, SDK payloads, tokens or personal data are in these checkpoints. The next gates are an integrated owned Linux ARM64 game, Windows native checks and a reproducible owner-device/game matrix; software Mesa or a virtual audio sink cannot close the hardware gates.
+
 ## JNI (M5 step 8, in progress)
 
 `rust-guest-jni` stacks on #10. ABI 11 links `armr-jni` into the host.
