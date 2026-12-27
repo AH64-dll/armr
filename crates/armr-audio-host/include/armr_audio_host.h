@@ -50,6 +50,8 @@ typedef int (*ArmrAudioSourceWriteFn)(ArmrAudioSource* source,
                                       uint32_t timeout_ms);
 typedef void (*ArmrAudioSourceSetPlayingFn)(ArmrAudioSource* source,
                                             int playing);
+typedef int (*ArmrAudioSourceSetVolumeFn)(ArmrAudioSource* source,
+                                         int32_t millibels, int muted);
 typedef void (*ArmrAudioSourceClearFn)(ArmrAudioSource* source);
 typedef uint64_t (*ArmrAudioSourcePlayedFramesFn)(ArmrAudioSource* source);
 typedef void (*ArmrAudioSourceCloseFn)(ArmrAudioSource* source);
@@ -64,6 +66,11 @@ ArmrAudioSource* armr_audio_source_open(const ArmrAudioFormat* format,
 int armr_audio_source_write(ArmrAudioSource* source, const uint8_t* data,
                             size_t len, uint32_t timeout_ms);
 void armr_audio_source_set_playing(ArmrAudioSource* source, int playing);
+/* Optional additive v1 symbol. -32768 (silence)..0 (unity), mute = 0/1.
+ * Applies before mixing; already queued audio and the playback clock remain.
+ * Returns 1 on success or 0 for invalid arguments. */
+int armr_audio_source_set_volume(ArmrAudioSource* source, int32_t millibels,
+                                 int muted);
 void armr_audio_source_clear(ArmrAudioSource* source);
 uint64_t armr_audio_source_played_frames(ArmrAudioSource* source);
 void armr_audio_source_close(ArmrAudioSource* source);

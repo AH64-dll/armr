@@ -52,6 +52,13 @@ constexpr std::string_view kConfigurationSet =
 constexpr std::string_view kConfigurationGet =
     "__isomr_opensl_configuration_get";
 
+// OpenSLES.h SLVolumeItf_ vtable order. Unsupported stereo positioning
+// slots still dispatch to a named error rather than a null guest address.
+constexpr std::array<std::string_view, 6> kVolumeMethods{
+    "__isomr_opensl_volume_set_level", "__isomr_opensl_volume_get_level",
+    "__isomr_opensl_volume_get_max_level", "__isomr_opensl_volume_set_mute",
+    "__isomr_opensl_volume_get_mute", "__isomr_opensl_volume_stereo_unsupported"};
+
 constexpr std::uint32_t kPlayStateStopped = 1;
 constexpr std::uint32_t kPlayStatePaused = 2;
 constexpr std::uint32_t kPlayStatePlaying = 3;
@@ -98,6 +105,8 @@ struct PlayerConfiguration {
     std::uint32_t bytes_per_frame = 0;
     bool queue_requested = false;
     bool configuration_requested = false;
+    bool volume_requested = false;
+    bool volume_required = false;
     HostAudioFormat host_format;
 };
 
@@ -122,6 +131,9 @@ struct NativeOpenSl::Player {
     std::uint32_t bytes_per_frame = 0;
     bool queue_requested = false;
     bool configuration_requested = false;
+    bool volume_requested = false;
+    std::int16_t volume_level = 0;
+    bool muted = false;
     std::uint64_t play_handle = 0;
     std::uint64_t queue_handle = 0;
     std::uint64_t configuration_handle = 0;
@@ -200,6 +212,7 @@ bool NativeOpenSl::RegisterIids(Aarch64ImportRegistry* registry,
                                            symbol_address, error))
             return false;
         if (definition.name == "SL_IID_ENGINE") engine_iid_ = token_address;
+        if (definition.name == "SL_IID_VOLUME") volume_iid_ = token_address;
         if (definition.name == "SL_IID_PLAY") play_iid_ = token_address;
         if (definition.name == "SL_IID_BUFFERQUEUE")
             buffer_queue_iid_ = token_address;
@@ -253,6 +266,15 @@ bool NativeOpenSl::RegisterImports(Aarch64ImportRegistry* registry,
         (void)ReleaseIids(nullptr);
         return false;
     }
+    for (std::size_t slot = 0; slot < kVolumeMethods.size(); ++slot) {
+        if (!registry->Register(std::string(kVolumeMethods[slot]),
+                [this, slot](Aarch64ImportRegistry::Registers* r, std::string*) {
+                    return VolumeMethod(slot, r);
+                }, error)) {
+            (void)ReleaseIids(nullptr);
+            return false;
+        }
+    }
     registry_ = registry;
     return true;
 }
@@ -282,6 +304,9 @@ std::uint64_t NativeOpenSl::FindObjectInterfaceLocked(
         if (!object.player || !object.player->configuration_requested)
             return 0;
         wanted = InterfaceKind::kConfiguration;
+    } else if (object.kind == ObjectKind::kAudioPlayer && iid == volume_iid_) {
+        if (!object.player || !object.player->volume_requested) return 0;
+        wanted = InterfaceKind::kVolume;
     } else {
         return 0;
     }
@@ -392,6 +417,13 @@ bool NativeOpenSl::CreateObjectLocked(
                              {1, kBufferQueueClear},
                              {2, kBufferQueueGetState},
                              {3, kBufferQueueRegisterCallback}})) ||
+            (new_object.player->volume_requested &&
+             !add_interface(InterfaceKind::kVolume, 9,
+                            {{0, kVolumeMethods[0]}, {1, kVolumeMethods[1]},
+                             {2, kVolumeMethods[2]}, {3, kVolumeMethods[3]},
+                             {4, kVolumeMethods[4]}, {5, kVolumeMethods[5]},
+                             {6, kVolumeMethods[5]}, {7, kVolumeMethods[5]},
+                             {8, kVolumeMethods[5]}})) ||
             (new_object.player->configuration_requested &&
              !add_interface(InterfaceKind::kConfiguration, 4,
                             {{0, kConfigurationSet},
@@ -784,6 +816,9 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
             config.queue_requested = true;
         } else if (iid == configuration_iid_) {
             config.configuration_requested = true;
+        } else if (iid == volume_iid_) {
+            config.volume_requested = true;
+            config.volume_required = config.volume_required || required != 0;
         } else if (iid == play_iid_ || iid == engine_iid_) {
             // Satisfied implicitly by the player/engine object tables.
         } else if (required != 0) {
@@ -819,6 +854,12 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
     {
         std::string sink_error;
         player->sink = OpenHostAudioSource(config.host_format, &sink_error);
+        player->volume_requested = config.volume_requested &&
+            (!player->sink || player->sink->HasVolumeControl());
+        if (config.volume_required && !player->volume_requested) {
+            (*r)[0] = kSlResultFeatureUnsupported;
+            return true;
+        }
         static int sink_logs = 0;
         if (sink_logs < 8) {
             ++sink_logs;
@@ -1123,6 +1164,44 @@ bool NativeOpenSl::ReadGuestKey(std::uint64_t address,
            address_space_->Read(address, key->data(), key->size());
 }
 
+bool NativeOpenSl::VolumeMethod(std::size_t slot,
+                                Aarch64ImportRegistry::Registers* r) {
+    if (r == nullptr) return false;
+    SlResult result = kSlResultSuccess;
+    const auto player = FindPlayerForInterface(
+        (*r)[0], InterfaceKind::kVolume, true, &result);
+    if (player) {
+        const std::lock_guard lock(player->mutex);
+        const auto arg = (*r)[1];
+        if (slot == 0 || slot == 3) {  // SetVolumeLevel, SetMute
+            const auto level = slot == 0 ? static_cast<std::int16_t>(arg)
+                                         : player->volume_level;
+            const bool mute = slot == 3 ? static_cast<std::uint32_t>(arg) != 0
+                                        : player->muted;
+            if (level > 0) {
+                result = kSlResultParameterInvalid;
+            } else if (player->sink && !player->sink_failed &&
+                       !player->sink->SetVolume(level, mute)) {
+                result = kSlResultInternalError;
+            } else {
+                player->volume_level = level;
+                player->muted = mute;
+            }
+        } else if (slot == 1 || slot == 2 || slot == 4) {
+            const std::uint32_t mute = player->muted ? 1U : 0U;
+            const std::int16_t level = slot == 2 ? 0 : player->volume_level;
+            if (arg == 0 || !(slot == 4
+                    ? address_space_->Write(arg, &mute, sizeof(mute))
+                    : address_space_->Write(arg, &level, sizeof(level))))
+                result = kSlResultParameterInvalid;
+        } else {
+            result = kSlResultFeatureUnsupported;
+        }
+    }
+    (*r)[0] = result;
+    return true;
+}
+
 bool NativeOpenSl::ConfigurationSet(
     Aarch64ImportRegistry::Registers* r, std::string*) {
     if (r == nullptr) return false;
@@ -1321,6 +1400,7 @@ bool NativeOpenSl::ReleaseIids(std::string* error) {
     buffer_queue_iid_ = 0;
     android_simple_buffer_queue_iid_ = 0;
     configuration_iid_ = 0;
+    volume_iid_ = 0;
     return true;
 }
 

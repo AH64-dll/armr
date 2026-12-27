@@ -50,6 +50,9 @@ public:
     HostAudioWrite Write(const void* data, std::size_t size,
                          std::uint32_t timeout_ms) noexcept;
     void SetPlaying(bool playing) noexcept;
+    // Older v1 backends may not implement the optional volume entry point.
+    bool HasVolumeControl() const noexcept;
+    bool SetVolume(std::int16_t millibels, bool muted) noexcept;
     void Clear() noexcept;
     std::uint64_t PlayedFrames() noexcept;
 

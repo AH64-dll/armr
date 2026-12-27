@@ -35,6 +35,7 @@ struct Source {
     ring: VecDeque<f32>,
     capacity_frames: usize,
     playing: bool,
+    gain: f32,
     /// Next source-frame position relative to the ring front. Its integer
     /// part can remain nonzero when a downsampling step outspans the ring.
     pos: f64,
@@ -81,6 +82,7 @@ impl Mixer {
             ring: VecDeque::with_capacity(capacity_frames * layout.channels as usize),
             capacity_frames,
             playing: false,
+            gain: 1.0,
             pos: 0.0,
             played_frames: 0,
             scratch: Vec::new(),
@@ -157,6 +159,22 @@ impl Mixer {
         }
     }
 
+    /// Sets this player's pre-mix gain. Muting does not stop its playback clock.
+    pub fn set_volume(&mut self, id: SourceId, millibels: i32, muted: bool) -> bool {
+        if !(i32::from(i16::MIN)..=0).contains(&millibels) {
+            return false;
+        }
+        let Some(src) = self.get(id) else {
+            return false;
+        };
+        src.gain = if muted || millibels == i32::from(i16::MIN) {
+            0.0
+        } else {
+            10.0f32.powf(millibels as f32 / 2000.0)
+        };
+        true
+    }
+
     /// Drops queued audio (OpenSL `Clear`, or a stop).
     pub fn clear(&mut self, id: SourceId) -> bool {
         match self.get(id) {
@@ -201,7 +219,7 @@ impl Mixer {
                 }
                 let t = src.pos as f32;
                 let dst = &mut out[frame * out_channels..(frame + 1) * out_channels];
-                mix_frame(&src.ring, ch, t, dst);
+                mix_frame(&src.ring, ch, t, src.gain, dst);
                 src.pos += step;
                 consumed += src.advance_ring();
             }
@@ -215,13 +233,13 @@ impl Mixer {
 
 /// Interpolates between ring frames 0 and 1 at `t` and adds the result into
 /// `dst`, mapping `ch` source channels onto `dst.len()` device channels.
-fn mix_frame(ring: &VecDeque<f32>, ch: usize, t: f32, dst: &mut [f32]) {
+fn mix_frame(ring: &VecDeque<f32>, ch: usize, t: f32, gain: f32, dst: &mut [f32]) {
     let sample = |c: usize| {
         let a = ring[c];
         // At the buffered boundary, hold the final frame for its own sample
         // interval. Requiring a lookahead here would strand one-frame clips.
         let b = ring.get(ch + c).copied().unwrap_or(a);
-        a + (b - a) * t
+        gain * (a + (b - a) * t)
     };
     let out_ch = dst.len();
     if ch == out_ch {
@@ -259,6 +277,38 @@ mod tests {
 
     fn pcm16(values: &[i16]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn volume_and_mute_affect_only_one_source_without_pausing_the_clock() {
+        let mut m = Mixer::new();
+        let a = m.open(s16(48_000, 1), 0);
+        let b = m.open(s16(48_000, 1), 0);
+        for (id, value) in [(a, 16384), (b, 4096)] {
+            assert_eq!(m.write(id, &pcm16(&[value; 6])), WriteOutcome::Accepted);
+            m.set_playing(id, true);
+        }
+        for (i, (level, muted, expected)) in [
+            (0, false, 0.625),
+            (-600, false, 0.375_593_6),
+            (-600, true, 0.125),
+            (-2000, true, 0.125),
+            (-2000, false, 0.175),
+            (i32::from(i16::MIN), false, 0.125),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(m.set_volume(a, level, muted));
+            assert!(!m.set_volume(a, 1, false)); // must not change the prior gain
+            let mut frame = [f32::NAN; 2];
+            assert_eq!(m.render(&mut frame, 2, 48_000), 2);
+            assert!((frame[0] - expected).abs() < 1e-6 && frame[0] == frame[1]);
+            assert_eq!(m.played_frames(a), Some(i as u64 + 1));
+        }
+        assert!(!m.set_volume(a, -32769, false));
+        m.close(a);
+        assert!(!m.set_volume(a, 0, false));
     }
 
     #[test]

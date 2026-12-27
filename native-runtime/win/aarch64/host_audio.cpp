@@ -37,6 +37,7 @@ using OpenFn = void* (*)(const ArmrAudioFormatV1*, char*, std::size_t);
 using WriteFn = int (*)(void*, const std::uint8_t*, std::size_t,
                         std::uint32_t);
 using SetPlayingFn = void (*)(void*, int);
+using SetVolumeFn = int (*)(void*, std::int32_t, int);
 using ClearFn = void (*)(void*);
 using PlayedFramesFn = std::uint64_t (*)(void*);
 using CloseFn = void (*)(void*);
@@ -48,6 +49,7 @@ struct Library {
     OpenFn open = nullptr;
     WriteFn write = nullptr;
     SetPlayingFn set_playing = nullptr;
+    SetVolumeFn set_volume = nullptr;
     ClearFn clear = nullptr;
     PlayedFramesFn played_frames = nullptr;
     CloseFn close = nullptr;
@@ -150,6 +152,8 @@ Library LoadLibraryOnce() {
         LoadSymbol(module, "armr_audio_source_write"));
     lib.set_playing = reinterpret_cast<SetPlayingFn>(
         LoadSymbol(module, "armr_audio_source_set_playing"));
+    lib.set_volume = reinterpret_cast<SetVolumeFn>(
+        LoadSymbol(module, "armr_audio_source_set_volume"));
     lib.clear = reinterpret_cast<ClearFn>(
         LoadSymbol(module, "armr_audio_source_clear"));
     lib.played_frames = reinterpret_cast<PlayedFramesFn>(
@@ -190,6 +194,15 @@ HostAudioWrite HostAudioSource::Write(const void* data, std::size_t size,
 
 void HostAudioSource::SetPlaying(bool playing) noexcept {
     GetLibrary().set_playing(handle_, playing ? 1 : 0);
+}
+
+bool HostAudioSource::HasVolumeControl() const noexcept {
+    return GetLibrary().set_volume != nullptr;
+}
+
+bool HostAudioSource::SetVolume(std::int16_t millibels, bool muted) noexcept {
+    const auto setter = GetLibrary().set_volume;
+    return setter != nullptr && setter(handle_, millibels, muted ? 1 : 0) == 1;
 }
 
 void HostAudioSource::Clear() noexcept { GetLibrary().clear(handle_); }

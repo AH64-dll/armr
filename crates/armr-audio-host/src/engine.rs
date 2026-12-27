@@ -135,6 +135,10 @@ impl Engine {
         self.shared.lock().set_playing(id, playing);
     }
 
+    pub fn set_volume(&self, id: SourceId, millibels: i32, muted: bool) -> bool {
+        self.shared.lock().set_volume(id, millibels, muted)
+    }
+
     pub fn clear(&self, id: SourceId) {
         self.shared.lock().clear(id);
         self.shared.space.notify_all();
