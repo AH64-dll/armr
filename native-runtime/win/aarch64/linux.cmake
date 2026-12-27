@@ -87,6 +87,7 @@ add_library(ArmrRuntimeCore STATIC
     rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
+    native_aaudio.cpp
     host_platform.cpp
     rust_registry.cpp
     host_window_sdl.cpp

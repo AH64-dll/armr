@@ -1,4 +1,5 @@
 #include "host_audio.h"
+#include "../../../crates/armr-audio-host/include/armr_aaudio.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,7 @@ using DeviceInfoFn = int (*)(char*, std::size_t);
 
 struct Library {
     bool loaded = false;
+    const ArmrAAudioApi* aaudio = nullptr;
     std::string failure;
     OpenFn open = nullptr;
     WriteFn write = nullptr;
@@ -169,6 +171,14 @@ Library LoadLibraryOnce() {
         lib.failure = "armr_audio_host is missing an entry point";
         return lib;
     }
+    const auto get_aaudio = reinterpret_cast<decltype(&armr_aaudio_get_api)>(
+        LoadSymbol(module, "armr_aaudio_get_api"));
+    if (get_aaudio) {
+        const auto* a = get_aaudio(1);
+        if (a && a->size >= sizeof(ArmrAAudioApi) && a->count > 0 &&
+            a->count <= 256 && a->name && a->open && a->cancel && a->close &&
+            a->dispatch) lib.aaudio = a;
+    }
     lib.loaded = true;
     return lib;
 }
@@ -181,6 +191,10 @@ const Library& GetLibrary() {
 }
 
 }  // namespace
+
+const ArmrAAudioApi* HostAAudioApi() noexcept {
+    try { return GetLibrary().aaudio; } catch (...) { return nullptr; }
+}
 
 HostAudioSource::~HostAudioSource() noexcept {
     if (handle_ != nullptr) GetLibrary().close(handle_);

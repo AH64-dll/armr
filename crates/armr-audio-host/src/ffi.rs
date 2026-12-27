@@ -9,7 +9,7 @@ use crate::format::{PcmLayout, SampleKind};
 use crate::mixer::SourceId;
 use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub const ABI_VERSION: u32 = 1;
@@ -44,17 +44,18 @@ pub struct ArmrAudioSource {
     id: SourceId,
 }
 
-static ENGINE: Mutex<Option<Arc<Engine>>> = Mutex::new(None);
+// The last source releases the output device, including on guest teardown.
+static ENGINE: Mutex<Weak<Engine>> = Mutex::new(Weak::new());
 
-fn engine() -> Result<Arc<Engine>, String> {
+pub(crate) fn engine() -> Result<Arc<Engine>, String> {
     let mut slot = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(engine) = slot.as_ref() {
+    if let Some(engine) = slot.upgrade() {
         if !engine.device_lost() {
-            return Ok(engine.clone());
+            return Ok(engine);
         }
     }
     let engine = Arc::new(Engine::open_default_device()?);
-    *slot = Some(engine.clone());
+    *slot = Arc::downgrade(&engine);
     Ok(engine)
 }
 
@@ -261,7 +262,7 @@ pub unsafe extern "C" fn armr_audio_source_close(source: *mut ArmrAudioSource) {
 pub unsafe extern "C" fn armr_audio_device_info(buf: *mut c_char, len: usize) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         let slot = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_ref() {
+        match slot.upgrade() {
             Some(engine) if !engine.device_lost() => {
                 let i = engine.info();
                 write_error(
