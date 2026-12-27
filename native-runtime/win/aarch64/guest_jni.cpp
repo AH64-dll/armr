@@ -2446,9 +2446,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
     const auto string_slot = [this](std::uint32_t slot) {
         return [this, slot](Aarch64ImportRegistry::Registers* registers,
                             std::string* call_error) {
-            if (!registers || !IsCurrentEnvironment((*registers)[0]) ||
-                backend_ != nullptr) {
-                SetError(call_error, "guest JNI string operation requires a compatibility environment");
+            if (!registers || !IsCurrentEnvironment((*registers)[0])) {
+                SetError(call_error, "guest JNI string environment is invalid");
+                return false;
+            }
+            if (backend_ != nullptr) {
+                SetError(call_error, "guest JNI string operation is unavailable with an active backend");
                 return false;
             }
             const auto input = (*registers)[1];
