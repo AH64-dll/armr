@@ -119,3 +119,116 @@ unsafe extern "C" fn armr_arrays_call(
     }))
     .unwrap_or(0)
 }
+
+use super::jni_abi::{Name, Receive};
+use crate::jni::objects::Element;
+#[repr(C)]
+struct Snapshot {
+    identity: u64,
+    method: u64,
+    class: i32,
+    ty: Name,
+    value: Name,
+}
+impl Snapshot {
+    unsafe fn read(&self) -> Option<Option<Element>> {
+        if self.identity == 0 {
+            return Some(None);
+        }
+        // SAFETY: input views borrow the native snapshot until this call returns.
+        let (ty, value) = unsafe { (self.ty.text()?, self.value.bytes()?) };
+        Some(Some(Element {
+            identity: self.identity,
+            method: self.method,
+            class: self.class != 0,
+            ty: ty.into(),
+            value: value.to_vec(),
+        }))
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_objects_create(
+    a: &mut Arrays,
+    id: u64,
+    ty: Name,
+    n: usize,
+    v: &Snapshot,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: both descriptor and element are borrowed for the call.
+        let Some((ty, value)) = (unsafe { ty.text().zip(v.read()) }) else {
+            return 0;
+        };
+        a.objects.create(id, ty, n, value) as i32
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_objects_set(a: &mut Arrays, id: u64, index: usize, v: &Snapshot) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: input snapshot and its views are live until return.
+        unsafe { v.read() }.is_some_and(|value| a.objects.set(id, index, value)) as i32
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_objects_get(
+    a: &Arrays,
+    id: u64,
+    index: usize,
+    out: &mut Snapshot,
+    ty: *mut c_void,
+    value: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(slot) = a.objects.get(id, index) else {
+            return 0;
+        };
+        out.identity = 0;
+        let Some(v) = slot else { return 1 };
+        // SAFETY: native callback synchronously copies both byte spans.
+        if unsafe {
+            receive(ty, v.ty.as_ptr().cast(), v.ty.len()) == 0
+                || receive(value, v.value.as_ptr().cast(), v.value.len()) == 0
+        } {
+            return 0;
+        }
+        out.identity = v.identity;
+        out.method = v.method;
+        out.class = v.class as i32;
+        1
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_objects_length(a: &Arrays, id: u64, ty: Name) -> usize {
+    catch_unwind(|| {
+        // SAFETY: optional descriptor view is borrowed for this lookup.
+        let t = if ty.len == 0 {
+            None
+        } else {
+            Some(unsafe { ty.text() }?)
+        };
+        a.objects.length(id, t)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(usize::MAX)
+}
+#[no_mangle]
+extern "C" fn armr_objects_count(a: &Arrays) -> usize {
+    catch_unwind(|| a.objects.count()).unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_objects_retained(a: &Arrays, id: u64) -> i32 {
+    catch_unwind(|| a.objects.retained(id) as i32).unwrap_or(1)
+}
+#[no_mangle]
+extern "C" fn armr_objects_remove(a: &mut Arrays, id: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| a.objects.remove(id)));
+}
+#[no_mangle]
+extern "C" fn armr_objects_next(a: &mut Arrays) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| a.objects.next_release())).unwrap_or(0)
+}

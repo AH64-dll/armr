@@ -511,6 +511,35 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void CheckJniObjects(JNIEnv* env) {
+    jclass object = env->FindClass("java/lang/Object");
+    jlongArray inner = env->NewLongArray(1);
+    jlong value = 0x123456789LL;
+    env->SetLongArrayRegion(inner, 0, 1, &value);
+    jobjectArray outer = env->NewObjectArray(2, object, inner);
+    env->DeleteLocalRef(inner);
+    env->SetObjectArrayElement(outer, 0, nullptr);
+    auto child = static_cast<jlongArray>(env->GetObjectArrayElement(outer, 1));
+    env->SetObjectArrayElement(outer, 1, nullptr);
+    jlong actual = 0;
+    if (child) env->GetLongArrayRegion(child, 0, 1, &actual);
+    Check("jni-nested-array", actual == value && env->GetArrayLength(outer) == 2 &&
+          !env->GetObjectArrayElement(outer, 0));
+    env->DeleteLocalRef(child);
+    jstring item = env->NewStringUTF("inside");
+    env->SetObjectArrayElement(outer, 0, item);
+    auto alias = static_cast<jobjectArray>(env->NewGlobalRef(outer));
+    env->DeleteLocalRef(item);
+    env->DeleteLocalRef(outer);
+    auto copy = static_cast<jstring>(env->GetObjectArrayElement(alias, 0));
+    env->DeleteGlobalRef(alias);
+    const char* bytes = copy ? env->GetStringUTFChars(copy, nullptr) : nullptr;
+    Check("jni-object-array-alias", bytes && strcmp(bytes, "inside") == 0);
+    if (bytes) env->ReleaseStringUTFChars(copy, bytes);
+    env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(object);
+}
+
 void CheckJniLocals(JNIEnv* env) {
     bool pushed = env->PushLocalFrame(2) == JNI_OK;
     jstring saved = nullptr;
@@ -650,6 +679,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     CheckJniText(env);
     CheckJniArrays(env);
     CheckJniLocals(env);
+    CheckJniObjects(env);
     CheckLibc();
     CheckProcess();
     CheckCpp();

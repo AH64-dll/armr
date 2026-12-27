@@ -786,12 +786,10 @@ private:
         std::string type;
         std::string string_value;
     };
-    struct ObjectArrayStorage {
-        std::string type;
-        std::string element_type;
-        std::vector<std::optional<ObjectArrayElement>> elements;
-    };
-    std::unordered_map<std::uint64_t, ObjectArrayStorage> object_arrays_;
+    static ArmrElement View(const std::optional<ObjectArrayElement>& element);
+    bool ReadElement(std::uint64_t id, std::size_t index,
+                     std::optional<ObjectArrayElement>* out) const;
+    bool ReclaimLocked(std::uint64_t identity, std::string* error);
     struct InterfaceProxyStorage {
         std::uint64_t native_handle = 0;
         std::vector<std::string> interfaces;

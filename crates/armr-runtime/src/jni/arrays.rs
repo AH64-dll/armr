@@ -10,6 +10,7 @@ pub trait Memory {
 }
 #[derive(Default)]
 pub struct Arrays {
+    pub objects: super::objects::Objects,
     data: HashMap<u64, Array>,
     loans: HashMap<u64, Loan>,
 }

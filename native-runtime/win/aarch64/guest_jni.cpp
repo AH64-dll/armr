@@ -2149,30 +2149,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return false;
                 if (!heap_->Release(reference, call_error)) return false;
                 global_object_references_.erase(object);
-                // The liveness scan decides whether attached resources can
-                // be reclaimed; when the identity has no attachments there
-                // is nothing to reclaim, so skip the O(refs) walk entirely.
-                // Unity init deletes globals at a high rate and the scans
-                // otherwise serialize all JNI traffic behind mutex_.
-                if (!IdentityHasAttachmentsLocked(identity)) return true;
-                bool identity_is_live = false;
-                for (const auto& [candidate, value] : object_references_) {
-                    static_cast<void>(candidate);
-                    identity_is_live = value.identity == identity;
-                    if (identity_is_live) break;
-                }
-                if (!identity_is_live) {
-                    for (const auto& [candidate, value] :
-                         global_object_references_) {
-                        static_cast<void>(candidate);
-                        identity_is_live = value.identity == identity;
-                        if (identity_is_live) break;
-                    }
-                }
-                if (!identity_is_live &&
-                    !EraseIdentityAttachmentsLocked(identity, call_error))
-                    return false;
-                return true;
+                return ReclaimLocked(identity, call_error);
             }
             const auto class_reference =
                 global_class_references_.find(reference);
@@ -3117,17 +3094,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return identity ? armr_arrays_length(arrays_.get(), *identity, width)
                                 : SIZE_MAX;
             };
-            const auto object_array = identity
-                                          ? object_arrays_.find(*identity)
-                                          : object_arrays_.end();
+            const auto object_length = identity && type
+                ? armr_objects_length(arrays_.get(), *identity, JniText(*type))
+                : SIZE_MAX;
             const auto width = type ? PrimitiveWidth(*type) : 0;
             if (width != 0 && length(width) != SIZE_MAX) {
                 (*registers)[0] = length(width);
                 return true;
             }
-            if (identity && type && object_array != object_arrays_.end() &&
-                object_array->second.type == *type) {
-                (*registers)[0] = object_array->second.elements.size();
+            if (object_length != SIZE_MAX) {
+                (*registers)[0] = object_length;
                 return true;
             }
             {
@@ -3166,7 +3142,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                        << (length(8) != SIZE_MAX ? "present"
                                                             : "absent");
                 detail << " object-storage="
-                       << (object_array != object_arrays_.end() ? "present"
+                       << (object_length != SIZE_MAX ? "present"
                                                                 : "absent");
                 std::uint64_t method_reference = 0;
                 const auto local_object =
@@ -3195,11 +3171,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
     const auto snapshot_object_array_element_locked =
         [this](std::uint64_t reference,
                std::optional<ObjectArrayElement>* snapshot,
-               std::string* java_type, std::string* call_error) {
-            if (snapshot == nullptr || java_type == nullptr) return false;
+               std::string* call_error) {
+            if (snapshot == nullptr) return false;
             if (reference == 0) {
                 snapshot->reset();
-                java_type->clear();
                 return true;
             }
             const std::optional<std::uint64_t> identity =
@@ -3219,7 +3194,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                         ? local_class->second.type
                         : global_class->second.type;
                 *snapshot = ObjectArrayElement{true, *identity, 0, type, {}};
-                *java_type = "Ljava/lang/Class;";
                 return true;
             }
             const auto local_object =
@@ -3241,7 +3215,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                              : global_object->second.string_value;
             *snapshot =
                 ObjectArrayElement{false, *identity, method, type, value};
-            *java_type = type;
             return true;
         };
     const auto new_object_array =
@@ -3276,31 +3249,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI NewObjectArray element class is invalid");
                 return false;
             }
-            const std::string element_type =
-                class_type->starts_with('[')
-                    ? std::string(*class_type)
-                    : "L" + std::string(*class_type) + ";";
+            std::string array_type = "[";
+            if (class_type->starts_with('[') ||
+                (class_type->starts_with('L') && class_type->ends_with(';')))
+                array_type += *class_type;
+            else
+                array_type += "L" + std::string(*class_type) + ";";
             std::optional<ObjectArrayElement> initial;
-            std::string initial_type;
             if (!snapshot_object_array_element_locked(
-                    (*registers)[3], &initial, &initial_type, call_error))
+                    (*registers)[3], &initial, call_error))
                 return false;
-            if (initial && element_type != "Ljava/lang/Object;" &&
-                initial_type != element_type) {
-                SetError(call_error,
-                         "guest JNI NewObjectArray initial element type is incompatible");
-                return false;
-            }
-            std::vector<std::optional<ObjectArrayElement>> elements;
-            try {
-                elements.assign(static_cast<std::size_t>(signed_length),
-                                initial);
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI NewObjectArray storage allocation failed");
-                return false;
-            }
-            const std::string array_type = "[" + element_type;
             const std::uint64_t reference = AllocateCompatibilityReference(
                 heap_, CompatibilityReferenceKind::kObject, array_type, {},
                 call_error);
@@ -3309,10 +3267,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 reference,
                 ObjectReference{reference, 0, array_type, {}, 0});
             TrackLocalReferenceLocked(reference);
-            object_arrays_.emplace(
-                reference,
-                ObjectArrayStorage{array_type, element_type,
-                                   std::move(elements)});
+            const auto first = View(initial);
+            if (!armr_objects_create(arrays_.get(), reference, JniText(array_type),
+                                     static_cast<std::size_t>(signed_length), &first)) {
+                DeleteLocalReferenceLocked(reference, call_error);
+                SetError(call_error, "guest JNI NewObjectArray initial element type is incompatible");
+                return false;
+            }
             (*registers)[0] = reference;
             return true;
         };
@@ -3335,17 +3296,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::lock_guard lock(mutex_);
             const std::optional<std::uint64_t> identity =
                 ReferenceIdentityLocked((*registers)[1]);
-            const auto array = identity ? object_arrays_.find(*identity)
-                                        : object_arrays_.end();
-            if (!identity || array == object_arrays_.end() || index < 0 ||
-                static_cast<std::size_t>(index) >=
-                    array->second.elements.size()) {
+            std::optional<ObjectArrayElement> element;
+            if (!identity || index < 0 ||
+                !ReadElement(*identity, static_cast<std::size_t>(index), &element)) {
                 SetError(call_error,
                          "guest JNI GetObjectArrayElement array or index is invalid");
                 return false;
             }
-            const std::optional<ObjectArrayElement>& element =
-                array->second.elements[static_cast<std::size_t>(index)];
             if (!element) {
                 (*registers)[0] = 0;
                 return true;
@@ -3395,29 +3352,27 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::lock_guard lock(mutex_);
             const std::optional<std::uint64_t> identity =
                 ReferenceIdentityLocked((*registers)[1]);
-            const auto array = identity ? object_arrays_.find(*identity)
-                                        : object_arrays_.end();
-            if (!identity || array == object_arrays_.end() || index < 0 ||
-                static_cast<std::size_t>(index) >=
-                    array->second.elements.size()) {
+            const auto length = identity
+                ? armr_objects_length(arrays_.get(), *identity, {}) : SIZE_MAX;
+            if (!identity || length == SIZE_MAX || index < 0 ||
+                static_cast<std::size_t>(index) >= length) {
                 SetError(call_error,
                          "guest JNI SetObjectArrayElement array or index is invalid");
                 return false;
             }
             std::optional<ObjectArrayElement> element;
-            std::string element_type;
             if (!snapshot_object_array_element_locked(
-                    (*registers)[3], &element, &element_type, call_error))
+                    (*registers)[3], &element, call_error))
                 return false;
-            if (element &&
-                array->second.element_type != "Ljava/lang/Object;" &&
-                element_type != array->second.element_type) {
+            const auto item = View(element);
+            if (!armr_objects_set(arrays_.get(), *identity,
+                                  static_cast<std::size_t>(index), &item)) {
                 SetError(call_error,
                          "guest JNI SetObjectArrayElement value type is incompatible");
                 return false;
             }
-            array->second.elements[static_cast<std::size_t>(index)] =
-                std::move(element);
+            if (!ReclaimLocked(armr_objects_next(arrays_.get()), call_error))
+                return false;
             (*registers)[0] = 0;
             return true;
         };
@@ -3909,10 +3864,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     reference,
                     ObjectReference{reference, (*registers)[2],
                                     std::string(kArrayType), {}, 0});
-                object_arrays_.emplace(
-                    reference,
-                    ObjectArrayStorage{std::string(kArrayType),
-                                       "Ljava/io/File;", {}});
+                const ArmrElement empty{};
+                if (!armr_objects_create(arrays_.get(), reference,
+                                         JniText(kArrayType), 0, &empty))
+                    return false;
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
                 return true;
@@ -5353,10 +5308,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     ObjectReference{info_reference, 0,
                                     "android/media/AudioDeviceInfo", {}, 0});
                 TrackLocalReferenceLocked(info_reference);
-                std::vector<std::optional<ObjectArrayElement>> elements;
-                elements.push_back(ObjectArrayElement{
+                const ObjectArrayElement info{
                     false, info_reference, 0,
-                    "Landroid/media/AudioDeviceInfo;", {}});
+                    "Landroid/media/AudioDeviceInfo;", {}};
                 const std::uint64_t array_reference =
                     AllocateCompatibilityReference(
                         heap_, CompatibilityReferenceKind::kObject,
@@ -5368,11 +5322,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                     "[Landroid/media/AudioDeviceInfo;", {},
                                     0});
                 TrackLocalReferenceLocked(array_reference);
-                object_arrays_.emplace(
-                    array_reference,
-                    ObjectArrayStorage{"[Landroid/media/AudioDeviceInfo;",
-                                       "Landroid/media/AudioDeviceInfo;",
-                                       std::move(elements)});
+                const std::optional<ObjectArrayElement> initial(info);
+                const auto first = View(initial);
+                if (!armr_objects_create(arrays_.get(), array_reference,
+                                         JniText("[Landroid/media/AudioDeviceInfo;"),
+                                         1, &first))
+                    return false;
                 (*registers)[0] = array_reference;
                 return true;
             }
@@ -5576,10 +5531,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     ObjectReference{reference, 0, "[Ljava/lang/String;", {},
                                     0});
                 TrackLocalReferenceLocked(reference);
-                object_arrays_.emplace(
-                    reference,
-                    ObjectArrayStorage{"[Ljava/lang/String;",
-                                       "Ljava/lang/String;", {}});
+                const ArmrElement empty{};
+                if (!armr_objects_create(arrays_.get(), reference,
+                                         JniText("[Ljava/lang/String;"), 0, &empty))
+                    return false;
                 (*registers)[0] = reference;
                 return true;
             }
@@ -10133,23 +10088,22 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return false;
                 const std::optional<std::uint64_t> array_identity =
                     ReferenceIdentityLocked(interfaces_reference);
-                const auto array = array_identity
-                                       ? object_arrays_.find(*array_identity)
-                                       : object_arrays_.end();
-                if (native_handle == 0 || !array_identity ||
-                    array == object_arrays_.end() ||
-                    array->second.type != "[Ljava/lang/Class;" ||
-                    array->second.elements.empty()) {
+                const auto length = array_identity
+                    ? armr_objects_length(arrays_.get(), *array_identity,
+                                          JniText("[Ljava/lang/Class;"))
+                    : SIZE_MAX;
+                if (!native_handle || !array_identity || !length || length == SIZE_MAX) {
                     SetError(call_error,
                              "guest JNI JNIBridge proxy arguments are invalid");
                     return false;
                 }
                 std::vector<std::string> interfaces;
                 try {
-                    interfaces.reserve(array->second.elements.size());
-                    for (const std::optional<ObjectArrayElement>& element :
-                         array->second.elements) {
-                        if (!element || !element->is_class ||
+                    interfaces.reserve(length);
+                    for (std::size_t i = 0; i < length; ++i) {
+                        std::optional<ObjectArrayElement> element;
+                        if (!ReadElement(*array_identity, i, &element) ||
+                            !element || !element->is_class ||
                             element->type.empty()) {
                             SetError(call_error,
                                      "guest JNI JNIBridge interface array contains an invalid class");
@@ -10350,10 +10304,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 // The native host has no Android Java thread runtime to
                 // enumerate. Preserve the JNI array contract while reporting
                 // no fabricated Java call stacks.
-                object_arrays_.emplace(
-                    reference,
-                    ObjectArrayStorage{std::string(kArrayType),
-                                       "Ljava/lang/String;", {}});
+                const ArmrElement empty{};
+                if (!armr_objects_create(arrays_.get(), reference,
+                                         JniText(kArrayType), 0, &empty))
+                    return false;
                 (*registers)[0] = reference;
                 return true;
             }
@@ -12931,11 +12885,9 @@ void GuestJni::EnsureStubArrayStorageLocked(std::uint64_t reference,
         (void)armr_arrays_input(arrays_.get(), reference, width, nullptr, 0, 0);
     } else if (return_type.starts_with("[L") ||
                return_type.starts_with("[[")) {
-        object_arrays_.emplace(
-            reference,
-            ObjectArrayStorage{return_type,
-                               return_type.substr(1),
-                               {}});
+        const ArmrElement empty{};
+        (void)armr_objects_create(arrays_.get(), reference, JniText(return_type),
+                                  0, &empty);
     }
 }
 
@@ -12966,25 +12918,7 @@ bool GuestJni::DeleteLocalReferenceLocked(std::uint64_t reference,
             retained_reference_blocks_.insert(reference);
         object_references_.erase(object);
         ForgetLocalReferenceLocked(reference);
-        if (!IdentityHasAttachmentsLocked(identity)) return true;
-        bool identity_is_live = false;
-        for (const auto& [candidate, value] : object_references_) {
-            static_cast<void>(candidate);
-            identity_is_live = value.identity == identity;
-            if (identity_is_live) break;
-        }
-        if (!identity_is_live) {
-            for (const auto& [candidate, value] :
-                 global_object_references_) {
-                static_cast<void>(candidate);
-                identity_is_live = value.identity == identity;
-                if (identity_is_live) break;
-            }
-        }
-        if (!identity_is_live &&
-            !EraseIdentityAttachmentsLocked(identity, error))
-            return false;
-        return true;
+        return ReclaimLocked(identity, error);
     }
     const auto class_reference = class_references_.find(reference);
     if (class_reference != class_references_.end()) {
@@ -13543,7 +13477,6 @@ bool GuestJni::CreateCompatibilityEmptyObjectArrayReference(
         return false;
     }
     constexpr std::string_view kArrayType = "[Ljava/lang/Object;";
-    constexpr std::string_view kElementType = "Ljava/lang/Object;";
     const std::uint64_t allocation = AllocateCompatibilityReference(
         heap_, CompatibilityReferenceKind::kObject, kArrayType, {}, error);
     if (allocation == 0) {
@@ -13554,10 +13487,10 @@ bool GuestJni::CreateCompatibilityEmptyObjectArrayReference(
     object_references_.emplace(
         allocation,
         ObjectReference{allocation, 0, std::string(kArrayType), {}, 0});
-    object_arrays_.emplace(
-        allocation,
-        ObjectArrayStorage{std::string(kArrayType),
-                           std::string(kElementType), {}});
+    const auto first = ArmrElement{};
+    if (!armr_objects_create(arrays_.get(), allocation, JniText(kArrayType),
+                             0, &first))
+        return false;
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -13577,7 +13510,6 @@ bool GuestJni::CreateCompatibilitySingleObjectArrayReference(
         return false;
     }
     constexpr std::string_view kArrayType = "[Ljava/lang/Object;";
-    constexpr std::string_view kElementType = "Ljava/lang/Object;";
     const std::uint64_t allocation = AllocateCompatibilityReference(
         heap_, CompatibilityReferenceKind::kObject, kArrayType, {}, error);
     if (allocation == 0) {
@@ -13611,10 +13543,10 @@ bool GuestJni::CreateCompatibilitySingleObjectArrayReference(
                                           type, value};
         }
     }
-    object_arrays_.emplace(
-        allocation,
-        ObjectArrayStorage{std::string(kArrayType),
-                           std::string(kElementType), {snapshot}});
+    const auto first = View(snapshot);
+    if (!armr_objects_create(arrays_.get(), allocation, JniText(kArrayType),
+                             1, &first))
+        return false;
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -13777,10 +13709,53 @@ bool GuestJni::CloseInputStreamLocked(std::uint64_t identity,
     return true;
 }
 
+ArmrElement GuestJni::View(const std::optional<ObjectArrayElement>& element) {
+    if (!element) return {};
+    return {element->identity, element->method_reference,
+            element->is_class ? 1 : 0, JniText(element->type),
+            JniText(element->string_value)};
+}
+
+bool GuestJni::ReadElement(std::uint64_t id, std::size_t index,
+                           std::optional<ObjectArrayElement>* out) const {
+    ArmrElement view{};
+    ObjectArrayElement item{};
+    if (!armr_objects_get(arrays_.get(), id, index, &view, &item.type,
+                          &item.string_value, ReceiveJniText))
+        return false;
+    out->reset();
+    if (view.identity) {
+        item.identity = view.identity;
+        item.method_reference = view.method;
+        item.is_class = view.is_class != 0;
+        *out = std::move(item);
+    }
+    return true;
+}
+
+bool GuestJni::ReclaimLocked(std::uint64_t identity, std::string* error) {
+    // Removing an array can release its children. Drain iteratively so the
+    // guest cannot exhaust the host stack with deeply nested arrays.
+    for (; identity; identity = armr_objects_next(arrays_.get())) {
+        if (!IdentityHasAttachmentsLocked(identity) ||
+            armr_objects_retained(arrays_.get(), identity))
+            continue;
+        const auto live = [identity](const auto& entry) {
+            return entry.second.identity == identity;
+        };
+        if (std::any_of(object_references_.begin(), object_references_.end(), live) ||
+            std::any_of(global_object_references_.begin(),
+                        global_object_references_.end(), live))
+            continue;
+        if (!EraseIdentityAttachmentsLocked(identity, error)) return false;
+    }
+    return true;
+}
+
 bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
     return input_streams_.contains(identity) ||
            armr_arrays_length(arrays_.get(), identity, 0) != SIZE_MAX ||
-           object_arrays_.contains(identity) ||
+           armr_objects_length(arrays_.get(), identity, {}) != SIZE_MAX ||
            http_tasks_.contains(identity) ||
            interface_proxies_.contains(identity) ||
            scanners_.contains(identity) ||
@@ -13806,7 +13781,7 @@ bool GuestJni::EraseIdentityAttachmentsLocked(std::uint64_t identity,
         SetError(error, "guest JNI primitive array cleanup failed");
         return false;
     }
-    object_arrays_.erase(identity);
+    armr_objects_remove(arrays_.get(), identity);
     http_tasks_.erase(identity);
     interface_proxies_.erase(identity);
     scanners_.erase(identity);
@@ -13849,7 +13824,7 @@ bool GuestJni::Shutdown(std::string* error) {
         if (!heap_->Release(buffer, error)) return false;
     }
     string_character_buffers_.clear();
-    object_arrays_.clear();
+    armr_objects_remove(arrays_.get(), 0);
     interface_proxies_.clear();
     pending_ui_tasks_.clear();
     handler_callbacks_.clear();
@@ -14127,7 +14102,7 @@ std::size_t GuestJni::byte_array_buffer_count() const {
 
 std::size_t GuestJni::object_array_count() const {
     const std::lock_guard lock(mutex_);
-    return object_arrays_.size();
+    return armr_objects_count(arrays_.get());
 }
 
 std::string GuestJni::uncaught_exception_build_id() const {

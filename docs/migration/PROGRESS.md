@@ -30,8 +30,19 @@ checks the last element beyond that boundary, guard bytes, aliases,
 commit and abort. It also checks local frame promotion and exception
 identity. The host no longer answers unrelated long methods with a
 constant asset size. Profile code can query files under guest mounts
-and fill a checked long array. The JNI step remains open while the C++
-host owns class and object maps, object arrays, backend calls and most
+and fill a checked long array. Commit `4a7bffe` passed 302 Rust tests, both
+Clippy targets, seven Linux programs and 60 ARM64 checks. Software GLES
+recorded 181 frames, 921,600 lit pixels at frame 120, two touches and 140
+audio callbacks.
+
+ABI 13 adds object array storage, typed slot updates and retention of
+nested array identities after their original handles are deleted.
+Reference cycles are reclaimed at shutdown. Local verification passed
+303 Rust tests, both Clippy targets, formatting, inventory, seven Linux
+programs and 62 ARM64 checks. The software GLES run recorded 181 frames,
+921,600 lit pixels at frame 120, two touches and 142 audio callbacks.
+The JNI step remains open
+while the C++ host owns class and object maps, backend calls and most
 method dispatch.
 
 ## Import registry and CPU sessions (M5 step 7)

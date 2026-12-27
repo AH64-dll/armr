@@ -67,8 +67,15 @@ the underlying object identity, so a global alias can release a local
 reference's copy. JNI_COMMIT copies back and keeps the buffer. JNI_ABORT
 discards pending edits. Critical copies cover the entire array and write
 a single jboolean to isCopy. Rust also tracks local frames and pending
-exceptions per runtime and guest attachment. The C++ host still owns
-object and class maps, object arrays, backend calls and most dispatch.
+exceptions per runtime and guest attachment.
+
+ABI 13 moves object arrays into the Rust store. Each slot holds an
+immutable snapshot with identity, type, method and string bytes. Repeated
+initial values share one snapshot. The final slot release queues a check
+for remaining local and global references. The host drains those checks
+iteratively so deeply nested arrays do not recurse on the host stack.
+Cycles survive until runtime shutdown. The C++ host still owns object and
+class maps, backend calls and most dispatch.
 
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults

@@ -4,7 +4,7 @@ use crate::jni;
 #[repr(C)]
 pub(super) struct Name {
     data: *const c_char,
-    len: usize,
+    pub(super) len: usize,
 }
 impl Name {
     pub(super) unsafe fn bytes(&self) -> Option<&[u8]> {
