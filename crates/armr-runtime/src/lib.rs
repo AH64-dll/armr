@@ -16,6 +16,7 @@ mod elf;
 mod files;
 mod format;
 mod gfx_present;
+mod gfx_unpack;
 mod heap;
 mod inflate;
 mod jni;

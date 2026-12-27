@@ -9,6 +9,7 @@
 #include "host_platform.h"
 #include "import_registry.h"
 #include "native_gles.h"
+#include "native_gles_pack_scope.h"
 #ifndef _WIN32
 #include <SDL2/SDL.h>
 #endif
@@ -27,6 +28,118 @@ int Fail(const char* stage, const std::string& error = {}) {
     std::fprintf(stderr, "ISOMR_NATIVE_GLES failure=%s error=%s\n", stage,
                  error.c_str());
     return 1;
+}
+
+// A two-layer RGBA8 texture exercises the actual registered Android imports.
+// Deliberately non-default strides, skips and alignment; each verified
+// color is independent from the Rust byte-size calculation.
+bool CheckTexture3dUnpack(isomr::GuestHeap& heap,
+                          isomr::Aarch64ImportRegistry& imports,
+                          std::string& error) {
+    const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    if (!version || std::strncmp(version, "OpenGL ES 3.", 12) != 0) {
+        std::puts("ISOMR_NATIVE_GLES unpack3d=not-tested context=not-es3");
+        return true;
+    }
+    using AttachLayer = void (GL_APIENTRY *)(GLenum, GLenum, GLuint, GLint, GLint);
+    const auto attach = reinterpret_cast<AttachLayer>(eglGetProcAddress("glFramebufferTextureLayer"));
+    if (!attach) return false;
+    constexpr GLenum array = 0x8c1a, unpack_buffer = 0x88ec;
+    constexpr GLenum row_length = 0x0cf2, image_height = 0x806e;
+    constexpr GLenum skip_px = 0x0cf4, skip_rows = 0x0cf3, skip_images = 0x806d;
+    constexpr std::array<std::uint8_t, 16> colors{
+        17,33,64,255, 11,22,44,88, 73,101,39,121, 19,15,247,189};
+    const std::array<std::size_t,4> texels{68,84,116,132};
+    std::array<std::uint8_t,136> input{};
+    for (std::size_t i = 0; i < texels.size(); ++i)
+        std::memcpy(input.data() + texels[i], colors.data() + 4 * i, 4);
+    const auto guest = heap.Allocate(input.size());
+    const auto stack = heap.Allocate(3 * sizeof(std::uint64_t));
+    if (!guest || !stack || !heap.Write(guest, input.data(), input.size())) return false;
+    GLuint texture = 0, fbo = 0, buffer = 0;
+    glGenTextures(1, &texture); glBindTexture(array, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8); glPixelStorei(row_length, 3);
+    glPixelStorei(image_height, 3); glPixelStorei(skip_px, 1);
+    glPixelStorei(skip_rows, 1); glPixelStorei(skip_images, 1);
+    isomr::Aarch64ImportRegistry::Registers r{};
+    const std::uint64_t args[]{GL_UNSIGNED_BYTE, guest};
+    r[0] = array; r[2] = 0x8058; // GL_RGBA8
+    r[3] = 1; r[4] = 2; r[5] = 2; r[7] = GL_RGBA; r.stack_pointer = stack;
+    if (glGetError() || !heap.Write(stack, args, sizeof(args)) ||
+        !imports.Dispatch("glTexImage3D", &r, &error)) return false;
+    glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    const auto matches = [&](int layer, const std::uint8_t* want) {
+        attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, layer);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+        std::array<std::uint8_t,8> actual{};
+        glReadPixels(0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+        return glGetError() == GL_NO_ERROR &&
+               !std::memcmp(actual.data(), want, actual.size());
+    };
+    if (!matches(0, colors.data()) || !matches(1, colors.data()+8)) return false;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(row_length, 0);
+    glPixelStorei(image_height, 0); glPixelStorei(skip_px, 0);
+    glPixelStorei(skip_rows, 0); glPixelStorei(skip_images, 0);
+    // The same guest import must honor PBO offset zero and a nonzero offset,
+    // neither of which is a guest-memory address.
+    glGenBuffers(1, &buffer); glBindBuffer(unpack_buffer, buffer);
+    glBufferData(unpack_buffer, colors.size(), colors.data(), GL_STATIC_DRAW);
+    for (unsigned i = 0; i < 2; ++i) {
+        const std::uint64_t sub_args[]{GL_RGBA, GL_UNSIGNED_BYTE, i*8U};
+        r = {}; r[0] = array; r[4] = 1-i; r[5] = 1; r[6] = 2; r[7] = 1;
+        r.stack_pointer = stack;
+        if (!heap.Write(stack, sub_args, sizeof(sub_args)) ||
+            !imports.Dispatch("glTexSubImage3D", &r, &error) ||
+            !matches(1-i, colors.data()+8*i)) return false;
+    }
+    glBindBuffer(unpack_buffer, 0); glDeleteBuffers(1, &buffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &fbo);
+    glBindTexture(array, 0); glDeleteTextures(1, &texture);
+    if (glGetError() || !heap.Release(stack,&error) || !heap.Release(guest,&error)) return false;
+    std::puts("ISOMR_NATIVE_GLES unpack3d=verified guest-padded-array=two-layers pbo-subimage=zero,nonzero");
+    return true;
+}
+
+// Do not rely on stable backbuffer clear contents; compare to the same
+// pixel read with the original default layout. Run on ES2 as well as ES3.
+bool CheckHostPackScope() {
+    const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
+    constexpr GLenum row = 0x0d02, rows = 0x0d03, px = 0x0d04, pbo = 0x88eb;
+    std::array<std::uint8_t,4> expected{}, actual{};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, expected.data());
+    GLuint buffer = 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    if (es3) {
+        glGenBuffers(1, &buffer); glBindBuffer(pbo, buffer);
+        glBufferData(pbo, 128, nullptr, GL_STREAM_DRAW);
+        glPixelStorei(row, 6); glPixelStorei(rows, 2); glPixelStorei(px, 1);
+    }
+    if (glGetError()) return false;
+    const auto state = [](GLenum name) { GLint n = -1; glGetIntegerv(name, &n); return n; };
+    std::uint32_t pending = 0;
+    for (int i = 0; i < 2; ++i) {
+        {
+            isomr::gles_detail::TightReadback normalized;
+            if (!normalized.Begin(pending) || pending || state(GL_PACK_ALIGNMENT) != 4 ||
+                (es3 && (state(row) || state(rows) || state(px) || state(0x88ed)))) return false;
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+            if (glGetError() || actual != expected) return false;
+            if (i == 0 && !normalized.Restore()) return false;
+            // Other iteration exercises the early-exit/destructor path.
+        }
+        if (state(GL_PACK_ALIGNMENT) != 8 ||
+            (es3 && (state(row) != 6 || state(rows) != 2 || state(px) != 1 ||
+                     static_cast<GLuint>(state(0x88ed)) != buffer))) return false;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    if (es3) {
+        glPixelStorei(row, 0); glPixelStorei(rows, 0); glPixelStorei(px, 0);
+        glBindBuffer(pbo, 0); glDeleteBuffers(1, &buffer);
+    }
+    if (glGetError()) return false;
+    std::printf("ISOMR_NATIVE_GLES host-pack=restored pbo-and-skips=%s\n", es3 ? "checked" : "not-es3");
+    return true;
 }
 
 // Capture output goes nowhere; the test only needs the write to succeed.
@@ -166,6 +279,27 @@ int main() {
         !imports.Resolve("glDrawElements") ||
         !imports.Resolve("glDeleteProgram"))
         return Fail("initialize", error);
+
+    if (!CheckHostPackScope()) return Fail("host-presentation-pack-state");
+    if (!CheckTexture3dUnpack(heap, imports, error))
+        return Fail("texture-3d-unpack", error);
+
+    // Unsupported target is a recoverable GLES error. Observe it via
+    // the actual guest glGetError and check it is consumed exactly once.
+    if (const auto* v = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        v && std::strncmp(v, "OpenGL ES 3.", 12) == 0) {
+        const auto slot = heap.Allocate(2 * sizeof(std::uint64_t));
+        const std::uint64_t args[]{GL_UNSIGNED_BYTE, 0};
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0] = GL_TEXTURE_2D; // valid 2D enum, not a TexImage3D target
+        r[2] = 0x8058; r[3] = 1; r[4] = 1; r[5] = 1; r[7] = GL_RGBA;
+        r.stack_pointer = slot;
+        if (!slot || !heap.Write(slot, args, sizeof(args)) ||
+            !imports.Dispatch("glTexImage3D", &r, &error) ||
+            !imports.Dispatch("glGetError", &r, &error) || r[0] != GL_INVALID_ENUM ||
+            !imports.Dispatch("glGetError", &r, &error) || r[0] != GL_NO_ERROR ||
+            !heap.Release(slot, &error)) return Fail("unpack-driver-error", error);
+    }
 
     constexpr char kKnownProcName[] = "glUniform2fv";
     constexpr char kKnown1ProcName[] = "glUniform1fv";
