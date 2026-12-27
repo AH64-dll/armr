@@ -123,7 +123,7 @@ pub fn remove(library: &Library, id: &str, saves: bool) -> Result<()> {
 }
 
 /// A profile names the folder, so check that it can't be ARMR itself.
-fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+fn check_managed_folder(library: &Library, folder: &Path) -> Result<()> {
     let real = folder.canonicalize().context(folder.display())?;
     let root = library
         .root
@@ -132,5 +132,10 @@ fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
     if root.starts_with(&real) || real.join("games").is_dir() && real.join("crates").is_dir() {
         return Err(format!("Refusing to delete {}", real.display()));
     }
+    Ok(())
+}
+
+fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+    check_managed_folder(library, folder)?;
     std::fs::remove_dir_all(folder).context(folder.display())
 }
