@@ -32,8 +32,8 @@ def guest_diagnostic(data, log):
             for raw in stream:
                 # Prefix/suffix are controlled by our guest, not a game payload.
                 line = raw[:2048].decode("ascii", errors="replace").strip()
-                m = re.fullmatch(r"(?:I/armrtest: )?CHECK ([A-Za-z0-9_-]{1,100}) (pass|FAIL|fail)", line)
-                if m:
+                m = re.fullmatch(r"(?:[IEW]/armrtest: )?CHECK ([A-Za-z0-9_-]{1,100}) (pass|FAIL|fail)", line)
+                if m and (m[1] in checks or len(checks) < 256):
                     failed = m[2].lower() != "pass"
                     checks[m[1]] = checks.get(m[1], False) or failed
                 elif re.fullmatch(r"(?:I/armrtest: )?FRAMES \d+ TOUCHES \d+ KEYS \d+ SOUND \d+", line):
