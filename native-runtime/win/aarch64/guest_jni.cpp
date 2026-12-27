@@ -481,55 +481,10 @@ bool ReadGuestText(GuestAddressSpace* memory, std::uint64_t address,
     return false;
 }
 
-bool ReadGuestStringValue(GuestAddressSpace* memory, std::uint64_t address,
-                          std::string* value, std::string* error) {
-    std::uint64_t length = 0;
-    if (memory == nullptr || value == nullptr || address == 0 ||
-        !memory->BoundedStringLength(address, 4097, &length, error) ||
-        length > 4096) {
-        SetError(error,
-                 "guest JNI NewStringUTF value is invalid or too long");
-        return false;
-    }
-    value->assign(static_cast<std::size_t>(length), '\0');
-    if (length == 0 ||
-        memory->Read(address, value->data(), value->size()))
-        return true;
-    SetError(error, "guest JNI NewStringUTF value could not be read");
-    return false;
-}
-
-bool DecodeModifiedUtf8(std::string_view input,
-                        std::vector<std::uint16_t>* output,
-                        std::string* error) {
-    const auto copy = [](void* raw, const std::uint16_t* data,
-                         std::size_t count) noexcept -> int {
-        try {
-            static_cast<std::vector<std::uint16_t>*>(raw)->assign(
-                data, data + count);
-            return 1;
-        } catch (...) { return 0; }
-    };
-    if (output && armr_jni_decode(JniText(input), output, copy, nullptr, nullptr))
-        return true;
-    SetError(error, "guest JNI string contains malformed modified UTF-8 or exceeds the UTF-16 limit");
-    return false;
-}
-
-bool EncodeModifiedUtf8(const std::vector<std::uint16_t>& characters,
-                        std::string* output, std::string* error) {
-    if (armr_jni_encode(characters.data(), characters.size(), output,
-                        ReceiveJniText))
-        return true;
-    SetError(error, "guest JNI UTF-16 encoding failed");
-    return false;
-}
-
-bool StringLength(std::string_view input, bool bytes, std::uint64_t* result,
+bool StringLength(std::string_view input, std::uint64_t* result,
                   std::string* error) {
     std::size_t size = 0;
-    if (!armr_jni_decode(JniText(input), nullptr, nullptr,
-                         bytes ? nullptr : &size, bytes ? &size : nullptr)) {
+    if (!armr_jni_decode(JniText(input), &size)) {
         SetError(error, "guest JNI string contains malformed modified UTF-8 or exceeds the UTF-16 limit");
         return false;
     }
@@ -2488,31 +2443,50 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = reference;
             return true;
         };
-    const auto new_string_utf =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewStringUTF environment is invalid");
+    const auto string_slot = [this](std::uint32_t slot) {
+        return [this, slot](Aarch64ImportRegistry::Registers* registers,
+                            std::string* call_error) {
+            if (!registers || !IsCurrentEnvironment((*registers)[0]) ||
+                backend_ != nullptr) {
+                SetError(call_error, "guest JNI string operation requires a compatibility environment");
                 return false;
             }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI NewStringUTF is unavailable with an active backend");
+            const auto input = (*registers)[1];
+            const auto argument = (*registers)[2];
+            if (slot == kNewStringSlot || slot == kNewStringUtfSlot) {
+                std::string value;
+                if (!armr_string_new(address_space_->get(), slot, input,
+                                     static_cast<std::int32_t>(argument),
+                                     &value, ReceiveJniText)) {
+                    SetError(call_error, "guest JNI string input is invalid or too long");
+                    return false;
+                }
+                std::uint64_t reference = 0;
+                if (!CreateCompatibilityStringReference(value, &reference,
+                                                        call_error))
+                    return false;
+                (*registers)[0] = reference;
+                return true;
+            }
+            const std::lock_guard lock(mutex_);
+            if (!armr_string_call(refs_.get(), heap_->get(), address_space_->get(),
+                                  locals_.get(), Attachment(), slot, input,
+                                  argument, &(*registers)[0])) {
+                SetError(call_error, "guest JNI string operation failed at slot " +
+                                         std::to_string(slot));
                 return false;
             }
-            std::string value;
-            if (!ReadGuestStringValue(address_space_, (*registers)[1],
-                                      &value, call_error))
-                return false;
-            std::uint64_t reference = 0;
-            if (!CreateCompatibilityStringReference(value, &reference,
-                                                    call_error))
-                return false;
-            (*registers)[0] = reference;
             return true;
         };
+    };
+    const auto new_string = string_slot(kNewStringSlot);
+    const auto new_string_utf = string_slot(kNewStringUtfSlot);
+    const auto get_string_length = string_slot(kGetStringLengthSlot);
+    const auto get_string_utf_length = string_slot(kGetStringUtfLengthSlot);
+    const auto get_string_chars = string_slot(kGetStringCharsSlot);
+    const auto get_string_utf_chars = string_slot(kGetStringUtfCharsSlot);
+    const auto release_string_chars = string_slot(kReleaseStringCharsSlot);
+    const auto release_string_utf_chars = string_slot(kReleaseStringUtfCharsSlot);
     const auto is_instance_of =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -2560,370 +2534,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     : global_target->second.type;
             (*registers)[0] =
                 IsCompatibilityAssignable(source_type, target_type) ? 1 : 0;
-            return true;
-        };
-    const auto get_string_utf_length =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStringUTFLength environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStringUTFLength is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const auto local_string =
-                FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-            const auto global_string =
-                global_object_references_.find((*registers)[1]);
-            if ((local_string == object_references_.end() &&
-                 global_string == global_object_references_.end()) ||
-                (local_string != object_references_.end()
-                     ? local_string->second.type
-                     : global_string->second.type) !=
-                    "Ljava/lang/String;") {
-                SetError(call_error,
-                         "guest JNI GetStringUTFLength string is invalid");
-                return false;
-            }
-            const std::string& value =
-                local_string != object_references_.end()
-                    ? local_string->second.string_value
-                    : global_string->second.string_value;
-            return StringLength(value, true, &(*registers)[0], call_error);
-        };
-    const auto get_string_utf_chars =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStringUTFChars environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStringUTFChars is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const bool null_string_recovery =
-                (*registers)[1] == 0 && backend_ == nullptr;
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto local_string =
-                FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-            const auto global_string =
-                global_object_references_.find((*registers)[1]);
-            if (!identity ||
-                (local_string == object_references_.end() &&
-                 global_string == global_object_references_.end()) ||
-                (local_string != object_references_.end()
-                     ? local_string->second.type
-                     : global_string->second.type) !=
-                    "Ljava/lang/String;") {
-                if (null_string_recovery) {
-                    std::string type;
-                    std::string encoded;
-                    std::uint64_t ignored_identity = 0;
-                    (void)armr_local_exception(locals_.get(), Attachment(), &type,
-                                                &encoded, &ignored_identity, ReceiveJniText);
-                    std::fprintf(stdout, "ISOMR_CTR_NULL_STRING_RECOVERY value=%s\n",
-                                 encoded.c_str());
-                    encoded.push_back('\0');
-                    const std::uint64_t allocation =
-                        heap_->Callocate(encoded.size(), 1);
-                    if (allocation == 0 ||
-                        !address_space_->Write(allocation, encoded.data(),
-                                               encoded.size())) {
-                        if (allocation != 0) {
-                            std::string ignored;
-                            (void)heap_->Release(allocation, &ignored);
-                        }
-                        SetError(call_error,
-                                 "guest JNI GetStringUTFChars allocation failed");
-                        return false;
-                    }
-                    if ((*registers)[2] != 0) {
-                        const std::uint8_t is_copy = 1;
-                        (void)address_space_->Write((*registers)[2], &is_copy,
-                                                    sizeof(is_copy));
-                    }
-                    string_utf_character_buffers_.emplace(allocation, 0);
-                    (*registers)[0] = allocation;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI GetStringUTFChars string is invalid ref=0x" +
-                         ([](std::uint64_t v) { char b[24]; snprintf(b, sizeof(b), "%llx", (unsigned long long)v); return std::string(b); })((*registers)[1]));
-                return false;
-            }
-            const std::string& value =
-                local_string != object_references_.end()
-                    ? local_string->second.string_value
-                    : global_string->second.string_value;
-            std::vector<std::uint16_t> characters;
-            if (!DecodeModifiedUtf8(value, &characters, call_error))
-                return false;
-            std::string encoded;
-            if (!EncodeModifiedUtf8(characters, &encoded, call_error))
-                return false;
-            encoded.push_back('\0');
-            const std::uint64_t allocation =
-                heap_->Callocate(encoded.size(), 1);
-            if (allocation == 0 ||
-                !address_space_->Write(allocation, encoded.data(),
-                                       encoded.size())) {
-                if (allocation != 0) {
-                    std::string ignored;
-                    (void)heap_->Release(allocation, &ignored);
-                }
-                SetError(call_error,
-                         "guest JNI GetStringUTFChars allocation failed");
-                return false;
-            }
-            if ((*registers)[2] != 0) {
-                const std::uint8_t is_copy = 1;
-                if (!address_space_->Write((*registers)[2], &is_copy,
-                                           sizeof(is_copy))) {
-                    std::string ignored;
-                    (void)heap_->Release(allocation, &ignored);
-                    SetError(call_error,
-                             "guest JNI GetStringUTFChars isCopy output is invalid");
-                    return false;
-                }
-            }
-            string_utf_character_buffers_.emplace(allocation, *identity);
-            std::fprintf(stdout, "ISOMR_CTR_GETSTRUTF value=%s\n",
-                         value.c_str());
-            if (value.empty()) {
-                std::fprintf(stderr,
-                             "ISOMR_GETSTRUTF_EMPTY lr=%llx\n",
-                             static_cast<unsigned long long>(
-                                 registers->callee_saved_general.back()));
-                std::fflush(stderr);
-            }
-            (*registers)[0] = allocation;
-            return true;
-        };
-    const auto release_string_utf_chars =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringUTFChars environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringUTFChars is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto buffer =
-                string_utf_character_buffers_.find((*registers)[2]);
-            if (buffer == string_utf_character_buffers_.end() ||
-                (!identity && buffer->second != 0) ||
-                (identity && buffer->second != *identity &&
-                 buffer->second != 0)) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringUTFChars ownership is invalid");
-                return false;
-            }
-            if (!heap_->Release(buffer->first, call_error)) return false;
-            string_utf_character_buffers_.erase(buffer);
-            return true;
-        };
-    const auto get_string_chars =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStringChars environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStringChars is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto local_string =
-                object_references_.find((*registers)[1]);
-            const auto global_string =
-                global_object_references_.find((*registers)[1]);
-            if (!identity ||
-                (local_string == object_references_.end() &&
-                 global_string == global_object_references_.end()) ||
-                (local_string != object_references_.end()
-                     ? local_string->second.type
-                     : global_string->second.type) !=
-                    "Ljava/lang/String;") {
-                SetError(call_error,
-                         "guest JNI GetStringChars string is invalid");
-                return false;
-            }
-            const std::string& value =
-                local_string != object_references_.end()
-                    ? local_string->second.string_value
-                    : global_string->second.string_value;
-            std::vector<std::uint16_t> characters;
-            if (!DecodeModifiedUtf8(value, &characters, call_error))
-                return false;
-            characters.push_back(0);
-            const std::uint64_t allocation =
-                heap_->Callocate(characters.size(), sizeof(std::uint16_t));
-            if (allocation == 0 ||
-                !address_space_->Write(allocation, characters.data(),
-                                       characters.size() *
-                                           sizeof(std::uint16_t))) {
-                if (allocation != 0) {
-                    std::string ignored;
-                    (void)heap_->Release(allocation, &ignored);
-                }
-                SetError(call_error,
-                         "guest JNI GetStringChars allocation failed");
-                return false;
-            }
-            if ((*registers)[2] != 0) {
-                const std::uint8_t is_copy = 1;
-                if (!address_space_->Write((*registers)[2], &is_copy,
-                                           sizeof(is_copy))) {
-                    std::string ignored;
-                    (void)heap_->Release(allocation, &ignored);
-                    SetError(call_error,
-                             "guest JNI GetStringChars isCopy output is invalid");
-                    return false;
-                }
-            }
-            string_character_buffers_.emplace(allocation, *identity);
-            (*registers)[0] = allocation;
-            return true;
-        };
-    const auto new_string =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewString environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI NewString is unavailable with an active backend");
-                return false;
-            }
-            const std::uint64_t length = (*registers)[2];
-            if (length > 4096 || (length != 0 && (*registers)[1] == 0)) {
-                SetError(call_error,
-                         "guest JNI NewString input is invalid or too long");
-                return false;
-            }
-            std::vector<std::uint16_t> characters(
-                static_cast<std::size_t>(length));
-            if (length != 0 &&
-                !address_space_->Read((*registers)[1], characters.data(),
-                                      characters.size() *
-                                          sizeof(std::uint16_t))) {
-                SetError(call_error,
-                         "guest JNI NewString characters could not be read");
-                return false;
-            }
-            std::string value;
-            if (!EncodeModifiedUtf8(characters, &value, call_error))
-                return false;
-            std::uint64_t reference = 0;
-            if (!CreateCompatibilityStringReference(value, &reference,
-                                                    call_error))
-                return false;
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto get_string_length =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStringLength environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStringLength is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const auto local_string =
-                FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-            const auto global_string =
-                global_object_references_.find((*registers)[1]);
-            if ((local_string == object_references_.end() &&
-                 global_string == global_object_references_.end()) ||
-                (local_string != object_references_.end()
-                     ? local_string->second.type
-                     : global_string->second.type) !=
-                    "Ljava/lang/String;") {
-                const char* resolved_type =
-                    local_string != object_references_.end()
-                        ? local_string->second.type.c_str()
-                        : (global_string != global_object_references_.end()
-                               ? global_string->second.type.c_str()
-                               : "<none>");
-                std::fprintf(stderr,
-                             "ISOMR_JNI_GETSTRLEN_BAD ref=%llx type=%s\n",
-                             (unsigned long long)(*registers)[1],
-                             resolved_type);
-                std::fflush(stderr);
-                SetError(call_error,
-                         "guest JNI GetStringLength string is invalid");
-                return false;
-            }
-            const std::string& value =
-                local_string != object_references_.end()
-                    ? local_string->second.string_value
-                    : global_string->second.string_value;
-            return StringLength(value, false, &(*registers)[0], call_error);
-        };
-    const auto release_string_chars =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringChars environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringChars is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto buffer =
-                string_character_buffers_.find((*registers)[2]);
-            if (!identity || buffer == string_character_buffers_.end() ||
-                buffer->second != *identity) {
-                SetError(call_error,
-                         "guest JNI ReleaseStringChars ownership is invalid");
-                return false;
-            }
-            if (!heap_->Release(buffer->first, call_error)) return false;
-            string_character_buffers_.erase(buffer);
             return true;
         };
     const auto get_array_length =
@@ -6695,7 +6305,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     SetError(call_error, "guest JNI String.length receiver is invalid");
                     return false;
                 }
-                return StringLength(*value, false, &(*registers)[0], call_error);
+                return StringLength(*value, &(*registers)[0], call_error);
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
@@ -12869,7 +12479,7 @@ bool GuestJni::CreateCompatibilityStringReferenceLocked(
         // Short byte strings retain the existing deferred decoding contract.
         // Larger canonical strings must fit the UTF-16 unit limit.
         (value.size() > 4096 &&
-         !armr_jni_decode(JniText(value), nullptr, nullptr, nullptr, nullptr))) {
+         !armr_jni_decode(JniText(value), nullptr))) {
         SetError(error, "compatibility string reference value is invalid");
         return false;
     }
@@ -13290,17 +12900,10 @@ bool GuestJni::Shutdown(std::string* error) {
         SetError(error, "guest JNI primitive array shutdown failed");
         return false;
     }
-    for (const auto& [buffer, identity] :
-         string_utf_character_buffers_) {
-        static_cast<void>(identity);
-        if (!heap_->Release(buffer, error)) return false;
+    if (!armr_string_clear(refs_.get(), heap_->get())) {
+        SetError(error, "guest JNI string buffer shutdown failed");
+        return false;
     }
-    string_utf_character_buffers_.clear();
-    for (const auto& [buffer, identity] : string_character_buffers_) {
-        static_cast<void>(identity);
-        if (!heap_->Release(buffer, error)) return false;
-    }
-    string_character_buffers_.clear();
     armr_objects_remove(arrays_.get(), 0);
     interface_proxies_.clear();
     pending_ui_tasks_.clear();
@@ -13553,12 +13156,12 @@ std::size_t GuestJni::global_reference_count() const {
 
 std::size_t GuestJni::string_character_buffer_count() const {
     const std::lock_guard lock(mutex_);
-    return string_character_buffers_.size();
+    return armr_string_count(refs_.get(), 0);
 }
 
 std::size_t GuestJni::string_utf_character_buffer_count() const {
     const std::lock_guard lock(mutex_);
-    return string_utf_character_buffers_.size();
+    return armr_string_count(refs_.get(), 1);
 }
 
 std::size_t GuestJni::byte_array_count() const {

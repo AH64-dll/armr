@@ -11,7 +11,6 @@ typedef struct ArmrJniText {
     size_t length;
 } ArmrJniText;
 typedef int (*ArmrJniReceive)(void*, const char*, size_t);
-typedef int (*ArmrJniUnits)(void*, const uint16_t*, size_t);
 enum ArmrJniSlotKind { ARMR_JNI_RESERVED = 1, ARMR_JNI_IMPLEMENTED, ARMR_JNI_UNSUPPORTED };
 int armr_jni_slot(int, size_t, void*, ArmrJniReceive);
 typedef struct ArmrJniVaList {
@@ -25,8 +24,7 @@ uint64_t armr_jni_allocate(const struct ArmrHeap*, uint32_t, ArmrJniText, ArmrJn
 int armr_jni_recover(const struct ArmrHeap*, uint64_t, void*, ArmrJniReceive);
 int armr_jni_matches(ArmrJniText, ArmrJniText, int);
 int armr_jni_descriptor(ArmrJniText, int);
-int armr_jni_decode(ArmrJniText, void*, ArmrJniUnits, size_t*, size_t*);
-int armr_jni_encode(const uint16_t*, size_t, void*, ArmrJniReceive);
+int armr_jni_decode(ArmrJniText, size_t*);
 int armr_jni_scalar(ArmrJniText, ArmrJniText, ArmrJniText, uint32_t*);
 int armr_jni_lookup(ArmrJniText, ArmrJniText, void*, ArmrJniReceive);
 int armr_jni_integer(ArmrJniText, ArmrJniText, int32_t*);

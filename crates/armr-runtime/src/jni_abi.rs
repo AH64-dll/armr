@@ -81,67 +81,24 @@ unsafe extern "C" fn armr_jni_descriptor(input: Name, method: i32) -> i32 {
     })
     .unwrap_or(0)
 }
-type Units = unsafe extern "C" fn(*mut c_void, *const u16, usize) -> i32;
 #[no_mangle]
-unsafe extern "C" fn armr_jni_decode(
-    input: Name,
-    ctx: *mut c_void,
-    receive: Option<Units>,
-    unit_count: *mut usize,
-    byte_count: *mut usize,
-) -> i32 {
+unsafe extern "C" fn armr_jni_decode(input: Name, unit_count: *mut usize) -> i32 {
     catch_unwind(|| {
-        let bytes = if input.len == 0 {
-            &[][..]
-        } else {
-            if input.data.is_null() || input.len > 3 * MAX_UTF16_UNITS {
-                return 0;
-            }
-            // SAFETY: borrowed string storage is live during this call.
-            unsafe { std::slice::from_raw_parts(input.data.cast(), input.len) }
+        if input.len > 3 * MAX_UTF16_UNITS {
+            return 0;
+        }
+        // SAFETY: the host borrows the input and optional separate counter for this call.
+        let Some(bytes) = (unsafe { input.bytes() }) else {
+            return 0;
         };
         let Ok(value) = JavaString::from_storage(bytes) else {
             return 0;
         };
-        // SAFETY: outputs are separate optional host counters, and the
-        // receiver synchronously copies the UTF-16 slice without unwinding.
-        unsafe {
-            if let Some(out) = unit_count.as_mut() {
-                *out = value.units().len();
-            }
-            if let Some(out) = byte_count.as_mut() {
-                *out = value.modified_utf8_len();
-            }
-            receive.map_or(1, |emit| {
-                emit(ctx, value.units().as_ptr(), value.units().len())
-            })
+        // SAFETY: null or a live host size counter.
+        if let Some(out) = unsafe { unit_count.as_mut() } {
+            *out = value.units().len();
         }
-    })
-    .unwrap_or(0)
-}
-#[no_mangle]
-unsafe extern "C" fn armr_jni_encode(
-    data: *const u16,
-    len: usize,
-    ctx: *mut c_void,
-    receive: Receive,
-) -> i32 {
-    catch_unwind(|| {
-        let units = if len == 0 {
-            &[][..]
-        } else {
-            if data.is_null() || len > MAX_UTF16_UNITS {
-                return 0;
-            }
-            // SAFETY: host lends an aligned vector of len UTF-16 units.
-            unsafe { std::slice::from_raw_parts(data, len) }
-        };
-        let Ok(value) = JavaString::from_units(units) else {
-            return 0;
-        };
-        let bytes = value.modified_utf8();
-        // SAFETY: receiver copies bytes before the vector drops.
-        unsafe { receive(ctx, bytes.as_ptr().cast(), bytes.len()) }
+        1
     })
     .unwrap_or(0)
 }

@@ -792,10 +792,6 @@ private:
     using GlobalObjectReference = ObjectReference;
     RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
     RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        string_character_buffers_;
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        string_utf_character_buffers_;
     // Fields carried by MotionEvent compatibility objects so the
     // getAction/getX/getEventTime family answers real values.
     struct MotionEventStorage {

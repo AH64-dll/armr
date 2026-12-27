@@ -670,7 +670,14 @@ void CheckJniText(JNIEnv* env) {
     Check("jni-modified-utf8", bytes && env->GetStringLength(value) == 5 &&
           env->GetStringUTFLength(value) == 12 &&
           memcmp(bytes, encoded, sizeof(encoded)) == 0);
-    if (bytes) env->ReleaseStringUTFChars(value, bytes);
+    jboolean flags[] = {JNI_FALSE, 0x55};
+    auto alias = static_cast<jstring>(env->NewGlobalRef(value));
+    const jchar* copy = alias ? env->GetStringChars(alias, flags) : nullptr;
+    Check("jni-string-alias", copy && flags[0] == JNI_TRUE && flags[1] == 0x55 &&
+          memcmp(copy, units, sizeof(units)) == 0);
+    if (copy) env->ReleaseStringChars(value, copy);
+    if (bytes) env->ReleaseStringUTFChars(alias ? alias : value, bytes);
+    if (alias) env->DeleteGlobalRef(alias);
     if (value) env->DeleteLocalRef(value);
 
     jchar wide[4096];

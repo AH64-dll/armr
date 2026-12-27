@@ -9,6 +9,7 @@ pub struct Payload {
 }
 #[derive(Default)]
 pub struct Store {
+    pub strings: super::strings::Copies,
     pub handles: Handles<Payload>,
     values: HashMap<u64, Vec<u8>>,
 }

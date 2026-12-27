@@ -135,6 +135,15 @@ only. It checks handle generations, while the CPU session handles
 execution. The portable NativeActivity driver additionally binds
 registrations to executable mapping identities.
 
+ABI 20 shares the portable NewString and NewStringUTF input readers
+with the live runtime. The compatibility path defers validation of
+short modified UTF-8 inputs until the first read. Rust checks local
+ownership, resolves global aliases and pins each character copy until
+the matching release or shutdown. A release must match the original
+object and encoding. The compatibility exception-message fallback
+uses a null UTF reference for both acquisition and release. String
+contents are no longer printed when a guest requests a copy.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

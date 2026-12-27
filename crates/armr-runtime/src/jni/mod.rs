@@ -151,4 +151,5 @@ pub mod objects;
 pub mod payload;
 pub mod storage;
 pub mod string_builder;
+pub mod strings;
 mod uri;

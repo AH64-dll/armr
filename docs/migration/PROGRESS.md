@@ -84,6 +84,12 @@ the portable JNI driver. Replacements keep their numeric ID and advance
 the generation. Resets no longer recycle stale IDs. The ARM64 fixture
 checks duplicate rejection, replacement and idempotent unregister.
 
+ABI 20 moves string input, length, character copies and release
+(slots 163–170) into Rust. The ARM64 game acquires a UTF-16 copy
+through a global alias, checks the one-byte isCopy output and releases
+both encodings through the opposite alias. Unit tests cover stale
+copies, cross-thread local access, wrong encodings and cleanup.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,

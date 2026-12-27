@@ -1,6 +1,8 @@
 #ifndef ARMR_REFS_H
 #define ARMR_REFS_H
 #include "armr_jni.h"
+#include "armr_locals.h"
+#include "armr_runtime.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -14,6 +16,12 @@ typedef struct ArmrRefView {
     uint64_t identity, backend, method;
     ArmrJniText name, value;
 } ArmrRefView;
+// JNI slots 163 and 167 copy the guest input before a local handle is made.
+int armr_string_new(const ArmrSpace*, uint32_t, uint64_t, int32_t, void*, ArmrJniReceive);
+int armr_string_call(ArmrRefs*, const ArmrHeap*, const ArmrSpace*, const ArmrLocals*,
+                     uint64_t, uint32_t, uint64_t, uint64_t, uint64_t*);
+size_t armr_string_count(const ArmrRefs*, int);
+int armr_string_clear(ArmrRefs*, const ArmrHeap*);
 ArmrRefs* armr_refs_create(void);
 void armr_refs_destroy(ArmrRefs*);
 uint64_t armr_refs_put(ArmrRefs*, uint32_t, uint64_t, ArmrRefView);
