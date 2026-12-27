@@ -24,6 +24,10 @@ pub fn assignable(source: &str, target: &str) -> bool {
             (s, t),
             ("android/app/Activity", "android/content/Context")
                 | (
+                    "android/os/Bundle" | "android/os/PersistableBundle",
+                    "android/os/BaseBundle"
+                )
+                | (
                     "android/view/MotionEvent" | "android/view/KeyEvent",
                     "android/view/InputEvent"
                 )

@@ -39,7 +39,10 @@ impl Library {
     /// current directory or this program.
     pub fn find() -> Result<Self> {
         if let Some(root) = std::env::var_os("ARMR_HOME").filter(|v| !v.is_empty()) {
-            return Ok(Self::at(root));
+            // Host processes run inside the library, not necessarily in the
+            // caller's working directory. Anchor this override before resolving
+            // profile placeholders or changing a child's working directory.
+            return Ok(Self::at(std::path::absolute(root).context("ARMR_HOME")?));
         }
         let program = std::env::current_exe().ok();
         let starts = [std::env::current_dir().ok(), program];
@@ -120,7 +123,7 @@ pub fn remove(library: &Library, id: &str, saves: bool) -> Result<()> {
 }
 
 /// A profile names the folder, so check that it can't be ARMR itself.
-fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+fn check_managed_folder(library: &Library, folder: &Path) -> Result<()> {
     let real = folder.canonicalize().context(folder.display())?;
     let root = library
         .root
@@ -129,5 +132,10 @@ fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
     if root.starts_with(&real) || real.join("games").is_dir() && real.join("crates").is_dir() {
         return Err(format!("Refusing to delete {}", real.display()));
     }
+    Ok(())
+}
+
+fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+    check_managed_folder(library, folder)?;
     std::fs::remove_dir_all(folder).context(folder.display())
 }

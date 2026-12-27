@@ -1,6 +1,6 @@
 //! Stages an `.apk`, `.xapk` or `.apks` into a game's payload folder.
 use crate::profile::contained;
-use crate::{delete_folder, status, Context, Library, Profile, Result, Status};
+use crate::{check_managed_folder, status, Context, Library, Profile, Result, Status};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -159,6 +159,124 @@ fn store_uncompressed(path: &Path) -> Result<()> {
     fs::rename(&temporary, path).context(path.display())
 }
 
+/// An exclusively created directory doubles as the import lock. Never clear
+/// a pre-existing directory: after interruption it may hold the only copy of
+/// the previous payload or a user's data file.
+struct Work {
+    path: PathBuf,
+    cleanup: bool,
+}
+impl Work {
+    fn create(path: PathBuf) -> Result<Self> {
+        fs::create_dir(&path).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists {
+            format!("An import is active or interrupted. Inspect {} before retrying; previous files may be there.", path.display())
+        } else { format!("{}: {e}", path.display()) })?;
+        Ok(Self {
+            path,
+            cleanup: true,
+        })
+    }
+}
+impl Drop for Work {
+    fn drop(&mut self) {
+        if self.cleanup {
+            if let Err(e) = fs::remove_dir_all(&self.path) {
+                eprintln!(
+                    "Could not clean import workspace {}: {e}",
+                    self.path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Each backup is on the target filesystem. No old file is unlinked on the
+/// publication path. Rename the new item aside before restoring its
+/// predecessor; if any restore fails, retain both workspaces for recovery.
+struct Swap {
+    next: PathBuf,
+    live: PathBuf,
+    old: PathBuf,
+    directory: bool,
+    backed_up: bool,
+    installed: bool,
+}
+fn vacant(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(format!("Refusing to overwrite {}", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+impl Swap {
+    fn new(next: PathBuf, live: PathBuf, old: PathBuf, directory: bool) -> Self {
+        Self {
+            next,
+            live,
+            old,
+            directory,
+            backed_up: false,
+            installed: false,
+        }
+    }
+    fn install(&mut self) -> Result<()> {
+        match fs::symlink_metadata(&self.live) {
+            Ok(meta)
+                if (self.directory && meta.is_dir()) || (!self.directory && meta.is_file()) =>
+            {
+                vacant(&self.old)?;
+                fs::rename(&self.live, &self.old).context(self.live.display())?;
+                self.backed_up = true;
+            }
+            Ok(_) => return Err(format!("Refusing to replace {}", self.live.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("{}: {e}", self.live.display())),
+        }
+        fs::rename(&self.next, &self.live).context(self.live.display())?;
+        self.installed = true;
+        Ok(())
+    }
+    fn rollback(&self) -> Result<()> {
+        if self.installed {
+            vacant(&self.next)?;
+            fs::rename(&self.live, &self.next).context(self.live.display())?;
+        }
+        if self.backed_up {
+            vacant(&self.live)?;
+            fs::rename(&self.old, &self.live).context(self.old.display())?;
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the nearest existing ancestor before appending new directory
+/// names. This lets us reject overlapping data/payload roots before changing
+/// the filesystem, including when a profile names an as-yet missing save dir.
+fn prospective_dir(path: &Path) -> Result<PathBuf> {
+    let mut pending = Vec::new();
+    let mut current = path;
+    loop {
+        match current.canonicalize() {
+            Ok(mut result) => {
+                for name in pending.into_iter().rev() {
+                    result.push(name);
+                }
+                return Ok(result);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                pending.push(
+                    current
+                        .file_name()
+                        .ok_or("No existing parent for data directory")?,
+                );
+                current = current.parent().ok_or("No parent for data directory")?;
+            }
+            Err(e) => return Err(format!("{}: {e}", current.display())),
+        }
+    }
+}
+
 /// Stages `package` as the files of game `id`. The old files stay in place
 /// until the new ones are complete; save data is never touched, except for
 /// the files that the profile's `import_extract` steps produce.
@@ -182,30 +300,135 @@ pub fn import(library: &Library, id: &str, package: &Path, force: bool) -> Resul
         ));
     }
     println!("Importing {} as {}", package.display(), profile.name);
-    let partial = profile.payload.with_extension("armr-partial");
-    if partial.exists() {
-        delete_folder(library, &partial)?;
+    let parent = profile
+        .payload
+        .parent()
+        .ok_or("A payload directory must have a parent")?;
+    let name = profile
+        .payload
+        .file_name()
+        .ok_or("Invalid payload directory")?;
+    if profile.payload.exists() {
+        check_managed_folder(library, &profile.payload)?;
     }
-    fs::create_dir_all(&partial).context(partial.display())?;
-    let staged = stage(&profile, package, &partial).and_then(|count| {
-        if profile.payload.exists() {
-            delete_folder(library, &profile.payload)?;
-        }
-        fs::rename(&partial, &profile.payload).context(profile.payload.display())?;
-        Ok(count)
-    });
-    let count = match staged {
-        Ok(count) => count,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&partial);
-            return Err(error);
-        }
+    fs::create_dir_all(parent).context(parent.display())?;
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".armr-import");
+    let mut work = Work::create(parent.join(lock_name))?;
+    // Check the payload again after locking: a simultaneous importer may have
+    // completed since the original --force check.
+    if !force && fs::read_dir(&profile.payload).is_ok_and(|mut e| e.next().is_some()) {
+        return Err(format!(
+            "{} is already imported. Add --force to replace it.",
+            profile.name
+        ));
+    }
+    let data = prospective_dir(&profile.data)?;
+    let payload = parent.canonicalize().context(parent.display())?.join(name);
+    let work_path = work.path.canonicalize().context(work.path.display())?;
+    if data.starts_with(&payload) || payload.starts_with(&data) || data.starts_with(&work_path) {
+        return Err("Payload and save directories must be separate".into());
+    }
+    let next = work.path.join("new-payload");
+    fs::create_dir(&next).context(next.display())?;
+    let count = stage(&profile, package, &next)?;
+    fs::create_dir_all(&data).context(data.display())?;
+    let mut derived = if profile.extract.is_empty() {
+        None
+    } else {
+        Some(Work::create(data.join(".armr-data-import"))?)
     };
+    let mut swaps = Vec::new();
+    if let Some(files) = &derived {
+        for (i, step) in profile.extract.iter().enumerate() {
+            let live = destination(&data, &step.output)?;
+            let relative = live
+                .strip_prefix(&data)
+                .map_err(|_| "Invalid data output")?;
+            if relative.iter().next().is_some_and(|p| {
+                p.to_string_lossy()
+                    .trim_end_matches([' ', '.'])
+                    .eq_ignore_ascii_case(".armr-data-import")
+            }) {
+                return Err("A derived output names the import workspace".into());
+            }
+            let folder = live.parent().ok_or("Invalid data output")?;
+            // A game's data may already exist. Create only directories below
+            // its root; never traverse symlink ancestors for derived files.
+            let mut here = data.clone();
+            for part in folder
+                .strip_prefix(&data)
+                .map_err(|_| "Invalid data output")?
+            {
+                here.push(part);
+                match fs::create_dir(&here) {
+                    Ok(()) => (),
+                    Err(e)
+                        if e.kind() == io::ErrorKind::AlreadyExists
+                            && fs::symlink_metadata(&here).is_ok_and(|m| m.is_dir()) => {}
+                    Err(e) => return Err(format!("{}: {e}", here.display())),
+                }
+            }
+            let mut archive = open_file(&destination(&next, &step.archive)?)?;
+            let index = archive
+                .index_for_name(&step.entry)
+                .ok_or_else(|| format!("{} has no {}", step.archive, step.entry))?;
+            let staged = files.path.join(format!("new-{i}"));
+            extract(&mut archive, index, &staged)?;
+            swaps.push(Swap::new(
+                staged,
+                live,
+                files.path.join(format!("previous-{i}")),
+                false,
+            ));
+        }
+    }
+    swaps.push(Swap::new(
+        next,
+        payload,
+        work.path.join("previous-payload"),
+        true,
+    ));
+    publish(&mut work, derived.as_mut(), &mut swaps)?;
     println!("Imported {count} files.");
     println!("  game files: {}", profile.payload.display());
     println!("  save data : {}", profile.data.display());
     println!("Start it with: armr run {id}");
     Ok(())
+}
+
+fn publish(work: &mut Work, mut derived: Option<&mut Work>, swaps: &mut [Swap]) -> Result<()> {
+    // Once an original could have been renamed, Drop must not destroy a
+    // backup on a panic or on any incomplete rollback.
+    work.cleanup = false;
+    if let Some(files) = derived.as_deref_mut() {
+        files.cleanup = false;
+    }
+    let result = swaps.iter_mut().try_for_each(Swap::install);
+    if let Err(ref error) = result {
+        let failures: Vec<_> = swaps
+            .iter()
+            .rev()
+            .filter_map(|op| op.rollback().err())
+            .collect();
+        if !failures.is_empty() {
+            return Err(format!(
+                "{error}; rollback incomplete: {}. Workspaces preserved: {}{}",
+                failures.join("; "),
+                work.path.display(),
+                derived
+                    .as_ref()
+                    .map(|w| format!(" and {}", w.path.display()))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    work.cleanup = true;
+    if let Some(files) = derived {
+        files.cleanup = true;
+    }
+    result
 }
 
 fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
@@ -220,18 +443,34 @@ fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
         println!("  storing {name} uncompressed");
         store_uncompressed(&destination(payload, name)?)?;
     }
-    fs::create_dir_all(&profile.data).context(profile.data.display())?;
-    for step in &profile.extract {
-        println!("  extracting {} to the save data", step.entry);
-        let mut archive = open_file(&destination(payload, &step.archive)?)?;
-        let index = archive
-            .index_for_name(&step.entry)
-            .ok_or_else(|| format!("{} has no {}", step.archive, step.entry))?;
-        extract(
-            &mut archive,
-            index,
-            &destination(&profile.data, &step.output)?,
-        )?;
-    }
     Ok(count)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn failed_restore_never_replaces_or_cleans_the_remaining_original() {
+        let dir =
+            std::env::temp_dir().join(format!("armr rollback fixture {}", std::process::id()));
+        let fixture = Work::create(dir).unwrap();
+        let mut work = Work::create(fixture.path.join("stage")).unwrap();
+        let staged = work.path.join("new");
+        let backup = work.path.join("previous");
+        let live = fixture.path.join("live");
+        fs::write(&live, b"original").unwrap();
+        fs::write(&staged, b"replacement").unwrap();
+        let mut op = Swap::new(staged.clone(), live.clone(), backup.clone(), false);
+        // The publish protocol disarms cleanup *before* it permits this rename.
+        work.cleanup = false;
+        op.install().unwrap();
+        // A filesystem obstruction during recovery is not ours to replace.
+        fs::write(&staged, b"obstruction").unwrap();
+        let err = op.rollback().unwrap_err();
+        assert!(err.contains("Refusing to overwrite"), "{err}");
+        drop(work);
+        assert_eq!(fs::read(&backup).unwrap(), b"original");
+        assert_eq!(fs::read(&live).unwrap(), b"replacement");
+        assert_eq!(fs::read(&staged).unwrap(), b"obstruction");
+    }
 }

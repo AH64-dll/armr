@@ -5,14 +5,20 @@ mod audio_device_info;
 mod audio_manager;
 mod build;
 mod build_version;
+mod bundle;
 mod configuration;
 mod context;
+mod context_dir;
 mod display_metrics;
 mod environment;
+mod file_constructor;
+mod file_path;
+mod file_query;
 mod intent;
 mod layout_params;
 pub mod locals;
 mod media_router;
+mod offline_privacy;
 mod package_manager;
 pub mod policy;
 pub mod reference;
@@ -57,7 +63,7 @@ pub fn scalar(class: &str, name: &str, signature: &str) -> Option<u32> {
     match reference::normalize(class) {
         "android/util/DisplayMetrics" => display_metrics::field(name, signature),
         "android/media/AudioDeviceInfo" => audio_device_info::method(name, signature),
-        _ => None,
+        class => offline_privacy::method(class, name, signature),
     }
 }
 pub fn lookup(class: &str, key: &str) -> Option<&'static str> {

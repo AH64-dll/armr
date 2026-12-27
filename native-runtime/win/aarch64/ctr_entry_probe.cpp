@@ -505,7 +505,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
             for (const wchar_t wc : shared_compat_path)
                 narrow_shared.push_back(static_cast<char>(wc));
             loaded = runtime.bionic()->jni().LoadCompatOverrides(
-                narrow_shared, &compat_error);
+                narrow_shared, &compat_error, /*offline_only=*/true);
         }
         if (!compat_error.empty()) {
             std::fprintf(stderr, "ISOMR_COMPAT_OVERRIDES error=%s\n",

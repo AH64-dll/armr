@@ -218,6 +218,10 @@ void APIENTRY glTexBuffer(GLenum target, GLenum internalformat,
 }
 
 #include "native_gles.h"
+#include "native_gles_pack_scope.h"
+
+#include "armr_gfx_present.h"
+#include "armr_gfx_unpack.h"
 
 #include "guest_address_space.h"
 #include "guest_heap.h"
@@ -4082,39 +4086,79 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             },
             error))
         return false;
-    // 3D / array texture uploads. Pixel data reads honor
-    // unpack_alignment_ like the 2D path; size = aligned(w*bpp) * h * d.
-    const auto texel_upload_size =
-        [this](std::int32_t width, std::int32_t height, std::int32_t depth,
-               std::uint32_t format, std::uint32_t type,
-               std::size_t* out) -> bool {
-            constexpr std::size_t kMaximumUpload = 64U * 1024U * 1024U;
-            if (width <= 0 || height <= 0 || depth <= 0) return false;
-            const std::size_t components = GlPixelComponentCount(format);
-            const std::size_t component = GlPixelComponentSize(type);
-            const bool packed =
-                (type == 0x8363 && format == 0x1907) ||
-                ((type == 0x8033 || type == 0x8034) && format == 0x1908);
-            if (!packed && (components == 0 || component == 0)) return false;
-            const std::size_t bpp = packed ? 2 : components * component;
-            const std::size_t tight_row =
-                static_cast<std::size_t>(width) * bpp;
-            const std::size_t alignment =
-                static_cast<std::size_t>(unpack_alignment_);
-            const std::size_t row_stride =
-                (tight_row + alignment - 1) & ~(alignment - 1);
-            const std::size_t slice =
-                row_stride * (static_cast<std::size_t>(height) - 1) +
-                tight_row;
-            const std::size_t total =
-                slice * (static_cast<std::size_t>(depth) - 1) + slice;
-            if (total == 0 || total > kMaximumUpload) return false;
-            *out = total;
-            return true;
+    // The ES3 unpack state belongs to the calling thread's *current*
+    // context (which can differ from the bridge's original context).
+    enum class Upload3d { ready, guest_error, fatal };
+    const auto stage_upload_3d =
+        [this](const char* call, bool nullable, GLsizei width, GLsizei height,
+               GLsizei depth, GLenum format, GLenum type, std::uint64_t pixels,
+               std::vector<std::uint8_t>& host, const void*& ptr,
+               std::string* error) -> Upload3d {
+            // ES2 drivers can expose a subset of 3D texture, subimage
+            // and PBO extensions. An unsupported optional state cannot have
+            // been set on this context. Any other error stays observable.
+            const auto query = [this](GLenum pname, GLint& out, bool optional) {
+                GLint value = 0;
+                glGetIntegerv(pname, &value);
+                const GLenum err = glGetError();
+                if (err == GL_NO_ERROR) {
+                    out = value;
+                    return true;
+                }
+                if (optional && err == GL_INVALID_ENUM) {
+                    out = 0;
+                    return true;
+                }
+                if (pending_guest_gl_error_ == 0) pending_guest_gl_error_ = err;
+                return false;
+            };
+            GLint buffer = 0;
+            if (!query(0x88ef, buffer, true)) // GL_PIXEL_UNPACK_BUFFER_BINDING
+                return Upload3d::guest_error;
+            if (buffer != 0) {
+                // The host driver bounds-checks an offset against the bound
+                // buffer. Never translate that offset through guest memory.
+                if (pixels > static_cast<std::uint64_t>(
+                                 (std::numeric_limits<std::intptr_t>::max)())) {
+                    LatchInvalidValueError();
+                    return Upload3d::guest_error;
+                }
+                ptr = reinterpret_cast<const void*>(
+                    static_cast<std::uintptr_t>(pixels));
+                return Upload3d::ready;
+            }
+            if (pixels == 0 && nullable) return Upload3d::ready;
+            ArmrUnpack3dV1 state{width, height, depth, format, type,
+                                 0, 0, 0, 0, 0, 0};
+            if (!query(GL_UNPACK_ALIGNMENT, state.alignment, false) ||
+                !query(0x0cf2, state.row_length, true) ||
+                !query(0x806e, state.image_height, true) ||
+                !query(0x0cf4, state.skip_pixels, true) ||
+                !query(0x0cf3, state.skip_rows, true) ||
+                !query(0x806d, state.skip_images, true))
+                return Upload3d::guest_error;
+            const auto bytes = armr_gles_unpack3d_bytes_v1(state);
+            if (bytes == UINT64_MAX) {
+                LatchInvalidValueError();
+                return Upload3d::guest_error;
+            }
+            if (bytes == 0) return Upload3d::ready;
+            try {
+                host.resize(static_cast<std::size_t>(bytes));
+            } catch (const std::bad_alloc&) {
+                SetError(error, std::string(call) + " staging allocation failed");
+                return Upload3d::fatal;
+            }
+            if (pixels == 0 || !memory_->Read(pixels, host.data(), host.size())) {
+                SetError(error, std::string(call) + " guest pixels are unreadable");
+                return Upload3d::fatal;
+            }
+            ptr = host.data();
+            return Upload3d::ready;
         };
     if (!registry->Register(
             "glTexImage3D",
-            [this, gate, read_stack_arg, texel_upload_size](
+            [this, gate, read_stack_arg, stage_upload_3d](
                 Aarch64ImportRegistry::Registers* registers,
                 std::string* dispatch_error) {
                 const GLenum target = static_cast<GLenum>((*registers)[0]);
@@ -4138,33 +4182,25 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 if (!gate("glTexImage3D", dispatch_error)) return false;
                 std::vector<std::uint8_t> payload;
                 const void* host_pixels = nullptr;
-                if (pixels != 0) {
-                    std::size_t byte_count = 0;
-                    if (!texel_upload_size(width, height, depth, format,
-                                           static_cast<std::uint32_t>(type),
-                                           &byte_count)) {
-                        LatchInvalidValueError();
-                        return true;
-                    }
-                    payload.resize(byte_count);
-                    if (!memory_->Read(pixels, payload.data(),
-                                       payload.size())) {
-                        SetError(dispatch_error,
-                                 "glTexImage3D guest pixels are unreadable");
-                        return false;
-                    }
-                    host_pixels = payload.data();
-                }
+                const auto staged = stage_upload_3d(
+                    "glTexImage3D", true, width, height, depth,
+                    static_cast<GLenum>(format), static_cast<GLenum>(type),
+                    pixels, payload, host_pixels, dispatch_error);
+                if (staged != Upload3d::ready)
+                    return staged == Upload3d::guest_error;
                 glTexImage3D(target, level, internal_format, width, height,
                              depth, border, format,
                              static_cast<GLenum>(type), host_pixels);
-                return CheckGlCall("glTexImage3D", dispatch_error);
+                const GLenum upload_error = glGetError();
+                if (upload_error != GL_NO_ERROR && pending_guest_gl_error_ == 0)
+                    pending_guest_gl_error_ = upload_error;
+                return true;
             },
             error))
         return false;
     if (!registry->Register(
             "glTexSubImage3D",
-            [this, gate, read_stack_arg, texel_upload_size](
+            [this, gate, read_stack_arg, stage_upload_3d](
                 Aarch64ImportRegistry::Registers* registers,
                 std::string* dispatch_error) {
                 const GLenum target = static_cast<GLenum>((*registers)[0]);
@@ -4190,29 +4226,19 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 if (!gate("glTexSubImage3D", dispatch_error)) return false;
                 std::vector<std::uint8_t> payload;
                 const void* host_pixels = nullptr;
-                if (pixels != 0) {
-                    std::size_t byte_count = 0;
-                    if (!texel_upload_size(width, height, depth,
-                                           static_cast<std::uint32_t>(format),
-                                           static_cast<std::uint32_t>(type),
-                                           &byte_count)) {
-                        LatchInvalidValueError();
-                        return true;
-                    }
-                    payload.resize(byte_count);
-                    if (!memory_->Read(pixels, payload.data(),
-                                       payload.size())) {
-                        SetError(
-                            dispatch_error,
-                            "glTexSubImage3D guest pixels are unreadable");
-                        return false;
-                    }
-                    host_pixels = payload.data();
-                }
+                const auto staged = stage_upload_3d(
+                    "glTexSubImage3D", false, width, height, depth,
+                    static_cast<GLenum>(format), static_cast<GLenum>(type),
+                    pixels, payload, host_pixels, dispatch_error);
+                if (staged != Upload3d::ready)
+                    return staged == Upload3d::guest_error;
                 glTexSubImage3D(target, level, x, y, z, width, height, depth,
                                 static_cast<GLenum>(format),
                                 static_cast<GLenum>(type), host_pixels);
-                return CheckGlCall("glTexSubImage3D", dispatch_error);
+                const GLenum upload_error = glGetError();
+                if (upload_error != GL_NO_ERROR && pending_guest_gl_error_ == 0)
+                    pending_guest_gl_error_ = upload_error;
+                return true;
             },
             error))
         return false;
@@ -6219,7 +6245,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                                  "blend=%d blendfn=[%x %x %x %x] "
                                  "clear=[%.2f %.2f %.2f %.2f]\n",
                                  draw_call_count_,
-                                 OwnerThreadId(), owner_thread_id_,
+                                 OwnerThreadId(), static_cast<unsigned long>(owner_thread_id_),
                                  mode, count,
                                  bound_framebuffer_, viewport[0], viewport[1],
                                  viewport[2], viewport[3], scissor_box[0],
@@ -8244,7 +8270,15 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
     // GDI present path: read the backbuffer in BGRA when the driver offers
     // it (ANGLE's D3D11 backbuffer is natively BGRA) so the blit needs no
     // per-pixel swizzle. Falls back to RGBA + an in-place host swizzle.
+    std::vector<std::uint8_t>* sampled_pixels = nullptr;
     const auto gdi_started = std::chrono::steady_clock::now();
+    // Do not let a guest pixel-pack buffer or a non-default row layout
+    // redirect/reshape this host-owned, tightly-packed readback.
+    gles_detail::TightReadback host_pack;
+    if (read_present_fb0 && !host_pack.Begin(pending_guest_gl_error_)) {
+        SetError(error, "native GLES could not prepare host readback layout");
+        return false;
+    }
     if (gdi_present_ && bound_framebuffer_ == 0) {
         try {
             present_bgra_.resize(width * height * kChannels);
@@ -8270,14 +8304,16 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                          GL_UNSIGNED_BYTE, present_bgra_.data());
             if (!CheckGlCall("glReadPixels(present probe)", error))
                 return false;
-            for (std::size_t i = 0; i < width * height; ++i) {
-                const std::size_t s = i * kChannels;
-                const std::uint8_t r = present_bgra_[s];
-                present_bgra_[s] = present_bgra_[s + 2U];
-                present_bgra_[s + 2U] = r;
-                present_bgra_[s + 3U] = 0xFF;
+            // StretchDIBits with BI_RGB and SRCCOPY ignores the high
+            // byte. Keep the framebuffer alpha for the diagnostic below.
+            if (!armr_present_swap_rb_v1(present_bgra_.data(),
+                                         present_bgra_.size())) {
+                SetError(error, "native GLES present channel layout is invalid");
+                return false;
             }
         }
+        ++present_transfer_count_;
+        if (sample_present) sampled_pixels = &present_bgra_;
         // In hosted mode the display child shares the shell with the floating
         // toolbar and popovers. device_context_ was acquired once at init, so
         // its WS_CLIPSIBLINGS clip is a stale snapshot that predates those
@@ -8316,11 +8352,9 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
             present_cost_gdi_ = std::chrono::nanoseconds::zero();
         }
     }
-    // Sample/capture path (rare): a separate RGBA readback so the lit/white
-    // metrics and BMP dumps interpret channels correctly.
-    const std::vector<std::uint8_t>* pixels = nullptr;
-    if ((sample_present || capture_this_present) &&
-        bound_framebuffer_ == 0) {
+    // A sampled GDI frame is already in host memory (BGRA). Direct
+    // presentation performs a readback only on a diagnostic/capture frame.
+    if (sample_present && sampled_pixels == nullptr && bound_framebuffer_ == 0) {
         try {
             present_pixels_.resize(width * height * kChannels);
         } catch (const std::bad_alloc&) {
@@ -8332,31 +8366,41 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                      static_cast<GLsizei>(surface_height_), GL_RGBA,
                      GL_UNSIGNED_BYTE, present_pixels_.data());
         if (!CheckGlCall("glReadPixels(present probe)", error)) return false;
-        pixels = &present_pixels_;
+        ++present_transfer_count_;
+        sampled_pixels = &present_pixels_;
     }
-    if (sample_present && pixels != nullptr) {
+    if (!host_pack.Restore()) {
+        SetError(error, "native GLES could not restore guest readback layout");
+        return false;
+    }
+    if (sampled_pixels != nullptr) {
+        ArmrPresentStatsV1 stats{};
+        if (!armr_present_stats_v1(sampled_pixels->data(),
+                                   sampled_pixels->size(), &stats)) {
+            SetError(error, "native GLES sampled frame layout is invalid");
+            return false;
+        }
         ++present_readback_count_;
         sampled = width * height;
-        std::size_t near_white = 0;
-        for (std::size_t pixel = 0; pixel < pixels->size();
-             pixel += kChannels) {
-            const std::uint32_t red = (*pixels)[pixel];
-            const std::uint32_t green = (*pixels)[pixel + 1];
-            const std::uint32_t blue = (*pixels)[pixel + 2];
-            const std::uint32_t rgb = red + green + blue;
-            if (rgb > 12U) ++lit;
-            if (red > 240U && green > 240U && blue > 240U) ++near_white;
-            if ((*pixels)[pixel + 3] != 0) ++nonzero_alpha;
-            if (rgb > maximum_rgb) maximum_rgb = rgb;
+        lit = stats.lit;
+        nonzero_alpha = stats.nonzero_alpha;
+        maximum_rgb = stats.max_rgb;
+        std::printf("ISOMR_PRESENT_WHITE near_white=%u of=%zu\n",
+                    static_cast<unsigned>(stats.near_white), sampled);
+        if (capture_this_present) {
+            // The blit is finished, and the next GDI present overwrites
+            // the entire buffer. Convert in place only for the RGBA writer.
+            if (gdi_present_ && !armr_present_swap_rb_v1(sampled_pixels->data(),
+                                                        sampled_pixels->size())) {
+                SetError(error, "native GLES capture channel layout is invalid");
+                return false;
+            }
+            if (!CaptureRequestedFrame(L"ISOMR_PRESENT_CAPTURE_BMP",
+                                       "guest-present", *sampled_pixels, width,
+                                       height, error))
+                return false;
         }
-        std::printf("ISOMR_PRESENT_WHITE near_white=%zu of=%zu\n",
-                    near_white, sampled);
     }
-    if (capture_this_present && pixels != nullptr &&
-        !CaptureRequestedFrame(L"ISOMR_PRESENT_CAPTURE_BMP",
-                               "guest-present", *pixels, width, height,
-                               error))
-        return false;
     const std::size_t draw_delta = draw_call_count_ - last_present_draw_count_;
     // Swap the surface bound on the calling thread: the owner thread presents
     // surface_ directly; a guest render thread presents its own surface.

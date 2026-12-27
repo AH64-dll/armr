@@ -14,6 +14,8 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
+#include "play_services_probe.hpp"
+#include "bundle_probe.hpp"
 #include <link.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -41,6 +43,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "context_dir_probe.hpp"
+#include "file_constructor_probe.hpp"
 
 namespace {
 
@@ -625,6 +630,8 @@ void CheckJniLocals(JNIEnv* env) {
 }
 
 void CheckJniArrays(JNIEnv* env) {
+    armr_testgame::CheckFileConstructors(env, Check);
+    armr_testgame::CheckMountedFiles(env, Check);
     // One element beyond the old fixed 1 MiB critical scratch buffer.
     constexpr jsize length = 131073;
     jlongArray numbers = env->NewLongArray(length);
@@ -780,6 +787,12 @@ void CheckJniFields(JNIEnv* env) {
 
 extern "C" {
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkOfflineFormError(
+    JNIEnv* env, jclass, jobject error) {
+    Check("jni-offline-consent-error-details", CheckOfflineFormError(env, error));
+}
+
+
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK)
@@ -826,6 +839,8 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     JNIEnv* env, jclass, jobject context) {
+    CheckOfflineAvailability(env, context, Check);
+    CheckBundleScalars(env, Check);
     if (env->PushLocalFrame(32) != JNI_OK) {
         Check("jni-preferences-frame", false);
         return;
@@ -879,6 +894,71 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     env->CallObjectMethod(a, putString, other, nullptr);
     env->CallVoidMethod(a, apply);
     Check("jni-preferences-remove", !env->CallBooleanMethod(first, contains, other));
+    env->PopLocalFrame(nullptr);
+    armr_testgame::CheckContextDirs(env, context, Check);
+}
+
+// Exercise File values that originate in an actual guest Context rather than
+// synthetic host paths. Walk every component and require null above '/'.
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFilePath(
+    JNIEnv* env, jclass, jobject context) {
+    if (env->PushLocalFrame(64) != JNI_OK) {
+        Check("jni-file-frame", false);
+        return;
+    }
+    auto cls = env->FindClass("android/content/Context");
+    auto f = env->FindClass("java/io/File");
+    if (!cls || !f) {
+        Check("jni-file-classes", false);
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    auto files = env->GetMethodID(cls, "getFilesDir", "()Ljava/io/File;");
+    auto name = env->GetMethodID(f, "getName", "()Ljava/lang/String;");
+    auto path = env->GetMethodID(f, "getPath", "()Ljava/lang/String;");
+    auto absolute = env->GetMethodID(f, "isAbsolute", "()Z");
+    auto parent = env->GetMethodID(f, "getParentFile", "()Ljava/io/File;");
+    if (!files || !name || !path || !absolute || !parent) {
+        Check("jni-file-members", false);
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    auto file = env->CallObjectMethod(context, files);
+    const auto text = [env](jobject obj, jmethodID id, std::string& out) {
+        if (!obj) return false;
+        auto str = static_cast<jstring>(env->CallObjectMethod(obj, id));
+        if (!str) return false;
+        auto bytes = env->GetStringUTFChars(str, nullptr);
+        if (!bytes) return false;
+        out.assign(bytes);
+        env->ReleaseStringUTFChars(str, bytes);
+        env->DeleteLocalRef(str);
+        return true;
+    };
+    std::string expected, last;
+    bool ok = text(file, path, expected) && text(file, name, last) &&
+              last == "files" && !expected.empty() && expected.front() == '/' &&
+              env->CallBooleanMethod(file, absolute) == JNI_TRUE;
+    Check("jni-file-context-directory", ok);
+    // Count down from the input path rather than trusting a possibly cycling
+    // guest reference. No host directory is opened or inspected in this test.
+    const auto bound = expected.size() + 1;
+    bool root = false;
+    for (std::size_t i = 0; ok && i < bound; ++i) {
+        auto next = env->CallObjectMethod(file, parent);
+        if (expected == "/") {
+            root = next == nullptr;
+            break;
+        }
+        const auto slash = expected.rfind('/');
+        if (slash == std::string::npos) { ok = false; break; }
+        expected.resize(slash == 0 ? 1 : slash);
+        std::string actual;
+        ok = text(next, path, actual) && actual == expected;
+        env->DeleteLocalRef(file);
+        file = next;
+    }
+    Check("jni-file-parents-through-root", ok && root);
     env->PopLocalFrame(nullptr);
 }
 

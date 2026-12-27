@@ -141,12 +141,18 @@ pub(super) fn times(host: &Host, addr: u64, file: &File) -> Result<()> {
 impl Files {
     /// Resolve only absolute guest names inside a configured mount.
     pub fn mounted_size(&self, name: &str) -> Option<u64> {
+        let metadata = self.mounted_metadata(name)?;
+        metadata.is_file().then(|| metadata.len())
+    }
+
+    /// Read attributes through the same guest mount capability as native stat.
+    /// Never resolve with the ambient process CWD or interpret host paths.
+    pub(crate) fn mounted_metadata(&self, name: &str) -> Option<Metadata> {
         if !name.starts_with('/') || name.len() > self.max_path as usize || name.contains('\0') {
             return None;
         }
         let loc = self.location(name).ok()?;
-        let metadata = loc.mount.dir.metadata(loc.path).ok()?;
-        metadata.is_file().then(|| metadata.len())
+        loc.mount.dir.metadata(loc.path).ok()
     }
 }
 
