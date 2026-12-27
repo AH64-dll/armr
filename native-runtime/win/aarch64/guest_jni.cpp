@@ -5422,20 +5422,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = 0;
                 return true;
             }
-            const bool advertising_info =
-                method->second.class_type ==
-                    "com/king/usdk/adinfo/AdvertisingId$AdvertisingInfo" ||
-                method->second.class_type ==
-                    "Lcom/king/usdk/adinfo/AdvertisingId$AdvertisingInfo;";
-            if (backend_ == nullptr && advertising_info &&
-                (method->second.name == "isValid" ||
-                 method->second.name == "isLimitAdTrackingEnabled") &&
-                method->second.signature == "()Z") {
-                // The native Windows profile exposes no advertising identity,
-                // so there is neither a valid ID nor a tracking state to
-                // report.
-                (*registers)[0] = 0;
-                return true;
+            if (backend_ == nullptr && method->second.signature == "()Z" &&
+                (method->second.name == "canRequestAds" ||
+                 method->second.name == "isConsentFormAvailable" ||
+                 method->second.name == "isLimitAdTrackingEnabled" ||
+                 method->second.name == "isValid")) {
+                // Offline defaults are scoped by declaring class in Rust; an
+                // absent provider never grants consent, even via a profile.
+                std::uint32_t value = 0;
+                if (armr_jni_scalar(JniText(method->second.class_type),
+                                    JniText(method->second.name),
+                                    JniText(method->second.signature), &value)) {
+                    (*registers)[0] = value;
+                    return true;
+                }
             }
             if (backend_ == nullptr &&
                 method->second.class_type ==
@@ -5479,40 +5479,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                     method->second.signature, registers,
                                     call_error))
                 return true;
-            // UMP ConsentInformation.canRequestAds: consent is reported
-            // OBTAINED, so ads may be requested. isConsentFormAvailable
-            // reports false — no form to show.
-            if (backend_ == nullptr &&
-                (method->second.name == "canRequestAds" ||
-                 method->second.name == "isConsentFormAvailable") &&
-                method->second.signature == "()Z") {
-                const auto local_consent =
-                    object_references_.find((*registers)[1]);
-                const auto global_consent =
-                    global_object_references_.find((*registers)[1]);
-                const bool is_consent =
-                    (local_consent != object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         local_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation") ||
-                    (global_consent != global_object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         global_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation");
-                if (is_consent) {
-                    (*registers)[0] =
-                        method->second.name == "canRequestAds" ? 1 : 0;
-                    return true;
-                }
-            }
-            // AdvertisingIdClient.Info.isLimitAdTrackingEnabled: ad tracking
-            // is not limited.
-            if (backend_ == nullptr &&
-                method->second.name == "isLimitAdTrackingEnabled" &&
-                method->second.signature == "()Z") {
-                (*registers)[0] = 0;
-                return true;
-            }
             if (const auto handled = TryJavaCallLocked(
                     ARMR_JAVA_BOOLEAN, registers, call_error))
                 return *handled;
@@ -5773,38 +5739,21 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     (*registers)[0] = 0;
                 return true;
             }
+            if (backend_ == nullptr && method->second.name == "getConsentStatus" &&
+                method->second.signature == "()I") {
+                std::uint32_t value = 0;
+                if (armr_jni_scalar(JniText(method->second.class_type),
+                                    JniText(method->second.name),
+                                    JniText(method->second.signature), &value)) {
+                    (*registers)[0] = value;
+                    return true;
+                }
+            }
             if (ApplyCompatOverride("int", method->second.class_type,
                                     method->second.name,
                                     method->second.signature, registers,
                                     call_error))
                 return true;
-            // UMP ConsentInformation status getters on the compat object:
-            // consent OBTAINED(3) / privacy-options NOT_REQUIRED(0) so the
-            // game's consent coroutine completes instead of hanging.
-            if (backend_ == nullptr &&
-                (method->second.name == "getConsentStatus" ||
-                 method->second.name ==
-                     "getPrivacyOptionsRequirementStatus") &&
-                method->second.signature == "()I") {
-                const auto local_consent =
-                    object_references_.find((*registers)[1]);
-                const auto global_consent =
-                    global_object_references_.find((*registers)[1]);
-                const bool is_consent =
-                    (local_consent != object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         local_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation") ||
-                    (global_consent != global_object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         global_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation");
-                if (is_consent) {
-                    (*registers)[0] =
-                        method->second.name == "getConsentStatus" ? 3 : 0;
-                    return true;
-                }
-            }
             if (const auto handled = TryJavaCallLocked(
                     ARMR_JAVA_INT, registers, call_error))
                 return *handled;
@@ -7688,39 +7637,54 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return true;
             }
             if (backend_ == nullptr &&
-                method->second.name == "requestConsentInfoUpdate") {
-                // UMP consent: consent is already OBTAINED, so the update
-                // succeeds immediately — deliver
-                // ConsentInformation$OnConsentInfoUpdateSuccessListener
-                // .onConsentInfoUpdateSuccess() through the UI-task pump.
-                // Args: (activity, params, successListener, failureListener).
-                std::uint64_t success_listener = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &success_listener, call_error,
-                                             2)) {
-                    const std::optional<std::uint64_t> listener_identity =
-                        ReferenceIdentityLocked(success_listener);
-                    const auto proxy =
-                        listener_identity
-                            ? interface_proxies_.find(*listener_identity)
-                            : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end() &&
-                        pending_ui_tasks_.size() < 1024) {
-                        PendingUiTask task{};
-                        task.native_handle = proxy->second.native_handle;
-                        task.ready_at = UiTaskReadyAt(0);
-                        task.dispatch_class =
-                            "com/google/android/ump/"
-                            "ConsentInformation$"
-                            "OnConsentInfoUpdateSuccessListener";
-                        task.dispatch_name = "onConsentInfoUpdateSuccess";
-                        task.dispatch_signature = "()V";
-                        task.argument_reference = 0;
-                        pending_ui_tasks_.push_back(std::move(task));
-                        if (call_error != nullptr)
-                            *call_error =
-                                "trace:jni-consent-update-queued";
+                NormalizeCompatibilityType(method->second.class_type) ==
+                    "com/google/android/ump/ConsentInformation" &&
+                method->second.name == "requestConsentInfoUpdate" &&
+                method->second.signature ==
+                    "(Landroid/app/Activity;Lcom/google/android/ump/ConsentRequestParameters;"
+                    "Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateSuccessListener;"
+                    "Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener;)V") {
+                // Native-only host: never run the success callback. Deliver
+                // the absence error to a registered guest listener, or raise
+                // a real pending exception if no listener can receive it.
+                std::uint64_t failure_listener = 0;
+                if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
+                                              &failure_listener, call_error, 3))
+                    return false;
+                const auto identity = ReferenceIdentityLocked(failure_listener);
+                const auto proxy = identity ? interface_proxies_.find(*identity)
+                                            : interface_proxies_.end();
+                if (proxy == interface_proxies_.end() ||
+                    pending_ui_tasks_.size() >= 1024) {
+                    if (!armr_local_throw(locals_.get(), Attachment(),
+                            JniText("java/lang/UnsupportedOperationException"),
+                            JniText("No consent service or available failure callback"), 0)) {
+                        SetError(call_error, "could not record unavailable consent service");
+                        return false;
                     }
+                    MirrorPendingExceptionLocked();
+                } else {
+                    // A callback may execute after its creator's local frame
+                    // is popped. Pin one immutable absence diagnostic per
+                    // host, not a new global reference on every request.
+                    if (offline_consent_error_ == 0) {
+                        constexpr std::string_view type = "Lcom/google/android/ump/FormError;";
+                        const auto ref = AllocateCompatibilityReference(
+                            heap_, CompatibilityReferenceKind::kObject, type, {}, call_error);
+                        if (ref == 0) return false;
+                        global_object_references_.emplace(ref,
+                            GlobalObjectReference{ref, 0, std::string(type), {}, 0});
+                        offline_consent_error_ = ref;
+                    }
+                    PendingUiTask task{};
+                    task.native_handle = proxy->second.native_handle;
+                    task.ready_at = UiTaskReadyAt(0);
+                    task.dispatch_class = "com/google/android/ump/"
+                        "ConsentInformation$OnConsentInfoUpdateFailureListener";
+                    task.dispatch_name = "onConsentInfoUpdateFailure";
+                    task.dispatch_signature = "(Lcom/google/android/ump/FormError;)V";
+                    task.argument_reference = offline_consent_error_;
+                    pending_ui_tasks_.push_back(std::move(task));
                 }
                 (*registers)[0] = 0;
                 return true;
@@ -8703,13 +8667,8 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 NormalizeCompatibilityType(method->second.class_type) ==
                     "com/google/android/ump/UserMessagingPlatform" &&
                 method->second.name == "getConsentInformation" &&
-                (signature.ends_with(
-                     ")Lcom/google/android/ump/ConsentInformation;") ||
-                 signature.ends_with(")Ljava/lang/Object;"))) {
-                // Google UMP consent flow: returning null makes the game
-                // dereference ConsentInformation and die inside its consent
-                // coroutine. Hand back a compat object whose status getters
-                // report consent already obtained.
+                signature == "(Landroid/content/Context;)Lcom/google/android/ump/ConsentInformation;") {
+                // Offline capability handle, not a consent decision or a live SDK.
                 const std::uint64_t reference = AllocateCompatibilityReference(
                     heap_, CompatibilityReferenceKind::kObject,
                     "Lcom/google/android/ump/ConsentInformation;", {},
@@ -12010,6 +11969,7 @@ bool GuestJni::Shutdown(std::string* error) {
         !drain(global_class_references_, ARMR_GLOBAL_CLASS, true) ||
         !drain(object_references_, ARMR_LOCAL_OBJECT, false))
         return false;
+    offline_consent_error_ = 0;
     for (const auto* table : {&field_references_, &method_references_}) {
         auto* store = table->store.get();
         while (const auto id = armr_member_first(store)) {

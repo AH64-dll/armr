@@ -37,3 +37,8 @@ boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragm
 boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|(Landroid/app/Activity;ILandroidx/activity/result/ActivityResultLauncher;Landroid/content/DialogInterface$OnCancelListener;)Z|false
 void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|(Landroid/content/Context;I)V|
 void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|(Landroid/content/Context;Lcom/google/android/gms/common/ConnectionResult;)V|
+
+# UMP is a separate SDK. A native-only host cannot collect consent; expose the
+# reason on its offline failure callback, never an approval, ID, or user choice.
+int|com/google/android/ump/FormError|getErrorCode|()I|3
+string|com/google/android/ump/FormError|getMessage|()Ljava/lang/String;|No consent service is available in the native-only host

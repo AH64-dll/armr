@@ -781,6 +781,12 @@ void CheckJniFields(JNIEnv* env) {
 
 extern "C" {
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkOfflineFormError(
+    JNIEnv* env, jclass, jobject error) {
+    Check("jni-offline-consent-error-details", CheckOfflineFormError(env, error));
+}
+
+
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK)
