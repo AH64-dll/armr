@@ -144,6 +144,7 @@ fn framework_method_results_match_fields() {
 pub mod desktop;
 pub mod dispatch;
 pub mod handles;
+mod input_device;
 mod java_string;
 pub mod members;
 pub mod motion_event;

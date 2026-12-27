@@ -27,6 +27,7 @@ unsafe extern "C" fn armr_java_call(
     files: *const Files,
     request: Request,
     bits: &mut u64,
+    class_ctx: *mut c_void,
     ctx: *mut c_void,
     receive: Receive,
 ) -> i32 {
@@ -55,8 +56,16 @@ unsafe extern "C" fn armr_java_call(
                 return 1;
             }
             Ok(Reply::String(bytes)) => (2, bytes),
-            Ok(Reply::Integer(bytes)) => (3, bytes),
-            Ok(Reply::Long(bytes)) => (4, bytes),
+            Ok(Reply::Object(class, bytes)) => {
+                // SAFETY: host copies the class into a separate owned string.
+                if unsafe { receive(class_ctx, class.as_ptr().cast(), class.len()) } == 0 {
+                    return -1;
+                }
+                (3, bytes)
+            }
+            Ok(Reply::IntArray(values)) => {
+                (4, values.into_iter().flat_map(u32::to_le_bytes).collect())
+            }
             Err(message) => (-1, message.as_bytes().to_vec()),
         };
         // SAFETY: host receiver copies the result or error before returning.

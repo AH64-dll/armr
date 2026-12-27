@@ -792,19 +792,6 @@ private:
     using GlobalObjectReference = ObjectReference;
     RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
     RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
-    // Synthetic touchscreen device: Unity polls InputDevice.getDeviceIds and
-    // drops injected MotionEvents when no touch source is registered, so the
-    // splash's tap gate never opens. Map a device-object ref to its id so the
-    // getSources/getId/isVirtual family answers a real touchscreen.
-    std::unordered_map<std::uint64_t, std::uint64_t> input_devices_;
-    // InputDevice.MotionRange objects handed back by getMotionRange so Unity
-    // can read the touch axes' extent.
-    struct InputRangeStorage {
-        int axis = 0;
-        float min = 0.0f;
-        float max = 0.0f;
-    };
-    std::unordered_map<std::uint64_t, InputRangeStorage> input_ranges_;
     struct ObjectArrayElement {
         bool is_class = false;
         std::uint64_t identity = 0;

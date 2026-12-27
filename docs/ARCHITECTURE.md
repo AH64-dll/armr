@@ -152,6 +152,13 @@ has its own identity and remains usable after the original reference
 is deleted. The single-contact model returns the supplied event time
 for both down and event time. Transformations are still unsupported.
 
+ABI 22 returns typed objects and int arrays from the Rust dispatcher.
+InputDevice and MotionRange use ordinary object payloads for their ID
+and axis. The single touchscreen reports the same ID and source as
+MotionEvent. Only its X and Y ranges are available, using the logical
+DisplayMetrics dimensions. Queries for an unknown device, mismatched
+source or unsupported axis return null.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

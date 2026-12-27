@@ -96,6 +96,12 @@ Event data is reclaimed with the last alias or retained array element.
 The ARM64 checks cover string comparisons, hashes, event copying,
 source masks, coordinates and a timestamp wider than 32 bits.
 
+ABI 22 moves touchscreen discovery and coordinate ranges to Rust and
+removes both C++ lookup tables. The ARM64 fixture enumerates the
+touchscreen, checks source filtering and reads both ranges after
+deleting the device reference. Dimensions follow the default logical
+surface, which is still fixed at 1280 by 720.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,

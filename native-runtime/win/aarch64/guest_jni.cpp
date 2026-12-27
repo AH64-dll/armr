@@ -215,9 +215,6 @@ constexpr std::string_view kCallStaticBooleanMethodV =
     "__isomr_jni_call_static_boolean_method_v";
 constexpr std::string_view kCallStaticBooleanMethodA =
     "__isomr_jni_call_static_boolean_method_a";
-// Synthetic touchscreen device id reported by InputDevice.getDeviceIds so
-// Unity registers a touch source and consumes injected MotionEvents.
-constexpr std::uint64_t kArmrTouchDeviceId = 1;
 constexpr std::string_view kCallStaticByteMethodA =
     "__isomr_jni_call_static_byte_method_a";
 constexpr std::string_view kCallStaticCharMethodA =
@@ -2948,55 +2945,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = (*registers)[1];
                 return true;
             }
-            {
-                const std::uint64_t receiver =
-                    ReferenceIdentityLocked((*registers)[1])
-                        .value_or((*registers)[1]);
-                if (input_devices_.find(receiver) != input_devices_.end()) {
-                    const std::string_view dev_name = method->second.name;
-                    if (dev_name == "getName" ||
-                        dev_name == "getDescriptor") {
-                        std::uint64_t string_reference = 0;
-                        if (!CreateCompatibilityStringReferenceLocked(
-                                "ARMR Touchscreen", &string_reference,
-                                call_error))
-                            return false;
-                        (*registers)[0] = string_reference;
-                        return true;
-                    }
-                    if (dev_name == "getMotionRange") {
-                        // MotionRange for the queried axis; report the full
-                        // touch extent so Unity's axis scan reads a real span.
-                        std::uint64_t axis = 0;
-                        ReadGuestGeneralArgument(address_space_,
-                                                 (*registers)[3], &axis,
-                                                 call_error, 0);
-                        const std::uint64_t reference =
-                            AllocateCompatibilityReference(
-                                heap_, CompatibilityReferenceKind::kObject,
-                                "android/view/InputDevice$MotionRange", {},
-                                call_error);
-                        if (reference == 0) return false;
-                        object_references_.emplace(
-                            reference,
-                            ObjectReference{
-                                reference, (*registers)[2],
-                                "android/view/InputDevice$MotionRange", {},
-                                0});
-                        input_ranges_.emplace(
-                            reference,
-                            InputRangeStorage{
-                                static_cast<int>(axis), 0.0f,
-                                axis == 1 ? 720.0f : 1280.0f});
-                        TrackLocalReferenceLocked(reference);
-                        (*registers)[0] = reference;
-                        return true;
-                    }
-                    // hasKeys/getKeyCharacterMap and friends fall through to
-                    // the generic object stub (a live reference keeps chained
-                    // reads from crashing).
-                }
-            }
             const bool object_to_string_call =
                 method->second.name == "toString" &&
                 method->second.signature == "()Ljava/lang/String;" &&
@@ -5403,35 +5351,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                         ARMR_JAVA_BOOLEAN, registers, call_error))
                     return *handled;
             }
-            {
-                const std::uint64_t receiver =
-                    ReferenceIdentityLocked((*registers)[1])
-                        .value_or((*registers)[1]);
-                if (input_devices_.find(receiver) != input_devices_.end()) {
-                    const auto dev_method =
-                        method_references_.find((*registers)[2]);
-                    const std::string_view dev_name =
-                        dev_method != method_references_.end()
-                            ? std::string_view(dev_method->second.name)
-                            : std::string_view();
-                    std::uint64_t result = 0;
-                    if (dev_name == "isEnabled") {
-                        result = 1;
-                    } else if (dev_name == "supportsSource") {
-                        std::uint64_t mask = 0;
-                        if (ReadGuestGeneralArgument(address_space_,
-                                                     (*registers)[3], &mask,
-                                                     call_error, 0))
-                            result =
-                                (0x1002ULL & mask) == mask && mask != 0 ? 1
-                                                                        : 0;
-                    }
-                    // isVirtual/isExternal/isFullKeyboard/isGamePad/isClosed
-                    // and friends stay 0 (a real, always-on touchscreen).
-                    (*registers)[0] = result;
-                    return true;
-                }
-            }
             const auto audio_device_bool =
                 method_references_.find((*registers)[2]);
             if (backend_ == nullptr &&
@@ -6027,46 +5946,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 if (const auto handled = TryJavaCallLocked(
                         ARMR_JAVA_INT, registers, call_error))
                     return *handled;
-            }
-            {
-                const std::uint64_t receiver =
-                    ReferenceIdentityLocked((*registers)[1])
-                        .value_or((*registers)[1]);
-                const auto input_dev = input_devices_.find(receiver);
-                const auto input_range = input_ranges_.find(receiver);
-                if (input_dev != input_devices_.end() ||
-                    input_range != input_ranges_.end()) {
-                    const auto dev_method =
-                        method_references_.find((*registers)[2]);
-                    const std::string_view dev_name =
-                        dev_method != method_references_.end()
-                            ? std::string_view(dev_method->second.name)
-                            : std::string_view();
-                    std::int64_t result = 0;
-                    if (input_dev != input_devices_.end()) {
-                        if (dev_name == "getSources") {
-                            // SOURCE_TOUCHSCREEN so Unity classifies the
-                            // device as a touch input source.
-                            result = 0x1002;
-                        } else if (dev_name == "getId") {
-                            result = static_cast<std::int64_t>(
-                                input_dev->second);
-                        } else if (dev_name == "getVendorId" ||
-                                   dev_name == "getProductId" ||
-                                   dev_name == "getControllerNumber" ||
-                                   dev_name == "getKeyboardType" ||
-                                   dev_name == "getPointerCount") {
-                            result = 0;
-                        }
-                    } else {
-                        // InputDevice$MotionRange.getAxis reports the axis the
-                        // range describes.
-                        if (dev_name == "getAxis")
-                            result = input_range->second.axis;
-                    }
-                    (*registers)[0] = static_cast<std::uint64_t>(result);
-                    return true;
-                }
             }
             const auto method = method_references_.find((*registers)[2]);
             if (method == method_references_.end() ||
@@ -6738,31 +6617,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             if (const auto handled = TryJavaCallLocked(
                     ARMR_JAVA_FLOAT, registers, call_error))
                 return *handled;
-            {
-                const auto input_range =
-                    input_ranges_.find(ReferenceIdentityLocked((*registers)[1])
-                                           .value_or((*registers)[1]));
-                if (input_range != input_ranges_.end()) {
-                    const auto range_method =
-                        method_references_.find((*registers)[2]);
-                    const std::string_view range_name =
-                        range_method != method_references_.end()
-                            ? std::string_view(range_method->second.name)
-                            : std::string_view();
-                    float result = 0.0f;
-                    if (range_name == "getMax") {
-                        result = input_range->second.max;
-                    } else if (range_name == "getRange") {
-                        result =
-                            input_range->second.max - input_range->second.min;
-                    }
-                    // getMin/getFlat/getOrientation getFlat stay at the stored
-                    // 0; a [0, span] range with no flat dead-zone is correct
-                    // for a touchscreen axis.
-                    registers->SetFloatResult(result);
-                    return true;
-                }
-            }
             const auto method = method_references_.find((*registers)[2]);
             if (method == method_references_.end() ||
                 method->second.is_static) {
@@ -9488,58 +9342,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                method->second.class_type == "android/view/InputDevice" &&
-                method->second.name == "getDeviceIds" &&
-                signature == "()[I") {
-                // Unity polls InputDevice.getDeviceIds every frame to discover
-                // the touch source. The generic stub returned an empty array,
-                // so no touchscreen registered and injected MotionEvents were
-                // dropped unread (the splash's tap gate stayed shut). Report a
-                // single synthetic touchscreen device id. The lock is already
-                // held here, so populate the array inline (the public helper
-                // would relock and deadlock).
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject, "[I", {},
-                    call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "compatibility int array allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, "[I", {}, 0});
-                const auto device = static_cast<std::uint32_t>(kArmrTouchDeviceId);
-                if (!armr_arrays_input(arrays_.get(), reference, 4,
-                                       &device, sizeof(device), 0))
-                    return false;
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "android/view/InputDevice" &&
-                method->second.name == "getDevice") {
-                // InputDevice.getDevice(id): hand back a touchscreen object so
-                // the caller's getSources()/isVirtual()/getMotionRange() reads
-                // classify it as a real touch device.
-                std::uint64_t device_id = kArmrTouchDeviceId;
-                ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                         &device_id, call_error, 0);
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "android/view/InputDevice", {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "android/view/InputDevice", {}, 0});
-                input_devices_.emplace(reference, device_id);
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
             if (ApplyCompatOverride("static-object",
                                     method->second.class_type,
                                     method->second.name,
@@ -11974,13 +11776,14 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
     if (backend_) return std::nullopt;
     std::uint64_t bits = 0;
     std::string text;
+    std::string type;
     const auto reply = armr_java_call(
         refs_.get(), method_references_.store.get(), locals_.get(),
         address_space_->get(),
         files_ ? files_->get() : nullptr,
         {(*registers)[2], (*registers)[1], (*registers)[3], Attachment(),
          static_cast<std::uint32_t>(kind)},
-        &bits, &text, ReceiveJniText);
+        &bits, &type, &text, ReceiveJniText);
     switch (reply) {
         case 0:
             return std::nullopt;
@@ -11995,14 +11798,20 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
                 text, &(*registers)[0], error);
         case 3:
         case 4: {
-            const std::string type = reply == 3 ? "Ljava/lang/Integer;"
-                                                : "Ljava/lang/Long;";
+            if (reply == 4) type = "[I";
+            const auto value = reply == 4 ? std::string_view{} : std::string_view(text);
             const auto ref = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, type, text, error);
+                heap_, CompatibilityReferenceKind::kObject, type, value, error);
             if (!ref) return false;
             object_references_.emplace(
-                ref, ObjectReference{ref, 0, type, text, 0});
+                ref, ObjectReference{ref, 0, type, std::string(value), 0});
             TrackLocalReferenceLocked(ref);
+            if (reply == 4 && !armr_arrays_input(arrays_.get(), ref, 4,
+                                                text.data(), text.size(), 0)) {
+                DeleteLocalReferenceLocked(ref, error);
+                SetError(error, "guest JNI int array storage failed");
+                return false;
+            }
             (*registers)[0] = ref;
             return true;
         }

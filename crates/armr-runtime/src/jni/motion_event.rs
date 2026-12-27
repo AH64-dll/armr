@@ -6,7 +6,7 @@ pub struct Event {
     pub y: f32,
     pub time: i64,
 }
-const TOUCHSCREEN: u32 = 0x1002;
+use super::input_device::{ID, TOUCHSCREEN};
 impl Event {
     pub fn method(
         self,
@@ -18,7 +18,8 @@ impl Event {
         let bits = match (kind, name, sig) {
             (1, "getAction", "()I") => self.action as u32 as u64,
             (1, "getActionMasked", "()I") => (self.action & 255) as u64,
-            (1, "getDeviceId" | "getPointerCount", "()I") => 1,
+            (1, "getDeviceId", "()I") => ID.into(),
+            (1, "getPointerCount", "()I") => 1,
             (1, "getSource", "()I") => TOUCHSCREEN.into(),
             (1, "getToolType", "(I)I") => 1,
             (2, "getEventTime" | "getDownTime", "()J") => self.time as u64,

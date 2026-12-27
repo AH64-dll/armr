@@ -3,7 +3,7 @@
 use super::{
     arrays::Memory,
     handles::{Entry, GLOBAL_OBJECT, LOCAL_OBJECT},
-    intent, java_string,
+    input_device, intent, java_string,
     locals::Locals,
     members::Member,
     numbers,
@@ -18,8 +18,8 @@ pub enum Reply {
     Unmatched,
     Bits(u64),
     String(Vec<u8>),
-    Integer(Vec<u8>),
-    Long(Vec<u8>),
+    Object(&'static str, Vec<u8>),
+    IntArray(Vec<u32>),
 }
 type Result<T> = std::result::Result<T, &'static str>;
 pub struct Call<'a> {
@@ -109,6 +109,24 @@ impl Call<'_> {
             }
         }
         match (kind, class, name, sig) {
+            (4, input_device::DEVICE, "getDeviceIds", "()[I") => {
+                Ok(IntArray(vec![input_device::ID]))
+            }
+            (4, input_device::DEVICE, "getDevice", "(I)Landroid/view/InputDevice;") => {
+                Ok(input_device::lookup(arg(0)? as u32))
+            }
+            (0 | 1 | 3, input_device::DEVICE, _, _) | (1 | 5, input_device::RANGE, _, _) => {
+                let obj = self.object(self.receiver)?;
+                if normalize(text(&obj.payload.name)) != class {
+                    return Err("invalid input device receiver");
+                }
+                if class == input_device::DEVICE {
+                    input_device::device(kind, name, sig, arg)
+                } else {
+                    input_device::range(self.store.text(obj.identity), kind, name, sig)
+                }
+            }
+
             (1, "java/lang/String", "length" | "hashCode", "()I")
             | (3, "java/lang/String", "isEmpty", "()Z") => {
                 java_string::scalar(self.string(self.receiver)?, name)
@@ -139,9 +157,9 @@ impl Call<'_> {
             | (4, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;") => {
                 let value = numbers::boxed(class, sig, arg(0)?).ok_or("invalid boxed number")?;
                 Ok(if class == "java/lang/Integer" {
-                    Integer(value)
+                    Object("Ljava/lang/Integer;", value)
                 } else {
-                    Long(value)
+                    Object("Ljava/lang/Long;", value)
                 })
             }
             (

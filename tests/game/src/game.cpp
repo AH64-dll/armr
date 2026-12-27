@@ -661,6 +661,43 @@ void CheckJniArrays(JNIEnv* env) {
     if (ints) env->DeleteLocalRef(ints);
 }
 
+void CheckInputDevice(JNIEnv* env) {
+    auto cls = env->FindClass("android/view/InputDevice");
+    auto ids_method = env->GetStaticMethodID(cls, "getDeviceIds", "()[I");
+    auto get = env->GetStaticMethodID(cls, "getDevice", "(I)Landroid/view/InputDevice;");
+    auto ids = static_cast<jintArray>(env->CallStaticObjectMethod(cls, ids_method));
+    jint id = -1;
+    if (ids && env->GetArrayLength(ids) == 1)
+        env->GetIntArrayRegion(ids, 0, 1, &id);
+    auto device = env->CallStaticObjectMethod(cls, get, id);
+    auto get_id = env->GetMethodID(cls, "getId", "()I");
+    auto supports = env->GetMethodID(cls, "supportsSource", "(I)Z");
+    Check("jni-input-device", device && id > 0 &&
+          env->CallIntMethod(device, get_id) == id &&
+          env->CallBooleanMethod(device, supports, 0x1002) &&
+          !env->CallBooleanMethod(device, supports, 0x2002) &&
+          !env->CallStaticObjectMethod(cls, get, id + 1));
+    auto range = env->GetMethodID(cls, "getMotionRange",
+        "(II)Landroid/view/InputDevice$MotionRange;");
+    auto x = env->CallObjectMethod(device, range, 0, 0x1002);
+    auto y = env->CallObjectMethod(device, range, 1, 0x1002);
+    Check("jni-input-unsupported", !env->CallObjectMethod(device, range, 0, 0x2002) &&
+          !env->CallObjectMethod(device, range, 99, 0x1002));
+    env->DeleteLocalRef(device);
+    auto ranges = env->FindClass("android/view/InputDevice$MotionRange");
+    auto axis = env->GetMethodID(ranges, "getAxis", "()I");
+    auto span = env->GetMethodID(ranges, "getRange", "()F");
+    Check("jni-input-ranges", x && y && env->CallIntMethod(x, axis) == 0 &&
+          env->CallIntMethod(y, axis) == 1 &&
+          env->CallFloatMethod(x, span) == 1280.0f &&
+          env->CallFloatMethod(y, span) == 720.0f);
+    env->DeleteLocalRef(x);
+    env->DeleteLocalRef(y);
+    env->DeleteLocalRef(ranges);
+    env->DeleteLocalRef(ids);
+    env->DeleteLocalRef(cls);
+}
+
 void CheckJniText(JNIEnv* env) {
     const jchar units[] = {0x41, 0, 0xd83d, 0xde00, 0xd800};
     const unsigned char encoded[] = {0x41, 0xc0, 0x80, 0xed, 0xa0, 0xbd,
@@ -758,6 +795,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     Check("jni-string", report != nullptr);
     CheckJniFields(env);
     CheckJniText(env);
+    CheckInputDevice(env);
     CheckJniArrays(env);
     CheckJniLocals(env);
     CheckJniHandles(env);

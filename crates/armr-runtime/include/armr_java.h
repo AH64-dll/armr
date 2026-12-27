@@ -14,10 +14,10 @@ typedef struct ArmrJavaRequest {
 } ArmrJavaRequest;
 // With a source identity, copy the event instead of using the supplied fields.
 int armr_motion_set(ArmrRefs*, uint64_t, uint64_t, int32_t, float, float, int64_t);
-// 0 unmatched, 1 scalar, 2 String, 3 Integer, 4 Long, -1 error.
+// 0 unmatched, 1 scalar, 2 String, 3 object (class and payload), 4 little-endian int[], -1 error.
 int armr_java_call(const ArmrRefs*, const ArmrMembers*, const ArmrLocals*,
                    const ArmrSpace*,
-                   const ArmrFiles*, ArmrJavaRequest, uint64_t*, void*, ArmrJniReceive);
+                   const ArmrFiles*, ArmrJavaRequest, uint64_t*, void*, void*, ArmrJniReceive);
 #ifdef __cplusplus
 }
 #endif
