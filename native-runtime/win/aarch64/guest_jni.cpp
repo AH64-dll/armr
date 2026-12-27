@@ -608,9 +608,10 @@ GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
     : arrays_(armr_arrays_create(), armr_arrays_destroy),
       locals_(armr_locals_create(), armr_locals_destroy),
       policy_(armr_policy_create(), armr_policy_destroy),
+      refs_(armr_refs_create(), armr_refs_destroy),
       heap_(heap), address_space_(address_space),
       thread_state_(thread_state), files_(files), backend_(backend) {
-    if (!arrays_ || !locals_ || !policy_) throw std::bad_alloc();
+    if (!arrays_ || !locals_ || !policy_ || !refs_) throw std::bad_alloc();
 }
 
 GuestJni::~GuestJni() = default;
@@ -1667,38 +1668,22 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 // return a fresh local alias to that registered object rather
                 // than a fresh dummy so its identity stays consistent across
                 // the engine's uses.
-                std::uint64_t activity_identity = 0;
-                std::uint64_t activity_method = 0;
-                std::string_view activity_type;
-                for (const auto& [reference, object] : object_references_) {
-                    static_cast<void>(reference);
-                    if (NormalizeCompatibilityType(object.type) ==
-                        "android/app/Activity") {
-                        activity_identity = object.identity;
-                        activity_method = object.method_reference;
-                        activity_type = object.type;
-                        break;
-                    }
-                }
-                if (activity_type.empty()) {
-                    for (const auto& [reference, object] :
-                         global_object_references_) {
-                        static_cast<void>(reference);
-                        if (NormalizeCompatibilityType(object.type) ==
-                            "android/app/Activity") {
-                            activity_identity = object.identity;
-                            activity_method = object.method_reference;
-                            activity_type = object.type;
-                            break;
-                        }
-                    }
-                }
-                if (activity_type.empty()) {
+                using Record = decltype(object_references_)::Record;
+                const auto* activity = static_cast<const Record*>(
+                    armr_refs_object(refs_.get(), [](const void* raw) noexcept -> int {
+                        const auto& type = static_cast<const Record*>(raw)->second.type;
+                        return type == "android/app/Activity" ||
+                               type == "Landroid/app/Activity;";
+                    }));
+                if (!activity) {
                     SetError(call_error,
                              "guest JNI UnityPlayer.currentActivity has no "
                              "registered Activity");
                     return false;
                 }
+                const auto activity_identity = activity->second.identity;
+                const auto activity_method = activity->second.method_reference;
+                const std::string_view activity_type = activity->second.type;
                 const std::uint64_t activity_reference =
                     AllocateCompatibilityReference(
                         heap_, CompatibilityReferenceKind::kObject,
@@ -1735,7 +1720,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 }
                 object_references_.emplace(
                     level_reference,
-                    ObjectReference{0, 0, "Lcom/adjust/sdk/LogLevel;", {}, 0});
+                    ObjectReference{level_reference, 0, "Lcom/adjust/sdk/LogLevel;", {}, 0});
                 TrackLocalReferenceLocked(level_reference);
                 (*registers)[0] = level_reference;
                 return true;
@@ -12871,7 +12856,6 @@ void GuestJni::TrackLocalReferenceLocked(std::uint64_t reference) {
         thread_state_->CurrentErrnoAddress();
     if (!thread) return;
     if (!environments_.contains(*thread)) return;
-    deleted_class_references_.erase(reference);
     armr_local_op(locals_.get(), ARMR_LOCAL_TRACK, *thread, reference);
 }
 
@@ -12914,9 +12898,7 @@ bool GuestJni::DeleteLocalReferenceLocked(std::uint64_t reference,
         // leave the storage mapped; the block is reclaimed at Shutdown.
         if (backend_ != nullptr && !heap_->Release(reference, error))
             return false;
-        if (backend_ == nullptr)
-            retained_reference_blocks_.insert(reference);
-        object_references_.erase(object);
+        object_references_.erase(object, backend_ == nullptr);
         ForgetLocalReferenceLocked(reference);
         return ReclaimLocked(identity, error);
     }
@@ -12928,10 +12910,7 @@ bool GuestJni::DeleteLocalReferenceLocked(std::uint64_t reference,
             return false;
         if (backend_ != nullptr && !heap_->Release(reference, error))
             return false;
-        if (backend_ == nullptr)
-            retained_reference_blocks_.insert(reference);
-        deleted_class_references_.insert(reference);
-        class_references_.erase(class_reference);
+        class_references_.erase(class_reference, backend_ == nullptr);
         ForgetLocalReferenceLocked(reference);
         return true;
     }
@@ -12953,7 +12932,7 @@ bool GuestJni::DeleteLocalReference(std::uint64_t reference,
     if (!armr_local_op(locals_.get(), ARMR_LOCAL_OWNER, 0, reference) &&
         !object_references_.contains(reference) &&
         !class_references_.contains(reference)) {
-        if (deleted_class_references_.contains(reference)) {
+        if (armr_refs_query(refs_.get(), ARMR_REF_DELETED, 0, reference)) {
             SetError(error,
                      "guest JNI DeleteLocalRef reference is invalid");
             return false;
@@ -13149,23 +13128,8 @@ bool GuestJni::CreateCompatibilityClassReference(
         SetError(error, "compatibility class reference allocation failed");
         return false;
     }
-    std::uint64_t identity = allocation;
-    const auto local_same_type = std::find_if(
-        class_references_.begin(), class_references_.end(),
-        [&](const auto& candidate) { return candidate.second.type == type; });
-    if (local_same_type != class_references_.end()) {
-        identity = local_same_type->second.identity;
-    } else {
-        const auto global_same_type = std::find_if(
-            global_class_references_.begin(),
-            global_class_references_.end(), [&](const auto& candidate) {
-                return candidate.second.type == type;
-            });
-        if (global_same_type != global_class_references_.end())
-            identity = global_same_type->second.identity;
-    }
     class_references_.emplace(
-        allocation, ClassReference{identity, std::string(type), 0});
+        allocation, ClassReference{allocation, std::string(type), 0});
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -13740,12 +13704,7 @@ bool GuestJni::ReclaimLocked(std::uint64_t identity, std::string* error) {
         if (!IdentityHasAttachmentsLocked(identity) ||
             armr_objects_retained(arrays_.get(), identity))
             continue;
-        const auto live = [identity](const auto& entry) {
-            return entry.second.identity == identity;
-        };
-        if (std::any_of(object_references_.begin(), object_references_.end(), live) ||
-            std::any_of(global_object_references_.begin(),
-                        global_object_references_.end(), live))
+        if (armr_refs_query(refs_.get(), ARMR_REF_LIVE, 0, identity))
             continue;
         if (!EraseIdentityAttachmentsLocked(identity, error)) return false;
     }
@@ -13840,27 +13799,26 @@ bool GuestJni::Shutdown(std::string* error) {
     armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, 0, 0);
     registered_native_methods_.clear();
     next_registered_native_id_ = 1;
-    for (const auto& [reference, value] : global_object_references_) {
-        if (backend_ != nullptr &&
-            !backend_->DeleteGlobalRef(value.backend, error))
-            return false;
-        if (!heap_->Release(reference, error)) return false;
-    }
-    global_object_references_.clear();
-    for (const auto& [reference, value] : global_class_references_) {
-        if (backend_ != nullptr &&
-            !backend_->DeleteGlobalRef(value.backend, error))
-            return false;
-        if (!heap_->Release(reference, error)) return false;
-    }
-    global_class_references_.clear();
-    for (const auto& [reference, object] : object_references_) {
-        if (backend_ != nullptr &&
-            !backend_->DeleteLocalRef(object.backend, error))
-            return false;
-        if (!heap_->Release(reference, error)) return false;
-    }
-    object_references_.clear();
+    const auto drain = [this, error](auto& table, ArmrRefKind kind, bool global) {
+        while (const auto ref = armr_refs_query(refs_.get(), ARMR_REF_FIRST, kind, 0)) {
+            auto* record = table.find(ref);
+            if (!record) return false;
+            if (backend_ && record->second.backend) {
+                const bool ok = global
+                    ? backend_->DeleteGlobalRef(record->second.backend, error)
+                    : backend_->DeleteLocalRef(record->second.backend, error);
+                if (!ok) return false;
+                record->second.backend = 0;
+            }
+            if (!heap_->Release(ref, error)) return false;
+            table.erase(record);
+        }
+        return true;
+    };
+    if (!drain(global_object_references_, ARMR_GLOBAL_OBJECT, true) ||
+        !drain(global_class_references_, ARMR_GLOBAL_CLASS, true) ||
+        !drain(object_references_, ARMR_LOCAL_OBJECT, false))
+        return false;
     for (const auto& [reference, field] : field_references_) {
         static_cast<void>(field);
         if (!heap_->Release(reference, error)) return false;
@@ -13873,18 +13831,13 @@ bool GuestJni::Shutdown(std::string* error) {
         if (!heap_->Release(reference, error)) return false;
     }
     method_references_.clear();
-    for (const auto& [reference, class_reference] : class_references_) {
-        if (backend_ != nullptr &&
-            !backend_->DeleteLocalRef(class_reference.backend, error))
+    if (!drain(class_references_, ARMR_LOCAL_CLASS, false)) return false;
+    while (const auto block = armr_refs_query(refs_.get(), ARMR_REF_PINNED, 0, 0)) {
+        if (!heap_->Release(block, error) ||
+            !armr_refs_remove(refs_.get(), ARMR_UNPIN, block, 0))
             return false;
-        if (!heap_->Release(reference, error)) return false;
     }
-    class_references_.clear();
-    for (const std::uint64_t block : retained_reference_blocks_) {
-        if (!heap_->Release(block, error)) return false;
-    }
-    retained_reference_blocks_.clear();
-    deleted_class_references_.clear();
+    if (!armr_refs_remove(refs_.get(), ARMR_RESET_REFS, 0, 0)) return false;
     uncaught_exception_build_id_.clear();
     allowed_screen_orientations_.reset();
     platform_setup_.reset();
@@ -14726,7 +14679,7 @@ bool GuestJni::initialized() const {
 
 auto GuestJni::FindOwnedLocalClassReferenceLocked(
     std::uint64_t reference) const
-    -> std::unordered_map<std::uint64_t, ClassReference>::const_iterator {
+    -> decltype(class_references_)::Record* {
     const auto found = class_references_.find(reference);
     return found != class_references_.end() &&
                    CurrentThreadOwnsLocalReferenceLocked(reference)
@@ -14736,7 +14689,7 @@ auto GuestJni::FindOwnedLocalClassReferenceLocked(
 
 auto GuestJni::FindOwnedLocalObjectReferenceLocked(
     std::uint64_t reference) const
-    -> std::unordered_map<std::uint64_t, ObjectReference>::const_iterator {
+    -> decltype(object_references_)::Record* {
     const auto found = object_references_.find(reference);
     return found != object_references_.end() &&
                    CurrentThreadOwnsLocalReferenceLocked(reference)
@@ -14751,7 +14704,11 @@ bool GuestJni::IsClassReferenceLocked(std::uint64_t reference) const {
 }
 
 bool GuestJni::RecoverClassReferenceLocked(std::uint64_t reference) {
-    if (reference == 0 || heap_ == nullptr) return false;
+    if (!reference || !heap_ || class_references_.contains(reference) ||
+        object_references_.contains(reference) ||
+        global_object_references_.contains(reference) ||
+        global_class_references_.contains(reference))
+        return false;
     std::string type;
     if (!armr_jni_recover(heap_->get(), reference, &type, ReceiveJniText))
         return false;
@@ -14769,22 +14726,18 @@ bool GuestJni::IsObjectReferenceLocked(std::uint64_t reference) const {
 
 std::optional<std::uint64_t> GuestJni::ReferenceIdentityLocked(
     std::uint64_t reference) const {
-    if (reference == 0) return 0;
-    const auto local_class = class_references_.find(reference);
-    if (local_class != class_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local_class->second.identity;
-    const auto local_object = object_references_.find(reference);
-    if (local_object != object_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local_object->second.identity;
-    const auto global_class = global_class_references_.find(reference);
-    if (global_class != global_class_references_.end())
-        return global_class->second.identity;
-    const auto global_object = global_object_references_.find(reference);
-    if (global_object != global_object_references_.end())
-        return global_object->second.identity;
-    return std::nullopt;
+    return ResolveReferenceLocked(reference, false);
+}
+
+std::optional<std::uint64_t> GuestJni::ResolveReferenceLocked(
+    std::uint64_t reference, bool backend) const {
+    if (!reference) return 0;
+    std::uint64_t value = 0;
+    if (!armr_refs_resolve(refs_.get(), reference,
+                           CurrentThreadOwnsLocalReferenceLocked(reference),
+                           backend, &value))
+        return std::nullopt;
+    return value;
 }
 
 std::optional<std::string_view> GuestJni::ObjectTypeLocked(
@@ -14811,22 +14764,7 @@ std::optional<std::string_view> GuestJni::ClassTypeLocked(
 
 std::optional<GuestJniBackend::Handle> GuestJni::BackendReferenceLocked(
     std::uint64_t reference) const {
-    if (reference == 0) return 0;
-    const auto local_class = class_references_.find(reference);
-    if (local_class != class_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local_class->second.backend;
-    const auto local_object = object_references_.find(reference);
-    if (local_object != object_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local_object->second.backend;
-    const auto global_class = global_class_references_.find(reference);
-    if (global_class != global_class_references_.end())
-        return global_class->second.backend;
-    const auto global_object = global_object_references_.find(reference);
-    if (global_object != global_object_references_.end())
-        return global_object->second.backend;
-    return std::nullopt;
+    return ResolveReferenceLocked(reference, true);
 }
 
 bool GuestJni::IsVmAddress(std::uint64_t address) const {

@@ -4,6 +4,9 @@
 #include "armr_arrays.h"
 #include "armr_locals.h"
 #include "armr_policy.h"
+#include "armr_refs.h"
+#include <stdexcept>
+#include <utility>
 #include "import_registry.h"
 
 #include <array>
@@ -670,6 +673,7 @@ private:
     std::unique_ptr<ArmrArrays, decltype(&armr_arrays_destroy)> arrays_;
     std::unique_ptr<ArmrLocals, decltype(&armr_locals_destroy)> locals_;
     std::unique_ptr<ArmrPolicy, decltype(&armr_policy_destroy)> policy_;
+    std::unique_ptr<ArmrRefs, decltype(&armr_refs_destroy)> refs_;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* address_space_ = nullptr;
     BionicThreadState* thread_state_ = nullptr;
@@ -685,18 +689,38 @@ private:
         std::string type;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, ClassReference> class_references_;
-    // Local class refs already deleted once. DeleteLocalRef tolerates
-    // untracked references as a no-op (il2cpp reflection cleanup double-
-    // deletes reflected Method objects), but a second delete of a known
-    // class ref still refuses — matching the IndirectRefTable contract the
-    // smoke suite pins. Class refs are few, so the tombstone stays bounded;
-    // a reused heap address is tracked again and never reaches this set.
-    std::unordered_set<std::uint64_t> deleted_class_references_;
-    // Heap blocks of compat objects/classes whose ref entry was dropped but
-    // whose storage stayed mapped (the guest may still hold the raw
-    // address). Released at Shutdown so teardown still drains the heap.
-    std::unordered_set<std::uint64_t> retained_reference_blocks_;
+    // Non-owning adapter for dispatchers that still borrow std::strings.
+    // Rust releases the stable record when its handle is removed.
+    template <typename T, ArmrRefKind Kind>
+    struct RefTable {
+        using Record = std::pair<const std::uint64_t, T>;
+        ArmrRefs* store;
+        Record* find(std::uint64_t address) const {
+            return static_cast<Record*>(armr_refs_get(store, Kind, address));
+        }
+        Record* end() const { return nullptr; }
+        bool contains(std::uint64_t address) const { return find(address) != nullptr; }
+        std::size_t count(std::uint64_t address) const { return contains(address) ? 1 : 0; }
+        std::size_t size() const {
+            return static_cast<std::size_t>(
+                armr_refs_query(store, ARMR_REF_COUNT, Kind, 0));
+        }
+        void emplace(std::uint64_t address, T value) {
+            auto* record = new Record(address, std::move(value));
+            const auto& entry = record->second;
+            const auto identity = armr_refs_put(
+                store, Kind, {address, entry.identity, entry.backend,
+                              {entry.type.data(), entry.type.size()}, record,
+                              [](void* p) noexcept { delete static_cast<Record*>(p); }});
+            if (!identity)
+                throw std::logic_error("invalid or duplicate JNI reference");
+            record->second.identity = identity;
+        }
+        void erase(Record* record, bool pin = false) {
+            armr_refs_remove(store, Kind, record->first, pin);
+        }
+    };
+    RefTable<ClassReference, ARMR_LOCAL_CLASS> class_references_{refs_.get()};
     struct MethodReference {
         std::uint64_t class_identity;
         std::string class_type;
@@ -721,7 +745,7 @@ private:
         std::string string_value;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, ObjectReference> object_references_;
+    RefTable<ObjectReference, ARMR_LOCAL_OBJECT> object_references_{refs_.get()};
     // AndroidPlatform.scheduleEvent(JJ)V captures: the launcher loop drains
     // these and fires the matching onTimerEvent guest export, replacing the
     // Java handler thread the compat runtime does not run.
@@ -737,22 +761,10 @@ private:
     // the launcher loop completes each capture with a failure status so the
     // caller's completion (ad-load finished) still runs instead of parking.
     std::vector<std::uint64_t> pending_networker_completions_;
-    struct GlobalClassReference {
-        std::uint64_t identity;
-        std::string type;
-        GuestJniBackend::Handle backend = 0;
-    };
-    struct GlobalObjectReference {
-        std::uint64_t identity;
-        std::uint64_t method_reference;
-        std::string type;
-        std::string string_value;
-        GuestJniBackend::Handle backend = 0;
-    };
-    std::unordered_map<std::uint64_t, GlobalClassReference>
-        global_class_references_;
-    std::unordered_map<std::uint64_t, GlobalObjectReference>
-        global_object_references_;
+    using GlobalClassReference = ClassReference;
+    using GlobalObjectReference = ObjectReference;
+    RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
+    RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
     std::unordered_map<std::uint64_t, std::uint64_t>
         string_character_buffers_;
     std::unordered_map<std::uint64_t, std::uint64_t>
@@ -943,12 +955,12 @@ private:
     bool ff_base_sdk_initialized_ = false;
     auto FindOwnedLocalClassReferenceLocked(
         std::uint64_t reference) const
-        -> std::unordered_map<std::uint64_t,
-                              ClassReference>::const_iterator;
+        -> decltype(class_references_)::Record*;
     auto FindOwnedLocalObjectReferenceLocked(
         std::uint64_t reference) const
-        -> std::unordered_map<std::uint64_t,
-                              ObjectReference>::const_iterator;
+        -> decltype(object_references_)::Record*;
+    std::optional<std::uint64_t> ResolveReferenceLocked(
+        std::uint64_t reference, bool backend) const;
     bool IsClassReferenceLocked(std::uint64_t reference) const;
     // Resurrect a stale-but-live compat class ref: il2cpp hands jclass
     // values across threads and caches, so a ref whose map entry was dropped

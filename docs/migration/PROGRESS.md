@@ -41,9 +41,13 @@ Reference cycles are reclaimed at shutdown. Local verification passed
 303 Rust tests, both Clippy targets, formatting, inventory, seven Linux
 programs and 62 ARM64 checks. The software GLES run recorded 181 frames,
 921,600 lit pixels at frame 120, two touches and 142 audio callbacks.
-The JNI step remains open
-while the C++ host owns class and object maps, backend calls and most
-method dispatch.
+
+ABI 14 moves the four handle tables, class identity lookup, alias counts,
+deleted-class tracking and retained guest blocks to Rust. The ARM64
+fixture compares repeated class lookups across a global alias and checks
+that distinct strings with equal contents keep distinct identities.
+The JNI step remains open. C++ still supplies stable string payloads,
+method and field records, backend calls and most dispatch.
 
 ## Import registry and CPU sessions (M5 step 7)
 

@@ -74,8 +74,21 @@ immutable snapshot with identity, type, method and string bytes. Repeated
 initial values share one snapshot. The final slot release queues a check
 for remaining local and global references. The host drains those checks
 iteratively so deeply nested arrays do not recurse on the host stack.
-Cycles survive until runtime shutdown. The C++ host still owns object and
-class maps, backend calls and most dispatch.
+Cycles survive until runtime shutdown.
+
+ABI 14 puts the four local and global class and object tables in
+`jni/handles.rs`. The compatibility runtime uses one class loader and
+interns class identities until shutdown. The real JVM backend keeps its
+own loader semantics. Object identity counts track local and global
+aliases separately from references held by array slots. Releasing an
+attachment no longer scans every local and global object.
+
+The Rust registry owns stable native records through a typed destructor.
+Existing C++ dispatchers borrow their strings under the JNI lock. Erasing
+an entry invalidates its native record. A deleted local compatibility
+handle keeps its guest memory pinned until shutdown. Recovering an inline
+class transfers the block back to the live table so teardown releases it
+once.
 
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults

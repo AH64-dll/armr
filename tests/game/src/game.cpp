@@ -511,6 +511,30 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void CheckJniHandles(JNIEnv* env) {
+    auto first = env->FindClass("java/lang/String");
+    auto other = env->FindClass("java/lang/Object");
+    auto global = env->NewGlobalRef(first);
+    env->DeleteLocalRef(first);
+    auto second = env->FindClass("java/lang/String");
+    Check("jni-class-identity", global && second && other &&
+          env->IsSameObject(global, second) && !env->IsSameObject(second, other));
+    env->DeleteGlobalRef(global);
+    env->DeleteLocalRef(second);
+    env->DeleteLocalRef(other);
+
+    auto a = env->NewStringUTF("equal");
+    auto b = env->NewStringUTF("equal");
+    auto alias = env->NewGlobalRef(a);
+    auto copy = env->NewLocalRef(alias);
+    env->DeleteLocalRef(a);
+    Check("jni-alias-identity", alias && copy && b &&
+          env->IsSameObject(alias, copy) && !env->IsSameObject(copy, b));
+    env->DeleteGlobalRef(alias);
+    env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(b);
+}
+
 void CheckJniObjects(JNIEnv* env) {
     jclass object = env->FindClass("java/lang/Object");
     jlongArray inner = env->NewLongArray(1);
@@ -679,6 +703,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     CheckJniText(env);
     CheckJniArrays(env);
     CheckJniLocals(env);
+    CheckJniHandles(env);
     CheckJniObjects(env);
     CheckLibc();
     CheckProcess();
