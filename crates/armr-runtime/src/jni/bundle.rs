@@ -43,6 +43,32 @@ impl Bundles {
         self.0.insert(dest, copy);
         true
     }
+    // A Bundle object exists even when empty. Intent extras are optional:
+    // a non-null empty Bundle and a missing extras Bundle are distinguishable.
+    fn transfer(&mut self, dest: u64, source: u64, bundle_source: bool, replace: bool) {
+        if source == dest {
+            return; // putExtras(this), replaceExtras(this), Bundle.putAll(this)
+        }
+        let fields = self
+            .0
+            .get(&source)
+            .cloned()
+            .or_else(|| bundle_source.then(Fields::default));
+        match (fields, replace) {
+            (None, true) => self.discard(dest),
+            (None, false) => {}
+            (Some(copy), true) => {
+                self.0.insert(dest, copy);
+            }
+            (Some(copy), false) => {
+                let target = self.0.entry(dest).or_default();
+                target.named.extend(copy.named);
+                if copy.null.is_some() {
+                    target.null = copy.null;
+                }
+            }
+        }
+    }
     fn set(&mut self, id: u64, key: Option<&[u8]>, value: Scalar) {
         let fields = self.0.entry(id).or_default();
         match key {
@@ -140,6 +166,53 @@ impl Op {
     }
 }
 impl Call<'_> {
+    fn copy_extras(
+        &self,
+        source: u64,
+        receiver_class: &str,
+        source_class: &str,
+        replace: bool,
+    ) -> Result<Reply, &'static str> {
+        let id = |handle, expected| {
+            let o = self.object(handle)?;
+            let name =
+                std::str::from_utf8(&o.payload.name).map_err(|_| "invalid extras class name")?;
+            if !assignable(name, expected) {
+                return Err("invalid extras transfer object type");
+            }
+            Ok(o.identity)
+        };
+        let dst = id(self.receiver, receiver_class)?;
+        let fluent = receiver_class == "android/content/Intent";
+        // Only replaceExtras(Bundle) allows a null source; that clears mExtras.
+        if source == 0 && !(fluent && replace && source_class == "android/os/Bundle") {
+            return Ok(Reply::Throw(
+                "java/lang/NullPointerException",
+                "extras source",
+            ));
+        }
+        let src = if source != 0 {
+            Some(id(source, source_class)?)
+        } else {
+            None
+        };
+        let mut store = self
+            .store
+            .bundles
+            .lock()
+            .map_err(|_| "extras store unavailable")?;
+        match src {
+            Some(src) => {
+                store.transfer(dst, src, source_class != "android/content/Intent", replace)
+            }
+            None => store.discard(dst),
+        }
+        Ok(if fluent {
+            Reply::LocalAlias(self.receiver)
+        } else {
+            Reply::Bits(0)
+        })
+    }
     pub(super) fn intent_extras(
         &self,
         kind: u32,
@@ -150,6 +223,19 @@ impl Call<'_> {
         use ValueType::*;
         // Android primitive overloads; do not treat an unknown overload as
         // a successful mutation. This is not Parcel or Java-object storage.
+        if kind == 0 && matches!(name, "putExtras" | "replaceExtras") {
+            let class = match sig {
+                "(Landroid/os/Bundle;)Landroid/content/Intent;" => "android/os/Bundle",
+                "(Landroid/content/Intent;)Landroid/content/Intent;" => "android/content/Intent",
+                _ => return Ok(Reply::Unmatched),
+            };
+            return self.copy_extras(
+                arg(0)?,
+                "android/content/Intent",
+                class,
+                name == "replaceExtras",
+            );
+        }
         let op = match (kind, name, sig) {
             (0, "getExtras", "()Landroid/os/Bundle;") => None,
             (0, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;") => Some(Op::Put(Int)),
@@ -164,7 +250,7 @@ impl Call<'_> {
                 if s.starts_with("(Ljava/lang/String;")
                     && s.ends_with(")Landroid/content/Intent;") =>
             {
-                return Err("unsupported Intent extra value type")
+                return Ok(unsupported_value())
             }
             _ => return Ok(Reply::Unmatched),
         };
@@ -203,7 +289,24 @@ impl Call<'_> {
         signature: &str,
         arg: impl Fn(usize) -> Result<u64, &'static str>,
     ) -> Result<Reply, &'static str> {
+        if kind == 6 && name == "putAll" {
+            let source_class = match (class, signature) {
+                ("android/os/Bundle", "(Landroid/os/Bundle;)V") => "android/os/Bundle",
+                (_, "(Landroid/os/PersistableBundle;)V") => "android/os/PersistableBundle",
+                _ => return Ok(Reply::Unmatched),
+            };
+            return self.copy_extras(arg(0)?, class, source_class, false);
+        }
         let Some(op) = Op::method(kind, name, signature) else {
+            // Do not let the generic void fallback silently accept an object or
+            // array write: a later snapshot would appear complete but lose data.
+            if kind == 6
+                && name.starts_with("put")
+                && signature.starts_with("(Ljava/lang/String;")
+                && signature.ends_with(")V")
+            {
+                return Ok(unsupported_value());
+            }
             return Ok(Reply::Unmatched);
         };
         let receiver = self.object(self.receiver)?;
@@ -251,7 +354,7 @@ impl Call<'_> {
                 0
             }
             Op::Size => store.0.get(&id).map_or(0, |f| f.len() as u64),
-            Op::Empty => u64::from(!store.0.contains_key(&id)),
+            Op::Empty => u64::from(store.0.get(&id).is_none_or(|f| f.len() == 0)),
             Op::Clear => {
                 store.discard(id);
                 0
@@ -259,6 +362,12 @@ impl Call<'_> {
         };
         Ok(Reply::Bits(result))
     }
+}
+fn unsupported_value() -> Reply {
+    Reply::Throw(
+        "java/lang/UnsupportedOperationException",
+        "unsupported extras value type",
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -461,17 +570,136 @@ mod tests {
             store.bundles.lock().unwrap().read(2, None),
             Some(Scalar::Long(u64::MAX))
         );
-        assert!(call
-            .intent_extras(
+        assert!(matches!(
+            call.intent_extras(
                 0,
                 "putExtra",
                 "(Ljava/lang/String;Ljava/io/Serializable;)Landroid/content/Intent;",
                 args
-            )
-            .is_err());
+            ),
+            Ok(Reply::Throw("java/lang/UnsupportedOperationException", _))
+        ));
         assert!(matches!(
             call.intent_extras(3, "getIntExtra", "(Ljava/lang/String;I)I", args),
             Ok(Reply::Unmatched)
+        ));
+    }
+    #[test]
+    fn collection_copy_is_owned_and_distinguishes_empty_from_absent() {
+        let mut b = Bundles::default();
+        let a = Some(&b"a"[..]);
+        let k = Some(&b"b"[..]);
+        b.set(1, None, Scalar::Bool(false));
+        b.set(1, a, Scalar::Int(u32::MAX));
+        b.set(2, a, Scalar::Long(u64::MAX));
+        b.set(2, k, Scalar::Bool(true));
+        b.transfer(2, 1, true, false);
+        assert_eq!(b.read(2, a), Some(Scalar::Int(u32::MAX)));
+        assert_eq!(b.read(2, k), Some(Scalar::Bool(true)));
+        assert_eq!(b.read(2, None), Some(Scalar::Bool(false)));
+        b.set(1, a, Scalar::Int(2));
+        assert_ne!(b.read(1, a), b.read(2, a));
+        b.transfer(2, 1, true, true);
+        assert_eq!(b.read(2, a), Some(Scalar::Int(2)));
+        assert_eq!(b.read(2, k), None);
+        b.transfer(2, 2, false, true); // alias to the same Intent
+        assert_eq!(b.0[&2].len(), 2);
+        b.transfer(2, 900, false, false); // source Intent has no extras
+        assert_eq!(b.0[&2].len(), 2);
+        b.transfer(2, 900, false, true);
+        assert!(!b.0.contains_key(&2));
+        b.transfer(2, 900, true, false); // empty Bundle is present
+        assert_eq!(b.0[&2].len(), 0);
+        b.transfer(3, 2, false, true);
+        b.discard(2);
+        assert_eq!(b.0[&3].len(), 0);
+    }
+    #[test]
+    fn exact_android_copy_descriptors_validate_source_before_mutating() {
+        use crate::jni::{
+            handles::{Entry, GLOBAL_OBJECT},
+            locals::Locals,
+            payload::{Payload, Store},
+        };
+        let mut store = Store::default();
+        for (n, name) in [
+            (1, "android/content/Intent"),
+            (2, "android/os/Bundle"),
+            (3, "android/os/PersistableBundle"),
+        ] {
+            store
+                .put(
+                    GLOBAL_OBJECT,
+                    n,
+                    Entry {
+                        identity: n,
+                        backend: 0,
+                        payload: Payload {
+                            method: 0,
+                            name: name.as_bytes().into(),
+                        },
+                    },
+                    b"",
+                )
+                .unwrap();
+        }
+        let locals = Locals::default();
+        let intent = Call {
+            store: &store,
+            thread: 1,
+            locals: &locals,
+            files: None,
+            receiver: 1,
+            args: 0,
+        };
+        let bundle = Call {
+            receiver: 2,
+            ..intent
+        };
+        const B: &str = "(Landroid/os/Bundle;)Landroid/content/Intent;";
+        const I: &str = "(Landroid/content/Intent;)Landroid/content/Intent;";
+        const PB: &str = "(Landroid/os/PersistableBundle;)V";
+        store
+            .bundles
+            .lock()
+            .unwrap()
+            .set(3, None, Scalar::Long(u64::MAX));
+        assert!(matches!(
+            bundle.bundle(6, "android/os/BaseBundle", "putAll", PB, |_| Ok(3)),
+            Ok(Reply::Bits(0))
+        ));
+        assert!(matches!(
+            intent.intent_extras(0, "putExtras", B, |_| Ok(2)),
+            Ok(Reply::LocalAlias(1))
+        ));
+        assert!(matches!(
+            intent.intent_extras(0, "replaceExtras", I, |_| Ok(0)),
+            Ok(Reply::Throw("java/lang/NullPointerException", _))
+        ));
+        assert!(intent
+            .intent_extras(0, "replaceExtras", B, |_| Ok(3))
+            .is_err()); // sibling, not Bundle
+        assert!(matches!(
+            bundle.bundle(
+                6,
+                "android/os/Bundle",
+                "putParcelable",
+                "(Ljava/lang/String;Landroid/os/Parcelable;)V",
+                |_| panic!("unsupported value must not be dereferenced")
+            ),
+            Ok(Reply::Throw("java/lang/UnsupportedOperationException", _))
+        ));
+        assert_eq!(
+            store.bundles.lock().unwrap().read(1, None),
+            Some(Scalar::Long(u64::MAX))
+        );
+        assert!(matches!(
+            intent.intent_extras(0, "replaceExtras", B, |_| Ok(0)),
+            Ok(Reply::LocalAlias(1))
+        ));
+        assert!(matches!(
+            intent.intent_extras(0, "getExtras", "()Landroid/os/Bundle;", |_| Err("not used")),
+            Ok(Reply::Bits(0))
         ));
     }
     #[test]

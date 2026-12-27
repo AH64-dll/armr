@@ -1,6 +1,7 @@
 //! Android framework fields, dispatched by the declaring class of the field ID.
 mod activity_info;
 pub mod arrays;
+mod attachment;
 mod audio_device_info;
 mod audio_manager;
 mod build;

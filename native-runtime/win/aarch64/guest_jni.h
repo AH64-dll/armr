@@ -36,7 +36,6 @@ class Aarch64ImportRegistry;
 class BionicFileSystem;
 class BionicThreadState;
 class GuestAddressSpace;
-class GuestFunctionTable;
 class GuestHeap;
 
 struct GuestJniCompatibilityConfig {
@@ -649,8 +648,7 @@ private:
     bool ResolveRegisteredNativeTarget(RegisteredNativeHandle handle,
                                        std::uint64_t* function,
                                        std::string* error) const;
-    bool BuildEnvironmentLocked(std::uint64_t thread_handle,
-                                std::string* error);
+    bool HasEnvironmentLocked(std::uint64_t thread) const;
     bool DeleteLocalReference(std::uint64_t reference,
                               std::string* error);
     bool DeleteLocalReferenceLocked(std::uint64_t reference,
@@ -688,10 +686,7 @@ private:
     BionicFileSystem* files_ = nullptr;
     GuestJniBackend* backend_ = nullptr;
     const Aarch64ImportRegistry* imports_ = nullptr;
-    std::unique_ptr<GuestFunctionTable> vm_;
-    std::unordered_map<std::uint64_t,
-                       std::unique_ptr<GuestFunctionTable>>
-        environments_;
+    ArmrJniVm* vm_tables_ = nullptr;
     struct ClassReference {
         std::uint64_t identity;
         std::string type;

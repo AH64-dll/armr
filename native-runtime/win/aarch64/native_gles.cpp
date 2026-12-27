@@ -220,8 +220,10 @@ void APIENTRY glTexBuffer(GLenum target, GLenum internalformat,
 #include "native_gles.h"
 #include "native_gles_pack_scope.h"
 
+#include "armr_frame_timing.h"
 #include "armr_gfx_present.h"
 #include "armr_gfx_unpack.h"
+#include "armr_gfx_uniform.h"
 
 #include "guest_address_space.h"
 #include "guest_heap.h"
@@ -2309,105 +2311,6 @@ bool NativeGles::RegisterImports(Aarch64ImportRegistry* registry,
             error))
         return false;
     if (!registry->Register(
-            "glUniform1i",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const std::int32_t value =
-                    static_cast<std::int32_t>((*registers)[1]);
-                (*registers)[0] = 0;
-                return Uniform1i(location, value, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform1f",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const float value = FloatArgument(*registers, 0);
-                (*registers)[0] = 0;
-                return Uniform1f(location, value, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform1fv",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const std::int32_t count =
-                    static_cast<std::int32_t>((*registers)[1]);
-                const std::uint64_t values = (*registers)[2];
-                (*registers)[0] = 0;
-                return Uniform1fv(location, count, values, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2fv",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const std::int32_t count =
-                    static_cast<std::int32_t>((*registers)[1]);
-                const std::uint64_t values = (*registers)[2];
-                (*registers)[0] = 0;
-                return Uniform2fv(location, count, values, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4f",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const float x = FloatArgument(*registers, 0);
-                const float y = FloatArgument(*registers, 1);
-                const float z = FloatArgument(*registers, 2);
-                const float w = FloatArgument(*registers, 3);
-                (*registers)[0] = 0;
-                return Uniform4f(location, x, y, z, w, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4fv",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const std::int32_t count =
-                    static_cast<std::int32_t>((*registers)[1]);
-                const std::uint64_t values = (*registers)[2];
-                (*registers)[0] = 0;
-                return Uniform4fv(location, count, values, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniformMatrix4fv",
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* dispatch_error) {
-                const std::int32_t location =
-                    static_cast<std::int32_t>((*registers)[0]);
-                const std::int32_t count =
-                    static_cast<std::int32_t>((*registers)[1]);
-                const bool transpose =
-                    static_cast<std::uint8_t>((*registers)[2]) != 0;
-                const std::uint64_t values = (*registers)[3];
-                (*registers)[0] = 0;
-                return UniformMatrix4fv(location, count, transpose, values,
-                                        dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
             "glDrawElements",
             [this](Aarch64ImportRegistry::Registers* registers,
                    std::string* dispatch_error) {
@@ -2462,6 +2365,85 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
         ClearGlErrors();
         return true;
     };
+    static_assert(sizeof(GLfloat) == 4 && sizeof(GLint) == 4 &&
+                  sizeof(GLuint) == 4);
+    // Rust owns the complete GLES uniform setter registry and its AAPCS64
+    // decode. Only the synchronous, correctly typed GLES call stays here;
+    // scalar forms use the equivalent count-one vector form.
+    for (std::uint32_t op = 0; const char* name = armr_uniform_name_v1(op); ++op) {
+        if (!registry->Register(
+                name,
+                [this, gate, op, name](Aarch64ImportRegistry::Registers* r,
+                                      std::string* dispatch_error) {
+                    ArmrGlesUniformArgsV1 args{};
+                    for (std::size_t i = 0; i < 5; ++i) args.x[i] = (*r)[i];
+                    for (std::size_t i = 0; i < 4; ++i)
+                        std::memcpy(&args.s[i], r->vector[i].data(), sizeof(args.s[i]));
+                    (*r)[0] = 0;
+                    if (!gate(name, dispatch_error)) return false;
+                    const auto drive = [](void*, std::uint32_t kind, std::uint32_t cols,
+                                          std::uint32_t rows, std::int32_t loc,
+                                          std::int32_t count, std::uint32_t trans,
+                                          const void* values) noexcept -> std::uint32_t {
+                        if (kind == ARMR_UNIFORM_FLOAT) {
+                            using Fn = void (APIENTRY *)(GLint, GLsizei, const GLfloat*);
+                            const Fn functions[] = {glUniform1fv, glUniform2fv, glUniform3fv, glUniform4fv};
+                            functions[cols-1](loc, count, static_cast<const GLfloat*>(values));
+                        } else if (kind == ARMR_UNIFORM_INT) {
+                            using Fn = void (APIENTRY *)(GLint, GLsizei, const GLint*);
+                            const Fn functions[] = {glUniform1iv, glUniform2iv, glUniform3iv, glUniform4iv};
+                            functions[cols-1](loc, count, static_cast<const GLint*>(values));
+                        } else if (kind == ARMR_UNIFORM_UINT) {
+                            using Fn = void (APIENTRY *)(GLint, GLsizei, const GLuint*);
+                            const Fn functions[] = {glUniform1uiv, glUniform2uiv, glUniform3uiv, glUniform4uiv};
+                            functions[cols-1](loc, count, static_cast<const GLuint*>(values));
+                        } else {
+                            using Fn = void (APIENTRY *)(GLint, GLsizei, GLboolean, const GLfloat*);
+                            const Fn square[] = {glUniformMatrix2fv, glUniformMatrix3fv, glUniformMatrix4fv};
+                            Fn fn = nullptr;
+                            if (cols == rows) {
+                                fn = square[cols-2];
+                            } else {
+                                // The API signatures and calling convention
+                                // are identical for all six rectangular forms.
+                                const char* rectangular[3][3] = {
+                                    {nullptr, "glUniformMatrix2x3fv", "glUniformMatrix2x4fv"},
+                                    {"glUniformMatrix3x2fv", nullptr, "glUniformMatrix3x4fv"},
+                                    {"glUniformMatrix4x2fv", "glUniformMatrix4x3fv", nullptr}};
+                                fn = reinterpret_cast<Fn>(eglGetProcAddress(rectangular[cols-2][rows-2]));
+                            }
+                            if (!fn) return GL_INVALID_OPERATION;
+                            fn(loc, count, static_cast<GLboolean>(trans), static_cast<const GLfloat*>(values));
+                        }
+                        return glGetError();
+                    };
+                    const auto read = [](void* ctx, std::uint64_t address,
+                                         void* out, std::size_t bytes) noexcept -> std::uint32_t {
+                        // This preflight is only necessary before a guest
+                        // array access. Scalar and no-op setters go straight
+                        // to the driver, with no extra GL state query.
+                        GLint active = 0;
+                        glGetIntegerv(GL_CURRENT_PROGRAM, &active);
+                        const auto query_error = glGetError();
+                        if (query_error != GL_NO_ERROR) return query_error;
+                        if (active == 0) return GL_INVALID_OPERATION;
+                        if (address == 0 ||
+                            address > UINT64_MAX - (bytes-1))
+                            return ARMR_UNIFORM_BAD_MEMORY;
+                        try {
+                            return static_cast<GuestAddressSpace*>(ctx)->Read(address, out, bytes)
+                                ? 0 : ARMR_UNIFORM_BAD_MEMORY;
+                        } catch (...) { return ARMR_UNIFORM_BAD_MEMORY; }
+                    };
+                    const auto status = armr_uniform_dispatch_v1(op, &args, memory_, drive, read);
+                    if (status == ARMR_UNIFORM_BAD_MEMORY) {
+                        SetError(dispatch_error, std::string(name) + " guest values are invalid");
+                        return false;
+                    }
+                    if (pending_guest_gl_error_ == 0) pending_guest_gl_error_ = status;
+                    return true;
+                }, error)) return false;
+    }
     // GLES1-only hint targets have no GLES2/3 meaning; accept them without
     // touching the host context.
     constexpr GLenum kPerspectiveCorrectionHint = 0x8190;
@@ -5062,125 +5044,6 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             },
             error))
         return false;
-    // Unsigned uniforms.
-    if (!registry->Register(
-            "glUniform1ui",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                         std::string* dispatch_error) {
-                if (!gate("glUniform1ui", dispatch_error)) return false;
-                glUniform1ui(static_cast<GLint>((*registers)[0]),
-                             static_cast<GLuint>((*registers)[1]));
-                (*registers)[0] = 0;
-                return CheckGlCall("glUniform1ui", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2ui",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                         std::string* dispatch_error) {
-                if (!gate("glUniform2ui", dispatch_error)) return false;
-                glUniform2ui(static_cast<GLint>((*registers)[0]),
-                             static_cast<GLuint>((*registers)[1]),
-                             static_cast<GLuint>((*registers)[2]));
-                (*registers)[0] = 0;
-                return CheckGlCall("glUniform2ui", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3ui",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                         std::string* dispatch_error) {
-                if (!gate("glUniform3ui", dispatch_error)) return false;
-                glUniform3ui(static_cast<GLint>((*registers)[0]),
-                             static_cast<GLuint>((*registers)[1]),
-                             static_cast<GLuint>((*registers)[2]),
-                             static_cast<GLuint>((*registers)[3]));
-                (*registers)[0] = 0;
-                return CheckGlCall("glUniform3ui", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4ui",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                         std::string* dispatch_error) {
-                if (!gate("glUniform4ui", dispatch_error)) return false;
-                glUniform4ui(static_cast<GLint>((*registers)[0]),
-                             static_cast<GLuint>((*registers)[1]),
-                             static_cast<GLuint>((*registers)[2]),
-                             static_cast<GLuint>((*registers)[3]),
-                             static_cast<GLuint>((*registers)[4]));
-                (*registers)[0] = 0;
-                return CheckGlCall("glUniform4ui", dispatch_error);
-            },
-            error))
-        return false;
-    const auto uniform_uiv =
-        [this, gate](const char* name, int width,
-                     void (*call)(GLint, GLsizei, const GLuint*),
-                     Aarch64ImportRegistry::Registers* registers,
-                     std::string* dispatch_error) -> bool {
-        const GLint location = static_cast<GLint>((*registers)[0]);
-        const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-        const std::uint64_t value = (*registers)[2];
-        (*registers)[0] = 0;
-        if (count < 0 || count > 4096) {
-            LatchInvalidValueError();
-            return true;
-        }
-        std::vector<GLuint> host_value(
-            static_cast<std::size_t>(count) *
-                static_cast<std::size_t>(width),
-            0);
-        if (count != 0 &&
-            !memory_->Read(value, host_value.data(),
-                           host_value.size() * sizeof(GLuint))) {
-            SetError(dispatch_error,
-                     std::string(name) + " values are unreadable");
-            return false;
-        }
-        if (!gate(name, dispatch_error)) return false;
-        call(location, count, host_value.data());
-        return CheckGlCall(name, dispatch_error);
-    };
-    if (!registry->Register(
-            "glUniform1uiv",
-            [this, uniform_uiv](Aarch64ImportRegistry::Registers* registers,
-                                std::string* dispatch_error) {
-                return uniform_uiv("glUniform1uiv", 1, glUniform1uiv,
-                                   registers, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2uiv",
-            [this, uniform_uiv](Aarch64ImportRegistry::Registers* registers,
-                                std::string* dispatch_error) {
-                return uniform_uiv("glUniform2uiv", 2, glUniform2uiv,
-                                   registers, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3uiv",
-            [this, uniform_uiv](Aarch64ImportRegistry::Registers* registers,
-                                std::string* dispatch_error) {
-                return uniform_uiv("glUniform3uiv", 3, glUniform3uiv,
-                                   registers, dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4uiv",
-            [this, uniform_uiv](Aarch64ImportRegistry::Registers* registers,
-                                std::string* dispatch_error) {
-                return uniform_uiv("glUniform4uiv", 4, glUniform4uiv,
-                                   registers, dispatch_error);
-            },
-            error))
-        return false;
     // Remaining ES3 queries.
     if (!registry->Register(
             "glGetFragDataLocation",
@@ -5547,7 +5410,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
             "glGetError",
             [this](Aarch64ImportRegistry::Registers* registers,
                    std::string*) {
-                if (!initialized_ || shutdown_ || !is_current()) {
+                if (shutdown_ || eglGetCurrentContext() == EGL_NO_CONTEXT) {
                     (*registers)[0] = static_cast<std::uint64_t>(
                         GL_NO_ERROR);
                     return true;
@@ -6659,283 +6522,6 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                         shader_program_names_.end())
                     shader_names_.erase(shader);
                 return true;
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform1iv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const std::uint64_t value = (*registers)[2];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) > kMaxQueryElements) {
-                    SetError(dispatch_error,
-                             "glUniform1iv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLint> host(static_cast<std::size_t>(count), 0);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLint))) {
-                    SetError(dispatch_error, "glUniform1iv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniform1iv", dispatch_error)) return false;
-                glUniform1iv(location, count, host.data());
-                return CheckGlCall("glUniform1iv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2f",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 0);
-                const float y = FloatArgument(*registers, 1);
-                (*registers)[0] = 0;
-                if (!gate("glUniform2f", dispatch_error)) return false;
-                glUniform2f(location, x, y);
-                return CheckGlCall("glUniform2f", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2i",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLint x = static_cast<GLint>((*registers)[1]);
-                const GLint y = static_cast<GLint>((*registers)[2]);
-                (*registers)[0] = 0;
-                if (!gate("glUniform2i", dispatch_error)) return false;
-                glUniform2i(location, x, y);
-                return CheckGlCall("glUniform2i", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform2iv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const std::uint64_t value = (*registers)[2];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 2U > kMaxQueryElements) {
-                    SetError(dispatch_error,
-                             "glUniform2iv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLint> host(static_cast<std::size_t>(count) * 2U,
-                                        0);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLint))) {
-                    SetError(dispatch_error, "glUniform2iv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniform2iv", dispatch_error)) return false;
-                glUniform2iv(location, count, host.data());
-                return CheckGlCall("glUniform2iv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3f",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const float x = FloatArgument(*registers, 0);
-                const float y = FloatArgument(*registers, 1);
-                const float z = FloatArgument(*registers, 2);
-                (*registers)[0] = 0;
-                if (!gate("glUniform3f", dispatch_error)) return false;
-                glUniform3f(location, x, y, z);
-                return CheckGlCall("glUniform3f", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3fv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const std::uint64_t value = (*registers)[2];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 3U > kMaxQueryElements) {
-                    SetError(dispatch_error,
-                             "glUniform3fv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLfloat> host(
-                    static_cast<std::size_t>(count) * 3U, 0.0F);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLfloat))) {
-                    SetError(dispatch_error, "glUniform3fv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniform3fv", dispatch_error)) return false;
-                glUniform3fv(location, count, host.data());
-                return CheckGlCall("glUniform3fv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3i",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLint x = static_cast<GLint>((*registers)[1]);
-                const GLint y = static_cast<GLint>((*registers)[2]);
-                const GLint z = static_cast<GLint>((*registers)[3]);
-                (*registers)[0] = 0;
-                if (!gate("glUniform3i", dispatch_error)) return false;
-                glUniform3i(location, x, y, z);
-                return CheckGlCall("glUniform3i", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform3iv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const std::uint64_t value = (*registers)[2];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 3U > kMaxQueryElements) {
-                    SetError(dispatch_error,
-                             "glUniform3iv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLint> host(static_cast<std::size_t>(count) * 3U,
-                                        0);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLint))) {
-                    SetError(dispatch_error, "glUniform3iv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniform3iv", dispatch_error)) return false;
-                glUniform3iv(location, count, host.data());
-                return CheckGlCall("glUniform3iv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4i",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLint x = static_cast<GLint>((*registers)[1]);
-                const GLint y = static_cast<GLint>((*registers)[2]);
-                const GLint z = static_cast<GLint>((*registers)[3]);
-                const GLint w = static_cast<GLint>((*registers)[4]);
-                (*registers)[0] = 0;
-                if (!gate("glUniform4i", dispatch_error)) return false;
-                glUniform4i(location, x, y, z, w);
-                return CheckGlCall("glUniform4i", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniform4iv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const std::uint64_t value = (*registers)[2];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 4U > kMaxQueryElements) {
-                    SetError(dispatch_error,
-                             "glUniform4iv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLint> host(static_cast<std::size_t>(count) * 4U,
-                                        0);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLint))) {
-                    SetError(dispatch_error, "glUniform4iv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniform4iv", dispatch_error)) return false;
-                glUniform4iv(location, count, host.data());
-                return CheckGlCall("glUniform4iv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniformMatrix2fv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const GLboolean transpose =
-                    static_cast<GLboolean>((*registers)[2] & 0xffU);
-                const std::uint64_t value = (*registers)[3];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 4U > kMaxQueryElements) {
-                    SetError(
-                        dispatch_error,
-                        "glUniformMatrix2fv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLfloat> host(static_cast<std::size_t>(count) * 4U,
-                                          0.0F);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLfloat))) {
-                    SetError(dispatch_error,
-                             "glUniformMatrix2fv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniformMatrix2fv", dispatch_error)) return false;
-                glUniformMatrix2fv(location, count, transpose, host.data());
-                return CheckGlCall("glUniformMatrix2fv", dispatch_error);
-            },
-            error))
-        return false;
-    if (!registry->Register(
-            "glUniformMatrix3fv",
-            [this, gate](Aarch64ImportRegistry::Registers* registers,
-                          std::string* dispatch_error) {
-                const GLint location = static_cast<GLint>((*registers)[0]);
-                const GLsizei count = static_cast<GLsizei>((*registers)[1]);
-                const GLboolean transpose =
-                    static_cast<GLboolean>((*registers)[2] & 0xffU);
-                const std::uint64_t value = (*registers)[3];
-                (*registers)[0] = 0;
-                if (count < 0 ||
-                    static_cast<std::size_t>(count) * 9U > kMaxQueryElements) {
-                    SetError(
-                        dispatch_error,
-                        "glUniformMatrix3fv count exceeds the supported bound");
-                    return false;
-                }
-                std::vector<GLfloat> host(static_cast<std::size_t>(count) * 9U,
-                                          0.0F);
-                if (count != 0 && value != 0 &&
-                    !memory_->Read(value, host.data(),
-                                   host.size() * sizeof(GLfloat))) {
-                    SetError(dispatch_error,
-                             "glUniformMatrix3fv value is unreadable");
-                    return false;
-                }
-                if (!gate("glUniformMatrix3fv", dispatch_error)) return false;
-                glUniformMatrix3fv(location, count, transpose, host.data());
-                return CheckGlCall("glUniformMatrix3fv", dispatch_error);
             },
             error))
         return false;
@@ -8196,7 +7782,9 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
     // it (ANGLE's D3D11 backbuffer is natively BGRA) so the blit needs no
     // per-pixel swizzle. Falls back to RGBA + an in-place host swizzle.
     std::vector<std::uint8_t>* sampled_pixels = nullptr;
-    const auto gdi_started = std::chrono::steady_clock::now();
+    const bool measure_gdi = gdi_present_ && bound_framebuffer_ == 0;
+    const auto gdi_started = measure_gdi ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
     // Do not let a guest pixel-pack buffer or a non-default row layout
     // redirect/reshape this host-owned, tightly-packed readback.
     gles_detail::TightReadback host_pack;
@@ -8257,26 +7845,9 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
         }
 #endif
     }
-    {
-        // Measure what the GDI fallback costs per frame so a speed change can
-        // be judged from a normal run's log.
-        const auto now = std::chrono::steady_clock::now();
-        if (present_cost_frames_ == 0) present_cost_window_start_ = now;
-        present_cost_gdi_ += now - gdi_started;
-        if (++present_cost_frames_ == 120) {
-            using ms = std::chrono::duration<double, std::milli>;
-            const double frames = static_cast<double>(present_cost_frames_);
-            const double interval =
-                ms(now - present_cost_window_start_).count() / (frames - 1.0);
-            std::printf("ISOMR_PRESENT_COST frames=%zu gdi=%d "
-                        "gdi_ms_per_frame=%.2f frame_interval_ms=%.2f\n",
-                        present_cost_frames_, gdi_present_ ? 1 : 0,
-                        ms(present_cost_gdi_).count() / frames, interval);
-            std::fflush(stdout);
-            present_cost_frames_ = 0;
-            present_cost_gdi_ = std::chrono::nanoseconds::zero();
-        }
-    }
+    const auto gdi_elapsed = measure_gdi
+        ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - gdi_started)
+        : std::chrono::nanoseconds::zero();
     // A sampled GDI frame is already in host memory (BGRA). Direct
     // presentation performs a readback only on a diagnostic/capture frame.
     if (sample_present && sampled_pixels == nullptr && bound_framebuffer_ == 0) {
@@ -8335,6 +7906,45 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
         SetError(error, "native GLES eglSwapBuffers failed with EGL error " +
                             std::to_string(eglGetError()));
         return false;
+    }
+    // Timestamp successful Present calls only, after the actual swap when the
+    // context has a surface. This is host loop pacing, not GPU or scanout time.
+    // Order timestamps under the lock in case a guest render thread presents.
+    ArmrFrameTimings timing{};
+    std::size_t samples = 0, completed = 0;
+    double gdi_ms = 0.0;
+    {
+        std::lock_guard lock(present_timing_mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (have_present_cost_tick_) {
+            present_intervals_ns_[present_interval_count_++] =
+                static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    now - last_present_cost_tick_).count());
+        }
+        have_present_cost_tick_ = true;
+        last_present_cost_tick_ = now;
+        present_cost_gdi_ += gdi_elapsed;
+        if (++present_cost_frames_ == present_intervals_ns_.size()) {
+            samples = present_interval_count_;
+            if (armr_frame_timings(present_intervals_ns_.data(), samples, &timing)) {
+                completed = present_cost_frames_;
+                gdi_ms = std::chrono::duration<double, std::milli>(present_cost_gdi_).count() /
+                         static_cast<double>(completed);
+            }
+            present_interval_count_ = 0;
+            present_cost_frames_ = 0;
+            present_cost_gdi_ = std::chrono::nanoseconds::zero();
+        }
+    }
+    if (completed) {
+        constexpr double ns_per_ms = 1'000'000.0;
+        std::printf("ISOMR_PRESENT_COST frames=%zu gdi=%d gdi_ms_per_frame=%.2f "
+                    "frame_interval_ms=%.2f frame_samples=%zu p50_ms=%.3f "
+                    "p95_ms=%.3f p99_ms=%.3f max_ms=%.3f\n",
+                    completed, gdi_present_ ? 1 : 0, gdi_ms, timing.mean_ns / ns_per_ms,
+                    samples, timing.p50_ns / ns_per_ms, timing.p95_ns / ns_per_ms,
+                    timing.p99_ns / ns_per_ms, timing.max_ns / ns_per_ms);
+        std::fflush(stdout);
     }
     ++present_count_;
     PaceAfterSwap();
@@ -11893,190 +11503,6 @@ bool NativeGles::UseProgram(std::uint32_t program, std::string* error) {
     }
     bound_program_ = program;
     return true;
-}
-
-bool NativeGles::Uniform1i(std::int32_t location, std::int32_t value,
-                           std::string* error) {
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform1i requires an owned current program and context");
-        return false;
-    }
-    ClearGlErrors();
-    glUniform1i(static_cast<GLint>(location), static_cast<GLint>(value));
-    return CheckGlCall("glUniform1i", error);
-}
-
-bool NativeGles::Uniform1f(std::int32_t location, float value,
-                           std::string* error) {
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform1f requires an owned current program and context");
-        return false;
-    }
-    ClearGlErrors();
-    glUniform1f(static_cast<GLint>(location), static_cast<GLfloat>(value));
-    return CheckGlCall("glUniform1f", error);
-}
-
-bool NativeGles::Uniform1fv(std::int32_t location, std::int32_t count,
-                            std::uint64_t values, std::string* error) {
-    constexpr std::size_t kMaximumFloats =
-        (64U * 1024U * 1024U) / sizeof(GLfloat);
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform1fv requires an owned current program and context");
-        return false;
-    }
-    if (count < 0 ||
-        static_cast<std::size_t>(count) > kMaximumFloats) {
-        SetError(error, "native GLES glUniform1fv count is out of range");
-        return false;
-    }
-    if (location == -1) return true;
-    std::vector<GLfloat> host_values(static_cast<std::size_t>(count));
-    if (!host_values.empty() &&
-        (values == 0 ||
-         !memory_->Read(values, host_values.data(),
-                        host_values.size() * sizeof(host_values.front())))) {
-        SetError(error, "native GLES glUniform1fv guest values are invalid");
-        return false;
-    }
-    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
-    // the null value pointer that goes with it, so skip the call.
-    if (count == 0) return true;
-    ClearGlErrors();
-    glUniform1fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
-                 host_values.empty() ? nullptr : host_values.data());
-    return CheckGlCall("glUniform1fv", error);
-}
-
-bool NativeGles::Uniform2fv(std::int32_t location, std::int32_t count,
-                            std::uint64_t values, std::string* error) {
-    constexpr std::size_t kMaximumFloats =
-        (64U * 1024U * 1024U) / sizeof(GLfloat);
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform2fv requires an owned current program and context");
-        return false;
-    }
-    if (count < 0 ||
-        static_cast<std::size_t>(count) > kMaximumFloats / 2U) {
-        SetError(error, "native GLES glUniform2fv count is out of range");
-        return false;
-    }
-    if (location == -1) return true;
-    std::vector<GLfloat> host_values(static_cast<std::size_t>(count) * 2U);
-    if (!host_values.empty() &&
-        (values == 0 ||
-         !memory_->Read(values, host_values.data(),
-                        host_values.size() * sizeof(host_values.front())))) {
-        SetError(error, "native GLES glUniform2fv guest values are invalid");
-        return false;
-    }
-    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
-    // the null value pointer that goes with it, so skip the call.
-    if (count == 0) return true;
-    ClearGlErrors();
-    glUniform2fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
-                 host_values.empty() ? nullptr : host_values.data());
-    return CheckGlCall("glUniform2fv", error);
-}
-
-bool NativeGles::Uniform4f(std::int32_t location, float x, float y, float z,
-                           float w, std::string* error) {
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform4f requires an owned current program and context");
-        return false;
-    }
-    ClearGlErrors();
-    glUniform4f(static_cast<GLint>(location), static_cast<GLfloat>(x),
-                static_cast<GLfloat>(y), static_cast<GLfloat>(z),
-                static_cast<GLfloat>(w));
-    return CheckGlCall("glUniform4f", error);
-}
-
-bool NativeGles::Uniform4fv(std::int32_t location, std::int32_t count,
-                            std::uint64_t values, std::string* error) {
-    constexpr std::size_t kMaximumFloats =
-        (64U * 1024U * 1024U) / sizeof(GLfloat);
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniform4fv requires an owned current program and context");
-        return false;
-    }
-    if (count < 0 ||
-        static_cast<std::size_t>(count) > kMaximumFloats / 4U) {
-        SetError(error, "native GLES glUniform4fv count is out of range");
-        return false;
-    }
-    if (location == -1) return true;
-    std::vector<GLfloat> host_values(static_cast<std::size_t>(count) * 4U);
-    if (!host_values.empty() &&
-        (values == 0 ||
-         !memory_->Read(values, host_values.data(),
-                        host_values.size() * sizeof(host_values.front())))) {
-        SetError(error, "native GLES glUniform4fv guest values are invalid");
-        return false;
-    }
-    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
-    // the null value pointer that goes with it, so skip the call.
-    if (count == 0) return true;
-    ClearGlErrors();
-    glUniform4fv(static_cast<GLint>(location), static_cast<GLsizei>(count),
-                 host_values.empty() ? nullptr : host_values.data());
-    return CheckGlCall("glUniform4fv", error);
-}
-
-bool NativeGles::UniformMatrix4fv(std::int32_t location,
-                                  std::int32_t count, bool transpose,
-                                  std::uint64_t values,
-                                  std::string* error) {
-    constexpr std::size_t kMaximumFloats =
-        (64U * 1024U * 1024U) / sizeof(GLfloat);
-    if (!initialized_ || shutdown_ || !is_current() || bound_program_ == 0 ||
-        !program_names_.contains(bound_program_)) {
-        SetError(error,
-                 "glUniformMatrix4fv requires an owned current program and "
-                 "context");
-        return false;
-    }
-    if (transpose) {
-        SetError(error,
-                 "native GLES glUniformMatrix4fv transpose must be false");
-        return false;
-    }
-    if (count < 0 ||
-        static_cast<std::size_t>(count) > kMaximumFloats / 16U) {
-        SetError(error,
-                 "native GLES glUniformMatrix4fv count is out of range");
-        return false;
-    }
-    if (location == -1) return true;
-    std::vector<GLfloat> host_values(static_cast<std::size_t>(count) * 16U);
-    if (!host_values.empty() &&
-        (values == 0 ||
-         !memory_->Read(values, host_values.data(),
-                        host_values.size() * sizeof(host_values.front())))) {
-        SetError(error,
-                 "native GLES glUniformMatrix4fv guest values are invalid");
-        return false;
-    }
-    // A zero count changes nothing (GLES 2.0 4.2.2). Some ANGLE builds reject
-    // the null value pointer that goes with it, so skip the call.
-    if (count == 0) return true;
-    ClearGlErrors();
-    glUniformMatrix4fv(
-        static_cast<GLint>(location), static_cast<GLsizei>(count), GL_FALSE,
-        host_values.empty() ? nullptr : host_values.data());
-    return CheckGlCall("glUniformMatrix4fv", error);
 }
 
 bool NativeGles::DeleteProgram(std::uint32_t program,

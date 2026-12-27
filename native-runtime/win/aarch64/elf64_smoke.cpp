@@ -1,5 +1,6 @@
 #include "rust_modules.h"
 #include "smoke_host.h"
+#include "aaudio_smoke.h"
 
 #include "aarch64_guest_session.h"
 #include "aarch64_profile_runtime.h"
@@ -539,6 +540,10 @@ int TestAarch64ProfileWorkerLifetimeSlices() {
 }  // namespace
 
 int main() {
+    const auto aaudio_fixture = isomr::host::Env("ARMR_SMOKE_OWNED_AAUDIO_FIXTURE");
+    if (!aaudio_fixture.empty())
+        return isomr::test::RunLinkedAAudioFixture<Callbacks>(
+            isomr::host::PathFromUtf8(aaudio_fixture));
     // These fixtures verify the core allocator algorithm (first-fit,
     // coalescing, free indexing, access control, OOM) with deterministic
     // tight-packing. Disable the device-allocator fidelity layer (overflow
@@ -1255,11 +1260,13 @@ int main() {
                 return true;
             };
         });
-    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 32);
+    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 96);
     isomr::NativeOpenSl opensl(
         &opensl_heap, &opensl_address_space,
         isomr::NativeOpenSlMode::kTimedDiscard, &opensl_threads);
-    if (!opensl.RegisterImports(&opensl_imports, &import_error) ||
+    isomr::NativeAAudio aaudio(&opensl_address_space);
+    if (!aaudio.RegisterImports(&opensl_imports, &import_error) ||
+        !opensl.RegisterImports(&opensl_imports, &import_error) ||
         !opensl_imports.Register(
             "isomr_host_double",
             [](isomr::Aarch64ImportRegistry::Registers* registers,
@@ -1360,6 +1367,9 @@ int main() {
             return std::pair<bool, std::uint64_t>{callbacks.valid(),
                                                   jit.GetRegister(0)};
         };
+    if (const char* failure = isomr::test::RunAAudioGuestSmoke(
+            opensl_heap, opensl_imports, guest_call)) return Fail(failure);
+    aaudio.Shutdown();
     const std::uint64_t output = opensl_heap.Allocate(8);
     const std::uint64_t interface_output = opensl_heap.Allocate(8);
     const std::uint64_t mix_output = opensl_heap.Allocate(8);

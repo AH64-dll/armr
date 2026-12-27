@@ -3,3 +3,6 @@
 *.patch text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
+
+# Byte-exact Android fixture: all platforms must package the same input.
+/tests/game/assets/hello.txt text eol=lf

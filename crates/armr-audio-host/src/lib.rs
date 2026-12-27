@@ -15,6 +15,7 @@
 //! Pacing: a write blocks until the device has played enough to make room,
 //! so guest buffer-completion callbacks follow the sound card's clock.
 
+mod aaudio;
 pub mod engine;
 pub mod ffi;
 pub mod format;

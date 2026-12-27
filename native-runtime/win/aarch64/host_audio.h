@@ -14,7 +14,11 @@
 #include <memory>
 #include <string>
 
+struct ArmrAAudioApi;
+
 namespace isomr {
+// Optional v1 extension (null for older helpers). Does not open a device.
+const ArmrAAudioApi* HostAAudioApi() noexcept;
 
 enum class HostAudioSampleKind : std::uint32_t {
     kSigned = 0,

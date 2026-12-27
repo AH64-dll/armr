@@ -176,6 +176,7 @@ add_library(ArmrElf64Loader STATIC
     rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
+    native_aaudio.cpp
     host_platform.cpp
     worker_execution_telemetry.h
     rust_registry.cpp)

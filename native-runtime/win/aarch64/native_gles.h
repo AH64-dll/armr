@@ -362,20 +362,6 @@ private:
                              std::uint64_t name, std::uint64_t* result,
                              std::string* error);
     bool UseProgram(std::uint32_t program, std::string* error);
-    bool Uniform1i(std::int32_t location, std::int32_t value,
-                   std::string* error);
-    bool Uniform1f(std::int32_t location, float value, std::string* error);
-    bool Uniform1fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform2fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform4f(std::int32_t location, float x, float y, float z, float w,
-                   std::string* error);
-    bool Uniform4fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool UniformMatrix4fv(std::int32_t location, std::int32_t count,
-                          bool transpose, std::uint64_t values,
-                          std::string* error);
     bool DeleteProgram(std::uint32_t program, std::string* error);
     bool DeletePrograms(std::string* error);
     bool DeleteShaders(std::string* error);
@@ -602,7 +588,11 @@ private:
     std::vector<std::uint8_t> present_bgra_;
     // Present cost telemetry (ISOMR_PRESENT_COST, every 120 presents): time
     // spent in the GDI readback+blit fallback versus the whole frame interval.
-    std::chrono::steady_clock::time_point present_cost_window_start_{};
+    std::mutex present_timing_mutex_;
+    std::chrono::steady_clock::time_point last_present_cost_tick_{};
+    bool have_present_cost_tick_ = false;
+    std::array<std::uint64_t, 120> present_intervals_ns_{};
+    std::size_t present_interval_count_ = 0;
     std::chrono::nanoseconds present_cost_gdi_{};
     std::size_t present_cost_frames_ = 0;
     // Set false once a GL_BGRA readback reports an error so the present path

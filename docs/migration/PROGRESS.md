@@ -28,6 +28,19 @@ The combined tree is on [astra-resume-20261227](https://github.com/AH64-dll/armr
 - The next checks exercise the actual JNI register bridge both with and without a real desktop JVM, and the **owned** Android guest through the actual CLI/host on both operating systems. An older Windows zero-payload gate does not establish that this new guest gate or a commercial game works.
 - Further work remains on VM/thread lifetimes, more JNI and GLES method families, OpenSL/AAudio, the game script/launcher, device-specific timing and physical output. Online Google features are blocked on real compatible Java/DEX and a legitimate services provider; a missing-services answer is not a service implementation.
 
+### R5: real audio, worker ownership, GLES and timing
+
+The integrated QA pull request is [#18](https://github.com/AH64-dll/armr/pull/18). R4 (`a6de858` on GitHub) passed the actual no-display Linux/JDK JNI framework gate plus the AArch64 CPU, files, waitable timer and platform tests (5/5). On #17's separate hosted Ubuntu run [52146441587](https://github.com/AH64-dll/armr/actions/runs/52146441587), the real unpacked CLI/host ran the owned ARM64 game: 87 distinct checks, 181 frames, two touches, 146 audio-buffer callbacks, and successful detached start/stop/remove. These are exact-head results, not commercial-game or physical-device evidence.
+
+The R5 combined source passed 374 Linux workspace Rust tests. It includes the following separately exercised live paths; a green pass of an older head does not replace CI on this head.
+
+- The AAudio implementation accepts the supported standard, versioned imports for output PCM. An owned linked AArch64 library ran in Dynarmic and emitted exactly 256 expected stereo frames through the Rust mixer, CPAL and a Linux virtual PCM sink. Capture, callbacks, duplex, exclusive mode and actual hardware are not established.
+- Rust owns VM and per-thread JNI function tables. Four concurrent worker attachments were exercised through a real desktop JDK and the compatibility backend; an invalid output pointer no longer creates an attachment. Primitive Intent and Bundle transfers now preserve absent versus allocated-empty and independent copies.
+- Rust now marshals all 33 GLES 3 uniform setters. Linked shaders on software Mesa read back 33/33 GLES3 and 19/19 GLES2 setters, including real arrays/matrices. Not a Windows/physical GPU assertion.
+- Host timings now measure **successful** presents and report p50/p95/p99/max intervals without dropping the boundary frame. The [measurement instructions](MEASURING-PRESENT.md) explain how to compare two equivalent runs. The owned game checks two consecutive reports. No speedup, physical 30 FPS target, Windows visual parity or universal app compatibility is claimed.
+
+Unaffected legacy startup routes remain available. The next gates are the combined native Windows and Linux jobs on this revision, further JNI/GLES/OpenSL ownership and real host measurements. Online Google APIs remain a separate managed-runtime/provider dependency; the offline checks do not turn them on.
+
 ## JNI (M5 step 8, in progress)
 
 `rust-guest-jni` stacks on #10. ABI 11 links `armr-jni` into the host.

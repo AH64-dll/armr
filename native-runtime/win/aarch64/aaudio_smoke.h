@@ -1,0 +1,128 @@
+#pragma once
+#include "guest_heap.h"
+#include "guest_address_space.h"
+#include "elf64_modules.h"
+#include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/interface/A64/config.h"
+#include "host_platform.h"
+#include "import_registry.h"
+#include "native_aaudio.h"
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+namespace isomr::test {
+// Optional stage for the repository's freestanding, self-authored ARM64 ELF.
+// Its PLT imports carry the official LIBAAUDIO version. No Android library
+// or APK is staged or executed; the normal smoke remains self-contained.
+template<class GuestCallbacks>
+int RunLinkedAAudioFixture(const std::wstring& path) {
+    std::string error;
+    GuestHeap heap(0x722000000000ULL, 256U * 1024);
+    GuestAddressSpace memory(&heap);
+    Aarch64ImportRegistry imports(0x700000000ULL, 96);
+    NativeAAudio audio(&memory);
+    if (!audio.RegisterImports(&imports, &error) || !imports.Seal(&error)) {
+        std::fprintf(stderr, "AAudio import setup: %s\n", error.c_str());
+        return 1;
+    }
+    Elf64ModuleSet modules([&](std::string_view name) { return imports.Resolve(name); },
+                           {"libaaudio.so"});
+    const auto loaded = modules.LoadRoot(path, 0x4320000000ULL);
+    if (!loaded.root) {
+        std::fprintf(stderr, "AAudio fixture load: %s\n", loaded.error.c_str());
+        return 1;
+    }
+    const auto halt = modules.FindRootExport("guest_halt");
+    const auto entry = modules.FindRootExport("guest_aaudio_play");
+    const auto scratch = heap.Allocate(1056);
+    if (!entry || !halt || !scratch || !memory.AttachModules(&modules, &error))
+        return 1;
+    GuestCallbacks callbacks(&modules, *halt, &imports, &heap);
+    Dynarmic::A64::UserConfig config;
+    config.callbacks = &callbacks;
+    Dynarmic::A64::Jit jit(config);
+    callbacks.Attach(&jit);
+    jit.SetPC(*entry);
+    jit.SetRegister(0, scratch);
+    jit.Run();
+    if (!callbacks.valid() || jit.GetRegister(0) != 0) {
+        std::fprintf(stderr, "AAudio fixture failed at guest offset %llx\n",
+                     static_cast<unsigned long long>(jit.GetPC() - *entry));
+        return 1;
+    }
+    std::puts("ARMR_LINKED_AAUDIO=pass");
+    return 0;
+}
+// Drive the private guest register trampoline, never call the Rust bridge
+// directly. ARMR_REQUIRE_AAUDIO_OUTPUT turns a missing sink into a failure.
+template<class GuestCall>
+const char* RunAAudioGuestSmoke(GuestHeap& heap, Aarch64ImportRegistry& registry,
+                                GuestCall&& guest_call) {
+    const bool required = host::EnvFlag("ARMR_REQUIRE_AAUDIO_OUTPUT");
+    if (!NativeAAudio::Available()) return required ? "aaudio-helper-not-present" : nullptr;
+    const auto mem = heap.Allocate(1056);
+    if (mem == 0) return "aaudio-guest-storage";
+    struct Storage {
+        GuestHeap& heap; std::uint64_t address;
+        ~Storage() { (void)heap.Release(address, nullptr); }
+    } storage{heap, mem};
+    const auto call = [&](const char* name, std::array<std::uint64_t, 8> args) {
+        const auto target = registry.ResolveCallable(name);
+        if (!target) return INT64_MIN;
+        const auto result = guest_call(0x1000, args, *target);
+        return result.first ? static_cast<std::int64_t>(result.second) : INT64_MIN;
+    };
+    std::uint64_t builder = 0, stream = 0;
+    if (call("AAudio_createStreamBuilder", {mem}) != 0 ||
+        !heap.Read(mem, &builder, sizeof(builder)) || !builder)
+        return "aaudio-builder";
+    if (call("AAudioStreamBuilder_setDirection", {builder, 1}) != 0 ||
+        call("AAudioStreamBuilder_openStream", {builder, mem + 8}) != -890 ||
+        !heap.Read(mem + 8, &stream, sizeof(stream)) || stream)
+        return "aaudio-input-refusal";
+    if (call("AAudioStreamBuilder_setDirection", {builder, 0}) != 0 ||
+        call("AAudioStreamBuilder_setChannelCount", {builder, 2}) != 0 ||
+        call("AAudioStreamBuilder_setSampleRate", {builder, 44100}) != 0 ||
+        call("AAudioStreamBuilder_setFormat", {builder, 1}) != 0)
+        return "aaudio-pcm-configuration";
+    const auto opened = call("AAudioStreamBuilder_openStream", {builder, mem + 8});
+    if (call("AAudioStreamBuilder_delete", {builder}) != 0 ||
+        !heap.Read(mem + 8, &stream, sizeof(stream))) return "aaudio-delete-builder";
+    if (opened == -889 && !stream && !required) {
+        std::puts("ARMR_AAUDIO_GUEST output=not-available input=refused");
+        return nullptr;
+    }
+    if (opened != 0 || !stream) return "aaudio-output-not-available";
+    if (call("AAudioStream_getFormat", {stream}) != 1 ||
+        call("AAudioStream_getSampleRate", {stream}) != 44100 ||
+        call("AAudioStream_getChannelCount", {stream}) != 2)
+        return "aaudio-negotiated-format";
+    std::array<std::int16_t,512> pcm{};
+    for (std::size_t i=0; i<pcm.size(); i+=2) {
+        pcm[i] = -8192; pcm[i+1] = 24576;
+    }
+    if (!heap.Write(mem + 32, pcm.data(), sizeof(pcm)) ||
+        call("AAudioStream_write", {stream, mem+32, 256, 0}) != 256 ||
+        call("AAudioStream_getFramesWritten", {stream}) != 256 ||
+        call("AAudioStream_getFramesRead", {stream}) != 0 ||
+        call("AAudioStream_requestStart", {stream}) != 0)
+        return "aaudio-write-start";
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    std::int64_t rendered = 0;
+    do {
+        rendered = call("AAudioStream_getFramesRead", {stream});
+        if (rendered == 256) break;
+        if (rendered < 0 || rendered > 256) return "aaudio-counter";
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < until);
+    if (rendered != 256 || call("AAudioStream_requestStop", {stream}) != 0 ||
+        call("AAudioStream_getState", {stream}) != 10 ||
+        call("AAudioStream_close", {stream}) != 0 ||
+        call("AAudioStream_requestStart", {stream}) != -892)
+        return "aaudio-drain-close";
+    std::puts("ARMR_AAUDIO_GUEST output=256-source-frames sink=host input=refused stale=refused");
+    return nullptr;
+}
+} // namespace isomr::test
