@@ -245,6 +245,18 @@ extern "C" fn armr_policy_create() -> *mut Policy {
     catch_unwind(|| Box::into_raw(Box::<Policy>::default())).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
+extern "C" fn armr_policy_create_offline() -> *mut Policy {
+    catch_unwind(|| {
+        Policy::for_offline_host()
+            .ok()
+            .map(Box::new)
+            .map(Box::into_raw)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
 unsafe extern "C" fn armr_policy_destroy(p: *mut Policy) {
     if !p.is_null() {
         // SAFETY: unique native owner, after the last dispatch.

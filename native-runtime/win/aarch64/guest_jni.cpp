@@ -540,7 +540,8 @@ GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
                    GuestJniBackend* backend)
     : arrays_(armr_arrays_create(), armr_arrays_destroy),
       locals_(armr_locals_create(), armr_locals_destroy),
-      policy_(armr_policy_create(), armr_policy_destroy),
+      policy_(backend ? armr_policy_create() : armr_policy_create_offline(),
+              armr_policy_destroy),
       refs_(armr_refs_create(), armr_refs_destroy),
       heap_(heap), address_space_(address_space),
       thread_state_(thread_state), files_(files), backend_(backend) {
@@ -11198,7 +11199,8 @@ bool GuestJni::DetachCurrentThread(std::string* error) {
 }
 
 std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
-                                          std::string* error) {
+                                          std::string* error, bool offline_only) {
+    if (offline_only && backend_ != nullptr) return 0;
     char message[256]{};
     const auto count = armr_policy_load(policy_.get(), JniText(path),
                                         message, sizeof(message));

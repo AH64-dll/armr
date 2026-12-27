@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
+#include "play_services_probe.hpp"
 #include <link.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -826,6 +827,7 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     JNIEnv* env, jclass, jobject context) {
+    CheckOfflineAvailability(env, context, Check);
     if (env->PushLocalFrame(32) != JNI_OK) {
         Check("jni-preferences-frame", false);
         return;

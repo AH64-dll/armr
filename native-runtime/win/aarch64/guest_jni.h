@@ -395,8 +395,8 @@ public:
                                                  std::string* error);
     // Data-driven compat policy: lines `kind|class|method|sig|value` with
     // empty/'*'-wildcard fields; consulted before the fail-closed rejects.
-    std::size_t LoadCompatOverrides(const std::string& path,
-                                    std::string* error);
+    std::size_t LoadCompatOverrides(const std::string& path, std::string* error,
+                                    bool offline_only = false);
     bool CreateCompatibilityStringReference(std::string_view value,
                                             std::uint64_t* reference,
                                             std::string* error);
