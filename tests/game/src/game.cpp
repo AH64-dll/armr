@@ -675,6 +675,25 @@ void CheckJniText(JNIEnv* env) {
     const jchar* copy = alias ? env->GetStringChars(alias, flags) : nullptr;
     Check("jni-string-alias", copy && flags[0] == JNI_TRUE && flags[1] == 0x55 &&
           memcmp(copy, units, sizeof(units)) == 0);
+    auto cls = env->FindClass("java/lang/String");
+    auto length = env->GetMethodID(cls, "length", "()I");
+    auto equals = env->GetMethodID(cls, "equals", "(Ljava/lang/Object;)Z");
+    auto hash = env->GetMethodID(cls, "hashCode", "()I");
+    auto empty = env->GetMethodID(cls, "isEmpty", "()Z");
+    auto duplicate = env->NewString(units, 5);
+    auto blank = env->NewStringUTF("");
+    unsigned expected = 0;
+    for (auto unit : units) expected = expected * 31 + unit;
+    Check("jni-string-methods", length && equals && hash && empty && duplicate &&
+          blank && env->CallIntMethod(alias, length) == 5 &&
+          static_cast<unsigned>(env->CallIntMethod(value, hash)) == expected &&
+          env->CallBooleanMethod(value, equals, duplicate) &&
+          !env->CallBooleanMethod(value, equals, blank) &&
+          !env->CallBooleanMethod(value, equals, cls) &&
+          env->CallBooleanMethod(blank, empty));
+    env->DeleteLocalRef(blank);
+    env->DeleteLocalRef(duplicate);
+    env->DeleteLocalRef(cls);
     if (copy) env->ReleaseStringChars(value, copy);
     if (bytes) env->ReleaseStringUTFChars(alias ? alias : value, bytes);
     if (alias) env->DeleteGlobalRef(alias);
@@ -765,6 +784,30 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
                     q == 17.5 && r == 18 && s == 19.5f;
     Check("mixed-register-stack-call", ok);
     return ok ? 42 : 0;
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMotion(
+    JNIEnv* env, jclass, jobject event) {
+    auto cls = env->FindClass("android/view/MotionEvent");
+    auto obtain = env->GetStaticMethodID(cls, "obtain",
+        "(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;");
+    auto x = env->GetMethodID(cls, "getX", "()F");
+    auto y = env->GetMethodID(cls, "getY", "(I)F");
+    auto action = env->GetMethodID(cls, "getActionMasked", "()I");
+    auto time = env->GetMethodID(cls, "getEventTime", "()J");
+    auto source = env->GetMethodID(cls, "isFromSource", "(I)Z");
+    auto copy = obtain ? env->CallStaticObjectMethod(cls, obtain, event) : nullptr;
+    Check("jni-motion-copy", copy && !env->IsSameObject(event, copy));
+    env->DeleteLocalRef(event);
+    Check("jni-motion-data", copy && x && y && action && time && source &&
+          env->CallFloatMethod(copy, x) == 12.25f &&
+          env->CallFloatMethod(copy, y, 0) == 36.5f &&
+          env->CallIntMethod(copy, action) == 2 &&
+          env->CallLongMethod(copy, time) == 12345678901LL &&
+          env->CallBooleanMethod(copy, source, 0x1002) &&
+          !env->CallBooleanMethod(copy, source, 0x2002));
+    if (copy) env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(cls);
 }
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(

@@ -3,7 +3,8 @@
 use super::{
     arrays::Memory,
     handles::{Entry, GLOBAL_OBJECT, LOCAL_OBJECT},
-    intent,
+    intent, java_string,
+    locals::Locals,
     members::Member,
     numbers,
     payload::{Payload, Store},
@@ -23,6 +24,8 @@ pub enum Reply {
 type Result<T> = std::result::Result<T, &'static str>;
 pub struct Call<'a> {
     pub store: &'a Store,
+    pub thread: u64,
+    pub locals: &'a Locals,
     pub files: Option<&'a Files>,
     pub receiver: u64,
     pub args: u64,
@@ -61,9 +64,13 @@ fn argument(mem: &impl Memory, base: u64, index: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(value))
 }
 impl Call<'_> {
+    fn owned(&self, handle: u64) -> bool {
+        self.thread != 0 && self.locals.owner(handle) == self.thread
+    }
     fn object(&self, handle: u64) -> Result<&Entry<Payload>> {
         [LOCAL_OBJECT, GLOBAL_OBJECT]
             .iter()
+            .filter(|&&k| k == GLOBAL_OBJECT || self.owned(handle))
             .find_map(|&k| self.store.handles.get(k, handle))
             .ok_or("invalid JNI object")
     }
@@ -94,7 +101,40 @@ impl Call<'_> {
         if m.key.is_static != (kind == 4) {
             return Ok(Unmatched);
         }
+        if matches!(kind, 1..=3 | 5 | 6) && !self.store.events.is_empty() {
+            if let Ok(receiver) = self.object(self.receiver) {
+                if let Some(event) = self.store.events.get(&receiver.identity) {
+                    return event.method(kind, name, sig, || arg(0)).map(Bits);
+                }
+            }
+        }
         match (kind, class, name, sig) {
+            (1, "java/lang/String", "length" | "hashCode", "()I")
+            | (3, "java/lang/String", "isEmpty", "()Z") => {
+                java_string::scalar(self.string(self.receiver)?, name)
+                    .map(Bits)
+                    .ok_or("invalid Java string")
+            }
+            (3, "java/lang/String", "equals", "(Ljava/lang/Object;)Z") => {
+                let receiver = self.string(self.receiver)?;
+                let other = arg(0)?;
+                if other == 0 {
+                    return Ok(Bits(0));
+                }
+                let entry = self
+                    .store
+                    .handles
+                    .resolve(other, self.owned(other))
+                    .ok_or("invalid String.equals argument")?;
+                Ok(Bits(u64::from(
+                    matches!(
+                        &*entry.payload.name,
+                        b"Ljava/lang/String;" | b"java/lang/String"
+                    ) && self.object(other).is_ok()
+                        && receiver == self.store.text(entry.identity),
+                )))
+            }
+
             (4, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")
             | (4, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;") => {
                 let value = numbers::boxed(class, sig, arg(0)?).ok_or("invalid boxed number")?;

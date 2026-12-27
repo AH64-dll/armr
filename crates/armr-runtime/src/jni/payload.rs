@@ -10,6 +10,7 @@ pub struct Payload {
 #[derive(Default)]
 pub struct Store {
     pub strings: super::strings::Copies,
+    pub events: HashMap<u64, super::motion_event::Event>,
     pub handles: Handles<Payload>,
     values: HashMap<u64, Vec<u8>>,
 }
@@ -62,6 +63,7 @@ impl Store {
             return false;
         }
         self.values.remove(&id);
+        self.events.remove(&id);
         true
     }
     pub fn reset(&mut self) -> bool {
@@ -69,6 +71,7 @@ impl Store {
             return false;
         }
         self.values.clear();
+        self.events.clear();
         true
     }
 }

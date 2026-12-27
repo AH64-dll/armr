@@ -481,17 +481,6 @@ bool ReadGuestText(GuestAddressSpace* memory, std::uint64_t address,
     return false;
 }
 
-bool StringLength(std::string_view input, std::uint64_t* result,
-                  std::string* error) {
-    std::size_t size = 0;
-    if (!armr_jni_decode(JniText(input), &size)) {
-        SetError(error, "guest JNI string contains malformed modified UTF-8 or exceeds the UTF-16 limit");
-        return false;
-    }
-    *result = size;
-    return true;
-}
-
 bool IsBoundedMetadata(std::string_view value, std::size_t maximum) {
     return !value.empty() && value.size() <= maximum &&
            value.find('\0') == std::string_view::npos;
@@ -5408,36 +5397,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return true;
                 }
             }
-            const auto motion_bool =
-                motion_events_.find(ReferenceIdentityLocked((*registers)[1])
-                                        .value_or((*registers)[1]));
-            if (motion_bool != motion_events_.end()) {
-                const auto motion_method =
-                    method_references_.find((*registers)[2]);
-                const std::string_view motion_name =
-                    motion_method != method_references_.end()
-                        ? std::string_view(motion_method->second.name)
-                        : std::string_view();
-                std::uint64_t motion_result = 0;
-                if (motion_name == "isFromSource") {
-                    std::uint64_t source_mask = 0;
-                    if (ReadGuestGeneralArgument(address_space_,
-                                                 (*registers)[3],
-                                                 &source_mask,
-                                                 call_error, 0)) {
-                        motion_result =
-                            (0x1002ULL & source_mask) == source_mask &&
-                                    source_mask != 0
-                                ? 1
-                                : 0;
-                    }
-                } else if (motion_name == "isTouchEvent" ||
-                           motion_name == "isHoverEvent" ||
-                           motion_name == "isTargetFromSource") {
-                    motion_result = 1;
-                }
-                (*registers)[0] = motion_result;
-                return true;
+            if (const auto type = ObjectTypeLocked((*registers)[1]);
+                type && NormalizeCompatibilityType(*type) == "android/view/MotionEvent") {
+                if (const auto handled = TryJavaCallLocked(
+                        ARMR_JAVA_BOOLEAN, registers, call_error))
+                    return *handled;
             }
             {
                 const std::uint64_t receiver =
@@ -5595,65 +5559,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 // the compat runtime.
                 (*registers)[0] = 0;
                 return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/lang/String" &&
-                method->second.name == "equals" &&
-                method->second.signature == "(Ljava/lang/Object;)Z") {
-                const auto local_receiver =
-                    object_references_.find((*registers)[1]);
-                const auto global_receiver =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> receiver =
-                    local_receiver != object_references_.end() &&
-                            IsStringTypeName(local_receiver->second.type)
-                        ? std::make_optional(local_receiver->second.string_value)
-                        : global_receiver !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_receiver->second.type)
-                              ? std::make_optional(global_receiver->second.string_value)
-                              : std::nullopt;
-                std::uint64_t other_reference = 0;
-                if (!receiver ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &other_reference,
-                                              call_error)) {
-                    if (call_error == nullptr || call_error->empty())
-                        SetError(call_error,
-                                 "guest JNI String.equals receiver is invalid");
-                    return false;
-                }
-                if (other_reference == 0) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const auto local_other =
-                    FindOwnedLocalObjectReferenceLocked(other_reference);
-                const auto global_other =
-                    global_object_references_.find(other_reference);
-                std::optional<std::string> other =
-                    local_other != object_references_.end() &&
-                            IsStringTypeName(local_other->second.type)
-                        ? std::make_optional(local_other->second.string_value)
-                        : global_other !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_other->second.type)
-                              ? std::make_optional(global_other->second.string_value)
-                              : std::nullopt;
-                if (other) {
-                    (*registers)[0] = *receiver == *other ? 1 : 0;
-                    return true;
-                }
-                if (IsObjectReferenceLocked(other_reference) ||
-                    IsClassReferenceLocked(other_reference)) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI String.equals argument is invalid");
-                return false;
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
@@ -6084,24 +5989,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            const auto motion_long =
-                motion_events_.find(ReferenceIdentityLocked((*registers)[1])
-                                        .value_or((*registers)[1]));
-            if (motion_long != motion_events_.end()) {
-                const auto motion_method =
-                    method_references_.find((*registers)[2]);
-                const std::string_view motion_name =
-                    motion_method != method_references_.end()
-                        ? std::string_view(motion_method->second.name)
-                        : std::string_view();
-                std::int64_t motion_result = 0;
-                if (motion_name == "getEventTime" ||
-                    motion_name == "getDownTime") {
-                    motion_result = motion_long->second.event_time_ms;
-                }
-                (*registers)[0] = static_cast<std::uint64_t>(motion_result);
-                return true;
-            }
             const auto method = method_references_.find((*registers)[2]);
             if (const auto handled = TryJavaCallLocked(
                     ARMR_JAVA_LONG, registers, call_error))
@@ -6135,35 +6022,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI CallIntMethodV object is invalid");
                 return false;
             }
-            const auto motion_int =
-                motion_events_.find(ReferenceIdentityLocked((*registers)[1])
-                                        .value_or((*registers)[1]));
-            if (motion_int != motion_events_.end()) {
-                const auto motion_method =
-                    method_references_.find((*registers)[2]);
-                const std::string_view motion_name =
-                    motion_method != method_references_.end()
-                        ? std::string_view(motion_method->second.name)
-                        : std::string_view();
-                std::int64_t motion_result = 0;
-                if (motion_name == "getAction" ||
-                    motion_name == "getActionMasked") {
-                    motion_result = motion_int->second.action;
-                } else if (motion_name == "getDeviceId") {
-                    // Route the injected touch to the registered touchscreen
-                    // device so Unity's input pipeline does not drop it as
-                    // coming from an unknown/unenumerated device.
-                    motion_result =
-                        static_cast<std::int64_t>(kArmrTouchDeviceId);
-                } else if (motion_name == "getPointerCount") {
-                    motion_result = 1;
-                } else if (motion_name == "getSource") {
-                    motion_result = 0x1002;
-                } else if (motion_name == "getToolType") {
-                    motion_result = 1;
-                }
-                (*registers)[0] = static_cast<std::uint64_t>(motion_result);
-                return true;
+            if (const auto type = ObjectTypeLocked((*registers)[1]);
+                type && NormalizeCompatibilityType(*type) == "android/view/MotionEvent") {
+                if (const auto handled = TryJavaCallLocked(
+                        ARMR_JAVA_INT, registers, call_error))
+                    return *handled;
             }
             {
                 const std::uint64_t receiver =
@@ -6285,30 +6148,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     (*registers)[0] = result;
                     return true;
                 }
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/lang/String" &&
-                method->second.name == "length" &&
-                method->second.signature == "()I") {
-                const auto local_string =
-                    object_references_.find((*registers)[1]);
-                const auto global_string =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> value =
-                    local_string != object_references_.end() &&
-                            IsStringTypeName(local_string->second.type)
-                        ? std::make_optional(local_string->second.string_value)
-                        : global_string !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_string->second.type)
-                              ? std::make_optional(global_string->second.string_value)
-                              : std::nullopt;
-                if (!value) {
-                    SetError(call_error, "guest JNI String.length receiver is invalid");
-                    return false;
-                }
-                return StringLength(*value, &(*registers)[0], call_error);
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
@@ -6896,33 +6735,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI CallFloatMethodV object is invalid");
                 return false;
             }
-            const auto motion_float =
-                motion_events_.find(ReferenceIdentityLocked((*registers)[1])
-                                        .value_or((*registers)[1]));
-            if (motion_float != motion_events_.end()) {
-                const auto motion_method =
-                    method_references_.find((*registers)[2]);
-                const std::string_view motion_name =
-                    motion_method != method_references_.end()
-                        ? std::string_view(motion_method->second.name)
-                        : std::string_view();
-                float motion_result = 0.0f;
-                if (motion_name == "getX" || motion_name == "getRawX") {
-                    motion_result = motion_float->second.x;
-                } else if (motion_name == "getY" ||
-                           motion_name == "getRawY") {
-                    motion_result = motion_float->second.y;
-                } else if (motion_name == "getPressure" ||
-                           motion_name == "getSize" ||
-                           motion_name == "getTouchMajor" ||
-                           motion_name == "getToolMajor" ||
-                           motion_name == "getXPrecision" ||
-                           motion_name == "getYPrecision") {
-                    motion_result = 1.0f;
-                }
-                registers->SetFloatResult(motion_result);
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_FLOAT, registers, call_error))
+                return *handled;
             {
                 const auto input_range =
                     input_ranges_.find(ReferenceIdentityLocked((*registers)[1])
@@ -7047,13 +6862,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = 0;
                 return true;
             }
-            if (motion_events_.count(ReferenceIdentityLocked((*registers)[1])
-                                       .value_or((*registers)[1])) != 0) {
-                // MotionEvent.recycle/setLocation/offsetLocation/transform
-                // and friends are no-ops on a compatibility event.
-                (*registers)[0] = 0;
-                return true;
-            }
+            if (const auto handled = TryJavaCallLocked(
+                    ARMR_JAVA_VOID, registers, call_error))
+                return *handled;
             if (!IsObjectReferenceLocked((*registers)[1])) {
                 const auto method_dbg =
                     method_references_.find((*registers)[2]);
@@ -9648,21 +9459,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             if (backend_ == nullptr &&
                 method->second.class_type == "android/view/MotionEvent" &&
                 method->second.name == "obtain") {
-                // Unity's nativeInjectEvent copies an injected event with
-                // MotionEvent.obtain(src) before queueing it for the input
-                // system. The generic arg-bearing stub returns null, so the
-                // copied touch is dropped and the splash's tap gate never
-                // opens. Clone the stored action/coords into a fresh event so
-                // the delivered copy reads back the same touch.
                 std::uint64_t source = 0;
-                MotionEventStorage storage{};
-                if (signature.starts_with("(Landroid/view/MotionEvent;") &&
-                    ReadGuestGeneralArgument(address_space_,
-                                             (*registers)[3], &source,
-                                             call_error, 0)) {
-                    const auto found = motion_events_.find(
-                        ReferenceIdentityLocked(source).value_or(source));
-                    if (found != motion_events_.end()) storage = found->second;
+                if (signature.starts_with("(Landroid/view/MotionEvent;")) {
+                    std::uint64_t input = 0;
+                    if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
+                                                  &input, call_error, 0))
+                        return false;
+                    source = ReferenceIdentityLocked(input).value_or(0);
+                    if (!source) {
+                        SetError(call_error, "invalid MotionEvent copy source");
+                        return false;
+                    }
                 }
                 const std::uint64_t reference = AllocateCompatibilityReference(
                     heap_, CompatibilityReferenceKind::kObject,
@@ -9672,8 +9479,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     reference,
                     ObjectReference{reference, (*registers)[2],
                                     "android/view/MotionEvent", {}, 0});
-                motion_events_.emplace(reference, storage);
                 TrackLocalReferenceLocked(reference);
+                if (!armr_motion_set(refs_.get(), reference, source, 0, 0, 0, 0)) {
+                    DeleteLocalReferenceLocked(reference, call_error);
+                    SetError(call_error, "guest JNI MotionEvent copy failed");
+                    return false;
+                }
                 (*registers)[0] = reference;
                 return true;
             }
@@ -12164,16 +11975,20 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
     std::uint64_t bits = 0;
     std::string text;
     const auto reply = armr_java_call(
-        refs_.get(), method_references_.store.get(), address_space_->get(),
+        refs_.get(), method_references_.store.get(), locals_.get(),
+        address_space_->get(),
         files_ ? files_->get() : nullptr,
-        {(*registers)[2], (*registers)[1], (*registers)[3],
+        {(*registers)[2], (*registers)[1], (*registers)[3], Attachment(),
          static_cast<std::uint32_t>(kind)},
         &bits, &text, ReceiveJniText);
     switch (reply) {
         case 0:
             return std::nullopt;
         case 1:
-            (*registers)[0] = bits;
+            if (kind == ARMR_JAVA_FLOAT)
+                registers->SetFloatResult(std::bit_cast<float>(static_cast<std::uint32_t>(bits)));
+            else
+                (*registers)[0] = bits;
             return true;
         case 2:
             return CreateCompatibilityStringReferenceLocked(
@@ -12756,7 +12571,8 @@ bool GuestJni::CreateCompatibilityByteArrayReference(
 bool GuestJni::CreateCompatibilityMotionEventReference(
     int action, float x, float y, std::int64_t event_time_ms,
     std::uint64_t* reference, std::string* error) {
-    if (reference != nullptr) *reference = 0;
+    if (!reference) return false;
+    *reference = 0;
     const std::uint64_t allocation = AllocateCompatibilityReference(
         heap_, CompatibilityReferenceKind::kObject,
         "android/view/MotionEvent", {}, error);
@@ -12768,9 +12584,12 @@ bool GuestJni::CreateCompatibilityMotionEventReference(
     object_references_.emplace(
         allocation,
         ObjectReference{allocation, 0, "android/view/MotionEvent", {}, 0});
-    motion_events_.emplace(
-        allocation, MotionEventStorage{action, x, y, event_time_ms});
     TrackLocalReferenceLocked(allocation);
+    if (!armr_motion_set(refs_.get(), allocation, 0, action, x, y, event_time_ms)) {
+        DeleteLocalReferenceLocked(allocation, error);
+        SetError(error, "guest JNI MotionEvent storage failed");
+        return false;
+    }
     *reference = allocation;
     return true;
 }

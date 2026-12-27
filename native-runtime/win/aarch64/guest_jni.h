@@ -792,15 +792,6 @@ private:
     using GlobalObjectReference = ObjectReference;
     RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
     RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
-    // Fields carried by MotionEvent compatibility objects so the
-    // getAction/getX/getEventTime family answers real values.
-    struct MotionEventStorage {
-        int action = 0;
-        float x = 0.0f;
-        float y = 0.0f;
-        std::int64_t event_time_ms = 0;
-    };
-    std::unordered_map<std::uint64_t, MotionEventStorage> motion_events_;
     // Synthetic touchscreen device: Unity polls InputDevice.getDeviceIds and
     // drops injected MotionEvents when no touch source is registered, so the
     // splash's tap gate never opens. Map a device-object ref to its id so the

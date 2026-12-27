@@ -144,6 +144,14 @@ object and encoding. The compatibility exception-message fallback
 uses a null UTF reference for both acquisition and release. String
 contents are no longer printed when a guest requests a copy.
 
+ABI 21 supplies the current attachment to Rust member dispatch.
+Local object arguments must belong to that attachment. String.equals
+compares string contents, and length and hashCode use UTF-16 code units.
+Injected MotionEvent data lives alongside object payloads. Each copy
+has its own identity and remains usable after the original reference
+is deleted. The single-contact model returns the supplied event time
+for both down and event time. Transformations are still unsupported.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

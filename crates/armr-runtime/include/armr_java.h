@@ -6,13 +6,17 @@
 extern "C" {
 #endif
 enum ArmrJavaCall { ARMR_JAVA_OBJECT, ARMR_JAVA_INT, ARMR_JAVA_LONG,
-                    ARMR_JAVA_BOOLEAN, ARMR_JAVA_STATIC_OBJECT };
+                    ARMR_JAVA_BOOLEAN, ARMR_JAVA_STATIC_OBJECT,
+                    ARMR_JAVA_FLOAT, ARMR_JAVA_VOID };
 typedef struct ArmrJavaRequest {
-    uint64_t method, receiver, args;
+    uint64_t method, receiver, args, thread;
     uint32_t kind;
 } ArmrJavaRequest;
+// With a source identity, copy the event instead of using the supplied fields.
+int armr_motion_set(ArmrRefs*, uint64_t, uint64_t, int32_t, float, float, int64_t);
 // 0 unmatched, 1 scalar, 2 String, 3 Integer, 4 Long, -1 error.
-int armr_java_call(const ArmrRefs*, const ArmrMembers*, const ArmrSpace*,
+int armr_java_call(const ArmrRefs*, const ArmrMembers*, const ArmrLocals*,
+                   const ArmrSpace*,
                    const ArmrFiles*, ArmrJavaRequest, uint64_t*, void*, ArmrJniReceive);
 #ifdef __cplusplus
 }

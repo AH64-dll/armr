@@ -90,6 +90,12 @@ through a global alias, checks the one-byte isCopy output and releases
 both encodings through the opposite alias. Unit tests cover stale
 copies, cross-thread local access, wrong encodings and cleanup.
 
+ABI 21 moves String.equals, String.length and MotionEvent data and
+accessors to Rust. String.hashCode and isEmpty now return Java results.
+Event data is reclaimed with the last alias or retained array element.
+The ARM64 checks cover string comparisons, hashes, event copying,
+source masks, coordinates and a timestamp wider than 32 bits.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,
