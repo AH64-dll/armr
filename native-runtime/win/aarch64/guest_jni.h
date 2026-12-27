@@ -690,34 +690,46 @@ private:
         std::string type;
         GuestJniBackend::Handle backend = 0;
     };
-    // Non-owning adapter for dispatchers that still borrow std::strings.
-    // Rust releases the stable record when its handle is removed.
+    // Rust owns the records. Dispatchers copy values before calling into
+    // other handlers, which may modify the object or invalidate its handle.
     template <typename T, ArmrRefKind Kind>
     struct RefTable {
-        using Record = std::pair<const std::uint64_t, T>;
+        using Record = std::optional<std::pair<std::uint64_t, T>>;
         ArmrRefs* store;
-        Record* find(std::uint64_t address) const {
-            return static_cast<Record*>(armr_refs_get(store, Kind, address));
+        Record find(std::uint64_t address) const {
+            ArmrRefView view{};
+            if (!armr_refs_get(store, Kind, address, &view)) return std::nullopt;
+            T result{};
+            result.identity = view.identity;
+            result.backend = view.backend;
+            result.type.assign(view.name.data, view.name.length);
+            if constexpr (Kind == ARMR_LOCAL_OBJECT || Kind == ARMR_GLOBAL_OBJECT) {
+                result.method_reference = view.method;
+                result.string_value.assign(view.value.data, view.value.length);
+            }
+            return Record(std::in_place, address, std::move(result));
         }
-        Record* end() const { return nullptr; }
-        bool contains(std::uint64_t address) const { return find(address) != nullptr; }
+        std::nullopt_t end() const { return std::nullopt; }
+        bool contains(std::uint64_t address) const {
+            ArmrRefView view{};
+            return armr_refs_get(store, Kind, address, &view) != 0;
+        }
         std::size_t count(std::uint64_t address) const { return contains(address) ? 1 : 0; }
         std::size_t size() const {
             return static_cast<std::size_t>(
                 armr_refs_query(store, ARMR_REF_COUNT, Kind, 0));
         }
-        void emplace(std::uint64_t address, T value) {
-            auto* record = new Record(address, std::move(value));
-            const auto& entry = record->second;
-            const auto identity = armr_refs_put(
-                store, Kind, {address, entry.identity, entry.backend,
-                              {entry.type.data(), entry.type.size()}, record,
-                              [](void* p) noexcept { delete static_cast<Record*>(p); }});
-            if (!identity)
+        void emplace(std::uint64_t address, const T& entry) {
+            ArmrRefView view{entry.identity, entry.backend, 0,
+                             {entry.type.data(), entry.type.size()}, {}};
+            if constexpr (Kind == ARMR_LOCAL_OBJECT || Kind == ARMR_GLOBAL_OBJECT) {
+                view.method = entry.method_reference;
+                view.value = {entry.string_value.data(), entry.string_value.size()};
+            }
+            if (!armr_refs_put(store, Kind, address, view))
                 throw std::logic_error("invalid or duplicate JNI reference");
-            record->second.identity = identity;
         }
-        void erase(Record* record, bool pin = false) {
+        void erase(const Record& record, bool pin = false) {
             armr_refs_remove(store, Kind, record->first, pin);
         }
     };
@@ -965,10 +977,10 @@ private:
     bool ff_base_sdk_initialized_ = false;
     auto FindOwnedLocalClassReferenceLocked(
         std::uint64_t reference) const
-        -> decltype(class_references_)::Record*;
+        -> decltype(class_references_)::Record;
     auto FindOwnedLocalObjectReferenceLocked(
         std::uint64_t reference) const
-        -> decltype(object_references_)::Record*;
+        -> decltype(object_references_)::Record;
     std::optional<std::uint64_t> ResolveReferenceLocked(
         std::uint64_t reference, bool backend) const;
     bool IsClassReferenceLocked(std::uint64_t reference) const;

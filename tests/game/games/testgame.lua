@@ -37,6 +37,7 @@ function main()
 
     call("create", armr.new_string("/data"))
     call("checkMetadata", armr.new_object(metadata))
+    call("checkBuilder", armr.new_object("java/lang/StringBuilder"))
     local mixed, err = armr.call_export_entry("armr_test_arguments", {
         1, {f64=2.5}, 3, {f32=4.5}, 5, {f64=6.5}, 7, {f32=8.5},
         9, {f64=10.5}, 11, {f32=12.5}, 13, {f64=14.5}, 15, {f32=16.5},

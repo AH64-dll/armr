@@ -1676,22 +1676,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 // return a fresh local alias to that registered object rather
                 // than a fresh dummy so its identity stays consistent across
                 // the engine's uses.
-                using Record = decltype(object_references_)::Record;
-                const auto* activity = static_cast<const Record*>(
-                    armr_refs_object(refs_.get(), [](const void* raw) noexcept -> int {
-                        const auto& type = static_cast<const Record*>(raw)->second.type;
-                        return type == "android/app/Activity" ||
-                               type == "Landroid/app/Activity;";
-                    }));
-                if (!activity) {
+                ArmrRefView activity{};
+                if (!armr_refs_object(refs_.get(), JniText("android/app/Activity"),
+                                      &activity)) {
                     SetError(call_error,
                              "guest JNI UnityPlayer.currentActivity has no "
                              "registered Activity");
                     return false;
                 }
-                const auto activity_identity = activity->second.identity;
-                const auto activity_method = activity->second.method_reference;
-                const std::string_view activity_type = activity->second.type;
+                const auto activity_identity = activity.identity;
+                const auto activity_method = activity.method;
+                const std::string activity_type(activity.name.data, activity.name.length);
                 const std::uint64_t activity_reference =
                     AllocateCompatibilityReference(
                         heap_, CompatibilityReferenceKind::kObject,
@@ -4088,17 +4083,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(package_reference);
                 const auto global_package =
                     global_object_references_.find(package_reference);
-                const std::string* package_name =
+                std::optional<std::string> package_name =
                     local_package != object_references_.end() &&
                             IsStringTypeName(local_package->second.type)
-                        ? &local_package->second.string_value
+                        ? std::make_optional(local_package->second.string_value)
                         : global_package !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_package->second.type)
-                              ? &global_package->second.string_value
-                              : nullptr;
+                              ? std::make_optional(global_package->second.string_value)
+                              : std::nullopt;
                 if (compatibility_.package_name.empty() ||
-                    package_name == nullptr ||
+                    !package_name ||
                     *package_name != compatibility_.package_name) {
                     SetError(call_error,
                              "guest JNI PackageManager.getPackageInfo package is invalid");
@@ -4149,16 +4144,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 const auto global_name =
                     global_object_references_.find(name_reference);
-                const std::string* name =
+                std::optional<std::string> name =
                     local_name != object_references_.end() &&
                             IsStringTypeName(local_name->second.type)
-                        ? &local_name->second.string_value
+                        ? std::make_optional(local_name->second.string_value)
                         : global_name !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_name->second.type)
-                              ? &global_name->second.string_value
-                              : nullptr;
-                if (name == nullptr || name->empty() || mode != 0) {
+                              ? std::make_optional(global_name->second.string_value)
+                              : std::nullopt;
+                if (!name || name->empty() || mode != 0) {
                     SetError(call_error,
                              "guest JNI Context.getSharedPreferences name or mode is invalid");
                     return false;
@@ -4257,16 +4252,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_preferences =
                     global_object_references_.find((*registers)[1]);
-                const std::string* preference_name =
+                std::optional<std::string> preference_name =
                     local_preferences != object_references_.end() &&
                             NormalizeCompatibilityType(local_preferences->second.type) == "android/content/SharedPreferences"
-                        ? &local_preferences->second.string_value
+                        ? std::make_optional(local_preferences->second.string_value)
                         : global_preferences !=
                                       global_object_references_.end() &&
                                   NormalizeCompatibilityType(global_preferences->second.type) == "android/content/SharedPreferences"
-                              ? &global_preferences->second.string_value
-                              : nullptr;
-                if (preference_name == nullptr || preference_name->empty()) {
+                              ? std::make_optional(global_preferences->second.string_value)
+                              : std::nullopt;
+                if (!preference_name || preference_name->empty()) {
                     SetError(call_error,
                              "guest JNI SharedPreferences.edit receiver is invalid");
                     return false;
@@ -4300,7 +4295,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 method->second.name == "getString" &&
                 signature ==
                     "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") {
-                const std::string* preference_name = nullptr;
+                std::optional<std::string> preference_name = std::nullopt;
                 const auto local_preferences =
                     object_references_.find((*registers)[1]);
                 const auto global_preferences =
@@ -4309,14 +4304,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     NormalizeCompatibilityType(
                         local_preferences->second.type) ==
                         "android/content/SharedPreferences")
-                    preference_name = &local_preferences->second.string_value;
+                    preference_name = std::make_optional(local_preferences->second.string_value);
                 else if (global_preferences !=
                              global_object_references_.end() &&
                          NormalizeCompatibilityType(
                              global_preferences->second.type) ==
                              "android/content/SharedPreferences")
                     preference_name =
-                        &global_preferences->second.string_value;
+                        std::make_optional(global_preferences->second.string_value);
                 std::uint64_t key_reference = 0;
                 std::uint64_t default_reference = 0;
                 if (!ReadGuestGeneralArgument(address_space_,
@@ -4328,20 +4323,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               1))
                     return false;
                 const auto copy_string =
-                    [this](std::uint64_t ref) -> const std::string* {
+                    [this](std::uint64_t ref) -> std::optional<std::string> {
                     const auto local =
                         FindOwnedLocalObjectReferenceLocked(ref);
                     if (local != object_references_.end() &&
                         IsStringTypeName(local->second.type))
-                        return &local->second.string_value;
+                        return std::make_optional(local->second.string_value);
                     const auto global = global_object_references_.find(ref);
                     if (global != global_object_references_.end() &&
                         IsStringTypeName(global->second.type))
-                        return &global->second.string_value;
-                    return nullptr;
+                        return std::make_optional(global->second.string_value);
+                    return std::nullopt;
                 };
-                const std::string* key = copy_string(key_reference);
-                if (preference_name == nullptr || key == nullptr) {
+                std::optional<std::string> key = copy_string(key_reference);
+                if (!preference_name || !key) {
                     SetError(call_error,
                              "guest JNI SharedPreferences.getString arguments are invalid");
                     return false;
@@ -4442,15 +4437,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(key_reference);
                 const auto global_key =
                     global_object_references_.find(key_reference);
-                const std::string* key =
+                std::optional<std::string> key =
                     local_key != object_references_.end() &&
                             IsStringTypeName(local_key->second.type)
-                        ? &local_key->second.string_value
+                        ? std::make_optional(local_key->second.string_value)
                         : global_key != global_object_references_.end() &&
                                   IsStringTypeName(global_key->second.type)
-                              ? &global_key->second.string_value
-                              : nullptr;
-                if (key == nullptr) {
+                              ? std::make_optional(global_key->second.string_value)
+                              : std::nullopt;
+                if (!key) {
                     SetError(call_error,
                              "guest JNI SharedPreferences.Editor.putInt key is invalid");
                     return false;
@@ -4498,21 +4493,21 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               &value_reference, call_error, 1))
                     return false;
                 const auto copy_string =
-                    [this](std::uint64_t ref) -> const std::string* {
+                    [this](std::uint64_t ref) -> std::optional<std::string> {
                     const auto local =
                         FindOwnedLocalObjectReferenceLocked(ref);
                     if (local != object_references_.end() &&
                         IsStringTypeName(local->second.type))
-                        return &local->second.string_value;
+                        return std::make_optional(local->second.string_value);
                     const auto global = global_object_references_.find(ref);
                     if (global != global_object_references_.end() &&
                         IsStringTypeName(global->second.type))
-                        return &global->second.string_value;
-                    return nullptr;
+                        return std::make_optional(global->second.string_value);
+                    return std::nullopt;
                 };
-                const std::string* key = copy_string(key_reference);
-                const std::string* value = copy_string(value_reference);
-                if (key == nullptr || value == nullptr) {
+                std::optional<std::string> key = copy_string(key_reference);
+                std::optional<std::string> value = copy_string(value_reference);
+                if (!key || !value) {
                     SetError(call_error,
                              "guest JNI SharedPreferences.Editor.putString arguments are invalid");
                     return false;
@@ -4547,15 +4542,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 const auto global_name =
                     global_object_references_.find(name_reference);
-                const std::string* name =
+                std::optional<std::string> name =
                     local_name != object_references_.end() &&
                             IsStringTypeName(local_name->second.type)
-                        ? &local_name->second.string_value
+                        ? std::make_optional(local_name->second.string_value)
                         : global_name != global_object_references_.end() &&
                                   IsStringTypeName(global_name->second.type)
-                              ? &global_name->second.string_value
-                              : nullptr;
-                if (name == nullptr || name->empty()) {
+                              ? std::make_optional(global_name->second.string_value)
+                              : std::nullopt;
+                if (!name || name->empty()) {
                     SetError(call_error,
                              "guest JNI ClassLoader.findLibrary name is invalid");
                     return false;
@@ -4611,15 +4606,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(title_reference);
                 const auto global_title =
                     global_object_references_.find(title_reference);
-                const std::string* title =
+                std::optional<std::string> title =
                     local_title != object_references_.end() &&
                             IsStringTypeName(local_title->second.type)
-                        ? &local_title->second.string_value
+                        ? std::make_optional(local_title->second.string_value)
                         : global_title != global_object_references_.end() &&
                                   IsStringTypeName(global_title->second.type)
-                              ? &global_title->second.string_value
-                              : nullptr;
-                if (title == nullptr) {
+                              ? std::make_optional(global_title->second.string_value)
+                              : std::nullopt;
+                if (!title) {
                     SetError(call_error,
                              "guest JNI AlertDialog.Builder text value is not a copied String");
                     return false;
@@ -4701,16 +4696,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_file =
                     global_object_references_.find((*registers)[1]);
-                const std::string* path =
+                std::optional<std::string> path =
                     local_file != object_references_.end() &&
                             NormalizeCompatibilityType(local_file->second.type) == "java/io/File"
-                        ? &local_file->second.string_value
+                        ? std::make_optional(local_file->second.string_value)
                         : global_file !=
                                       global_object_references_.end() &&
                                   NormalizeCompatibilityType(global_file->second.type) == "java/io/File"
-                              ? &global_file->second.string_value
-                              : nullptr;
-                if (path == nullptr || path->empty()) {
+                              ? std::make_optional(global_file->second.string_value)
+                              : std::nullopt;
+                if (!path || path->empty()) {
                     SetError(call_error,
                              "guest JNI File path receiver is invalid");
                     return false;
@@ -4745,19 +4740,19 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_file =
                     global_object_references_.find((*registers)[1]);
-                const std::string* path =
+                std::optional<std::string> path =
                     local_file != object_references_.end() &&
                             NormalizeCompatibilityType(
                                 local_file->second.type) == "java/io/File"
-                        ? &local_file->second.string_value
+                        ? std::make_optional(local_file->second.string_value)
                         : global_file !=
                                       global_object_references_.end() &&
                                   NormalizeCompatibilityType(
                                       global_file->second.type) ==
                                       "java/io/File"
-                              ? &global_file->second.string_value
-                              : nullptr;
-                if (path == nullptr || path->empty() ||
+                              ? std::make_optional(global_file->second.string_value)
+                              : std::nullopt;
+                if (!path || path->empty() ||
                     (*path)[0] != '/') {
                     (*registers)[0] = 0;
                     return true;
@@ -4836,16 +4831,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(delimiter_reference);
                 const auto global_delimiter =
                     global_object_references_.find(delimiter_reference);
-                const std::string* delimiter =
+                std::optional<std::string> delimiter =
                     local_delimiter != object_references_.end() &&
                             IsStringTypeName(local_delimiter->second.type)
-                        ? &local_delimiter->second.string_value
+                        ? std::make_optional(local_delimiter->second.string_value)
                         : global_delimiter !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_delimiter->second.type)
-                              ? &global_delimiter->second.string_value
-                              : nullptr;
-                if (delimiter == nullptr ||
+                              ? std::make_optional(global_delimiter->second.string_value)
+                              : std::nullopt;
+                if (!delimiter ||
                     (*delimiter != "\\A" && *delimiter != "\\Z" &&
                      *delimiter != "\\z")) {
                     SetError(call_error,
@@ -4966,15 +4961,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 const auto global_name =
                     global_object_references_.find(name_reference);
-                const std::string* name =
+                std::optional<std::string> name =
                     local_name != object_references_.end() &&
                             IsStringTypeName(local_name->second.type)
-                        ? &local_name->second.string_value
+                        ? std::make_optional(local_name->second.string_value)
                         : global_name != global_object_references_.end() &&
                                   IsStringTypeName(global_name->second.type)
-                              ? &global_name->second.string_value
-                              : nullptr;
-                if (name == nullptr) {
+                              ? std::make_optional(global_name->second.string_value)
+                              : std::nullopt;
+                if (!name) {
                     SetError(call_error,
                              "guest JNI AssetManager.open path is invalid");
                     return false;
@@ -5154,16 +5149,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(argument);
                 const auto global_string =
                     global_object_references_.find(argument);
-                const std::string* service =
+                std::optional<std::string> service =
                     local_string != object_references_.end() &&
                             IsStringTypeName(local_string->second.type)
-                        ? &local_string->second.string_value
+                        ? std::make_optional(local_string->second.string_value)
                         : global_string !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_string->second.type)
-                              ? &global_string->second.string_value
-                              : nullptr;
-                if (service == nullptr) {
+                              ? std::make_optional(global_string->second.string_value)
+                              : std::nullopt;
+                if (!service) {
                     SetError(call_error,
                              "guest JNI CallObjectMethodV getSystemService argument is not a string reference");
                     return false;
@@ -5218,19 +5213,19 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(argument);
                 const auto global_string =
                     global_object_references_.find(argument);
-                const std::string* key =
+                std::optional<std::string> key =
                     local_string != object_references_.end()
-                        ? &local_string->second.string_value
+                        ? std::make_optional(local_string->second.string_value)
                         : global_string != global_object_references_.end()
-                              ? &global_string->second.string_value
-                              : nullptr;
+                              ? std::make_optional(global_string->second.string_value)
+                              : std::nullopt;
                 if ((local_string == object_references_.end() &&
                      global_string == global_object_references_.end()) ||
                     (local_string != object_references_.end()
                          ? local_string->second.type
                          : global_string->second.type) !=
                         "Ljava/lang/String;" ||
-                    key == nullptr) {
+                    !key) {
                     SetError(call_error,
                              "guest JNI getProperty requires a string key");
                     return false;
@@ -5337,15 +5332,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(task_arguments[2]);
                 const auto global_url =
                     global_object_references_.find(task_arguments[2]);
-                const std::string* url =
+                std::optional<std::string> url =
                     local_url != object_references_.end() &&
                             IsStringTypeName(local_url->second.type)
-                        ? &local_url->second.string_value
+                        ? std::make_optional(local_url->second.string_value)
                         : global_url != global_object_references_.end() &&
                                   IsStringTypeName(global_url->second.type)
-                              ? &global_url->second.string_value
-                              : nullptr;
-                if (url == nullptr) {
+                              ? std::make_optional(global_url->second.string_value)
+                              : std::nullopt;
+                if (!url) {
                     SetError(call_error,
                              "guest JNI CallObjectMethodV HttpManager.createTask "
                              "URL is not a string reference");
@@ -5528,15 +5523,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked((*registers)[1]);
                 const auto global_boxed =
                     global_object_references_.find((*registers)[1]);
-                const std::string* decimal =
+                std::optional<std::string> decimal =
                     local_boxed != object_references_.end() &&
                             !local_boxed->second.string_value.empty()
-                        ? &local_boxed->second.string_value
+                        ? std::make_optional(local_boxed->second.string_value)
                         : global_boxed != global_object_references_.end() &&
                                   !global_boxed->second.string_value.empty()
-                              ? &global_boxed->second.string_value
-                              : nullptr;
-                if (decimal == nullptr) {
+                              ? std::make_optional(global_boxed->second.string_value)
+                              : std::nullopt;
+                if (!decimal) {
                     SetError(call_error,
                              "guest JNI unbox receiver has no stored value");
                     return false;
@@ -5589,107 +5584,30 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                  normalized_method_class == "java/lang/StringBuffer" ||
                  normalized_method_class ==
                      "java/lang/AbstractStringBuilder")) {
-                // java.lang StringBuilder/StringBuffer share the
-                // AbstractStringBuilder mutable-content model: the receiver
-                // accumulates appended text and toString() hands it back.
-                // Read/write the registered object's string_value directly —
-                // the receiver is a real compat object even when the call
-                // arrives on a different attached thread than the creator.
-                const auto local_builder =
-                    object_references_.find((*registers)[1]);
-                const auto global_builder =
-                    global_object_references_.find((*registers)[1]);
-                auto* builder_value =
-                    local_builder != object_references_.end()
-                        ? &local_builder->second.string_value
-                        : global_builder != global_object_references_.end()
-                              ? &global_builder->second.string_value
-                              : nullptr;
+                const auto receiver = (*registers)[1];
                 if (method->second.name == "toString" &&
                     signature == "()Ljava/lang/String;") {
-                    std::uint64_t string_reference = 0;
-                    if (!CreateCompatibilityStringReferenceLocked(
-                            builder_value != nullptr ? *builder_value
-                                                     : std::string(),
-                            &string_reference, call_error))
+                    ArmrRefView view{};
+                    if (!armr_refs_get(refs_.get(), ARMR_LOCAL_OBJECT, receiver, &view) &&
+                        !armr_refs_get(refs_.get(), ARMR_GLOBAL_OBJECT, receiver, &view)) {
+                        SetError(call_error, "JNI builder receiver is invalid");
                         return false;
-                    (*registers)[0] = string_reference;
-                    return true;
+                    }
+                    const std::string text(view.value.data, view.value.length);
+                    return CreateCompatibilityStringReferenceLocked(
+                        text, &(*registers)[0], call_error);
                 }
                 if (method->second.name == "append") {
-                    std::string piece;
-                    const char first =
-                        signature.size() > 1 ? signature[1] : '\0';
-                    if (first == 'L' || first == '[') {
-                        std::uint64_t arg_reference = 0;
-                        if (!ReadGuestGeneralArgument(
-                                address_space_, (*registers)[3],
-                                &arg_reference, call_error, 0))
-                            return false;
-                        if (arg_reference == 0) {
-                            piece = "null";
-                        } else {
-                            const auto local_arg =
-                                object_references_.find(arg_reference);
-                            const auto global_arg =
-                                global_object_references_.find(arg_reference);
-                            const std::string* arg_value =
-                                local_arg != object_references_.end()
-                                    ? &local_arg->second.string_value
-                                    : global_arg !=
-                                              global_object_references_.end()
-                                          ? &global_arg->second.string_value
-                                          : nullptr;
-                            if (arg_value != nullptr &&
-                                !arg_value->empty()) {
-                                piece = *arg_value;
-                            } else {
-                                // An object without captured text appends its
-                                // type identity, matching Java's default
-                                // Object.toString shape closely enough for a
-                                // builder that only feeds logging.
-                                const std::string arg_type =
-                                    local_arg != object_references_.end()
-                                        ? local_arg->second.type
-                                        : global_arg !=
-                                                  global_object_references_
-                                                      .end()
-                                              ? global_arg->second.type
-                                              : "Ljava/lang/Object;";
-                                char address_text[32];
-                                snprintf(address_text, sizeof(address_text),
-                                         "@0x%llx",
-                                         (unsigned long long)arg_reference);
-                                piece = arg_type + address_text;
-                            }
-                        }
-                    } else {
-                        std::uint64_t raw = 0;
-                        if (!ReadGuestGeneralArgument(
-                                address_space_, (*registers)[3], &raw,
-                                call_error, 0))
-                            return false;
-                        switch (first) {
-                            case 'I':
-                                piece = std::to_string(
-                                    static_cast<std::int32_t>(raw));
-                                break;
-                            case 'J':
-                                piece = std::to_string(
-                                    static_cast<std::int64_t>(raw));
-                                break;
-                            case 'Z':
-                                piece = raw != 0 ? "true" : "false";
-                                break;
-                            case 'C':
-                                piece.assign(
-                                    1, static_cast<char>(raw & 0xffff));
-                                break;
-                            default:
-                                break;
-                        }
+                    std::uint64_t raw = 0;
+                    if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
+                                                  &raw, call_error, 0))
+                        return false;
+                    if (!armr_refs_append(refs_.get(), receiver,
+                                          JniText(signature), raw)) {
+                        SetError(call_error, "JNI builder append failed for " +
+                                             std::string(signature));
+                        return false;
                     }
-                    if (builder_value != nullptr) *builder_value += piece;
                     // append(x) returns the same builder instance.
                     (*registers)[0] = (*registers)[1];
                     return true;
@@ -5733,15 +5651,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(key_reference);
                 const auto global_key =
                     global_object_references_.find(key_reference);
-                const std::string* key =
+                std::optional<std::string> key =
                     local_key != object_references_.end() &&
                             IsStringTypeName(local_key->second.type)
-                        ? &local_key->second.string_value
+                        ? std::make_optional(local_key->second.string_value)
                         : global_key != global_object_references_.end() &&
                                   IsStringTypeName(global_key->second.type)
-                              ? &global_key->second.string_value
-                              : nullptr;
-                if (key == nullptr) {
+                              ? std::make_optional(global_key->second.string_value)
+                              : std::nullopt;
+                if (!key) {
                     SetError(call_error,
                              "guest readSharedProperty key is invalid");
                     return false;
@@ -5774,15 +5692,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 const auto global_name =
                     global_object_references_.find(name_reference);
-                const std::string* name =
+                std::optional<std::string> name =
                     local_name != object_references_.end() &&
                             IsStringTypeName(local_name->second.type)
-                        ? &local_name->second.string_value
+                        ? std::make_optional(local_name->second.string_value)
                         : global_name != global_object_references_.end() &&
                                   IsStringTypeName(global_name->second.type)
-                              ? &global_name->second.string_value
-                              : nullptr;
-                if (name == nullptr) {
+                              ? std::make_optional(global_name->second.string_value)
+                              : std::nullopt;
+                if (!name) {
                     SetError(call_error,
                              "guest JNI readAssetAsString path is invalid");
                     return false;
@@ -6257,17 +6175,17 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_receiver =
                     global_object_references_.find((*registers)[1]);
-                const std::string* receiver =
+                std::optional<std::string> receiver =
                     local_receiver != object_references_.end() &&
                             IsStringTypeName(local_receiver->second.type)
-                        ? &local_receiver->second.string_value
+                        ? std::make_optional(local_receiver->second.string_value)
                         : global_receiver !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_receiver->second.type)
-                              ? &global_receiver->second.string_value
-                              : nullptr;
+                              ? std::make_optional(global_receiver->second.string_value)
+                              : std::nullopt;
                 std::uint64_t other_reference = 0;
-                if (receiver == nullptr ||
+                if (!receiver ||
                     !ReadGuestGeneralArgument(address_space_,
                                               (*registers)[3],
                                               &other_reference,
@@ -6285,16 +6203,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     FindOwnedLocalObjectReferenceLocked(other_reference);
                 const auto global_other =
                     global_object_references_.find(other_reference);
-                const std::string* other =
+                std::optional<std::string> other =
                     local_other != object_references_.end() &&
                             IsStringTypeName(local_other->second.type)
-                        ? &local_other->second.string_value
+                        ? std::make_optional(local_other->second.string_value)
                         : global_other !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_other->second.type)
-                              ? &global_other->second.string_value
-                              : nullptr;
-                if (other != nullptr) {
+                              ? std::make_optional(global_other->second.string_value)
+                              : std::nullopt;
+                if (other) {
                     (*registers)[0] = *receiver == *other ? 1 : 0;
                     return true;
                 }
@@ -6647,7 +6565,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     "android/content/SharedPreferences" &&
                 method->second.name == "contains" &&
                 method->second.signature == "(Ljava/lang/String;)Z") {
-                const std::string* preference_name = nullptr;
+                std::optional<std::string> preference_name = std::nullopt;
                 const auto local_preferences =
                     object_references_.find((*registers)[1]);
                 const auto global_preferences =
@@ -6656,34 +6574,34 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     NormalizeCompatibilityType(
                         local_preferences->second.type) ==
                         "android/content/SharedPreferences")
-                    preference_name = &local_preferences->second.string_value;
+                    preference_name = std::make_optional(local_preferences->second.string_value);
                 else if (global_preferences !=
                              global_object_references_.end() &&
                          NormalizeCompatibilityType(
                              global_preferences->second.type) ==
                              "android/content/SharedPreferences")
                     preference_name =
-                        &global_preferences->second.string_value;
+                        std::make_optional(global_preferences->second.string_value);
                 std::uint64_t key_reference = 0;
-                if (preference_name == nullptr ||
+                if (!preference_name ||
                     !ReadGuestGeneralArgument(address_space_,
                                               (*registers)[3],
                                               &key_reference, call_error, 0))
                     return false;
-                const std::string* key = nullptr;
+                std::optional<std::string> key = std::nullopt;
                 const auto local_key =
                     FindOwnedLocalObjectReferenceLocked(key_reference);
                 if (local_key != object_references_.end() &&
                     IsStringTypeName(local_key->second.type))
-                    key = &local_key->second.string_value;
+                    key = std::make_optional(local_key->second.string_value);
                 else {
                     const auto global_key =
                         global_object_references_.find(key_reference);
                     if (global_key != global_object_references_.end() &&
                         IsStringTypeName(global_key->second.type))
-                        key = &global_key->second.string_value;
+                        key = std::make_optional(global_key->second.string_value);
                 }
-                if (key == nullptr) {
+                if (!key) {
                     SetError(call_error,
                              "guest JNI SharedPreferences.contains key is invalid");
                     return false;
@@ -7009,16 +6927,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_string =
                     global_object_references_.find((*registers)[1]);
-                const std::string* value =
+                std::optional<std::string> value =
                     local_string != object_references_.end() &&
                             IsStringTypeName(local_string->second.type)
-                        ? &local_string->second.string_value
+                        ? std::make_optional(local_string->second.string_value)
                         : global_string !=
                                       global_object_references_.end() &&
                                   IsStringTypeName(global_string->second.type)
-                              ? &global_string->second.string_value
-                              : nullptr;
-                if (value == nullptr) {
+                              ? std::make_optional(global_string->second.string_value)
+                              : std::nullopt;
+                if (!value) {
                     SetError(call_error, "guest JNI String.length receiver is invalid");
                     return false;
                 }
@@ -7141,25 +7059,25 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     object_references_.find((*registers)[1]);
                 const auto global_preferences =
                     global_object_references_.find((*registers)[1]);
-                const std::string* preference_name =
+                std::optional<std::string> preference_name =
                     local_preferences != object_references_.end()
-                        ? &local_preferences->second.string_value
+                        ? std::make_optional(local_preferences->second.string_value)
                         : global_preferences !=
                                   global_object_references_.end()
-                              ? &global_preferences->second.string_value
-                              : nullptr;
+                              ? std::make_optional(global_preferences->second.string_value)
+                              : std::nullopt;
                 const auto local_key =
                     FindOwnedLocalObjectReferenceLocked(key_reference);
                 const auto global_key =
                     global_object_references_.find(key_reference);
-                const std::string* key =
+                std::optional<std::string> key =
                     local_key != object_references_.end()
-                        ? &local_key->second.string_value
+                        ? std::make_optional(local_key->second.string_value)
                         : global_key != global_object_references_.end()
-                              ? &global_key->second.string_value
-                              : nullptr;
-                if (preference_name == nullptr ||
-                    preference_name->empty() || key == nullptr) {
+                              ? std::make_optional(global_key->second.string_value)
+                              : std::nullopt;
+                if (!preference_name ||
+                    preference_name->empty() || !key) {
                     std::fprintf(
                         stderr,
                         "ISOMR_GETINT_STATE pref_obj=0x%llx pref_name=%s "
@@ -7347,12 +7265,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               (*registers)[3],
                                               &default_value, call_error, 1))
                     return false;
-                const std::string* extra_name = nullptr;
+                std::optional<std::string> extra_name = std::nullopt;
                 const auto local_name =
                     FindOwnedLocalObjectReferenceLocked(name_ref);
                 if (local_name != object_references_.end() &&
                     IsStringTypeName(local_name->second.type))
-                    extra_name = &local_name->second.string_value;
+                    extra_name = std::make_optional(local_name->second.string_value);
                 if (call_error != nullptr)
                     *call_error =
                         "trace:jni-call-int-intent-extra-" +
@@ -7953,24 +7871,24 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                         return false;
                 }
                 const auto copied_string = [&](std::uint64_t reference)
-                    -> const std::string* {
+                    -> std::optional<std::string> {
                     const auto local =
                         FindOwnedLocalObjectReferenceLocked(reference);
                     if (local != object_references_.end() &&
                         IsStringTypeName(local->second.type))
-                        return &local->second.string_value;
+                        return std::make_optional(local->second.string_value);
                     const auto global =
                         global_object_references_.find(reference);
                     if (global != global_object_references_.end() &&
                         IsStringTypeName(global->second.type))
-                        return &global->second.string_value;
-                    return nullptr;
+                        return std::make_optional(global->second.string_value);
+                    return std::nullopt;
                 };
-                const std::string* message = copied_string(values[0]);
-                const std::string* title = copied_string(values[1]);
-                const std::string* button = copied_string(values[2]);
-                if (message == nullptr || title == nullptr ||
-                    button == nullptr) {
+                std::optional<std::string> message = copied_string(values[0]);
+                std::optional<std::string> title = copied_string(values[1]);
+                std::optional<std::string> button = copied_string(values[2]);
+                if (!message || !title ||
+                    !button) {
                     SetError(call_error,
                              "guest JNI CallVoidMethodV PopupDialog text "
                              "arguments are invalid");
@@ -8005,20 +7923,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               (*registers)[3],
                                               &name_reference, call_error))
                     return false;
-                const std::string* name = nullptr;
+                std::optional<std::string> name = std::nullopt;
                 const auto local_name =
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 if (local_name != object_references_.end() &&
                     IsStringTypeName(local_name->second.type))
-                    name = &local_name->second.string_value;
+                    name = std::make_optional(local_name->second.string_value);
                 else {
                     const auto global_name =
                         global_object_references_.find(name_reference);
                     if (global_name != global_object_references_.end() &&
                         IsStringTypeName(global_name->second.type))
-                        name = &global_name->second.string_value;
+                        name = std::make_optional(global_name->second.string_value);
                 }
-                if (name == nullptr) {
+                if (!name) {
                     SetError(call_error,
                              "guest JNI CallVoidMethodV Thread.setName "
                              "argument is not a string reference");
@@ -8677,23 +8595,23 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return false;
                 }
                 const auto string_value = [this](std::uint64_t reference)
-                    -> const std::string* {
+                    -> std::optional<std::string> {
                     const auto local =
                         FindOwnedLocalObjectReferenceLocked(reference);
                     if (local != object_references_.end() &&
                         IsStringTypeName(local->second.type))
-                        return &local->second.string_value;
+                        return std::make_optional(local->second.string_value);
                     const auto global =
                         global_object_references_.find(reference);
                     if (global != global_object_references_.end() &&
                         IsStringTypeName(global->second.type))
-                        return &global->second.string_value;
-                    return nullptr;
+                        return std::make_optional(global->second.string_value);
+                    return std::nullopt;
                 };
-                const std::string* name = string_value(argument_references[1]);
-                const std::string* value =
+                std::optional<std::string> name = string_value(argument_references[1]);
+                std::optional<std::string> value =
                     string_value(argument_references[2]);
-                if (name == nullptr || value == nullptr) {
+                if (!name || !value) {
                     SetError(call_error,
                              "guest JNI CallVoidMethodV HttpManager.addHeader "
                              "name or value is not a string reference");
@@ -9414,26 +9332,23 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               (*registers)[3],
                                               &action_reference, call_error))
                     return false;
-                const std::string* action = nullptr;
+                std::optional<std::string> action = std::nullopt;
                 const auto local_action =
                     FindOwnedLocalObjectReferenceLocked(action_reference);
                 if (local_action != object_references_.end() &&
                     IsStringTypeName(local_action->second.type))
-                    action = &local_action->second.string_value;
+                    action = std::make_optional(local_action->second.string_value);
                 else {
                     const auto global_action =
                         global_object_references_.find(action_reference);
                     if (global_action != global_object_references_.end() &&
                         IsStringTypeName(global_action->second.type))
-                        action = &global_action->second.string_value;
+                        action = std::make_optional(global_action->second.string_value);
                 }
-                const auto local_filter =
-                    object_references_.find((*registers)[1]);
-                if (local_filter != object_references_.end() &&
-                    action != nullptr) {
-                    if (!local_filter->second.string_value.empty())
-                        local_filter->second.string_value += '|';
-                    local_filter->second.string_value += *action;
+                if (action && !armr_refs_write(refs_.get(), (*registers)[1],
+                                                ARMR_TEXT_ACTION, JniText(*action))) {
+                    SetError(call_error, "JNI IntentFilter update failed");
+                    return false;
                 }
                 std::fprintf(stderr, "ISOMR_INTENTFILTER_ACTION '%s'\n",
                              action ? action->c_str() : "<unresolved>");
@@ -9965,7 +9880,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                                1)))
                     return false;
                 const auto resolve_string =
-                    [this](std::uint64_t ref) -> const std::string* {
+                    [this](std::uint64_t ref) -> std::optional<std::string> {
                     const auto is_string = [](const std::string& type) {
                         return NormalizeCompatibilityType(type) ==
                                "java/lang/String";
@@ -9973,14 +9888,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     const auto local = object_references_.find(ref);
                     if (local != object_references_.end() &&
                         is_string(local->second.type))
-                        return &local->second.string_value;
+                        return std::make_optional(local->second.string_value);
                     const auto global = global_object_references_.find(ref);
                     if (global != global_object_references_.end() &&
                         is_string(global->second.type))
-                        return &global->second.string_value;
-                    return nullptr;
+                        return std::make_optional(global->second.string_value);
+                    return std::nullopt;
                 };
-                const std::string* source = resolve_string(source_reference);
+                std::optional<std::string> source = resolve_string(source_reference);
                 const std::optional<std::string_view> source_type =
                     ObjectTypeLocked(source_reference);
                 std::fprintf(
@@ -9988,16 +9903,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     "ISOMR_URI_ENCODE src_ref=0x%llx resolved=%d type=%s "
                     "src='%s'\n",
                     static_cast<unsigned long long>(source_reference),
-                    source != nullptr ? 1 : 0,
+                    source ? 1 : 0,
                     source_type ? std::string(*source_type).c_str() : "none",
                     source ? source->c_str() : "<null>");
                 std::fflush(stderr);
-                if (source == nullptr) {
+                if (!source) {
                     (*registers)[0] = 0;
                     return true;
                 }
-                const std::string* allow =
-                    two_args ? resolve_string(allow_reference) : nullptr;
+                std::optional<std::string> allow =
+                    two_args ? resolve_string(allow_reference) : std::nullopt;
                 static constexpr char kHex[] = "0123456789ABCDEF";
                 std::string encoded;
                 encoded.reserve(source->size());
@@ -10010,7 +9925,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          c == '*');
                     const bool allowed =
                         unreserved ||
-                        (allow != nullptr &&
+                        (allow &&
                          allow->find(static_cast<char>(c)) !=
                              std::string::npos);
                     if (allowed) {
@@ -11804,20 +11719,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                               (*registers)[3],
                                               &name_reference, call_error, 0))
                     return false;
-                const std::string* name = nullptr;
+                std::optional<std::string> name = std::nullopt;
                 const auto local_name =
                     FindOwnedLocalObjectReferenceLocked(name_reference);
                 if (local_name != object_references_.end() &&
                     IsStringTypeName(local_name->second.type))
-                    name = &local_name->second.string_value;
+                    name = std::make_optional(local_name->second.string_value);
                 else {
                     const auto global_name =
                         global_object_references_.find(name_reference);
                     if (global_name != global_object_references_.end() &&
                         IsStringTypeName(global_name->second.type))
-                        name = &global_name->second.string_value;
+                        name = std::make_optional(global_name->second.string_value);
                 }
-                if (name != nullptr &&
+                if (name &&
                     pending_unity_messages_.size() < 64) {
                     pending_unity_messages_.push_back(
                         PendingUnityMessage{*name, "OnCloudDataAvailable",
@@ -13266,16 +13181,8 @@ bool ScriptedJniContext::ReadString(std::uint64_t reference,
 bool ScriptedJniContext::WriteObjectString(std::uint64_t reference,
                                            std::string_view value,
                                            std::string* error) {
-    const auto local = jni->object_references_.find(reference);
-    if (local != jni->object_references_.end()) {
-        local->second.string_value = value;
+    if (armr_refs_write(jni->refs_.get(), reference, ARMR_TEXT_SET, JniText(value)))
         return true;
-    }
-    const auto global = jni->global_object_references_.find(reference);
-    if (global != jni->global_object_references_.end()) {
-        global->second.string_value = value;
-        return true;
-    }
     SetError(error, "scripted jni string write: reference is untracked");
     return false;
 }
@@ -13663,10 +13570,9 @@ bool GuestJni::ReclaimLocked(std::uint64_t identity, std::string* error) {
     // Removing an array can release its children. Drain iteratively so the
     // guest cannot exhaust the host stack with deeply nested arrays.
     for (; identity; identity = armr_objects_next(arrays_.get())) {
-        if (!IdentityHasAttachmentsLocked(identity) ||
-            armr_objects_retained(arrays_.get(), identity))
-            continue;
-        if (armr_refs_query(refs_.get(), ARMR_REF_LIVE, 0, identity))
+        if (armr_objects_retained(arrays_.get(), identity) ||
+            !armr_refs_remove(refs_.get(), ARMR_RECLAIM, identity, 0) ||
+            !IdentityHasAttachmentsLocked(identity))
             continue;
         if (!EraseIdentityAttachmentsLocked(identity, error)) return false;
     }
@@ -13763,14 +13669,14 @@ bool GuestJni::Shutdown(std::string* error) {
     next_registered_native_id_ = 1;
     const auto drain = [this, error](auto& table, ArmrRefKind kind, bool global) {
         while (const auto ref = armr_refs_query(refs_.get(), ARMR_REF_FIRST, kind, 0)) {
-            auto* record = table.find(ref);
+            const auto record = table.find(ref);
             if (!record) return false;
             if (backend_ && record->second.backend) {
                 const bool ok = global
                     ? backend_->DeleteGlobalRef(record->second.backend, error)
                     : backend_->DeleteLocalRef(record->second.backend, error);
                 if (!ok) return false;
-                record->second.backend = 0;
+                armr_refs_clear_backend(refs_.get(), kind, ref);
             }
             if (!heap_->Release(ref, error)) return false;
             table.erase(record);
@@ -14643,7 +14549,7 @@ bool GuestJni::initialized() const {
 
 auto GuestJni::FindOwnedLocalClassReferenceLocked(
     std::uint64_t reference) const
-    -> decltype(class_references_)::Record* {
+    -> decltype(class_references_)::Record {
     const auto found = class_references_.find(reference);
     return found != class_references_.end() &&
                    CurrentThreadOwnsLocalReferenceLocked(reference)
@@ -14653,7 +14559,7 @@ auto GuestJni::FindOwnedLocalClassReferenceLocked(
 
 auto GuestJni::FindOwnedLocalObjectReferenceLocked(
     std::uint64_t reference) const
-    -> decltype(object_references_)::Record* {
+    -> decltype(object_references_)::Record {
     const auto found = object_references_.find(reference);
     return found != object_references_.end() &&
                    CurrentThreadOwnsLocalReferenceLocked(reference)
@@ -14706,23 +14612,21 @@ std::optional<std::uint64_t> GuestJni::ResolveReferenceLocked(
 
 std::optional<std::string_view> GuestJni::ObjectTypeLocked(
     std::uint64_t reference) const {
-    const auto local = object_references_.find(reference);
-    if (local != object_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local->second.type;
-    const auto global = global_object_references_.find(reference);
-    if (global != global_object_references_.end()) return global->second.type;
+    ArmrRefView view{};
+    if ((CurrentThreadOwnsLocalReferenceLocked(reference) &&
+         armr_refs_get(refs_.get(), ARMR_LOCAL_OBJECT, reference, &view)) ||
+        armr_refs_get(refs_.get(), ARMR_GLOBAL_OBJECT, reference, &view))
+        return std::string_view(view.name.data, view.name.length);
     return std::nullopt;
 }
 
 std::optional<std::string_view> GuestJni::ClassTypeLocked(
     std::uint64_t reference) const {
-    const auto local = class_references_.find(reference);
-    if (local != class_references_.end() &&
-        CurrentThreadOwnsLocalReferenceLocked(reference))
-        return local->second.type;
-    const auto global = global_class_references_.find(reference);
-    if (global != global_class_references_.end()) return global->second.type;
+    ArmrRefView view{};
+    if ((CurrentThreadOwnsLocalReferenceLocked(reference) &&
+         armr_refs_get(refs_.get(), ARMR_LOCAL_CLASS, reference, &view)) ||
+        armr_refs_get(refs_.get(), ARMR_GLOBAL_CLASS, reference, &view))
+        return std::string_view(view.name.data, view.name.length);
     return std::nullopt;
 }
 

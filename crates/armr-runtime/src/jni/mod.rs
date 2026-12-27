@@ -144,3 +144,5 @@ fn framework_method_results_match_fields() {
 pub mod handles;
 pub mod members;
 pub mod objects;
+pub mod payload;
+pub mod string_builder;

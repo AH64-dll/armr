@@ -745,6 +745,39 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
     return ok ? 42 : 0;
 }
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkBuilder(
+    JNIEnv* env, jclass, jobject builder) {
+    auto cls = env->GetObjectClass(builder);
+    auto append = env->GetMethodID(cls, "append", "(C)Ljava/lang/StringBuilder;");
+    auto append_text = env->GetMethodID(
+        cls, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;");
+    auto as_string = env->GetMethodID(cls, "toString", "()Ljava/lang/String;");
+    auto array = env->NewObjectArray(1, cls, builder);
+    auto alias = env->NewGlobalRef(builder);
+    env->CallObjectMethod(alias, append, 0x20ac);
+    env->CallObjectMethod(builder, append, 0);
+    auto empty = env->NewStringUTF("");
+    env->CallObjectMethod(alias, append_text, empty);
+    const auto check = [&](jobject receiver) {
+        auto text = static_cast<jstring>(env->CallObjectMethod(receiver, as_string));
+        const jchar* units = text ? env->GetStringChars(text, nullptr) : nullptr;
+        const bool ok = units && env->GetStringLength(text) == 2 &&
+                        units[0] == 0x20ac && units[1] == 0;
+        if (units) env->ReleaseStringChars(text, units);
+        if (text) env->DeleteLocalRef(text);
+        return ok;
+    };
+    Check("jni-builder-alias", check(builder) && check(alias));
+    env->DeleteLocalRef(builder);
+    env->DeleteGlobalRef(alias);
+    auto recovered = env->GetObjectArrayElement(array, 0);
+    env->DeleteLocalRef(array);
+    Check("jni-builder-array", recovered && check(recovered));
+    env->DeleteLocalRef(recovered);
+    env->DeleteLocalRef(empty);
+    env->DeleteLocalRef(cls);
+}
+
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMetadata(
     JNIEnv* env, jclass, jobject target) {
     jclass cls = env->GetObjectClass(target);

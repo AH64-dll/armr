@@ -83,9 +83,7 @@ own loader semantics. Object identity counts track local and global
 aliases separately from references held by array slots. Releasing an
 attachment no longer scans every local and global object.
 
-The Rust registry owns stable native records through a typed destructor.
-Existing C++ dispatchers borrow their strings under the JNI lock. Erasing
-an entry invalidates its native record. A deleted local compatibility
+A deleted local compatibility
 handle keeps its guest memory pinned until shutdown. Recovering an inline
 class transfers the block back to the live table so teardown releases it
 once.
@@ -96,6 +94,15 @@ signature. Names and signatures remain byte strings to preserve modified
 UTF-8. Reflection and ordinary lookup share the same guest IDs. The
 tables allocate those IDs from the guest heap and release them at VM
 shutdown. C++ copies the selected record for dispatch under the JNI lock.
+
+ABI 16 replaces the native record pointers and their destructor callbacks
+with Rust-owned class names, method IDs and object contents in
+`jni/payload.rs`. Text belongs to object identity. Mutating a builder
+through a global reference updates its local aliases and any array slots
+holding that identity. Once no handles or array slots remain, Rust drops
+the text. Native dispatchers copy the data they need while under the JNI
+lock. The StringBuilder and StringBuffer append handlers encode Java
+characters as UTF-16 units in modified UTF-8, including embedded zero.
 
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults

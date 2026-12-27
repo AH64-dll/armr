@@ -51,8 +51,15 @@ ABI 15 moves method and field records and guest ID allocation into Rust.
 Ordinary and reflected lookups share IDs. Repeated field lookups no
 longer allocate new handles. Static and instance members, overloads and
 members of different declaring classes remain distinct.
-The JNI step remains open. C++ still supplies native payloads for class
-and object references, backend calls and most dispatch.
+All four CI jobs passed at `be3f093`. Local testing passed 307 Rust tests,
+seven Linux programs and 66 ARM64 checks.
+
+ABI 16 moves class and object contents into Rust. StringBuilder and
+StringBuffer append through shared object identities. Test coverage
+includes an empty string, a non-ASCII UTF-16 character, embedded zero,
+writes through a global alias and recovery from an array after the last
+standalone reference is deleted. Backend calls and most Java method
+dispatch still need migration.
 
 ## Import registry and CPU sessions (M5 step 7)
 

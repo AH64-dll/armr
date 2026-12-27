@@ -76,6 +76,11 @@ impl<T> Handles<T> {
     pub fn get(&self, kind: usize, address: u64) -> Option<&Entry<T>> {
         self.tables.get(kind)?.get(&address)
     }
+    pub fn clear_backend(&mut self, kind: usize, address: u64) {
+        if let Some(entry) = self.tables.get_mut(kind).and_then(|t| t.get_mut(&address)) {
+            entry.backend = 0;
+        }
+    }
     pub fn resolve(&self, address: u64, owned: bool) -> Option<&Entry<T>> {
         self.tables
             .iter()
@@ -117,12 +122,11 @@ impl<T> Handles<T> {
             .and_then(|t| t.keys().next().copied())
             .unwrap_or(0)
     }
-    pub fn find_object(&self, predicate: impl Fn(&T) -> bool) -> Option<&T> {
+    pub fn find_object(&self, predicate: impl Fn(&T) -> bool) -> Option<&Entry<T>> {
         [LOCAL_OBJECT, GLOBAL_OBJECT]
             .into_iter()
             .flat_map(|k| self.tables[k].values())
-            .map(|e| &e.payload)
-            .find(|p| predicate(p))
+            .find(|e| predicate(&e.payload))
     }
     pub fn pinned(&self) -> u64 {
         self.pinned.last().copied().unwrap_or(0)
