@@ -2651,7 +2651,7 @@ int main() {
 #endif
     if (!gles.Present("zero-payload-smoke", &error) ||
         gles.present_count() != 1 || gles.lit_present_count() != 1 ||
-        gles.present_readback_count() != 1 ||
+        gles.present_readback_count() != 1 || gles.present_transfer_count() != 1 ||
         !gles.lit_pixel_observed() ||
         gles.last_sampled_pixel_count() != 1280U * 720U ||
         gles.last_lit_pixel_count() == 0)
@@ -2663,7 +2663,7 @@ int main() {
     if (glGetError() != GL_NO_ERROR ||
         !gles.Present("zero-payload-smoke", &error) ||
         gles.present_count() != 2 || gles.lit_present_count() != 2 ||
-        gles.present_readback_count() != 2)
+        gles.present_readback_count() != 2 || gles.present_transfer_count() != 2)
         return Fail("second-present", error);
     if (!isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_INDEX", "3") ||
         !isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_BMP", kNullDevice))
@@ -2678,7 +2678,7 @@ int main() {
     if (!present_capture_ok || !present_index_unset ||
         !present_path_unset || gles.present_count() != 3 ||
         gles.lit_present_count() != 3 ||
-        gles.present_readback_count() != 3)
+        gles.present_readback_count() != 3 || gles.present_transfer_count() != 3)
         return Fail("present-explicit-capture", error);
 
     bool foreign_close_result = true;

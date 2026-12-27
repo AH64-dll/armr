@@ -15,6 +15,7 @@ mod dl;
 mod elf;
 mod files;
 mod format;
+mod gfx_present;
 mod heap;
 mod inflate;
 mod jni;

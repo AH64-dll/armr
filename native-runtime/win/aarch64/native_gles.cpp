@@ -219,6 +219,8 @@ void APIENTRY glTexBuffer(GLenum target, GLenum internalformat,
 
 #include "native_gles.h"
 
+#include "armr_gfx_present.h"
+
 #include "guest_address_space.h"
 #include "guest_heap.h"
 #include "host_platform.h"
@@ -6219,7 +6221,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                                  "blend=%d blendfn=[%x %x %x %x] "
                                  "clear=[%.2f %.2f %.2f %.2f]\n",
                                  draw_call_count_,
-                                 OwnerThreadId(), owner_thread_id_,
+                                 OwnerThreadId(), static_cast<unsigned long>(owner_thread_id_),
                                  mode, count,
                                  bound_framebuffer_, viewport[0], viewport[1],
                                  viewport[2], viewport[3], scissor_box[0],
@@ -8244,6 +8246,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
     // GDI present path: read the backbuffer in BGRA when the driver offers
     // it (ANGLE's D3D11 backbuffer is natively BGRA) so the blit needs no
     // per-pixel swizzle. Falls back to RGBA + an in-place host swizzle.
+    std::vector<std::uint8_t>* sampled_pixels = nullptr;
     const auto gdi_started = std::chrono::steady_clock::now();
     if (gdi_present_ && bound_framebuffer_ == 0) {
         try {
@@ -8270,14 +8273,16 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                          GL_UNSIGNED_BYTE, present_bgra_.data());
             if (!CheckGlCall("glReadPixels(present probe)", error))
                 return false;
-            for (std::size_t i = 0; i < width * height; ++i) {
-                const std::size_t s = i * kChannels;
-                const std::uint8_t r = present_bgra_[s];
-                present_bgra_[s] = present_bgra_[s + 2U];
-                present_bgra_[s + 2U] = r;
-                present_bgra_[s + 3U] = 0xFF;
+            // StretchDIBits with BI_RGB and SRCCOPY ignores the high
+            // byte. Keep the framebuffer alpha for the diagnostic below.
+            if (!armr_present_swap_rb_v1(present_bgra_.data(),
+                                         present_bgra_.size())) {
+                SetError(error, "native GLES present channel layout is invalid");
+                return false;
             }
         }
+        ++present_transfer_count_;
+        if (sample_present) sampled_pixels = &present_bgra_;
         // In hosted mode the display child shares the shell with the floating
         // toolbar and popovers. device_context_ was acquired once at init, so
         // its WS_CLIPSIBLINGS clip is a stale snapshot that predates those
@@ -8316,11 +8321,9 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
             present_cost_gdi_ = std::chrono::nanoseconds::zero();
         }
     }
-    // Sample/capture path (rare): a separate RGBA readback so the lit/white
-    // metrics and BMP dumps interpret channels correctly.
-    const std::vector<std::uint8_t>* pixels = nullptr;
-    if ((sample_present || capture_this_present) &&
-        bound_framebuffer_ == 0) {
+    // A sampled GDI frame is already in host memory (BGRA). Direct
+    // presentation performs a readback only on a diagnostic/capture frame.
+    if (sample_present && sampled_pixels == nullptr && bound_framebuffer_ == 0) {
         try {
             present_pixels_.resize(width * height * kChannels);
         } catch (const std::bad_alloc&) {
@@ -8332,31 +8335,37 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
                      static_cast<GLsizei>(surface_height_), GL_RGBA,
                      GL_UNSIGNED_BYTE, present_pixels_.data());
         if (!CheckGlCall("glReadPixels(present probe)", error)) return false;
-        pixels = &present_pixels_;
+        ++present_transfer_count_;
+        sampled_pixels = &present_pixels_;
     }
-    if (sample_present && pixels != nullptr) {
+    if (sampled_pixels != nullptr) {
+        ArmrPresentStatsV1 stats{};
+        if (!armr_present_stats_v1(sampled_pixels->data(),
+                                   sampled_pixels->size(), &stats)) {
+            SetError(error, "native GLES sampled frame layout is invalid");
+            return false;
+        }
         ++present_readback_count_;
         sampled = width * height;
-        std::size_t near_white = 0;
-        for (std::size_t pixel = 0; pixel < pixels->size();
-             pixel += kChannels) {
-            const std::uint32_t red = (*pixels)[pixel];
-            const std::uint32_t green = (*pixels)[pixel + 1];
-            const std::uint32_t blue = (*pixels)[pixel + 2];
-            const std::uint32_t rgb = red + green + blue;
-            if (rgb > 12U) ++lit;
-            if (red > 240U && green > 240U && blue > 240U) ++near_white;
-            if ((*pixels)[pixel + 3] != 0) ++nonzero_alpha;
-            if (rgb > maximum_rgb) maximum_rgb = rgb;
+        lit = stats.lit;
+        nonzero_alpha = stats.nonzero_alpha;
+        maximum_rgb = stats.max_rgb;
+        std::printf("ISOMR_PRESENT_WHITE near_white=%u of=%zu\n",
+                    static_cast<unsigned>(stats.near_white), sampled);
+        if (capture_this_present) {
+            // The blit is finished, and the next GDI present overwrites
+            // the entire buffer. Convert in place only for the RGBA writer.
+            if (gdi_present_ && !armr_present_swap_rb_v1(sampled_pixels->data(),
+                                                        sampled_pixels->size())) {
+                SetError(error, "native GLES capture channel layout is invalid");
+                return false;
+            }
+            if (!CaptureRequestedFrame(L"ISOMR_PRESENT_CAPTURE_BMP",
+                                       "guest-present", *sampled_pixels, width,
+                                       height, error))
+                return false;
         }
-        std::printf("ISOMR_PRESENT_WHITE near_white=%zu of=%zu\n",
-                    near_white, sampled);
     }
-    if (capture_this_present && pixels != nullptr &&
-        !CaptureRequestedFrame(L"ISOMR_PRESENT_CAPTURE_BMP",
-                               "guest-present", *pixels, width, height,
-                               error))
-        return false;
     const std::size_t draw_delta = draw_call_count_ - last_present_draw_count_;
     // Swap the surface bound on the calling thread: the owner thread presents
     // surface_ directly; a guest render thread presents its own surface.

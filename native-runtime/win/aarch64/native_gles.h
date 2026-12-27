@@ -195,6 +195,9 @@ public:
     std::size_t pending_pointer_event_count() const;
     std::size_t present_count() const { return present_count_; }
     std::size_t lit_present_count() const { return lit_present_count_; }
+    // Successful full-frame transfers (including GDI presentation), not
+    // samples. A diagnostic on a GDI frame must not require two transfers.
+    std::size_t present_transfer_count() const { return present_transfer_count_; }
     std::size_t present_readback_count() const {
         return present_readback_count_;
     }
@@ -553,6 +556,7 @@ private:
     std::size_t present_count_ = 0;
     std::size_t lit_present_count_ = 0;
     std::size_t present_readback_count_ = 0;
+    std::size_t present_transfer_count_ = 0;
     std::size_t last_present_draw_count_ = 0;
     std::size_t inactive_enabled_attribute_skip_count_ = 0;
     bool inactive_enabled_attribute_reported_ = false;
