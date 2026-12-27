@@ -282,6 +282,14 @@ impl Files {
         .into();
         self.mounts.iter().any(|m| m.prefix == self.cwd)
     }
+    /// Virtual working directory configured by the guest launcher. Never reveal
+    /// the backing host mount (or the native process working directory) to Java.
+    pub(super) fn guest_cwd(&self) -> Option<&str> {
+        self.mounts
+            .iter()
+            .any(|m| m.prefix == self.cwd)
+            .then_some(self.cwd.as_str())
+    }
     pub fn count(&self, which: u32) -> u64 {
         match which {
             0 => self.mounts.len() as u64,

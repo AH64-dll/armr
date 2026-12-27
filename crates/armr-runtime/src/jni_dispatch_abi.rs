@@ -10,6 +10,22 @@ use crate::{
         payload::Store,
     },
 };
+#[no_mangle]
+unsafe extern "C" fn armr_java_configure_package(
+    store: *mut Store,
+    name: super::jni_abi::Name,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if store.is_null() || name.len > 1024 {
+            return 0;
+        }
+        // SAFETY: host invokes under its JNI lock before initializing the VM.
+        unsafe { name.bytes() }.is_some_and(|value| unsafe { &mut *store }.configure_package(value))
+            as i32
+    }))
+    .unwrap_or(0)
+}
+
 #[repr(C)]
 struct Request {
     method: u64,
@@ -51,6 +67,13 @@ unsafe extern "C" fn armr_java_call(
         drop(guard);
         let (code, bytes) = match result {
             Ok(Reply::Unmatched) => return 0,
+            Ok(Reply::Throw(class, message)) => {
+                // SAFETY: receiver copies a static exception class before returning.
+                if unsafe { receive(class_ctx, class.as_ptr().cast(), class.len()) } == 0 {
+                    return -1;
+                }
+                (5, message.as_bytes().to_vec())
+            }
             Ok(Reply::Bits(value)) => {
                 *bits = value;
                 return 1;

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -73,6 +74,72 @@ bool VerifyBackend(isomr::GuestJniBackend& jvm, std::string* error) {
         return false;
     return !jvm.DeleteMethod(factory, &expected) && jvm.method_count() == 0 &&
            jvm.reference_count() == 0;
+}
+
+// Four real host workers hold their guest JNIEnv concurrently. Two barriers
+// keep the bindings alive until the owner has compared them. Workers still
+// rendezvous on failure so an assertion cannot strand its peers.
+template<class R>
+bool VerifyConcurrentAttachments(R& runtime, std::uint64_t vm, std::uint64_t buffer) {
+    constexpr std::size_t count = 4;
+    std::barrier held(static_cast<std::ptrdiff_t>(count + 1));
+    std::array<std::thread, count> workers;
+    std::array<std::uint64_t, count> environments{};
+    std::array<bool, count> results{};
+    for (std::size_t i = 0; i < count; ++i) {
+        workers[i] = std::thread([&, i] {
+            std::string error;
+            const auto invoke = [&](const char* name, std::uint64_t output,
+                                    std::uint64_t version = 0) -> std::optional<std::uint64_t> {
+                isomr::Aarch64ImportRegistry::Registers regs{};
+                regs[0] = vm;
+                regs[1] = output;
+                regs[2] = version;
+                if (!runtime.imports().Dispatch(name, &regs, &error)) return std::nullopt;
+                return regs[0];
+            };
+            const auto out = buffer + i * 8;
+            const bool host = runtime.thread_state().AttachCurrentThread(&error);
+            bool ok = host &&
+                !invoke("__isomr_jvm_attach", 0) && !runtime.jni().CurrentEnvironmentAddress() &&
+                invoke("__isomr_jvm_get_env", out, 0x10006) == std::uint32_t(-2) &&
+                runtime.heap().Read(out, &environments[i], 8) && environments[i] == 0 &&
+                invoke("__isomr_jvm_attach", out) == 0 &&
+                runtime.heap().Read(out, &environments[i], 8) && environments[i] != 0;
+            std::uint64_t value = 0;
+            if (ok) {
+                ok = invoke("__isomr_jvm_attach_daemon", out) == 0 &&
+                    runtime.heap().Read(out, &value, 8) && value == environments[i] &&
+                    !invoke("__isomr_jvm_attach", 0) &&
+                    runtime.jni().CurrentEnvironmentAddress() == environments[i] &&
+                    invoke("__isomr_jvm_get_env", out, 0x12345678) == std::uint32_t(-3) &&
+                    runtime.heap().Read(out, &value, 8) && value == 0 &&
+                    invoke("__isomr_jvm_get_env", out, 0x10006) == 0 &&
+                    runtime.heap().Read(out, &value, 8) && value == environments[i];
+            }
+            held.arrive_and_wait();
+            held.arrive_and_wait();
+            if (runtime.jni().CurrentEnvironmentAddress())
+                ok = (invoke("__isomr_jvm_detach", 0) == 0) && ok;
+            if (host) {
+                ok = (invoke("__isomr_jvm_get_env", out, 0x10006) == std::uint32_t(-2)) && ok;
+                ok = runtime.thread_state().DetachCurrentThread(&error) && ok;
+            }
+            results[i] = ok;
+        });
+    }
+    held.arrive_and_wait();
+    const auto main = runtime.jni().CurrentEnvironmentAddress();
+    bool distinct = main.has_value() && runtime.jni().environment_count() == count + 1;
+    for (std::size_t i = 0; i < count; ++i) {
+        distinct = distinct && environments[i] && environments[i] != main;
+        for (std::size_t j = 0; j < i; ++j)
+            distinct = distinct && environments[i] != environments[j];
+    }
+    held.arrive_and_wait();
+    for (auto& worker : workers) worker.join();
+    for (bool pass : results) if (!pass) return false;
+    return distinct && runtime.jni().environment_count() == 1;
 }
 
 }  // namespace
@@ -418,6 +485,10 @@ int main(int argc, char** argv) {
         runtime.jni().environment_count() != 1 ||
         jvm.attached_thread_count() != 0)
         return Fail("threads", error);
+
+    if (!VerifyConcurrentAttachments(runtime, vm, buffer + 256) || jvm.attached_thread_count() != 0)
+        return Fail("concurrent-attachments", error);
+    std::puts("ISOMR_GUEST_JNI_VM workers=4 simultaneous=pass repeated=stable bad-out=unattached cleanup=pass");
 
     const bool deleted =
         call("__isomr_jni_delete_local_ref", *environment,
