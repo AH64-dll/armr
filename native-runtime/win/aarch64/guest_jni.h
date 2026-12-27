@@ -1,6 +1,9 @@
 #pragma once
 
 #include "guest_jni_backend.h"
+#include "armr_arrays.h"
+#include "armr_locals.h"
+#include "armr_policy.h"
 #include "import_registry.h"
 
 #include <array>
@@ -58,6 +61,9 @@ struct ScriptedJniContext {
     // Reads argument `index` out of the call's va_list (registers[3]).
     bool Arg(std::size_t index, std::uint64_t* value,
              std::string* error) const;
+    std::optional<std::uint64_t> FileSize(std::string_view path) const;
+    bool SetLongs(std::uint64_t ref, const std::uint64_t* values,
+                  std::size_t count);
     void SetResult(std::uint64_t value);
     void SetFloatResult(float value);
     void SetDoubleResult(double value);
@@ -541,9 +547,7 @@ public:
     std::optional<bool> platform_splash_visible() const;
     std::optional<bool> haptics_in_external_display_enabled() const;
     std::uint64_t haptics_vibrate_request_count() const;
-    bool has_pending_thrown_exception() const {
-        return exception_pending().reference != 0;
-    }
+    bool has_pending_thrown_exception() const;
     // Compatibility dispatch: Unity's JNIBridge protocol leaves a
     // NoSuchMethodError pending after probing an interface proxy method;
     // the Java proxy layer on Android catches and clears it. The host
@@ -612,13 +616,6 @@ public:
     bool IsObjectReferenceOfType(std::uint64_t reference,
                                  std::string_view type) const;
 
-    struct CompatOverride {
-        std::string kind;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        std::string value;
-    };
     bool ApplyCompatOverride(const char* kind, const std::string& class_type,
                              const std::string& name,
                              const std::string& signature, void* registers,
@@ -628,8 +625,6 @@ public:
     // only exposes locked-context operations.
     void set_scripted_jni_handler(
         std::function<bool(ScriptedJniContext&)> handler);
-    std::vector<CompatOverride> compat_overrides_;
-    bool compat_overrides_loaded_ = false;
     // Backing store for AndroidPlatform.setToStringStore/getFromStringStore
     // (the Glu platform's named-value service: storage paths and similar).
     std::unordered_map<std::string, std::string> compat_string_store_;
@@ -672,6 +667,9 @@ private:
     bool WriteGuestPointer(std::uint64_t output, std::uint64_t value,
                            std::string* error) const;
 
+    std::unique_ptr<ArmrArrays, decltype(&armr_arrays_destroy)> arrays_;
+    std::unique_ptr<ArmrLocals, decltype(&armr_locals_destroy)> locals_;
+    std::unique_ptr<ArmrPolicy, decltype(&armr_policy_destroy)> policy_;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* address_space_ = nullptr;
     BionicThreadState* thread_state_ = nullptr;
@@ -739,15 +737,6 @@ private:
     // the launcher loop completes each capture with a failure status so the
     // caller's completion (ad-load finished) still runs instead of parking.
     std::vector<std::uint64_t> pending_networker_completions_;
-    struct LocalReferenceFrame {
-        std::size_t requested_capacity = 0;
-        std::vector<std::uint64_t> created_references;
-    };
-    std::unordered_map<std::uint64_t,
-                       std::vector<LocalReferenceFrame>>
-        local_reference_frames_;
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        local_reference_owners_;
     struct GlobalClassReference {
         std::uint64_t identity;
         std::string type;
@@ -768,8 +757,6 @@ private:
         string_character_buffers_;
     std::unordered_map<std::uint64_t, std::uint64_t>
         string_utf_character_buffers_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint8_t>>
-        byte_arrays_;
     // Fields carried by MotionEvent compatibility objects so the
     // getAction/getX/getEventTime family answers real values.
     struct MotionEventStorage {
@@ -792,10 +779,6 @@ private:
         float max = 0.0f;
     };
     std::unordered_map<std::uint64_t, InputRangeStorage> input_ranges_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>>
-        int_arrays_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>
-        long_arrays_;
     struct ObjectArrayElement {
         bool is_class = false;
         std::uint64_t identity = 0;
@@ -890,16 +873,6 @@ private:
     };
     std::vector<RegisteredNativeMethod> registered_native_methods_;
     std::uint64_t next_registered_native_id_ = 1;
-    struct ByteArrayBuffer {
-        std::uint64_t identity;
-        std::size_t length;
-    };
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        byte_array_buffers_;
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        int_array_buffers_;
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        long_array_buffers_;
     std::string uncaught_exception_build_id_;
     std::optional<std::array<std::uint8_t, 4>>
         allowed_screen_orientations_;
@@ -953,16 +926,7 @@ private:
     GuestJniCompatibilityConfig compatibility_;
     std::optional<bool> haptics_in_external_display_enabled_;
     std::uint64_t haptics_vibrate_requests_ = 0;
-    // JNI pending-exception state is per-thread by specification; kept in
-    // thread_local storage so concurrent guest contexts never observe each
-    // other's exceptions.
-    struct PendingExceptionState {
-        bool pending = false;
-        std::string type;
-        std::string message;
-        std::uint64_t reference = 0;
-    };
-    static PendingExceptionState& exception_pending();
+    std::uint64_t Attachment() const;
     std::optional<bool> keep_screen_on_;
     bool startup_loading_finished_ = false;
     bool input_map_provider_initialized_ = false;

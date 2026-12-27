@@ -511,6 +511,72 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void CheckJniLocals(JNIEnv* env) {
+    bool pushed = env->PushLocalFrame(2) == JNI_OK;
+    jstring saved = nullptr;
+    if (pushed) {
+        env->NewStringUTF("temporary");
+        if (env->PushLocalFrame(1) == JNI_OK) {
+            auto child = env->NewStringUTF("keep");
+            saved = static_cast<jstring>(env->PopLocalFrame(child));
+        }
+        saved = static_cast<jstring>(env->PopLocalFrame(saved));
+    }
+    Check("jni-nested-frames", saved && env->GetStringLength(saved) == 4);
+    if (saved) env->DeleteLocalRef(saved);
+
+    auto type = env->FindClass("java/lang/IllegalStateException");
+    const bool thrown = type && env->ThrowNew(type, "armr-test") == JNI_OK;
+    const bool pending = env->ExceptionCheck();
+    auto first = env->ExceptionOccurred();
+    auto second = env->ExceptionOccurred();
+    if (first) env->DeleteLocalRef(first);
+    const bool retained = env->ExceptionCheck();
+    env->ExceptionClear();
+    const bool cleared = !env->ExceptionCheck();
+    Check("jni-exception-alias", thrown && pending && first && second &&
+          first != second && retained && cleared && env->IsInstanceOf(second, type));
+    if (second) env->DeleteLocalRef(second);
+    if (type) env->DeleteLocalRef(type);
+}
+
+void CheckJniArrays(JNIEnv* env) {
+    // One element beyond the old fixed 1 MiB critical scratch buffer.
+    constexpr jsize length = 131073;
+    jlongArray numbers = env->NewLongArray(length);
+    const jlong seed = 0x123456789LL;
+    if (numbers) env->SetLongArrayRegion(numbers, length - 1, 1, &seed);
+    jboolean flags[4] = {JNI_FALSE, 7, 8, 9};
+    auto* copy = numbers ? static_cast<jlong*>(
+        env->GetPrimitiveArrayCritical(numbers, flags)) : nullptr;
+    const bool read = copy && copy[length - 1] == seed;
+    if (copy) {
+        copy[length - 1] = seed + 1;
+        env->ReleasePrimitiveArrayCritical(numbers, copy, 0);
+    }
+    jlong updated = 0;
+    if (numbers) env->GetLongArrayRegion(numbers, length - 1, 1, &updated);
+    Check("jni-critical-long", read && updated == seed + 1);
+    Check("jni-copy-flag-width", flags[0] == JNI_TRUE && flags[1] == 7 &&
+          flags[2] == 8 && flags[3] == 9);
+    if (numbers) env->DeleteLocalRef(numbers);
+
+    jintArray ints = env->NewIntArray(3);
+    auto alias = ints ? static_cast<jintArray>(env->NewGlobalRef(ints)) : nullptr;
+    jint* values = ints ? env->GetIntArrayElements(ints, nullptr) : nullptr;
+    if (values) {
+        values[1] = 17;
+        env->ReleaseIntArrayElements(ints, values, JNI_COMMIT);
+        values[1] = 99;
+        env->ReleaseIntArrayElements(alias ? alias : ints, values, JNI_ABORT);
+    }
+    jint observed = 0;
+    if (alias) env->GetIntArrayRegion(alias, 1, 1, &observed);
+    Check("jni-commit-abort-alias", observed == 17);
+    if (alias) env->DeleteGlobalRef(alias);
+    if (ints) env->DeleteLocalRef(ints);
+}
+
 void CheckJniText(JNIEnv* env) {
     const jchar units[] = {0x41, 0, 0xd83d, 0xde00, 0xd800};
     const unsigned char encoded[] = {0x41, 0xc0, 0x80, 0xed, 0xa0, 0xbd,
@@ -582,6 +648,8 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     Check("jni-string", report != nullptr);
     CheckJniFields(env);
     CheckJniText(env);
+    CheckJniArrays(env);
+    CheckJniLocals(env);
     CheckLibc();
     CheckProcess();
     CheckCpp();
@@ -602,6 +670,25 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
                     q == 17.5 && r == 18 && s == 19.5f;
     Check("mixed-register-stack-call", ok);
     return ok ? 42 : 0;
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMetadata(
+    JNIEnv* env, jclass, jobject target) {
+    jclass cls = env->GetObjectClass(target);
+    auto length = env->GetMethodID(cls, "length", "()J");
+    Check("jni-mounted-size", length && env->CallLongMethod(target, length) == 23);
+    auto describe = env->GetMethodID(
+        cls, "describe", "(Ljava/lang/String;[J)Ljava/lang/String;");
+    jlongArray output = env->NewLongArray(3);
+    jlong values[] = {0, 0, 99};
+    env->SetLongArrayRegion(output, 0, 3, values);
+    auto name = static_cast<jstring>(env->CallObjectMethod(
+        target, describe, env->NewStringUTF("key"), output));
+    env->GetLongArrayRegion(output, 0, 3, values);
+    const char* text = name ? env->GetStringUTFChars(name, nullptr) : nullptr;
+    Check("jni-script-array", text && strcmp(text, "hello") == 0 &&
+          values[0] == 23 && values[1] == 7 && values[2] == 99);
+    if (text) env->ReleaseStringUTFChars(name, text);
 }
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_resize(JNIEnv*, jclass,

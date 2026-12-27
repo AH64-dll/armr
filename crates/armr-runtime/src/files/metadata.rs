@@ -137,3 +137,15 @@ pub(super) fn times(host: &Host, addr: u64, file: &File) -> Result<()> {
     }
     file.set_times(times).map_err(errno)
 }
+
+impl Files {
+    /// Resolve only absolute guest names inside a configured mount.
+    pub fn mounted_size(&self, name: &str) -> Option<u64> {
+        if !name.starts_with('/') || name.len() > self.max_path as usize || name.contains('\0') {
+            return None;
+        }
+        let loc = self.location(name).ok()?;
+        let metadata = loc.mount.dir.metadata(loc.path).ok()?;
+        metadata.is_file().then(|| metadata.len())
+    }
+}

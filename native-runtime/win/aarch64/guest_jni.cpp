@@ -23,7 +23,6 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -39,6 +38,15 @@
 
 namespace isomr {
 namespace {
+
+int ReceiveReferences(void* raw, const std::uint64_t* references,
+                      std::size_t count) noexcept {
+    try {
+        auto& result = *static_cast<std::vector<std::uint64_t>*>(raw);
+        if (count != 0) result.assign(references, references + count);
+        return 1;
+    } catch (...) { return 0; }
+}
 
 ArmrJniText JniText(std::string_view value) {
     return {value.data(), value.size()};
@@ -313,7 +321,6 @@ constexpr std::uint32_t kJniVersion16 = 0x00010006U;
 // [2]=DeleteLocalRef. Bounded periodic totals identify churn-bound
 // phases (deserialization loops that marshal object refs per record).
 std::atomic<std::uint64_t> ref_op_counts[3];
-constexpr std::size_t kMaximumByteArraySize = 64U * 1024U * 1024U;
 constexpr std::size_t kMaximumObjectArrayLength = 1024U * 1024U;
 constexpr std::size_t kMaximumRegisteredNativeMethods = 4096;
 
@@ -418,6 +425,13 @@ std::uint64_t AllocateJniReference(
     if (allocation == 0)
         SetError(error, "guest JNI reference allocation failed");
     return allocation;
+}
+
+std::size_t PrimitiveWidth(std::string_view type) {
+    if (type == "[B") return 1;
+    if (type == "[I") return 4;
+    if (type == "[J") return 8;
+    return 0;
 }
 
 std::uint64_t JniResult(std::int32_t value) {
@@ -591,8 +605,13 @@ bool ReadGuestGeneralArgument(GuestAddressSpace* memory,
 GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
                    BionicThreadState* thread_state, BionicFileSystem* files,
                    GuestJniBackend* backend)
-    : heap_(heap), address_space_(address_space),
-      thread_state_(thread_state), files_(files), backend_(backend) {}
+    : arrays_(armr_arrays_create(), armr_arrays_destroy),
+      locals_(armr_locals_create(), armr_locals_destroy),
+      policy_(armr_policy_create(), armr_policy_destroy),
+      heap_(heap), address_space_(address_space),
+      thread_state_(thread_state), files_(files), backend_(backend) {
+    if (!arrays_ || !locals_ || !policy_) throw std::bad_alloc();
+}
 
 GuestJni::~GuestJni() = default;
 
@@ -626,9 +645,12 @@ bool GuestJni::ConfigureCompatibility(GuestJniCompatibilityConfig config,
     return true;
 }
 
-GuestJni::PendingExceptionState& GuestJni::exception_pending() {
-    thread_local PendingExceptionState state;
-    return state;
+std::uint64_t GuestJni::Attachment() const {
+    return thread_state_ ? thread_state_->CurrentErrnoAddress().value_or(0) : 0;
+}
+
+bool GuestJni::has_pending_thrown_exception() const {
+    return armr_local_op(locals_.get(), ARMR_LOCAL_PENDING, Attachment(), 0) != 0;
 }
 
 bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
@@ -1844,10 +1866,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             if (backend_ == nullptr) {
                 const std::lock_guard lock(mutex_);
-                exception_pending().pending = false;
-                exception_pending().type.clear();
-                exception_pending().message.clear();
-                exception_pending().reference = 0;
+                armr_local_op(locals_.get(), ARMR_LOCAL_CLEAR, Attachment(), 0);
                 MirrorPendingExceptionLocked();
             }
             return backend_ == nullptr || backend_->ExceptionClear(call_error);
@@ -1872,15 +1891,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            exception_pending().type = "Ljava/lang/Throwable;";
-            exception_pending().message = std::move(message);
-            exception_pending().reference = 0;
-            exception_pending().pending = true;
+            const auto type = ClassTypeLocked((*registers)[1]);
+            if (!type || !armr_local_throw(locals_.get(), Attachment(),
+                                           JniText(*type), JniText(message), 0)) {
+                SetError(call_error, "guest JNI ThrowNew class is invalid");
+                return false;
+            }
             MirrorPendingExceptionLocked();
-            std::fprintf(stdout,
-                "ISOMR_CTR_THROWNEW type=%s message=%s\n",
-                exception_pending().type.c_str(),
-                exception_pending().message.c_str());
+            std::fprintf(stdout, "ISOMR_CTR_THROWNEW type=%s message=%s\n",
+                         std::string(*type).c_str(), message.c_str());
             (*registers)[0] = 0;
             return true;
         };
@@ -1897,14 +1916,19 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI Throw is unavailable with an active backend");
                 return false;
             }
-            const std::optional<std::string_view> throwable_type =
-                ObjectTypeLocked((*registers)[1]);
             const std::lock_guard lock(mutex_);
-            exception_pending().type = std::string(
-                throwable_type.value_or("Ljava/lang/Throwable;"));
-            exception_pending().message.clear();
-            exception_pending().reference = (*registers)[1];
-            exception_pending().pending = true;
+            const auto handle = (*registers)[1];
+            const auto local = FindOwnedLocalObjectReferenceLocked(handle);
+            const auto global = global_object_references_.find(handle);
+            const auto raise = [&](const auto& object) {
+                return armr_local_throw(locals_.get(), Attachment(),
+                    JniText(object.type), JniText(object.string_value), object.identity);
+            };
+            if (!(local != object_references_.end() ? raise(local->second)
+                  : global != global_object_references_.end() && raise(global->second))) {
+                SetError(call_error, "guest JNI Throw object is invalid");
+                return false;
+            }
             MirrorPendingExceptionLocked();
             (*registers)[0] = 0;
             return true;
@@ -1925,28 +1949,32 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             {
                 const std::lock_guard lock(mutex_);
-                if (exception_pending().pending &&
-                    exception_pending().reference == 0) {
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kObject,
-                            exception_pending().type,
-                            exception_pending().message, call_error);
-                    if (reference == 0) return false;
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        exception_pending().type,
-                                        exception_pending().message, 0});
-                    TrackLocalReferenceLocked(reference);
-                    exception_pending().reference = reference;
+                std::string type;
+                std::string message;
+                std::uint64_t identity = 0;
+                const auto thread = Attachment();
+                (*registers)[0] = 0;
+                if (!has_pending_thrown_exception()) return true;
+                if (!armr_local_exception(locals_.get(), thread, &type, &message,
+                                          &identity, ReceiveJniText)) {
+                    SetError(call_error, "guest JNI pending exception copy failed");
+                    return false;
                 }
-                (*registers)[0] = exception_pending().reference;
-                if (exception_pending().reference != 0)
-                    std::fprintf(stdout,
-                        "ISOMR_CTR_EXC_OCCURRED ref=0x%llx type=%s\n",
-                        (unsigned long long)exception_pending().reference,
-                        exception_pending().type.c_str());
+                // Each query returns a fresh local alias. Deleting that alias
+                // must not clear or invalidate the pending throwable.
+                const auto reference = AllocateCompatibilityReference(
+                    heap_, CompatibilityReferenceKind::kObject, type, message, call_error);
+                if (!reference) return false;
+                if (!identity) {
+                    identity = reference;
+                    armr_local_op(locals_.get(), ARMR_LOCAL_BIND, thread, identity);
+                }
+                object_references_.emplace(reference,
+                    ObjectReference{identity, 0, type, message, 0});
+                TrackLocalReferenceLocked(reference);
+                (*registers)[0] = reference;
+                std::fprintf(stdout, "ISOMR_CTR_EXC_OCCURRED ref=0x%llx type=%s\n",
+                             static_cast<unsigned long long>(reference), type.c_str());
             }
             return true;
         };
@@ -1959,41 +1987,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI PushLocalFrame environment is invalid");
                 return false;
             }
-            constexpr std::int32_t kMaximumCapacity = 65536;
-            constexpr std::size_t kMaximumDepth = 256;
-            const std::int32_t capacity = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[1]));
-            const std::optional<std::uint64_t> thread =
-                thread_state_ != nullptr
-                    ? thread_state_->CurrentErrnoAddress()
-                    : std::nullopt;
+            const auto thread = Attachment();
             if (!thread) {
-                SetError(call_error,
-                         "guest JNI PushLocalFrame thread is not attached");
+                SetError(call_error, "guest JNI PushLocalFrame thread is not attached");
                 return false;
             }
-            if (capacity < 0 || capacity > kMaximumCapacity) {
-                (*registers)[0] = JniResult(kJniError);
-                return true;
-            }
             const std::lock_guard lock(mutex_);
-            auto& frames = local_reference_frames_[*thread];
-            if (frames.size() >= kMaximumDepth) {
-                (*registers)[0] = JniResult(kJniError);
-                return true;
-            }
-            try {
-                LocalReferenceFrame frame;
-                frame.requested_capacity =
-                    static_cast<std::size_t>(capacity);
-                frame.created_references.reserve(
-                    static_cast<std::size_t>(capacity));
-                frames.push_back(std::move(frame));
-            } catch (const std::bad_alloc&) {
-                (*registers)[0] = JniResult(kJniError);
-                return true;
-            }
-            (*registers)[0] = JniResult(kJniOk);
+            (*registers)[0] = JniResult(armr_local_op(
+                locals_.get(), ARMR_LOCAL_PUSH, thread, (*registers)[1])
+                ? kJniOk : kJniError);
             return true;
         };
     const auto delete_local_ref =
@@ -2794,10 +2796,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                      : global_string->second.type) !=
                     "Ljava/lang/String;") {
                 if (null_string_recovery) {
-                    std::fprintf(stdout,
-                        "ISOMR_CTR_NULL_STRING_RECOVERY value=%s\n",
-                        exception_pending().message.c_str());
-                    std::string encoded = exception_pending().message;
+                    std::string type;
+                    std::string encoded;
+                    std::uint64_t ignored_identity = 0;
+                    (void)armr_local_exception(locals_.get(), Attachment(), &type,
+                                                &encoded, &ignored_identity, ReceiveJniText);
+                    std::fprintf(stdout, "ISOMR_CTR_NULL_STRING_RECOVERY value=%s\n",
+                                 encoded.c_str());
                     encoded.push_back('\0');
                     const std::uint64_t allocation =
                         heap_->Callocate(encoded.size(), 1);
@@ -3108,28 +3113,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 ReferenceIdentityLocked((*registers)[1]);
             const std::optional<std::string_view> type =
                 ObjectTypeLocked((*registers)[1]);
-            const auto array = identity ? byte_arrays_.find(*identity)
-                                        : byte_arrays_.end();
-            const auto int_array = identity ? int_arrays_.find(*identity)
-                                            : int_arrays_.end();
-            const auto long_array = identity ? long_arrays_.find(*identity)
-                                             : long_arrays_.end();
+            const auto length = [&](std::size_t width) {
+                return identity ? armr_arrays_length(arrays_.get(), *identity, width)
+                                : SIZE_MAX;
+            };
             const auto object_array = identity
                                           ? object_arrays_.find(*identity)
                                           : object_arrays_.end();
-            if (identity && type && *type == "[B" &&
-                array != byte_arrays_.end()) {
-                (*registers)[0] = array->second.size();
-                return true;
-            }
-            if (identity && type && *type == "[I" &&
-                int_array != int_arrays_.end()) {
-                (*registers)[0] = int_array->second.size();
-                return true;
-            }
-            if (identity && type && *type == "[J" &&
-                long_array != long_arrays_.end()) {
-                (*registers)[0] = long_array->second.size();
+            const auto width = type ? PrimitiveWidth(*type) : 0;
+            if (width != 0 && length(width) != SIZE_MAX) {
+                (*registers)[0] = length(width);
                 return true;
             }
             if (identity && type && object_array != object_arrays_.end() &&
@@ -3165,12 +3158,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 else
                     detail << "unknown";
                 detail << " byte-storage="
-                       << (array != byte_arrays_.end() ? "present" : "absent");
+                       << (length(1) != SIZE_MAX ? "present" : "absent");
                 detail << " int-storage="
-                       << (int_array != int_arrays_.end() ? "present"
+                       << (length(4) != SIZE_MAX ? "present"
                                                           : "absent");
                 detail << " long-storage="
-                       << (long_array != long_arrays_.end() ? "present"
+                       << (length(8) != SIZE_MAX ? "present"
                                                             : "absent");
                 detail << " object-storage="
                        << (object_array != object_arrays_.end() ? "present"
@@ -3428,545 +3421,46 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = 0;
             return true;
         };
-    const auto new_byte_array =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewByteArray environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI NewByteArray is unavailable with an active backend");
-                return false;
-            }
-            const std::int32_t signed_length = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[1]));
-            if (signed_length < 0 ||
-                static_cast<std::uint32_t>(signed_length) >
-                    kMaximumByteArraySize) {
-                SetError(call_error,
-                         "guest JNI NewByteArray length is invalid or too large");
-                return false;
-            }
-            std::vector<std::uint8_t> bytes;
-            try {
-                bytes.assign(static_cast<std::size_t>(signed_length), 0);
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI NewByteArray storage allocation failed");
-                return false;
-            }
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, "[B", {},
-                call_error);
-            if (reference == 0) return false;
-            const std::lock_guard lock(mutex_);
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, "[B", {}, 0});
-            TrackLocalReferenceLocked(reference);
-            byte_arrays_.emplace(reference, std::move(bytes));
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto new_int_array =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewIntArray environment is invalid");
-                return false;
-            }
-            const std::int32_t signed_length = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[1]));
-            if (signed_length < 0 ||
-                static_cast<std::uint32_t>(signed_length) >
-                    kMaximumByteArraySize / 4) {
-                SetError(call_error,
-                         "guest JNI NewIntArray length is invalid or too large");
-                return false;
-            }
-            std::vector<std::uint32_t> elements;
-            try {
-                elements.assign(static_cast<std::size_t>(signed_length), 0);
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI NewIntArray storage allocation failed");
-                return false;
-            }
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, "[I", {},
-                call_error);
-            if (reference == 0) return false;
-            const std::lock_guard lock(mutex_);
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, "[I", {}, 0});
-            TrackLocalReferenceLocked(reference);
-            int_arrays_.emplace(reference, std::move(elements));
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto new_long_array =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            const std::int32_t signed_length = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[1]));
-            if (signed_length < 0 ||
-                static_cast<std::uint32_t>(signed_length) >
-                    kMaximumByteArraySize / 8) {
-                SetError(call_error,
-                         "guest JNI NewLongArray length is invalid");
-                return false;
-            }
-            std::vector<std::uint64_t> elements;
-            try {
-                elements.assign(static_cast<std::size_t>(signed_length), 0);
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI NewLongArray storage allocation failed");
-                return false;
-            }
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, "[J", {},
-                call_error);
-            if (reference == 0) return false;
-            const std::lock_guard lock(mutex_);
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, "[J", {}, 0});
-            TrackLocalReferenceLocked(reference);
-            long_arrays_.emplace(reference, std::move(elements));
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto get_byte_array_elements =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetByteArrayElements environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetByteArrayElements is unavailable with an active backend");
+    const auto array_handler = [this](ArmrArrayOp operation, std::size_t width) {
+        return [this, operation, width](Aarch64ImportRegistry::Registers* registers,
+                                        std::string* call_error) {
+            if (!registers || !IsCurrentEnvironment((*registers)[0]) || backend_) {
+                SetError(call_error, "guest JNI primitive array requires a compatibility environment");
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto array = identity ? byte_arrays_.find(*identity)
-                                        : byte_arrays_.end();
-            if (!identity || !type || *type != "[B" ||
-                array == byte_arrays_.end()) {
-                SetError(call_error,
-                         "guest JNI GetByteArrayElements byte array is invalid");
-                return false;
-            }
-            const std::uint64_t buffer =
-                heap_->Callocate(std::max<std::size_t>(array->second.size(), 1),
-                                 1);
-            if (buffer == 0 ||
-                (!array->second.empty() &&
-                 !address_space_->Write(buffer, array->second.data(),
-                                        array->second.size()))) {
-                if (buffer != 0) {
-                    std::string ignored;
-                    (void)heap_->Release(buffer, &ignored);
-                }
-                SetError(call_error,
-                         "guest JNI GetByteArrayElements buffer allocation failed");
-                return false;
-            }
-            if ((*registers)[2] != 0) {
-                const std::uint8_t is_copy = 1;
-                if (!address_space_->Write((*registers)[2], &is_copy,
-                                           sizeof(is_copy))) {
-                    std::string ignored;
-                    (void)heap_->Release(buffer, &ignored);
-                    SetError(call_error,
-                             "guest JNI GetByteArrayElements isCopy output is invalid");
+            std::uint64_t identity = 0;
+            const auto reference = (*registers)[1];
+            std::array<std::uint64_t, 3> args{reference, 0, 0};
+            if (operation != ARMR_ARRAY_NEW) {
+                const auto object = ReferenceIdentityLocked(reference);
+                const auto type = ObjectTypeLocked(reference);
+                const auto actual = type ? PrimitiveWidth(*type) : 0;
+                if (!object || actual == 0 || (width != 0 && width != actual)) {
+                    SetError(call_error, "guest JNI primitive array reference is invalid");
                     return false;
                 }
+                identity = *object;
+                args = {(*registers)[2], (*registers)[3], (*registers)[4]};
             }
-            byte_array_buffers_.emplace(
-                buffer, ByteArrayBuffer{*identity, array->second.size()});
-            (*registers)[0] = buffer;
+            std::uint64_t value = 0;
+            char reason[160]{};
+            if (!armr_arrays_call(arrays_.get(), heap_->get(), address_space_->get(),
+                                  operation, width, identity, args.data(), &value,
+                                  reason, sizeof(reason))) {
+                SetError(call_error, std::string("guest JNI primitive array: ") + reason);
+                return false;
+            }
+            if (operation == ARMR_ARRAY_NEW) {
+                const char* descriptor = width == 1 ? "[B" : width == 4 ? "[I" : "[J";
+                object_references_.emplace(
+                    value, ObjectReference{value, 0, descriptor, {}, 0});
+                TrackLocalReferenceLocked(value);
+            }
+            (*registers)[0] = value;
             return true;
         };
-    const auto release_byte_array_elements =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI ReleaseByteArrayElements environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI ReleaseByteArrayElements is unavailable with an active backend");
-                return false;
-            }
-            const std::int32_t mode = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[3]));
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto buffer = byte_array_buffers_.find((*registers)[2]);
-            const auto array = identity ? byte_arrays_.find(*identity)
-                                        : byte_arrays_.end();
-            if (!identity || !type || *type != "[B" ||
-                buffer == byte_array_buffers_.end() ||
-                buffer->second.identity != *identity ||
-                array == byte_arrays_.end() ||
-                buffer->second.length != array->second.size() ||
-                (mode != 0 && mode != 1 && mode != 2)) {
-                SetError(call_error,
-                         "guest JNI ReleaseByteArrayElements ownership or mode is invalid");
-                return false;
-            }
-            if (mode != 2 && !array->second.empty() &&
-                !address_space_->Read(buffer->first, array->second.data(),
-                                      array->second.size())) {
-                SetError(call_error,
-                         "guest JNI ReleaseByteArrayElements buffer is unreadable");
-                return false;
-            }
-            if (mode != 1) {
-                if (!heap_->Release(buffer->first, call_error)) return false;
-                byte_array_buffers_.erase(buffer);
-            }
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto byte_array_region =
-        [this](bool write_array,
-               Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI byte-array region environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI byte-array regions are unavailable with an active backend");
-                return false;
-            }
-            const std::int32_t signed_start = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[2]));
-            const std::int32_t signed_length = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[3]));
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto array = identity ? byte_arrays_.find(*identity)
-                                        : byte_arrays_.end();
-            if (!identity || !type || *type != "[B" ||
-                array == byte_arrays_.end() || signed_start < 0 ||
-                signed_length < 0) {
-                SetError(call_error,
-                         "guest JNI byte-array region or range is invalid");
-                return false;
-            }
-            const std::size_t start =
-                static_cast<std::size_t>(signed_start);
-            const std::size_t length =
-                static_cast<std::size_t>(signed_length);
-            if (start > array->second.size() ||
-                length > array->second.size() - start ||
-                (length != 0 && (*registers)[4] == 0)) {
-                SetError(call_error,
-                         "guest JNI byte-array region exceeds its bounds");
-                return false;
-            }
-            if (length != 0 &&
-                !(write_array
-                      ? address_space_->Read((*registers)[4],
-                                             array->second.data() + start,
-                                             length)
-                      : address_space_->Write((*registers)[4],
-                                              array->second.data() + start,
-                                              length))) {
-                SetError(call_error,
-                         "guest JNI byte-array region buffer is invalid");
-                return false;
-            }
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto get_byte_array_region =
-        [byte_array_region](Aarch64ImportRegistry::Registers* registers,
-                            std::string* call_error) {
-            return byte_array_region(false, registers, call_error);
-        };
-    const auto set_byte_array_region =
-        [byte_array_region](Aarch64ImportRegistry::Registers* registers,
-                            std::string* call_error) {
-            return byte_array_region(true, registers, call_error);
-        };
-    // Get/Release< Int|Long >ArrayElements and Get/Set< Int|Long >ArrayRegion:
-    // element-width variants of the byte-array handlers backed by
-    // int_arrays_ (jint, "[I") and long_arrays_ (jlong, "[J").
-    const auto get_wide_array_elements =
-        [this](auto* arrays, auto* buffers, const char* type_tag,
-               const char* op_name,
-               Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            using Element =
-                typename std::decay_t<decltype(arrays->begin()->second)>::
-                    value_type;
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         std::string("guest JNI ") + op_name +
-                             " is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto array =
-                identity ? arrays->find(*identity) : arrays->end();
-            if (!identity || !type || *type != type_tag ||
-                array == arrays->end()) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " array is invalid");
-                return false;
-            }
-            const std::uint64_t buffer = heap_->Callocate(
-                std::max<std::size_t>(array->second.size(), 1),
-                sizeof(Element));
-            if (buffer == 0 ||
-                (!array->second.empty() &&
-                 !address_space_->Write(buffer, array->second.data(),
-                                        array->second.size() *
-                                            sizeof(Element)))) {
-                if (buffer != 0) {
-                    std::string ignored;
-                    (void)heap_->Release(buffer, &ignored);
-                }
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " buffer allocation failed");
-                return false;
-            }
-            if ((*registers)[2] != 0) {
-                const std::uint8_t is_copy = 1;
-                if (!address_space_->Write((*registers)[2], &is_copy,
-                                           sizeof(is_copy))) {
-                    std::string ignored;
-                    (void)heap_->Release(buffer, &ignored);
-                    SetError(call_error, std::string("guest JNI ") + op_name +
-                                             " isCopy output is invalid");
-                    return false;
-                }
-            }
-            buffers->emplace(buffer,
-                             ByteArrayBuffer{*identity, array->second.size()});
-            (*registers)[0] = buffer;
-            return true;
-        };
-    const auto release_wide_array_elements =
-        [this](auto* arrays, auto* buffers, const char* type_tag,
-               const char* op_name,
-               Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            using Element =
-                typename std::decay_t<decltype(arrays->begin()->second)>::
-                    value_type;
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         std::string("guest JNI ") + op_name +
-                             " is unavailable with an active backend");
-                return false;
-            }
-            const std::int32_t mode = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[3]));
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto buffer = buffers->find((*registers)[2]);
-            const auto array =
-                identity ? arrays->find(*identity) : arrays->end();
-            if (!identity || !type || *type != type_tag ||
-                buffer == buffers->end() ||
-                buffer->second.identity != *identity ||
-                array == arrays->end() ||
-                buffer->second.length != array->second.size() ||
-                (mode != 0 && mode != 1 && mode != 2)) {
-                SetError(call_error,
-                         std::string("guest JNI ") + op_name +
-                             " ownership or mode is invalid");
-                return false;
-            }
-            if (mode != 2 && !array->second.empty() &&
-                !address_space_->Read(buffer->first, array->second.data(),
-                                      array->second.size() *
-                                          sizeof(Element))) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " buffer is unreadable");
-                return false;
-            }
-            if (mode != 1) {
-                if (!heap_->Release(buffer->first, call_error)) return false;
-                buffers->erase(buffer);
-            }
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto wide_array_region =
-        [this](auto* arrays, const char* type_tag, const char* op_name,
-               bool write_array,
-               Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            using Element =
-                typename std::decay_t<decltype(arrays->begin()->second)>::
-                    value_type;
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         std::string("guest JNI ") + op_name +
-                             " is unavailable with an active backend");
-                return false;
-            }
-            const std::int32_t signed_start = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[2]));
-            const std::int32_t signed_length = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>((*registers)[3]));
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const std::optional<std::string_view> type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto array =
-                identity ? arrays->find(*identity) : arrays->end();
-            if (!identity || !type || *type != type_tag ||
-                array == arrays->end() || signed_start < 0 ||
-                signed_length < 0) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " region or range is invalid");
-                return false;
-            }
-            const std::size_t start =
-                static_cast<std::size_t>(signed_start);
-            const std::size_t length =
-                static_cast<std::size_t>(signed_length);
-            if (start > array->second.size() ||
-                length > array->second.size() - start ||
-                (length != 0 && (*registers)[4] == 0)) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " region exceeds its bounds");
-                return false;
-            }
-            if (length != 0 &&
-                !(write_array
-                      ? address_space_->Read(
-                            (*registers)[4],
-                            array->second.data() + start,
-                            length * sizeof(Element))
-                      : address_space_->Write(
-                            (*registers)[4],
-                            array->second.data() + start,
-                            length * sizeof(Element)))) {
-                SetError(call_error, std::string("guest JNI ") + op_name +
-                                         " region buffer is invalid");
-                return false;
-            }
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto get_int_array_elements =
-        [this, get_wide_array_elements](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            return get_wide_array_elements(&int_arrays_, &int_array_buffers_,
-                                           "[I", "GetIntArrayElements",
-                                           registers, call_error);
-        };
-    const auto release_int_array_elements =
-        [this, release_wide_array_elements](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            return release_wide_array_elements(
-                &int_arrays_, &int_array_buffers_, "[I",
-                "ReleaseIntArrayElements", registers, call_error);
-        };
-    const auto get_long_array_elements =
-        [this, get_wide_array_elements](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            return get_wide_array_elements(&long_arrays_, &long_array_buffers_,
-                                           "[J", "GetLongArrayElements",
-                                           registers, call_error);
-        };
-    const auto release_long_array_elements =
-        [this, release_wide_array_elements](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            return release_wide_array_elements(
-                &long_arrays_, &long_array_buffers_, "[J",
-                "ReleaseLongArrayElements", registers, call_error);
-        };
-    const auto get_int_array_region =
-        [this, wide_array_region](Aarch64ImportRegistry::Registers* registers,
-                                  std::string* call_error) {
-            return wide_array_region(&int_arrays_, "[I", "GetIntArrayRegion",
-                                     false, registers, call_error);
-        };
-    const auto set_int_array_region =
-        [this, wide_array_region](Aarch64ImportRegistry::Registers* registers,
-                                  std::string* call_error) {
-            return wide_array_region(&int_arrays_, "[I", "SetIntArrayRegion",
-                                     true, registers, call_error);
-        };
-    const auto get_long_array_region =
-        [this, wide_array_region](Aarch64ImportRegistry::Registers* registers,
-                                  std::string* call_error) {
-            return wide_array_region(&long_arrays_, "[J",
-                                     "GetLongArrayRegion", false, registers,
-                                     call_error);
-        };
-    const auto set_long_array_region =
-        [this, wide_array_region](Aarch64ImportRegistry::Registers* registers,
-                                  std::string* call_error) {
-            return wide_array_region(&long_arrays_, "[J",
-                                     "SetLongArrayRegion", true, registers,
-                                     call_error);
-        };
+    };
     const auto call_object_method_v =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -4470,144 +3964,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     ObjectReference{reference, (*registers)[2],
                                     "Ljava/lang/String;",
                                     "/data/appsupport", 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "Resources_GetAssetFileInfo" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;[J)Ljava/lang/String;") {
-                // Asset metadata query: the compat runtime cannot produce
-                // PvZ2 RSB metadata, so report an empty info string; the
-                // bounded log records which asset the engine wants.
-                std::array<std::uint8_t, 32> va{};
-                std::uint64_t name_ref = 0;
-                std::uint64_t array_ref = 0;
-                if ((*registers)[3] != 0 &&
-                    address_space_->Read((*registers)[3], va.data(),
-                                         va.size())) {
-                    std::memcpy(&name_ref, va.data(), sizeof(name_ref));
-                    std::memcpy(&array_ref, va.data() + 8,
-                                sizeof(array_ref));
-                    std::string requested;
-                    bool tracked = false;
-                    const auto found = object_references_.find(name_ref);
-                    if (found != object_references_.end()) {
-                        tracked = true;
-                        requested = found->second.string_value;
-                    }
-                    std::string raw_dump;
-                    {
-                        // Dump the header and, if +0x10 holds a payload
-                        // pointer, the string it names (compat string
-                        // object layout).
-                        std::array<std::uint8_t, 0x40> raw{};
-                        if (address_space_->Read(name_ref, raw.data(),
-                                                 raw.size())) {
-                            char hex[4];
-                            for (std::uint8_t byte : raw) {
-                                snprintf(hex, sizeof(hex), "%02x ", byte);
-                                raw_dump += hex;
-                            }
-                            std::uint64_t payload = 0;
-                            std::memcpy(&payload, raw.data() + 0x10,
-                                        sizeof(payload));
-                            if (payload > 0x700000000000ULL &&
-                                payload < 0x720000000000ULL) {
-                                std::array<char, 96> text{};
-                                if (address_space_->Read(
-                                        payload, text.data(), text.size())) {
-                                    requested = std::string(
-                                        text.data(),
-                                        strnlen(text.data(), text.size()));
-                                }
-                            }
-                        }
-                    }
-                    const auto qword_at = [&va](std::size_t index) {
-                        std::uint64_t value = 0;
-                        for (std::size_t byte = 0; byte < 8; ++byte)
-                            value |= static_cast<std::uint64_t>(
-                                         va[index * 8 + byte])
-                                     << (8 * byte);
-                        return value;
-                    };
-                    std::string extra_dump;
-                    for (std::size_t qindex = 0; qindex < 3; ++qindex) {
-                        const std::uint64_t obj = qword_at(qindex);
-                        if (obj < 0x700000000000ULL) continue;
-                        std::array<std::uint8_t, 0x18> obj_bytes{};
-                        if (!address_space_->Read(obj, obj_bytes.data(),
-                                                  obj_bytes.size()))
-                            continue;
-                        std::uint64_t payload = 0;
-                        std::memcpy(&payload, obj_bytes.data() + 0x10,
-                                    sizeof(payload));
-                        char header[32];
-                        snprintf(header, sizeof(header), " obj%zu@%llx:",
-                                 qindex, (unsigned long long)obj);
-                        extra_dump += header;
-                        char hex2[3];
-                        for (std::uint8_t byte : obj_bytes) {
-                            snprintf(hex2, sizeof(hex2), "%02x", byte);
-                            extra_dump += hex2;
-                        }
-                        if (payload > 0x700000000000ULL) {
-                            std::array<char, 48> text{};
-                            if (address_space_->Read(payload, text.data(),
-                                                     text.size())) {
-                                extra_dump += " payload=";
-                                extra_dump += std::string(
-                                    text.data(),
-                                    strnlen(text.data(), text.size()));
-                            }
-                        }
-                    }
-                    static std::size_t asset_info_logs = 0;
-                    if (asset_info_logs < 20) {
-                        ++asset_info_logs;
-                        const auto qword = [&va](std::size_t index) {
-                            std::uint64_t value = 0;
-                            for (std::size_t byte = 0; byte < 8; ++byte)
-                                value |= static_cast<std::uint64_t>(
-                                             va[index * 8 + byte])
-                                         << (8 * byte);
-                            return value;
-                        };
-                        std::fprintf(stderr,
-                                     "ISOMR_ASSET_INFO_QUERY path=%s "
-                                     "ref=%llx tracked=%d raw=%s "
-                                     "q=[%llx %llx %llx %llx]%s\n",
-                                     requested.c_str(),
-                                     static_cast<unsigned long long>(name_ref),
-                                     tracked ? 1 : 0, raw_dump.c_str(),
-                                     static_cast<unsigned long long>(qword(0)),
-                                     static_cast<unsigned long long>(qword(1)),
-                                     static_cast<unsigned long long>(qword(2)),
-                                     static_cast<unsigned long long>(qword(3)),
-                                     extra_dump.c_str());
-                        std::fflush(stderr);
-                    }
-                }
-                // Fill the [J out-array with the RSB asset size pair and
-                // return a non-empty info string so the boot load pipeline
-                // proceeds past the metadata query.
-                const auto longs = long_arrays_.find(array_ref);
-                if (longs != long_arrays_.end()) {
-                    if (longs->second.size() > 0) longs->second[0] = 34713600ULL;
-                    if (longs->second.size() > 1) longs->second[1] = 0ULL;
-                }
-                std::string info_value = "main.rsb";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", info_value, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", info_value, 0});
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
                 return true;
@@ -6083,23 +5439,24 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     }
                     headers_identity = *identity;
                 }
-                const std::vector<std::uint8_t>* body = nullptr;
+                std::vector<std::uint8_t> body;
                 if (task_arguments[6] != 0) {
                     const std::optional<std::string_view> body_type =
                         ObjectTypeLocked(task_arguments[6]);
                     const std::optional<std::uint64_t> identity =
                         ReferenceIdentityLocked(task_arguments[6]);
-                    const auto bytes = identity
-                                           ? byte_arrays_.find(*identity)
-                                           : byte_arrays_.end();
-                    if (!identity || !body_type || *body_type != "[B" ||
-                        bytes == byte_arrays_.end()) {
+                    const auto count = identity
+                        ? armr_arrays_length(arrays_.get(), *identity, 1) : SIZE_MAX;
+                    if (!identity || !body_type || *body_type != "[B" || count == SIZE_MAX) {
                         SetError(call_error,
                                  "guest JNI CallObjectMethodV HttpManager.createTask "
                                  "body is not a byte-array reference");
                         return false;
                     }
-                    body = &bytes->second;
+                    body.resize(count);
+                    if (!armr_arrays_copy(arrays_.get(), *identity, 1,
+                                          body.data(), body.size()))
+                        return false;
                 }
                 const std::string return_type =
                     "Lcom/king/http/HttpTask;";
@@ -6122,8 +5479,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                         static_cast<std::int32_t>(
                             static_cast<std::uint32_t>(task_arguments[3])),
                         task_arguments[4] != 0, headers_identity,
-                        body != nullptr ? *body
-                                        : std::vector<std::uint8_t>{}});
+                        std::move(body)});
                 RecordHttpLifecycleEventLocked(
                     HttpLifecycleEventKind::kCreateTask,
                     task_arguments[0]);
@@ -7530,11 +6886,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = default_value;
                 return true;
             }
-            // Resources_GetAssetFileSize(String)J: report the size of the
-            // RSB asset pack (pvz1-data/main.rsb.raw) so the boot load
-            // pipeline sees a real file rather than zero.
-            (*registers)[0] = 34713600ULL;
-            return true;
+            if (backend_ == nullptr && method != method_references_.end() &&
+                ApplyCompatOverride("long", method->second.class_type,
+                                    method->second.name, method->second.signature,
+                                    registers, call_error))
+                return true;
+            if (call_error && call_error->empty())
+                SetError(call_error, "unsupported guest JNI CallLongMethodV");
+            return false;
         };
     const auto call_int_method_v =
         [this](Aarch64ImportRegistry::Registers* registers,
@@ -8171,17 +7530,16 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             const std::optional<std::uint64_t> array_identity =
                 ReferenceIdentityLocked(array_reference);
-            const auto bytes = array_identity
-                                   ? byte_arrays_.find(*array_identity)
-                                   : byte_arrays_.end();
-            if (!array_identity || bytes == byte_arrays_.end()) {
+            const auto capacity = array_identity
+                ? armr_arrays_length(arrays_.get(), *array_identity, 1) : SIZE_MAX;
+            if (!array_identity || capacity == SIZE_MAX) {
                 SetError(call_error,
                          "guest JNI InputStream.read array is invalid");
                 return false;
             }
             std::int32_t offset = 0;
             std::int32_t requested =
-                static_cast<std::int32_t>(bytes->second.size());
+                static_cast<std::int32_t>(capacity);
             if (read_array_region) {
                 std::uint64_t raw_offset = 0;
                 std::uint64_t raw_requested = 0;
@@ -8198,9 +7556,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     static_cast<std::uint32_t>(raw_requested));
             }
             if (offset < 0 || requested < 0 ||
-                static_cast<std::size_t>(offset) > bytes->second.size() ||
+                static_cast<std::size_t>(offset) > capacity ||
                 static_cast<std::size_t>(requested) >
-                    bytes->second.size() -
+                    capacity -
                         static_cast<std::size_t>(offset)) {
                 SetError(call_error,
                          "guest JNI InputStream.read range is invalid");
@@ -8221,12 +7579,12 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             const std::int64_t count = files_->Read(
                 stream->second.descriptor, buffer, transfer);
-            const bool copied =
-                count > 0 &&
-                heap_->Read(buffer,
-                            bytes->second.data() +
-                                static_cast<std::size_t>(offset),
-                            static_cast<std::size_t>(count));
+            const std::uint64_t region[] = {static_cast<std::uint64_t>(offset),
+                static_cast<std::uint64_t>(count), buffer};
+            std::uint64_t unused = 0;
+            const bool copied = count > 0 && armr_arrays_call(
+                arrays_.get(), heap_->get(), address_space_->get(), ARMR_ARRAY_WRITE,
+                1, *array_identity, region, &unused, nullptr, 0);
             std::string ignored;
             const bool released = heap_->Release(buffer, &ignored);
             if (!released || count < 0 || (count > 0 && !copied)) {
@@ -8261,32 +7619,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             std::vector<std::uint64_t> release;
             {
                 const std::lock_guard lock(mutex_);
-                auto frames = local_reference_frames_.find(*thread);
-                if (frames == local_reference_frames_.end() ||
-                    frames->second.empty()) {
-                    SetError(call_error,
-                             "guest JNI PopLocalFrame has no active frame");
+                if (result != 0 && !ReferenceIdentityLocked(result)) {
+                    SetError(call_error, "guest JNI PopLocalFrame result is invalid");
                     return false;
                 }
-                if (result != 0 &&
-                    !ReferenceIdentityLocked(result)) {
-                    SetError(call_error,
-                             "guest JNI PopLocalFrame result is invalid");
+                if (!armr_local_refs(locals_.get(), *thread, 1, result, &release,
+                                     ReceiveReferences)) {
+                    SetError(call_error, "guest JNI PopLocalFrame has no active frame");
                     return false;
                 }
-                release = std::move(
-                    frames->second.back().created_references);
-                frames->second.pop_back();
-                const auto preserved =
-                    std::find(release.begin(), release.end(), result);
-                if (preserved != release.end()) {
-                    release.erase(preserved);
-                    if (!frames->second.empty())
-                        frames->second.back().created_references.push_back(
-                            result);
-                }
-                if (frames->second.empty())
-                    local_reference_frames_.erase(frames);
             }
             for (const std::uint64_t reference : release) {
                 if (!DeleteLocalReference(reference, call_error))
@@ -9947,12 +9288,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                                          va.size())) {
                     std::uint64_t array_ref = 0;
                     std::memcpy(&array_ref, va.data(), sizeof(array_ref));
-                    const auto found = int_arrays_.find(array_ref);
-                    if (found != int_arrays_.end() &&
-                        found->second.size() >= 2) {
-                        found->second[0] = 1280;
-                        found->second[1] = 720;
-                    }
+                    const std::uint32_t dimensions[] = {1280, 720};
+                    (void)armr_arrays_input(arrays_.get(), array_ref, 4,
+                                            dimensions, sizeof(dimensions), 1);
                 }
                 (*registers)[0] = 0;
                 return true;
@@ -11304,10 +10642,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 object_references_.emplace(
                     reference,
                     ObjectReference{reference, 0, "[I", {}, 0});
-                int_arrays_.emplace(reference,
-                                    std::vector<std::uint32_t>{
-                                        static_cast<std::uint32_t>(
-                                            kArmrTouchDeviceId)});
+                const auto device = static_cast<std::uint32_t>(kArmrTouchDeviceId);
+                if (!armr_arrays_input(arrays_.get(), reference, 4,
+                                       &device, sizeof(device), 0))
+                    return false;
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
                 return true;
@@ -13162,7 +12500,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return false;
             } else {
                 const std::lock_guard lock(mutex_);
-                pending = exception_pending().pending;
+                pending = has_pending_thrown_exception();
             }
             (*registers)[0] = pending ? 1 : 0;
             return true;
@@ -13289,82 +12627,40 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            get_object_array_element, error) ||
         !imports->Register(std::string(kSetObjectArrayElement),
                            set_object_array_element, error) ||
-        !imports->Register(std::string(kNewByteArray), new_byte_array,
-                           error) ||
-        !imports->Register(std::string(kNewIntArray), new_int_array,
-                           error) ||
-        !imports->Register(std::string(kNewLongArray), new_long_array,
-                           error) ||
-        !imports->Register(
-            std::string(kGetPrimitiveArrayCritical),
-            [this](Aarch64ImportRegistry::Registers* registers,
-                   std::string* call_error) {
-                (void)call_error;
-                const std::uint64_t array_ref = (*registers)[1];
-                const std::uint64_t bytes = heap_->Callocate(1, 0x100000);
-                if (bytes == 0) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const std::lock_guard lock(mutex_);
-                const auto ints = int_arrays_.find(array_ref);
-                if (ints != int_arrays_.end()) {
-                    std::vector<std::uint8_t> raw;
-                    raw.reserve(ints->second.size() * 4);
-                    for (std::uint32_t element : ints->second) {
-                        for (int byte = 0; byte < 4; ++byte)
-                            raw.push_back(static_cast<std::uint8_t>(
-                                element >> (8 * byte)));
-                    }
-                    address_space_->Write(bytes, raw.data(), raw.size());
-                } else {
-                    const auto byts = byte_arrays_.find(array_ref);
-                    if (byts != byte_arrays_.end())
-                        address_space_->Write(bytes, byts->second.data(),
-                                              byts->second.size());
-                }
-                if ((*registers)[2] != 0) {
-                    const std::uint32_t one = 1;
-                    (void)address_space_->Write((*registers)[2], &one,
-                                                sizeof(one));
-                }
-                (*registers)[0] = bytes;
-                return true;
-            },
-            error) ||
-        !imports->Register(
-            std::string(kReleasePrimitiveArrayCritical),
-            [](Aarch64ImportRegistry::Registers* registers,
-               std::string*) {
-                // Read-only critical access: no write-back needed.
-                (*registers)[0] = 0;
-                return true;
-            },
-            error) ||
+        !imports->Register(std::string(kNewByteArray),
+                           array_handler(ARMR_ARRAY_NEW, 1), error) ||
+        !imports->Register(std::string(kNewIntArray),
+                           array_handler(ARMR_ARRAY_NEW, 4), error) ||
+        !imports->Register(std::string(kNewLongArray),
+                           array_handler(ARMR_ARRAY_NEW, 8), error) ||
+        !imports->Register(std::string(kGetPrimitiveArrayCritical),
+                           array_handler(ARMR_ARRAY_GET, 0), error) ||
+        !imports->Register(std::string(kReleasePrimitiveArrayCritical),
+                           array_handler(ARMR_ARRAY_RELEASE, 0), error) ||
         !imports->Register(std::string(kGetByteArrayElements),
-                           get_byte_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_GET, 1), error) ||
         !imports->Register(std::string(kGetIntArrayElements),
-                           get_int_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_GET, 4), error) ||
         !imports->Register(std::string(kGetLongArrayElements),
-                           get_long_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_GET, 8), error) ||
         !imports->Register(std::string(kReleaseByteArrayElements),
-                           release_byte_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_RELEASE, 1), error) ||
         !imports->Register(std::string(kReleaseIntArrayElements),
-                           release_int_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_RELEASE, 4), error) ||
         !imports->Register(std::string(kReleaseLongArrayElements),
-                           release_long_array_elements, error) ||
+                           array_handler(ARMR_ARRAY_RELEASE, 8), error) ||
         !imports->Register(std::string(kGetByteArrayRegion),
-                           get_byte_array_region, error) ||
+                           array_handler(ARMR_ARRAY_READ, 1), error) ||
         !imports->Register(std::string(kGetIntArrayRegion),
-                           get_int_array_region, error) ||
+                           array_handler(ARMR_ARRAY_READ, 4), error) ||
         !imports->Register(std::string(kGetLongArrayRegion),
-                           get_long_array_region, error) ||
+                           array_handler(ARMR_ARRAY_READ, 8), error) ||
         !imports->Register(std::string(kSetByteArrayRegion),
-                           set_byte_array_region, error) ||
+                           array_handler(ARMR_ARRAY_WRITE, 1), error) ||
         !imports->Register(std::string(kSetIntArrayRegion),
-                           set_int_array_region, error) ||
+                           array_handler(ARMR_ARRAY_WRITE, 4), error) ||
         !imports->Register(std::string(kSetLongArrayRegion),
-                           set_long_array_region, error) ||
+                           array_handler(ARMR_ARRAY_WRITE, 8), error) ||
         !imports->Register(std::string(kCallObjectMethodV),
                            call_object_method_v, error) ||
         !imports->Register(std::string(kCallObjectMethodA),
@@ -13622,31 +12918,17 @@ void GuestJni::TrackLocalReferenceLocked(std::uint64_t reference) {
     if (!thread) return;
     if (!environments_.contains(*thread)) return;
     deleted_class_references_.erase(reference);
-    local_reference_owners_[reference] = *thread;
-    const auto frames = local_reference_frames_.find(*thread);
-    if (frames == local_reference_frames_.end() || frames->second.empty())
-        return;
-    frames->second.back().created_references.push_back(reference);
+    armr_local_op(locals_.get(), ARMR_LOCAL_TRACK, *thread, reference);
 }
 
 void GuestJni::ForgetLocalReferenceLocked(std::uint64_t reference) {
-    local_reference_owners_.erase(reference);
-    for (auto& [thread, frames] : local_reference_frames_) {
-        static_cast<void>(thread);
-        for (LocalReferenceFrame& frame : frames) {
-            std::erase(frame.created_references, reference);
-        }
-    }
+    armr_local_op(locals_.get(), ARMR_LOCAL_FORGET, 0, reference);
 }
 
 void GuestJni::EnsureStubArrayStorageLocked(std::uint64_t reference,
                                             const std::string& return_type) {
-    if (return_type == "[B") {
-        byte_arrays_.emplace(reference, std::vector<std::uint8_t>{});
-    } else if (return_type == "[I") {
-        int_arrays_.emplace(reference, std::vector<std::uint32_t>{});
-    } else if (return_type == "[J") {
-        long_arrays_.emplace(reference, std::vector<std::uint64_t>{});
+    if (const auto width = PrimitiveWidth(return_type)) {
+        (void)armr_arrays_input(arrays_.get(), reference, width, nullptr, 0, 0);
     } else if (return_type.starts_with("[L") ||
                return_type.starts_with("[[")) {
         object_arrays_.emplace(
@@ -13659,13 +12941,9 @@ void GuestJni::EnsureStubArrayStorageLocked(std::uint64_t reference,
 
 bool GuestJni::CurrentThreadOwnsLocalReferenceLocked(
     std::uint64_t reference) const {
-    const auto owner = local_reference_owners_.find(reference);
-    if (owner == local_reference_owners_.end() || thread_state_ == nullptr)
-        return false;
-    const std::optional<std::uint64_t> current =
-        thread_state_->CurrentErrnoAddress();
-    return current && owner->second == *current &&
-           environments_.contains(*current);
+    const auto thread = Attachment();
+    return thread != 0 && environments_.contains(thread) &&
+           armr_local_op(locals_.get(), ARMR_LOCAL_OWNER, 0, reference) == thread;
 }
 
 bool GuestJni::DeleteLocalReferenceLocked(std::uint64_t reference,
@@ -13738,7 +13016,7 @@ bool GuestJni::DeleteLocalReference(std::uint64_t reference,
     // both as a call result and as a cached arg), which ART's
     // IndirectRefTable tolerates as a no-op. Match that: an untracked ref is
     // a traced success, not a hard failure.
-    if (!local_reference_owners_.contains(reference) &&
+    if (!armr_local_op(locals_.get(), ARMR_LOCAL_OWNER, 0, reference) &&
         !object_references_.contains(reference) &&
         !class_references_.contains(reference)) {
         if (deleted_class_references_.contains(reference)) {
@@ -13821,72 +13099,31 @@ bool GuestJni::DetachCurrentThread(std::string* error) {
         return false;
     }
     std::vector<std::uint64_t> owned_references;
-    owned_references.reserve(local_reference_owners_.size());
-    for (const auto& [reference, owner] : local_reference_owners_) {
-        if (owner == *handle) owned_references.push_back(reference);
+    if (!armr_local_refs(locals_.get(), *handle, 0, 0, &owned_references,
+                         ReceiveReferences)) {
+        SetError(error, "guest JNI local reference enumeration failed");
+        return false;
     }
     for (const std::uint64_t reference : owned_references) {
         if (!DeleteLocalReferenceLocked(reference, error)) return false;
     }
-    local_reference_frames_.erase(*handle);
     if (backend_ != nullptr && !backend_->DetachCurrentThread(error))
         return false;
+    armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, *handle, 0);
     environments_.erase(*handle);
     return true;
 }
 
 std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
                                           std::string* error) {
-    std::ifstream file(path);
-    if (!file) return 0;  // absence is fine: policy stays fail-closed
-    std::string line;
-    while (std::getline(file, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line.front() == '#') continue;
-        CompatOverride entry;
-        std::size_t start = 0;
-        for (int field = 0; field < 4; ++field) {
-            const std::size_t bar = line.find('|', start);
-            if (bar == std::string::npos) {
-                SetError(error, "compat override line is malformed: " + line);
-                return 0;
-            }
-            const std::string piece = line.substr(start, bar - start);
-            switch (field) {
-                case 0: entry.kind = piece; break;
-                case 1: entry.class_type = piece; break;
-                case 2: entry.name = piece; break;
-                case 3: entry.signature = piece; break;
-            }
-            start = bar + 1;
-        }
-        entry.value = line.substr(start);
-        compat_overrides_.push_back(std::move(entry));
-    }
-    compat_overrides_loaded_ = true;
-    std::fprintf(stdout, "ISOMR_COMPAT_OVERRIDES count=%zu path=%s\n",
-                 compat_overrides_.size(), path.c_str());
-    return compat_overrides_.size();
-}
-
-static bool CompatFieldMatches(const std::string& pattern,
-                               const std::string& value) {
-    if (pattern.empty() || pattern == "*") return true;
-    if (!pattern.empty() && pattern.back() == '*')
-        return value.starts_with(
-            pattern.substr(0, pattern.size() - 1));
-    const auto strip = [](const std::string& t) {
-        return t.size() >= 2 && t.front() == 'L' && t.back() == ';'
-                   ? t.substr(1, t.size() - 2)
-                   : t;
-    };
-    std::string p = strip(pattern);
-    std::string v = strip(value);
-    for (auto& c : p)
-        if (c == '.') c = '/';
-    for (auto& c : v)
-        if (c == '.') c = '/';
-    return p == v;
+    char message[256]{};
+    const auto count = armr_policy_load(policy_.get(), JniText(path),
+                                        message, sizeof(message));
+    if (*message) SetError(error, message);
+    if (count)
+        std::fprintf(stdout, "ISOMR_COMPAT_OVERRIDES count=%zu path=%s\n",
+                     count, path.c_str());
+    return count;
 }
 
 bool GuestJni::ApplyCompatOverride(
@@ -13895,107 +13132,44 @@ bool GuestJni::ApplyCompatOverride(
     std::string* call_error) {
     auto* registers =
         static_cast<Aarch64ImportRegistry::Registers*>(registers_v);
-    // The table stores plain kinds ("string", "object"); static call
-    // handlers query the "static-" variant, so compare canonical kinds.
-    const auto canonical_kind = [](std::string_view k) {
-        const std::string_view prefix = "static-";
-        return k.starts_with(prefix) ? k.substr(prefix.size()) : k;
-    };
-    const std::string queried_kind = std::string(canonical_kind(kind));
-    for (const auto& entry : compat_overrides_) {
-        if (canonical_kind(entry.kind) != queried_kind) continue;
-        if (!CompatFieldMatches(entry.class_type, class_type)) continue;
-        if (!CompatFieldMatches(entry.name, name)) continue;
-        if (!CompatFieldMatches(entry.signature, signature)) continue;
-        const std::string& value = entry.value;
-        if (kind == std::string_view("void") ||
-            kind == std::string_view("static-void")) {
+    std::uint64_t bits = 0;
+    std::string value;
+    const int result = armr_policy_find(
+        policy_.get(), JniText(kind), JniText(class_type), JniText(name),
+        JniText(signature), &bits, &value, ReceiveJniText);
+    if (result < 0) {
+        SetError(call_error, "JNI policy lookup failed");
+        return false;
+    }
+    if (result == 1) {
+        (*registers)[0] = bits;
+        return true;
+    }
+    if (result == 2) {
+        registers->vector[0] = {bits, 0};
+        return true;
+    }
+    if (result == 3)
+        return CreateCompatibilityStringReferenceLocked(
+            value, &(*registers)[0], call_error);
+    if (result == 4 || result == 5) {
+        if (value.empty()) value = ReturnType(signature);
+        if (value.empty() || value == "V") {
             (*registers)[0] = 0;
             return true;
         }
-        if (kind == std::string_view("boolean") ||
-            kind == std::string_view("static-boolean")) {
-            (*registers)[0] =
-                (value == "true" || value == "1") ? 1U : 0U;
-            return true;
-        }
-        if (kind == std::string_view("int") ||
-            kind == std::string_view("static-int") ||
-            kind == std::string_view("long") ||
-            kind == std::string_view("static-long")) {
-            (*registers)[0] =
-                static_cast<std::uint64_t>(std::strtoull(value.c_str(),
-                                                         nullptr, 0));
-            return true;
-        }
-        if (kind == std::string_view("float")) {
-            registers->SetFloatResult(std::strtof(value.c_str(), nullptr));
-            return true;
-        }
-        if (kind == std::string_view("double")) {
-            (*registers).vector[0] = {};
-            (*registers).vector[0][0] = std::bit_cast<std::uint64_t>(
-                std::strtod(value.c_str(), nullptr));
-            return true;
-        }
-        if (kind == std::string_view("string") ||
-            kind == std::string_view("static-string")) {
-            std::fprintf(stderr,
-                         "ISOMR_COMPAT_STRING class=%s name=%s value=%s\n",
-                         class_type.c_str(), name.c_str(), value.c_str());
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kString,
-                "Ljava/lang/String;", value, call_error);
-            if (reference == 0) return false;
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, "Ljava/lang/String;", value, 0});
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
-        }
-        if (kind == std::string_view("object") ||
-            kind == std::string_view("static-object")) {
-            // A value starting with '[' requests an empty array of that
-            // element type instead of a plain typed object.
-            const bool is_array = !value.empty() && value.front() == '[';
-            const std::string array_type =
-                is_array ? value : "[L" + value + ";";
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, array_type, {},
-                call_error);
-            if (reference == 0) return false;
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, array_type, {}, 0});
-            TrackLocalReferenceLocked(reference);
-            if (is_array)
-                object_arrays_.emplace(
-                    reference,
-                    ObjectArrayStorage{array_type, value, {}});
-            (*registers)[0] = reference;
-            return true;
-        }
-        if (kind == std::string_view("array") ||
-            kind == std::string_view("static-array")) {
-            const std::string array_type = "[L" + value + ";";
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, array_type, {},
-                call_error);
-            if (reference == 0) return false;
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, array_type, {}, 0});
-            TrackLocalReferenceLocked(reference);
-            object_arrays_.emplace(
-                reference,
-                ObjectArrayStorage{array_type, "L" + value + ";", {}});
-            (*registers)[0] = reference;
-            return true;
-        }
-        SetError(call_error,
-                 std::string("compat override kind is unknown: ") + kind);
-        return false;
+        if (!value.starts_with("[") &&
+            !(value.starts_with("L") && value.ends_with(";")))
+            value = "L" + value + ";";
+        const auto reference = AllocateCompatibilityReference(
+            heap_, CompatibilityReferenceKind::kObject, value, {}, call_error);
+        if (!reference) return false;
+        object_references_.emplace(
+            reference, ObjectReference{reference, 0, value, {}, 0});
+        TrackLocalReferenceLocked(reference);
+        EnsureStubArrayStorageLocked(reference, value);
+        (*registers)[0] = reference;
+        return true;
     }
     // No flat-file override matched: consult the per-game script (mutex_ is
     // held, so the handler only uses the context's locked ops).
@@ -14130,6 +13304,25 @@ bool GuestJni::CreateCompatibilityTypedObjectReferenceLocked(
 void GuestJni::set_scripted_jni_handler(
     std::function<bool(ScriptedJniContext&)> handler) {
     scripted_jni_handler_ = std::move(handler);
+}
+
+std::optional<std::uint64_t> ScriptedJniContext::FileSize(
+    std::string_view path) const {
+    std::uint64_t size = 0;
+    if (!jni->files_ ||
+        !armr_jni_file_size(jni->files_->get(), JniText(path), &size))
+        return std::nullopt;
+    return size;
+}
+
+bool ScriptedJniContext::SetLongs(std::uint64_t ref,
+                                  const std::uint64_t* values,
+                                  std::size_t count) {
+    const auto id = jni->ReferenceIdentityLocked(ref);
+    if (!id) return false;
+    const auto length = armr_arrays_length(jni->arrays_.get(), *id, 8);
+    return length != SIZE_MAX && count <= length &&
+           armr_arrays_input(jni->arrays_.get(), *id, 8, values, count * 8, 1);
 }
 
 bool ScriptedJniContext::Arg(std::size_t index, std::uint64_t* value,
@@ -14468,9 +13661,15 @@ bool GuestJni::CreateCompatibilityLongArrayReference(
         return false;
     }
     const std::lock_guard lock(mutex_);
+    if (!armr_arrays_input(arrays_.get(), allocation, 8, elements.data(),
+                           elements.size() * sizeof(elements[0]), 0)) {
+        std::string ignored;
+        (void)heap_->Release(allocation, &ignored);
+        SetError(error, "compatibility primitive array storage failed");
+        return false;
+    }
     object_references_.emplace(
         allocation, ObjectReference{allocation, 0, "[J", {}, 0});
-    long_arrays_.emplace(allocation, std::move(elements));
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -14487,9 +13686,15 @@ bool GuestJni::CreateCompatibilityIntArrayReference(
         return false;
     }
     const std::lock_guard lock(mutex_);
+    if (!armr_arrays_input(arrays_.get(), allocation, 4, elements.data(),
+                           elements.size() * sizeof(elements[0]), 0)) {
+        std::string ignored;
+        (void)heap_->Release(allocation, &ignored);
+        SetError(error, "compatibility primitive array storage failed");
+        return false;
+    }
     object_references_.emplace(
         allocation, ObjectReference{allocation, 0, "[I", {}, 0});
-    int_arrays_.emplace(allocation, std::move(elements));
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -14506,9 +13711,15 @@ bool GuestJni::CreateCompatibilityByteArrayReference(
         return false;
     }
     const std::lock_guard lock(mutex_);
+    if (!armr_arrays_input(arrays_.get(), allocation, 1, elements.data(),
+                           elements.size() * sizeof(elements[0]), 0)) {
+        std::string ignored;
+        (void)heap_->Release(allocation, &ignored);
+        SetError(error, "compatibility primitive array storage failed");
+        return false;
+    }
     object_references_.emplace(
         allocation, ObjectReference{allocation, 0, "[B", {}, 0});
-    byte_arrays_.emplace(allocation, std::move(elements));
     TrackLocalReferenceLocked(allocation);
     *reference = allocation;
     return true;
@@ -14568,9 +13779,7 @@ bool GuestJni::CloseInputStreamLocked(std::uint64_t identity,
 
 bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
     return input_streams_.contains(identity) ||
-           byte_arrays_.contains(identity) ||
-           int_arrays_.contains(identity) ||
-           long_arrays_.contains(identity) ||
+           armr_arrays_length(arrays_.get(), identity, 0) != SIZE_MAX ||
            object_arrays_.contains(identity) ||
            http_tasks_.contains(identity) ||
            interface_proxies_.contains(identity) ||
@@ -14593,9 +13802,10 @@ bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
 bool GuestJni::EraseIdentityAttachmentsLocked(std::uint64_t identity,
                                               std::string* error) {
     if (!CloseInputStreamLocked(identity, error)) return false;
-    byte_arrays_.erase(identity);
-    int_arrays_.erase(identity);
-    long_arrays_.erase(identity);
+    if (identity != 0 && !armr_arrays_remove(arrays_.get(), heap_->get(), identity)) {
+        SetError(error, "guest JNI primitive array cleanup failed");
+        return false;
+    }
     object_arrays_.erase(identity);
     http_tasks_.erase(identity);
     interface_proxies_.erase(identity);
@@ -14624,21 +13834,10 @@ bool GuestJni::Shutdown(std::string* error) {
         SetError(error, "guest JNI still has attached environments");
         return false;
     }
-    for (const auto& [buffer, metadata] : byte_array_buffers_) {
-        static_cast<void>(metadata);
-        if (!heap_->Release(buffer, error)) return false;
+    if (!armr_arrays_remove(arrays_.get(), heap_->get(), 0)) {
+        SetError(error, "guest JNI primitive array shutdown failed");
+        return false;
     }
-    byte_array_buffers_.clear();
-    for (const auto& [buffer, metadata] : int_array_buffers_) {
-        static_cast<void>(metadata);
-        if (!heap_->Release(buffer, error)) return false;
-    }
-    int_array_buffers_.clear();
-    for (const auto& [buffer, metadata] : long_array_buffers_) {
-        static_cast<void>(metadata);
-        if (!heap_->Release(buffer, error)) return false;
-    }
-    long_array_buffers_.clear();
     for (const auto& [buffer, identity] :
          string_utf_character_buffers_) {
         static_cast<void>(identity);
@@ -14650,9 +13849,6 @@ bool GuestJni::Shutdown(std::string* error) {
         if (!heap_->Release(buffer, error)) return false;
     }
     string_character_buffers_.clear();
-    byte_arrays_.clear();
-    int_arrays_.clear();
-    long_arrays_.clear();
     object_arrays_.clear();
     interface_proxies_.clear();
     pending_ui_tasks_.clear();
@@ -14666,8 +13862,7 @@ bool GuestJni::Shutdown(std::string* error) {
         if (!CloseInputStreamLocked(input_streams_.begin()->first, error))
             return false;
     }
-    local_reference_frames_.clear();
-    local_reference_owners_.clear();
+    armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, 0, 0);
     registered_native_methods_.clear();
     next_registered_native_id_ = 1;
     for (const auto& [reference, value] : global_object_references_) {
@@ -14748,10 +13943,7 @@ bool GuestJni::Shutdown(std::string* error) {
     platform_splash_visible_.reset();
     haptics_in_external_display_enabled_.reset();
     haptics_vibrate_requests_ = 0;
-    exception_pending().pending = false;
-    exception_pending().type.clear();
-    exception_pending().message.clear();
-    exception_pending().reference = 0;
+    armr_local_op(locals_.get(), ARMR_LOCAL_CLEAR, Attachment(), 0);
     keep_screen_on_.reset();
     startup_loading_finished_ = false;
     input_map_provider_initialized_ = false;
@@ -14869,7 +14061,7 @@ std::optional<std::uint64_t> GuestJni::CurrentEnvironmentAddress() const {
 }
 
 void GuestJni::MirrorPendingExceptionLocked() {
-    // Caller must hold mutex_. Publishes the thread_local pending flag into
+    // Caller must hold mutex_. Publishes the attachment pending flag into
     // the calling thread's env-block spare slot for the inline
     // ExceptionCheck cell. A thread with no env yet (or an unattached host
     // thread) simply has nothing to mirror.
@@ -14879,7 +14071,7 @@ void GuestJni::MirrorPendingExceptionLocked() {
     if (!handle) return;
     const auto found = environments_.find(*handle);
     if (found == environments_.end() || found->second == nullptr) return;
-    found->second->SetExceptionFlagByte(exception_pending().pending ? 1 : 0);
+    found->second->SetExceptionFlagByte(has_pending_thrown_exception() ? 1 : 0);
 }
 
 std::size_t GuestJni::environment_count() const {
@@ -14925,12 +14117,12 @@ std::size_t GuestJni::string_utf_character_buffer_count() const {
 
 std::size_t GuestJni::byte_array_count() const {
     const std::lock_guard lock(mutex_);
-    return byte_arrays_.size();
+    return armr_arrays_count(arrays_.get(), 1, 0);
 }
 
 std::size_t GuestJni::byte_array_buffer_count() const {
     const std::lock_guard lock(mutex_);
-    return byte_array_buffers_.size();
+    return armr_arrays_count(arrays_.get(), 1, 1);
 }
 
 std::size_t GuestJni::object_array_count() const {
@@ -15361,10 +14553,7 @@ bool GuestJni::WriteGuestMemory(std::uint64_t address, const void* source,
 
 void GuestJni::ClearPendingException() {
     const std::lock_guard lock(mutex_);
-    exception_pending().pending = false;
-    exception_pending().type.clear();
-    exception_pending().message.clear();
-    exception_pending().reference = 0;
+    armr_local_op(locals_.get(), ARMR_LOCAL_CLEAR, Attachment(), 0);
     MirrorPendingExceptionLocked();
 }
 

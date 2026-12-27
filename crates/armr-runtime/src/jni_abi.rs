@@ -2,12 +2,22 @@
 use super::*;
 use crate::jni;
 #[repr(C)]
-struct Name {
+pub(super) struct Name {
     data: *const c_char,
     len: usize,
 }
 impl Name {
-    unsafe fn text(&self) -> Option<&str> {
+    pub(super) unsafe fn bytes(&self) -> Option<&[u8]> {
+        if self.len == 0 {
+            return Some(&[]);
+        }
+        if self.data.is_null() || self.len > isize::MAX as usize {
+            return None;
+        }
+        // SAFETY: caller supplies a valid native byte view for the call.
+        Some(unsafe { std::slice::from_raw_parts(self.data.cast(), self.len) })
+    }
+    pub(super) unsafe fn text(&self) -> Option<&str> {
         if self.data.is_null() || self.len == 0 || self.len > isize::MAX as usize {
             return None;
         }
@@ -29,7 +39,7 @@ unsafe extern "C" fn armr_jni_integer(class: Name, name: Name, out: &mut i32) ->
     }))
     .unwrap_or(0)
 }
-type Receive = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32;
+pub(super) type Receive = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32;
 #[no_mangle]
 unsafe extern "C" fn armr_jni_string(
     class: Name,
@@ -270,4 +280,101 @@ extern "C" fn armr_jni_va_valid(list: &armr_jni::abi::VaList) -> i32 {
 #[no_mangle]
 extern "C" fn armr_jni_general(list: &armr_jni::abi::VaList, index: usize) -> u64 {
     catch_unwind(|| list.general(index).unwrap_or(0)).unwrap_or(0)
+}
+
+use crate::jni::policy::{Policy, Value};
+#[no_mangle]
+extern "C" fn armr_policy_create() -> *mut Policy {
+    catch_unwind(|| Box::into_raw(Box::<Policy>::default())).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn armr_policy_destroy(p: *mut Policy) {
+    if !p.is_null() {
+        // SAFETY: unique native owner, after the last dispatch.
+        let _ = catch_unwind(|| unsafe { drop(Box::from_raw(p)) });
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_policy_load(
+    p: &mut Policy,
+    path: Name,
+    err: *mut c_char,
+    cap: usize,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: host path and error buffer live throughout startup.
+        let result = unsafe { path.text() }
+            .ok_or_else(|| String::from("invalid JNI policy path"))
+            .and_then(|name| p.load(name));
+        match result {
+            Ok(n) => n,
+            Err(e) => {
+                // SAFETY: host supplied cap writable bytes.
+                unsafe { write_message(err, cap, &e) };
+                0
+            }
+        }
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_policy_find(
+    p: &Policy,
+    kind: Name,
+    class: Name,
+    method: Name,
+    sig: Name,
+    bits: &mut u64,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the native caller owns all four names for this call.
+        let Some(((k, c), (m, s))) = (unsafe {
+            kind.text()
+                .zip(class.text())
+                .zip(method.text().zip(sig.text()))
+        }) else {
+            return 0;
+        };
+        let Some(v) = p.find(k, c, m, s) else {
+            return 0;
+        };
+        let (code, text) = match v {
+            Value::Bits(n) => {
+                *bits = *n;
+                return 1;
+            }
+            Value::Floating(n) => {
+                *bits = *n;
+                return 2;
+            }
+            Value::String(text) => (3, text),
+            Value::Object(text) => (4, text),
+            Value::Array(text) => (5, text),
+        };
+        // SAFETY: native receiver copies the result synchronously.
+        if unsafe { receive(ctx, text.as_ptr().cast(), text.len()) } != 0 {
+            code
+        } else {
+            -1
+        }
+    }))
+    .unwrap_or(-1)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_file_size(
+    files: &crate::files::Files,
+    name: Name,
+    out: &mut u64,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: view is valid for the duration of this file lookup.
+        let Some(size) = (unsafe { name.text() }).and_then(|s| files.mounted_size(s)) else {
+            return 0;
+        };
+        *out = size;
+        1
+    }))
+    .unwrap_or(0)
 }

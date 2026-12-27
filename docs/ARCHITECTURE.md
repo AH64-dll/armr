@@ -60,8 +60,23 @@ registry still assigns the actual stub addresses. The same directory
 contains separate modules for Android classes. Static fields are looked up
 by declaring class and name after validating the field ID and signature.
 The Rust reference module writes the guest object header, class and payload
-in one allocation. The C++ host still owns the reference maps, local frames,
-array storage and most method dispatch.
+in one allocation.
+
+ABI 12 adds Rust storage for byte, int and long arrays. Copies belong to
+the underlying object identity, so a global alias can release a local
+reference's copy. JNI_COMMIT copies back and keeps the buffer. JNI_ABORT
+discards pending edits. Critical copies cover the entire array and write
+a single jboolean to isCopy. Rust also tracks local frames and pending
+exceptions per runtime and guest attachment. The C++ host still owns
+object and class maps, object arrays, backend calls and most dispatch.
+
+The Rust JNI policy parser appends each .compat file only after validating
+all its rules. Earlier matches win. If no rule matches, the host consults
+the profile's Lua handlers. During a handler, ctx.file_size(path) looks up
+a regular file under a guest mount and returns nil for an inaccessible path.
+ctx.set_longs(ref, ...) writes one to sixteen values to the start of a
+long array and returns false if the reference or capacity is invalid.
+These functions expire when the handler returns.
 
 ## CPU sessions and import dispatch
 

@@ -22,8 +22,17 @@ passed 53 checks with 181 frames, two touches, 144 audio callbacks and
 921,600 lit pixels at frame 120. The original ELF fixture caught two
 regressions during the port. Static fields reject an unrelated class,
 and short malformed strings are rejected at decode time as before.
-The JNI step remains open while the C++ host owns reference tracking,
-arrays, backend calls and most method dispatch.
+
+ABI 12 moves byte, int and long arrays, local frames, pending exceptions
+and .compat parsing into Rust. A critical array copy previously stopped
+at one MiB and overwrote three bytes beyond isCopy. The ARM64 fixture
+checks the last element beyond that boundary, guard bytes, aliases,
+commit and abort. It also checks local frame promotion and exception
+identity. The host no longer answers unrelated long methods with a
+constant asset size. Profile code can query files under guest mounts
+and fill a checked long array. The JNI step remains open while the C++
+host owns class and object maps, object arrays, backend calls and most
+method dispatch.
 
 ## Import registry and CPU sessions (M5 step 7)
 

@@ -2129,9 +2129,16 @@ void GameScript::RegisterJniHandler(lua_State* L, int spec_index) {
     jni_handlers_.push_back(std::move(handler));
 }
 
+static ScriptedJniContext* ActiveJniContext(lua_State* L) {
+    auto** handle = static_cast<ScriptedJniContext**>(
+        lua_touserdata(L, lua_upvalueindex(1)));
+    if (!handle || !*handle) luaL_error(L, "expired JNI context");
+    return *handle;
+}
+
 bool GameScript::TryJniOverride(ScriptedJniContext& context) {
     if (jni_handlers_.empty()) return false;
-    lua_State* T = Enter();
+    lua_State* T = nullptr;
     bool handled = false;
     for (const JniHandler& handler : jni_handlers_) {
         // pattern match: empty or '*' matches all, trailing '*' = prefix.
@@ -2165,6 +2172,13 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
         if (!matches(handler.name_pattern, context.name)) continue;
         if (!matches(handler.signature_pattern, context.signature)) continue;
 
+        if (!T) T = Enter();
+        // Anchor the shared handle below the protected call. Lua can retain
+        // a closure, but the stack-owned JNI context expires on return.
+        auto** handle = static_cast<ScriptedJniContext**>(
+            lua_newuserdata(T, sizeof(ScriptedJniContext*)));
+        *handle = &context;
+        const int handle_index = lua_gettop(T);
         lua_rawgeti(T, LUA_REGISTRYINDEX, handler.function_ref);
         // Build the ctx table the handler sees.
         lua_newtable(T);
@@ -2181,12 +2195,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
         lua_pushinteger(T, static_cast<lua_Integer>(context.method_ref));
         lua_setfield(T, -2, "method");
         // ctx:arg(i) reads a va_list argument through the context.
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 const int index = static_cast<int>(luaL_checkinteger(L, 1));
                 std::uint64_t value = 0;
                 std::string error;
@@ -2201,12 +2214,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             1);
         lua_setfield(T, -2, "arg");
         // ctx:new_string / ctx:new_object — locked-context factories.
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 std::uint64_t reference = 0;
                 std::string error;
                 if (ctx == nullptr ||
@@ -2219,12 +2231,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             },
             1);
         lua_setfield(T, -2, "new_string");
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 std::uint64_t reference = 0;
                 std::string error;
                 if (ctx == nullptr ||
@@ -2237,12 +2248,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             },
             1);
         lua_setfield(T, -2, "new_object");
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 std::string value;
                 std::string error;
                 if (ctx == nullptr ||
@@ -2255,12 +2265,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             },
             1);
         lua_setfield(T, -2, "read_string");
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 std::string error;
                 if (ctx == nullptr ||
                     !ctx->WriteObjectString(CheckAddress(L, 1),
@@ -2271,12 +2280,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             },
             1);
         lua_setfield(T, -2, "set_obj_string");
-        lua_pushlightuserdata(T, &context);
+        lua_pushvalue(T, handle_index);
         lua_pushcclosure(
             T,
             [](lua_State* L) -> int {
-                auto* ctx = static_cast<ScriptedJniContext*>(
-                    lua_touserdata(L, lua_upvalueindex(1)));
+                auto* ctx = ActiveJniContext(L);
                 if (ctx == nullptr) {
                     lua_pushnil(L);
                     return 1;
@@ -2291,7 +2299,45 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             },
             1);
         lua_setfield(T, -2, "obj_type");
-        if (lua_pcall(T, 1, 1, 0) != 0) {
+        lua_pushvalue(T, handle_index);
+        lua_pushcclosure(
+            T,
+            [](lua_State* L) -> int {
+                auto* ctx = ActiveJniContext(L);
+                std::size_t length = 0;
+                const char* path = luaL_checklstring(L, 1, &length);
+                const auto size = ctx->FileSize({path, length});
+                if (size)
+                    lua_pushinteger(L, static_cast<lua_Integer>(*size));
+                else
+                    lua_pushnil(L);
+                return 1;
+            },
+            1);
+        lua_setfield(T, -2, "file_size");
+        lua_pushvalue(T, handle_index);
+        lua_pushcclosure(
+            T,
+            [](lua_State* L) -> int {
+                auto* ctx = ActiveJniContext(L);
+                const auto ref = CheckAddress(L, 1);
+                const int count = lua_gettop(L) - 1;
+                std::uint64_t values[16]{};
+                if (count < 1 || count > 16)
+                    return luaL_error(L, "expected 1 to 16 long values");
+                for (int i = 0; i < count; ++i)
+                    values[i] = static_cast<std::uint64_t>(
+                        luaL_checkinteger(L, i + 2));
+                lua_pushboolean(L, ctx->SetLongs(
+                    ref, values, static_cast<std::size_t>(count)));
+                return 1;
+            },
+            1);
+        lua_setfield(T, -2, "set_longs");
+        const int status = lua_pcall(T, 1, 1, 0);
+        *handle = nullptr;
+        lua_remove(T, handle_index);
+        if (status != 0) {
             const char* message = lua_tostring(T, -1);
             if (context.call_error != nullptr)
                 *context.call_error = std::string("scripted jni '") +
@@ -2309,7 +2355,7 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
         lua_pop(T, 1);
         break;
     }
-    Leave();
+    if (T) Leave();
     return handled;
 }
 

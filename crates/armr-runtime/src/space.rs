@@ -3,7 +3,7 @@
 use super::*;
 use crate::heap::{Heap, WritePolicy};
 #[repr(C)]
-struct Space {
+pub(super) struct Space {
     heap: *const Heap,
     context: *mut c_void,
     module: unsafe extern "C" fn(*mut c_void, u32, u64, *mut u8, usize) -> i32,
@@ -199,5 +199,14 @@ unsafe extern "C" fn armr_space_call(
             *out = (*s).call(op, a, b, n)?;
             Ok(())
         })
+    }
+}
+
+impl crate::jni::arrays::Memory for Space {
+    fn read(&self, address: u64, out: &mut [u8]) -> bool {
+        self.read(address, out)
+    }
+    fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.access(1, address, bytes.as_ptr().cast_mut(), bytes.len())
     }
 }
