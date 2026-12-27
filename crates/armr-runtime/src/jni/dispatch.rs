@@ -67,14 +67,14 @@ impl Call<'_> {
     fn owned(&self, handle: u64) -> bool {
         self.thread != 0 && self.locals.owner(handle) == self.thread
     }
-    fn object(&self, handle: u64) -> Result<&Entry<Payload>> {
+    pub(super) fn object(&self, handle: u64) -> Result<&Entry<Payload>> {
         [LOCAL_OBJECT, GLOBAL_OBJECT]
             .iter()
             .filter(|&&k| k == GLOBAL_OBJECT || self.owned(handle))
             .find_map(|&k| self.store.handles.get(k, handle))
             .ok_or("invalid JNI object")
     }
-    fn string(&self, handle: u64) -> Result<&[u8]> {
+    pub(super) fn string(&self, handle: u64) -> Result<&[u8]> {
         let object = self.object(handle)?;
         if !matches!(
             &object.payload.name[..],
@@ -107,6 +107,13 @@ impl Call<'_> {
                     return event.method(kind, name, sig, || arg(0)).map(Bits);
                 }
             }
+        }
+        if kind != 4
+            && (matches!(class, super::preferences::FILE | super::preferences::EDITOR)
+                || name == "getSharedPreferences"
+                || (class == "java/lang/Object" && name == "putString"))
+        {
+            return self.preferences(kind, class, name, sig, arg);
         }
         match (kind, class, name, sig) {
             (4, input_device::DEVICE, "getDeviceIds", "()[I") => {

@@ -824,6 +824,64 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
     return ok ? 42 : 0;
 }
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
+    JNIEnv* env, jclass, jobject context) {
+    if (env->PushLocalFrame(32) != JNI_OK) {
+        Check("jni-preferences-frame", false);
+        return;
+    }
+    auto cls = env->FindClass("android/content/Context");
+    auto prefs = env->FindClass("android/content/SharedPreferences");
+    auto editor = env->FindClass("android/content/SharedPreferences$Editor");
+    auto open = env->GetMethodID(cls, "getSharedPreferences",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences;");
+    auto edit = env->GetMethodID(prefs, "edit", "()Landroid/content/SharedPreferences$Editor;");
+    auto contains = env->GetMethodID(prefs, "contains", "(Ljava/lang/String;)Z");
+    auto getInt = env->GetMethodID(prefs, "getInt", "(Ljava/lang/String;I)I");
+    auto getLong = env->GetMethodID(prefs, "getLong", "(Ljava/lang/String;J)J");
+    auto getString = env->GetMethodID(prefs, "getString",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    auto putInt = env->GetMethodID(editor, "putInt",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;");
+    auto putLong = env->GetMethodID(editor, "putLong",
+        "(Ljava/lang/String;J)Landroid/content/SharedPreferences$Editor;");
+    auto putString = env->GetMethodID(editor, "putString",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;");
+    auto clear = env->GetMethodID(editor, "clear", "()Landroid/content/SharedPreferences$Editor;");
+    auto apply = env->GetMethodID(editor, "apply", "()V");
+    auto commit = env->GetMethodID(editor, "commit", "()Z");
+    auto file = env->NewStringUTF("first");
+    auto key = env->NewStringUTF("key");
+    auto other = env->NewStringUTF("other");
+    auto first = env->CallObjectMethod(context, open, file, 0);
+    auto second = env->CallObjectMethod(context, open, other, 0);
+    auto a = env->CallObjectMethod(first, edit);
+    auto b = env->CallObjectMethod(first, edit);
+    auto chained = env->CallObjectMethod(a, putInt, key, -42);
+    env->CallObjectMethod(b, putString, key, other);
+    Check("jni-preferences-pending", env->IsSameObject(a, chained) &&
+          !env->CallBooleanMethod(first, contains, key) &&
+          env->CallIntMethod(first, getInt, key, 71) == 71);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-apply", env->CallIntMethod(first, getInt, key, 0) == -42 &&
+          !env->CallBooleanMethod(second, contains, key));
+    auto ok = env->CallBooleanMethod(b, commit);
+    auto stored = static_cast<jstring>(env->CallObjectMethod(first, getString, key, nullptr));
+    const char* text = stored ? env->GetStringUTFChars(stored, nullptr) : nullptr;
+    Check("jni-preferences-commit", ok && text && strcmp(text, "other") == 0);
+    if (text) env->ReleaseStringUTFChars(stored, text);
+    constexpr jlong number = 0x123456789aLL;
+    env->CallObjectMethod(a, putLong, other, number);
+    env->CallObjectMethod(a, clear);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-clear", !env->CallBooleanMethod(first, contains, key) &&
+          env->CallLongMethod(first, getLong, other, jlong{0}) == number);
+    env->CallObjectMethod(a, putString, other, nullptr);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-remove", !env->CallBooleanMethod(first, contains, other));
+    env->PopLocalFrame(nullptr);
+}
+
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMotion(
     JNIEnv* env, jclass, jobject event) {
     auto cls = env->FindClass("android/view/MotionEvent");

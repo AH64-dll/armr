@@ -39,6 +39,7 @@ function main()
     call("checkMetadata", armr.new_object(metadata))
     call("checkFramework", armr.new_object("java/io/File"),
          armr.new_object("android/os/StatFs"), armr.new_object("android/content/Intent"))
+    call("checkPreferences", armr.new_object("android/content/Context"))
     call("checkMotion", armr.new_motion_event(2, 12.25, 36.5, 12345678901))
     call("checkBuilder", armr.new_object("java/lang/StringBuilder"))
     local mixed, err = armr.call_export_entry("armr_test_arguments", {

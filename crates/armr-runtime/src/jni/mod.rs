@@ -152,6 +152,7 @@ pub mod natives;
 mod numbers;
 pub mod objects;
 pub mod payload;
+mod preferences;
 pub mod storage;
 pub mod string_builder;
 pub mod strings;

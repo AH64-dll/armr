@@ -102,6 +102,12 @@ touchscreen, checks source filtering and reads both ranges after
 deleting the device reference. Dimensions follow the default logical
 surface, which is still fixed at 1280 by 720.
 
+SharedPreferences now uses Rust member dispatch and object cleanup
+without changing the ABI. The ARM64 fixture exercises independent
+editors, file isolation, apply, commit, clear and removal. Preferences
+remain in memory until runtime shutdown. Float, string sets, listeners
+and persistent storage remain open.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,

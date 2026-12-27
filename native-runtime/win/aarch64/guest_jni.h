@@ -853,19 +853,6 @@ private:
         bool consumed = false;
     };
     std::unordered_map<std::uint64_t, ScannerStorage> scanners_;
-    struct SharedPreferencesEditorStorage {
-        std::string preference_name;
-        std::unordered_map<std::string, std::int32_t> pending_ints;
-        std::unordered_map<std::string, std::string> pending_strings;
-    };
-    std::unordered_map<std::uint64_t, SharedPreferencesEditorStorage>
-        shared_preferences_editors_;
-    std::unordered_map<
-        std::string, std::unordered_map<std::string, std::int32_t>>
-        shared_preferences_ints_;
-    std::unordered_map<
-        std::string, std::unordered_map<std::string, std::string>>
-        shared_preferences_strings_;
     struct AlertDialogBuilderStorage {
         std::string title;
         std::string message;

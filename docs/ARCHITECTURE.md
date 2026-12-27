@@ -159,6 +159,15 @@ MotionEvent. Only its X and Y ranges are available, using the logical
 DisplayMetrics dimensions. Queries for an unknown device, mismatched
 source or unsupported axis return null.
 
+SharedPreferences uses the ABI 22 object reply for named files and
+editors. Committed values are scoped to one runtime and preference file.
+Editor aliases share a pending change set until apply or commit. Clear
+runs before all pending writes, and a null string removes the key. A
+single typed value per key prevents stale values from another type.
+The compatibility implementation supports int, long, boolean and string.
+It returns the supplied default for missing or mismatched types. Commit
+acknowledges the in-memory update only. There is no disk persistence.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

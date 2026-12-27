@@ -3545,66 +3545,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            // getSharedPreferences may be declared on a subclass
-            // (Activity/ContextWrapper) or with an Object return type when
-            // invoked through Unity's reflection path — the receiver
-            // assignability check below is the real gate.
-            if (backend_ == nullptr &&
-                method->second.name == "getSharedPreferences" &&
-                signature.starts_with("(Ljava/lang/String;I)L")) {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getSharedPreferences receiver is invalid");
-                    return false;
-                }
-                std::uint64_t name_reference = 0;
-                std::uint64_t mode = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &mode,
-                                              call_error, 1))
-                    return false;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                const auto global_name =
-                    global_object_references_.find(name_reference);
-                std::optional<std::string> name =
-                    local_name != object_references_.end() &&
-                            IsStringTypeName(local_name->second.type)
-                        ? std::make_optional(local_name->second.string_value)
-                        : global_name !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_name->second.type)
-                              ? std::make_optional(global_name->second.string_value)
-                              : std::nullopt;
-                if (!name || name->empty() || mode != 0) {
-                    SetError(call_error,
-                             "guest JNI Context.getSharedPreferences name or mode is invalid");
-                    return false;
-                }
-                constexpr std::string_view kPreferencesType =
-                    "Landroid/content/SharedPreferences;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kPreferencesType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kPreferencesType), *name,
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
             // Context.registerReceiver returns the first matching sticky
             // broadcast or null. A live empty Intent is strictly safer than
             // null: callers that chain getAction()/get*Extra on the result
@@ -3672,132 +3612,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/content/SharedPreferences" &&
-                method->second.name == "edit" &&
-                (signature ==
-                     "()Landroid/content/SharedPreferences$Editor;" ||
-                 signature == "()Ljava/lang/Object;")) {
-                const auto local_preferences =
-                    object_references_.find((*registers)[1]);
-                const auto global_preferences =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> preference_name =
-                    local_preferences != object_references_.end() &&
-                            NormalizeCompatibilityType(local_preferences->second.type) == "android/content/SharedPreferences"
-                        ? std::make_optional(local_preferences->second.string_value)
-                        : global_preferences !=
-                                      global_object_references_.end() &&
-                                  NormalizeCompatibilityType(global_preferences->second.type) == "android/content/SharedPreferences"
-                              ? std::make_optional(global_preferences->second.string_value)
-                              : std::nullopt;
-                if (!preference_name || preference_name->empty()) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.edit receiver is invalid");
-                    return false;
-                }
-                constexpr std::string_view kEditorType =
-                    "Landroid/content/SharedPreferences$Editor;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kEditorType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kEditorType),
-                                    *preference_name, 0});
-                shared_preferences_editors_.emplace(
-                    reference,
-                    SharedPreferencesEditorStorage{*preference_name, {}});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            // SharedPreferences.getString(key, default): an absent key
-            // returns the caller's default reference verbatim — returning
-            // null where the caller passed a non-null default produces a
-            // managed NullPointerException on the first use.
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/content/SharedPreferences" &&
-                method->second.name == "getString" &&
-                signature ==
-                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") {
-                std::optional<std::string> preference_name = std::nullopt;
-                const auto local_preferences =
-                    object_references_.find((*registers)[1]);
-                const auto global_preferences =
-                    global_object_references_.find((*registers)[1]);
-                if (local_preferences != object_references_.end() &&
-                    NormalizeCompatibilityType(
-                        local_preferences->second.type) ==
-                        "android/content/SharedPreferences")
-                    preference_name = std::make_optional(local_preferences->second.string_value);
-                else if (global_preferences !=
-                             global_object_references_.end() &&
-                         NormalizeCompatibilityType(
-                             global_preferences->second.type) ==
-                             "android/content/SharedPreferences")
-                    preference_name =
-                        std::make_optional(global_preferences->second.string_value);
-                std::uint64_t key_reference = 0;
-                std::uint64_t default_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &default_reference, call_error,
-                                              1))
-                    return false;
-                const auto copy_string =
-                    [this](std::uint64_t ref) -> std::optional<std::string> {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(ref);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return std::make_optional(local->second.string_value);
-                    const auto global = global_object_references_.find(ref);
-                    if (global != global_object_references_.end() &&
-                        IsStringTypeName(global->second.type))
-                        return std::make_optional(global->second.string_value);
-                    return std::nullopt;
-                };
-                std::optional<std::string> key = copy_string(key_reference);
-                if (!preference_name || !key) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.getString arguments are invalid");
-                    return false;
-                }
-                const auto preferences =
-                    shared_preferences_strings_.find(*preference_name);
-                if (preferences != shared_preferences_strings_.end()) {
-                    const auto stored = preferences->second.find(*key);
-                    if (stored != preferences->second.end()) {
-                        const std::uint64_t stored_reference =
-                            AllocateCompatibilityReference(
-                                heap_, CompatibilityReferenceKind::kObject,
-                                "Ljava/lang/String;", stored->second,
-                                call_error);
-                        if (stored_reference == 0) return false;
-                        object_references_.emplace(
-                            stored_reference,
-                            ObjectReference{stored_reference, (*registers)[2],
-                                            "Ljava/lang/String;",
-                                            stored->second, 0});
-                        TrackLocalReferenceLocked(stored_reference);
-                        (*registers)[0] = stored_reference;
-                        return true;
-                    }
-                }
-                if (call_error != nullptr)
-                    *call_error = "trace:jni-getstring-default-" + *key;
-                (*registers)[0] = default_reference;
-                return true;
-            }
             // AdvertisingIdClient.Info.getId: a stable all-zero advertising
             // id — the value real devices report when the ad id is absent or
             // reset, so callers tolerate it.
@@ -3835,119 +3649,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     (*registers)[0] = reference;
                     return true;
                 }
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/content/SharedPreferences$Editor" &&
-                method->second.name == "putInt" &&
-                signature ==
-                    "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;") {
-                const std::optional<std::uint64_t> editor_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                auto editor = editor_identity
-                                  ? shared_preferences_editors_.find(
-                                        *editor_identity)
-                                  : shared_preferences_editors_.end();
-                std::uint64_t key_reference = 0;
-                std::uint64_t value = 0;
-                if (!editor_identity ||
-                    editor == shared_preferences_editors_.end() ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &value,
-                                              call_error, 1)) {
-                    if (call_error == nullptr || call_error->empty())
-                        SetError(call_error,
-                                 "guest JNI SharedPreferences.Editor.putInt state is invalid");
-                    return false;
-                }
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                std::optional<std::string> key =
-                    local_key != object_references_.end() &&
-                            IsStringTypeName(local_key->second.type)
-                        ? std::make_optional(local_key->second.string_value)
-                        : global_key != global_object_references_.end() &&
-                                  IsStringTypeName(global_key->second.type)
-                              ? std::make_optional(global_key->second.string_value)
-                              : std::nullopt;
-                if (!key) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.Editor.putInt key is invalid");
-                    return false;
-                }
-                editor->second.pending_ints[*key] =
-                    static_cast<std::int32_t>(
-                        static_cast<std::uint32_t>(value));
-                // Android's Editor mutators return this Editor for chaining.
-                (*registers)[0] = (*registers)[1];
-                return true;
-            }
-            // SharedPreferences.Editor.putString — matches on the receiver
-            // being a tracked editor rather than the declaring class, so the
-            // reflection-style call site declaring the method on
-            // Ljava/lang/Object; is handled identically.
-            if (backend_ == nullptr &&
-                method->second.name == "putString" &&
-                (signature ==
-                     "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;" ||
-                 signature ==
-                     "(Ljava/lang/String;Ljava/lang/String;)"
-                     "Landroid/content/SharedPreferences$Editor;")) {
-                const std::optional<std::uint64_t> editor_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                auto editor = editor_identity
-                                  ? shared_preferences_editors_.find(
-                                        *editor_identity)
-                                  : shared_preferences_editors_.end();
-                if (editor == shared_preferences_editors_.end()) {
-                    if (call_error != nullptr)
-                        *call_error = "trace:jni-call-object-stub-" +
-                                      method->second.class_type + "." +
-                                      method->second.name +
-                                      method->second.signature;
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                std::uint64_t key_reference = 0;
-                std::uint64_t value_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &value_reference, call_error, 1))
-                    return false;
-                const auto copy_string =
-                    [this](std::uint64_t ref) -> std::optional<std::string> {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(ref);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return std::make_optional(local->second.string_value);
-                    const auto global = global_object_references_.find(ref);
-                    if (global != global_object_references_.end() &&
-                        IsStringTypeName(global->second.type))
-                        return std::make_optional(global->second.string_value);
-                    return std::nullopt;
-                };
-                std::optional<std::string> key = copy_string(key_reference);
-                std::optional<std::string> value = copy_string(value_reference);
-                if (!key || !value) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.Editor.putString arguments are invalid");
-                    return false;
-                }
-                editor->second.pending_strings[*key] = *value;
-                if (call_error != nullptr)
-                    *call_error = "trace:jni-putstring-" + *key;
-                (*registers)[0] = (*registers)[1];
-                return true;
             }
             if (backend_ == nullptr &&
                 normalized_method_class == "java/lang/ClassLoader" &&
@@ -5811,69 +5512,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = 0;
                 return true;
             }
-            // SharedPreferences.contains(key): consult the committed int and
-            // string stores so write-then-check sequences observe their own
-            // writes.
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/SharedPreferences" &&
-                method->second.name == "contains" &&
-                method->second.signature == "(Ljava/lang/String;)Z") {
-                std::optional<std::string> preference_name = std::nullopt;
-                const auto local_preferences =
-                    object_references_.find((*registers)[1]);
-                const auto global_preferences =
-                    global_object_references_.find((*registers)[1]);
-                if (local_preferences != object_references_.end() &&
-                    NormalizeCompatibilityType(
-                        local_preferences->second.type) ==
-                        "android/content/SharedPreferences")
-                    preference_name = std::make_optional(local_preferences->second.string_value);
-                else if (global_preferences !=
-                             global_object_references_.end() &&
-                         NormalizeCompatibilityType(
-                             global_preferences->second.type) ==
-                             "android/content/SharedPreferences")
-                    preference_name =
-                        std::make_optional(global_preferences->second.string_value);
-                std::uint64_t key_reference = 0;
-                if (!preference_name ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error, 0))
-                    return false;
-                std::optional<std::string> key = std::nullopt;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                if (local_key != object_references_.end() &&
-                    IsStringTypeName(local_key->second.type))
-                    key = std::make_optional(local_key->second.string_value);
-                else {
-                    const auto global_key =
-                        global_object_references_.find(key_reference);
-                    if (global_key != global_object_references_.end() &&
-                        IsStringTypeName(global_key->second.type))
-                        key = std::make_optional(global_key->second.string_value);
-                }
-                if (!key) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.contains key is invalid");
-                    return false;
-                }
-                bool found = false;
-                const auto int_prefs =
-                    shared_preferences_ints_.find(*preference_name);
-                if (int_prefs != shared_preferences_ints_.end())
-                    found = int_prefs->second.count(*key) != 0;
-                if (!found) {
-                    const auto string_prefs =
-                        shared_preferences_strings_.find(*preference_name);
-                    if (string_prefs != shared_preferences_strings_.end())
-                        found = string_prefs->second.count(*key) != 0;
-                }
-                (*registers)[0] = found ? 1 : 0;
-                return true;
-            }
             if (const auto handled = TryJavaCallLocked(
                     ARMR_JAVA_BOOLEAN, registers, call_error))
                 return *handled;
@@ -6027,172 +5665,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     (*registers)[0] = result;
                     return true;
                 }
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/SharedPreferences" &&
-                method->second.name == "getInt" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;I)I") {
-                std::uint64_t key_reference = 0;
-                std::uint64_t default_value = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &default_value, call_error,
-                                              1))
-                    return false;
-                const std::optional<std::string_view> key_type =
-                    ObjectTypeLocked(key_reference);
-                if (!key_type ||
-                    NormalizeCompatibilityType(*key_type) !=
-                        "java/lang/String") {
-                    Aarch64VaList dbg{};
-                    std::string dbg_err;
-                    const bool have_va = ReadGuestVaList(
-                        address_space_, (*registers)[3], &dbg, &dbg_err);
-                    std::uint64_t rawva = 0;
-                    (void)address_space_->Read((*registers)[3], &rawva, 8);
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_GETINT_KEY key_ref=0x%llx type=%s "
-                        "in_obj=%d in_global=%d owned=%d va_ok=%d "
-                        "reg3=0x%llx va_stack=0x%llx va_gtop=0x%llx "
-                        "va_goff=%d va_voff=%d lr=0x%llx\n",
-                        static_cast<unsigned long long>(key_reference),
-                        key_type ? std::string(*key_type).c_str() : "null",
-                        object_references_.contains(key_reference) ? 1 : 0,
-                        global_object_references_.contains(key_reference)
-                            ? 1
-                            : 0,
-                        CurrentThreadOwnsLocalReferenceLocked(key_reference)
-                            ? 1
-                            : 0,
-                        have_va ? 1 : 0,
-                        static_cast<unsigned long long>((*registers)[3]),
-                        static_cast<unsigned long long>(dbg.stack),
-                        static_cast<unsigned long long>(dbg.general_top),
-                        dbg.general_offset, dbg.vector_offset,
-                        static_cast<unsigned long long>(
-                            registers->callee_saved_general[11]));
-                    if (have_va) {
-                        for (int slot = 0; slot < 8; ++slot) {
-                            std::uint64_t slot_value = 0;
-                            const std::uint64_t slot_address =
-                                dbg.general_top - 64U +
-                                static_cast<std::uint64_t>(slot) * 8U;
-                            (void)address_space_->Read(slot_address,
-                                                       &slot_value, 8);
-                            std::fprintf(stderr,
-                                         "ISOMR_GETINT_GR gr[%d] "
-                                         "@0x%llx=0x%llx\n",
-                                         slot,
-                                         static_cast<unsigned long long>(
-                                             slot_address),
-                                         static_cast<unsigned long long>(
-                                             slot_value));
-                        }
-                        for (int slot = 0; slot < 8; ++slot) {
-                            std::uint64_t slot_value = 0;
-                            const std::uint64_t slot_address =
-                                dbg.stack +
-                                static_cast<std::uint64_t>(slot) * 8U;
-                            (void)address_space_->Read(slot_address,
-                                                       &slot_value, 8);
-                            std::fprintf(stderr,
-                                         "ISOMR_GETINT_ST st[%d] "
-                                         "@0x%llx=0x%llx\n",
-                                         slot,
-                                         static_cast<unsigned long long>(
-                                             slot_address),
-                                         static_cast<unsigned long long>(
-                                             slot_value));
-                        }
-                        std::uint64_t caller_lr = 0;
-                        (void)address_space_->Read(dbg.general_top + 0x70U,
-                                                   &caller_lr, 8);
-                        std::fprintf(stderr,
-                                     "ISOMR_GETINT_CALLER lr=0x%llx\n",
-                                     static_cast<unsigned long long>(
-                                         caller_lr));
-                        // The dispatcher marshals key = **(caller_sp): the
-                        // args array lives at the caller's stack pointer,
-                        // which equals va_list.__stack. Follow the chain.
-                        std::uint64_t args0 = 0;
-                        std::uint64_t key_slot = 0;
-                        (void)address_space_->Read(dbg.stack, &args0, 8);
-                        (void)address_space_->Read(args0, &key_slot, 8);
-                        std::fprintf(
-                            stderr,
-                            "ISOMR_GETINT_CHAIN args0=0x%llx key=0x%llx "
-                            "key_type=%s\n",
-                            static_cast<unsigned long long>(args0),
-                            static_cast<unsigned long long>(key_slot),
-                            ObjectTypeLocked(key_slot)
-                                ? std::string(*ObjectTypeLocked(key_slot))
-                                      .c_str()
-                                : "none");
-                    }
-                    std::fflush(stderr);
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.getInt key is invalid");
-                    return false;
-                }
-                const auto local_preferences =
-                    object_references_.find((*registers)[1]);
-                const auto global_preferences =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> preference_name =
-                    local_preferences != object_references_.end()
-                        ? std::make_optional(local_preferences->second.string_value)
-                        : global_preferences !=
-                                  global_object_references_.end()
-                              ? std::make_optional(global_preferences->second.string_value)
-                              : std::nullopt;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                std::optional<std::string> key =
-                    local_key != object_references_.end()
-                        ? std::make_optional(local_key->second.string_value)
-                        : global_key != global_object_references_.end()
-                              ? std::make_optional(global_key->second.string_value)
-                              : std::nullopt;
-                if (!preference_name ||
-                    preference_name->empty() || !key) {
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_GETINT_STATE pref_obj=0x%llx pref_name=%s "
-                        "key_ref=0x%llx key=%s\n",
-                        static_cast<unsigned long long>((*registers)[1]),
-                        preference_name ? preference_name->c_str() : "<null>",
-                        static_cast<unsigned long long>(key_reference),
-                        key ? key->c_str() : "<null>");
-                    std::fflush(stderr);
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.getInt state is invalid");
-                    return false;
-                }
-                // An empty key is a legal SharedPreferences lookup; it never
-                // matches a stored entry, so the call returns the default.
-                if (!key->empty()) {
-                    const auto preferences =
-                        shared_preferences_ints_.find(*preference_name);
-                    if (preferences != shared_preferences_ints_.end()) {
-                        const auto stored = preferences->second.find(*key);
-                        if (stored != preferences->second.end()) {
-                            (*registers)[0] =
-                                static_cast<std::uint32_t>(stored->second);
-                            return true;
-                        }
-                    }
-                }
-                (*registers)[0] = static_cast<std::uint32_t>(default_value);
-                return true;
             }
             if (backend_ == nullptr &&
                 NormalizeCompatibilityType(method->second.class_type) ==
@@ -6823,39 +6295,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 if (!identity ||
                     !CloseInputStreamLocked(*identity, call_error))
                     return false;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                receiver_matches_declaring_class() &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/SharedPreferences$Editor" &&
-                method->second.name == "apply" &&
-                method->second.signature == "()V") {
-                const std::optional<std::uint64_t> editor_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                auto editor = editor_identity
-                                  ? shared_preferences_editors_.find(
-                                        *editor_identity)
-                                  : shared_preferences_editors_.end();
-                if (!editor_identity ||
-                    editor == shared_preferences_editors_.end() ||
-                    editor->second.preference_name.empty()) {
-                    SetError(call_error,
-                             "guest JNI SharedPreferences.Editor.apply state is invalid");
-                    return false;
-                }
-                auto& preferences = shared_preferences_ints_[
-                    editor->second.preference_name];
-                for (const auto& [key, value] :
-                     editor->second.pending_ints)
-                    preferences[key] = value;
-                editor->second.pending_ints.clear();
-                auto& string_preferences = shared_preferences_strings_[
-                    editor->second.preference_name];
-                for (const auto& [key, value] :
-                     editor->second.pending_strings)
-                    string_preferences[key] = value;
-                editor->second.pending_strings.clear();
                 return finish();
             }
             if (backend_ == nullptr &&
@@ -12477,7 +11916,6 @@ bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
            http_tasks_.contains(identity) ||
            interface_proxies_.contains(identity) ||
            scanners_.contains(identity) ||
-           shared_preferences_editors_.contains(identity) ||
            alert_dialog_builders_.contains(identity) ||
            handler_callbacks_.contains(identity) ||
            message_callbacks_.contains(identity) ||
@@ -12503,7 +11941,6 @@ bool GuestJni::EraseIdentityAttachmentsLocked(std::uint64_t identity,
     http_tasks_.erase(identity);
     interface_proxies_.erase(identity);
     scanners_.erase(identity);
-    shared_preferences_editors_.erase(identity);
     alert_dialog_builders_.erase(identity);
     handler_callbacks_.erase(identity);
     message_callbacks_.erase(identity);
@@ -12541,8 +11978,6 @@ bool GuestJni::Shutdown(std::string* error) {
     handler_callbacks_.clear();
     message_callbacks_.clear();
     scanners_.clear();
-    shared_preferences_editors_.clear();
-    shared_preferences_ints_.clear();
     alert_dialog_builders_.clear();
     while (!input_streams_.empty()) {
         if (!CloseInputStreamLocked(input_streams_.begin()->first, error))

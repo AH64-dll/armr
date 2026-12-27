@@ -11,6 +11,7 @@ pub struct Payload {
 pub struct Store {
     pub strings: super::strings::Copies,
     pub events: HashMap<u64, super::motion_event::Event>,
+    pub preferences: std::sync::Mutex<super::preferences::Preferences>,
     pub handles: Handles<Payload>,
     values: HashMap<u64, Vec<u8>>,
 }
@@ -64,6 +65,7 @@ impl Store {
         }
         self.values.remove(&id);
         self.events.remove(&id);
+        self.preferences.get_mut().unwrap().discard(id);
         true
     }
     pub fn reset(&mut self) -> bool {
@@ -72,6 +74,7 @@ impl Store {
         }
         self.values.clear();
         self.events.clear();
+        self.preferences = Default::default();
         true
     }
 }
