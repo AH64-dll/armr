@@ -35,7 +35,8 @@ struct Source {
     ring: VecDeque<f32>,
     capacity_frames: usize,
     playing: bool,
-    /// Fractional read position between ring frame 0 and frame 1.
+    /// Next source-frame position relative to the ring front. Its integer
+    /// part can remain nonzero when a downsampling step outspans the ring.
     pos: f64,
     played_frames: u64,
     scratch: Vec<f32>,
@@ -44,6 +45,18 @@ struct Source {
 impl Source {
     fn ring_frames(&self) -> usize {
         self.ring.len() / self.layout.channels as usize
+    }
+
+    /// Consume the available integer part of the next sample position.
+    /// Unavailable frames remain owed and are skipped after the next refill.
+    fn advance_ring(&mut self) -> u64 {
+        let advance = (self.pos as usize).min(self.ring_frames());
+        if advance != 0 {
+            self.ring.drain(..advance * self.layout.channels as usize);
+            self.pos -= advance as f64;
+            self.played_frames += advance as u64;
+        }
+        advance as u64
     }
 }
 
@@ -174,25 +187,23 @@ impl Mixer {
         let out_frames = out.len() / out_channels;
         let mut consumed = 0u64;
         for src in self.slots.iter_mut().flatten() {
-            if !src.playing {
+            if !src.playing || out_frames == 0 {
                 continue;
             }
             let ch = src.layout.channels as usize;
             let step = src.layout.sample_rate as f64 / out_rate as f64;
+            // A previous downsampling step may have advanced beyond the
+            // then-available input. Settle its integer part before mixing.
+            consumed += src.advance_ring();
             for frame in 0..out_frames {
-                if src.ring.len() < 2 * ch {
-                    break; // underrun: leave silence, keep position
+                if src.ring.is_empty() {
+                    break; // underrun: leave silence, don't advance on silence
                 }
                 let t = src.pos as f32;
                 let dst = &mut out[frame * out_channels..(frame + 1) * out_channels];
                 mix_frame(&src.ring, ch, t, dst);
                 src.pos += step;
-                while src.pos >= 1.0 && src.ring.len() >= 2 * ch {
-                    src.ring.drain(..ch);
-                    src.pos -= 1.0;
-                    src.played_frames += 1;
-                    consumed += 1;
-                }
+                consumed += src.advance_ring();
             }
         }
         for s in out.iter_mut() {
@@ -207,7 +218,9 @@ impl Mixer {
 fn mix_frame(ring: &VecDeque<f32>, ch: usize, t: f32, dst: &mut [f32]) {
     let sample = |c: usize| {
         let a = ring[c];
-        let b = ring[ch + c];
+        // At the buffered boundary, hold the final frame for its own sample
+        // interval. Requiring a lookahead here would strand one-frame clips.
+        let b = ring.get(ch + c).copied().unwrap_or(a);
         a + (b - a) * t
     };
     let out_ch = dst.len();
@@ -263,6 +276,64 @@ mod tests {
         assert_eq!(consumed, 2);
         assert_eq!(m.played_frames(id), Some(2));
         assert_eq!(m.queued_frames(id), Some(1));
+    }
+
+    #[test]
+    fn single_stereo_frame_reaches_output_and_drains_at_device_rate() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(48_000, 2), 0);
+        m.write(id, &pcm16(&[-8192, 24576]));
+        m.set_playing(id, true);
+        let mut out = [1.0; 6];
+        assert_eq!(m.render(&mut out, 2, 48_000), 1);
+        assert_eq!(out, [-0.25, 0.75, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(m.queued_frames(id), Some(0));
+        assert_eq!(m.played_frames(id), Some(1));
+    }
+
+    #[test]
+    fn upsampled_tail_holds_last_frame_only_for_its_duration() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(24_000, 1), 0);
+        m.write(id, &pcm16(&[0, 16384]));
+        m.set_playing(id, true);
+        let mut out = [1.0; 6];
+        assert_eq!(m.render(&mut out, 1, 48_000), 2);
+        assert_eq!(out, [0.0, 0.25, 0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(m.queued_frames(id), Some(0));
+    }
+
+    #[test]
+    fn downsample_after_refill_skips_debt_instead_of_extrapolating() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(12_000, 1), 0);
+        m.set_playing(id, true);
+        m.write(id, &pcm16(&[8192, 16384]));
+        let mut out = [1.0; 2];
+        assert_eq!(m.render(&mut out, 1, 4_000), 2);
+        assert_eq!(out, [0.25, 0.0]);
+        assert_eq!(m.render(&mut out, 1, 4_000), 0);
+        assert_eq!(out, [0.0, 0.0]);
+        // Frame 2 wasn't present when the 3:1 advance was scheduled. The
+        // next device sample is source frame 3, not a blend at t >= 1.
+        m.write(id, &pcm16(&[-16384, 24576, 4096, 4096]));
+        assert_eq!(m.render(&mut out, 1, 4_000), 4);
+        assert_eq!(out, [0.75, 0.0]);
+        assert_eq!(m.played_frames(id), Some(6));
+    }
+
+    #[test]
+    fn clear_discards_downsampling_debt_and_restarts_at_new_frame_zero() {
+        let mut m = Mixer::new();
+        let id = m.open(s16(12_000, 1), 0);
+        m.set_playing(id, true);
+        m.write(id, &pcm16(&[8192]));
+        let mut out = [0.0; 1];
+        assert_eq!(m.render(&mut out, 1, 4_000), 1);
+        m.clear(id);
+        m.write(id, &pcm16(&[-16384, 0, 8192]));
+        assert_eq!(m.render(&mut out, 1, 4_000), 3);
+        assert_eq!(out, [-0.5]);
     }
 
     #[test]
