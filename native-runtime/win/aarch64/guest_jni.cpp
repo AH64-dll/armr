@@ -2293,6 +2293,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 HttpObservationEventKind::kConstructor,
                 method->second.class_type, method->second.name,
                 method->second.signature, observed_arguments);
+            if (NormalizeCompatibilityType(type) == "java/io/File") {
+                if (const auto handled = TryJavaCallLocked(
+                        ARMR_JAVA_NEW_OBJECT, registers, call_error))
+                    return *handled;
+            }
             std::uint64_t scanner_stream_identity = 0;
             if (NormalizeCompatibilityType(method->second.class_type) ==
                     "java/util/Scanner" &&
@@ -3820,9 +3825,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             if (backend_ == nullptr &&
                 normalized_method_class == "java/io/File" &&
-                (method->second.name == "getPath" ||
-                 method->second.name == "getAbsolutePath" ||
-                 method->second.name == "getCanonicalPath") &&
+                // Historical compatibility fallback for canonical paths;
+                // resolving symlinks requires guest filesystem support. All
+                // lexical File operations use Rust's live reference table.
+                method->second.name == "getCanonicalPath" &&
                 signature == "()Ljava/lang/String;") {
                 const auto local_file =
                     object_references_.find((*registers)[1]);
@@ -3851,72 +3857,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     reference,
                     ObjectReference{reference, (*registers)[2],
                                     "Ljava/lang/String;", *path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/io/File" &&
-                (method->second.name == "getParent" ||
-                 method->second.name == "getParentFile")) {
-                const std::string_view expected =
-                    method->second.name == "getParent"
-                        ? "()Ljava/lang/String;"
-                        : "()Ljava/io/File;";
-                if (signature != expected) {
-                    SetError(call_error,
-                             "guest JNI File parent signature is invalid");
-                    return false;
-                }
-                const auto local_file =
-                    object_references_.find((*registers)[1]);
-                const auto global_file =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> path =
-                    local_file != object_references_.end() &&
-                            NormalizeCompatibilityType(
-                                local_file->second.type) == "java/io/File"
-                        ? std::make_optional(local_file->second.string_value)
-                        : global_file !=
-                                      global_object_references_.end() &&
-                                  NormalizeCompatibilityType(
-                                      global_file->second.type) ==
-                                      "java/io/File"
-                              ? std::make_optional(global_file->second.string_value)
-                              : std::nullopt;
-                if (!path || path->empty() ||
-                    (*path)[0] != '/') {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                std::string trimmed(*path);
-                while (trimmed.size() > 1 && trimmed.back() == '/')
-                    trimmed.pop_back();
-                const std::size_t separator = trimmed.find_last_of('/');
-                std::string parent =
-                    separator == std::string::npos ? std::string()
-                    : separator == 0 ? std::string("/")
-                                     : trimmed.substr(0, separator);
-                if (parent.empty()) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const bool as_file =
-                    method->second.name == "getParentFile";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_,
-                        as_file ? CompatibilityReferenceKind::kObject
-                                : CompatibilityReferenceKind::kString,
-                        as_file ? "Ljava/io/File;" : "Ljava/lang/String;",
-                        parent, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    as_file ? "Ljava/io/File;"
-                                            : "Ljava/lang/String;",
-                                    parent, 0});
                 TrackLocalReferenceLocked(reference);
                 (*registers)[0] = reference;
                 return true;
@@ -11254,6 +11194,15 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
             (*registers)[0] = ref;
             return true;
         }
+        case 5:
+            if (!armr_local_throw(locals_.get(), Attachment(),
+                                  JniText(type), JniText(text), 0)) {
+                SetError(error, "guest JNI pending exception creation failed");
+                return false;
+            }
+            MirrorPendingExceptionLocked();
+            (*registers)[0] = 0;
+            return true;
         default:
             SetError(error, text.empty() ? "JNI class dispatch failed" : text);
             return false;

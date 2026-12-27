@@ -51,6 +51,13 @@ unsafe extern "C" fn armr_java_call(
         drop(guard);
         let (code, bytes) = match result {
             Ok(Reply::Unmatched) => return 0,
+            Ok(Reply::Throw(class, message)) => {
+                // SAFETY: receiver copies a static exception class before returning.
+                if unsafe { receive(class_ctx, class.as_ptr().cast(), class.len()) } == 0 {
+                    return -1;
+                }
+                (5, message.as_bytes().to_vec())
+            }
             Ok(Reply::Bits(value)) => {
                 *bits = value;
                 return 1;

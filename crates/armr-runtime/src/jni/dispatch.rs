@@ -16,6 +16,7 @@ use armr_jni::abi::VaList;
 
 pub enum Reply {
     Unmatched,
+    Throw(&'static str, &'static str),
     Bits(u64),
     String(Vec<u8>),
     Object(&'static str, Vec<u8>),
@@ -101,6 +102,15 @@ impl Call<'_> {
         if m.key.is_static != (kind == 4) {
             return Ok(Unmatched);
         }
+        // NewObjectV used to construct every File with an empty payload.
+        // Other constructor families stay in their native dispatch path.
+        if kind == 7 {
+            return if class == "java/io/File" && name == "<init>" {
+                super::file_constructor::construct(self, sig, arg)
+            } else {
+                Ok(Unmatched)
+            };
+        }
         if matches!(kind, 1..=3 | 5 | 6) && !self.store.events.is_empty() {
             if let Ok(receiver) = self.object(self.receiver) {
                 if let Some(event) = self.store.events.get(&receiver.identity) {
@@ -114,6 +124,18 @@ impl Call<'_> {
                 || (class == "java/lang/Object" && name == "putString"))
         {
             return self.preferences(kind, class, name, sig, arg);
+        }
+        if class == "java/io/File" {
+            if let Some(op) = super::file_path::Op::lookup(kind, name, sig) {
+                let receiver = self.object(self.receiver)?;
+                if normalize(text(&receiver.payload.name)) != class {
+                    return Err("invalid JNI File receiver");
+                }
+                return op.run(
+                    self.store.text(receiver.identity),
+                    self.files.and_then(Files::guest_cwd),
+                );
+            }
         }
         match (kind, class, name, sig) {
             (4, input_device::DEVICE, "getDeviceIds", "()[I") => {
