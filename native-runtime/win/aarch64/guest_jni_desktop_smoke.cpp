@@ -1,5 +1,9 @@
 #include "bionic_runtime.h"
-#include "desktop_jvm.h"
+#include "guest_jni_backend.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -18,6 +22,7 @@ int Fail(std::string_view stage, const std::string& error = {}) {
     return 1;
 }
 
+#ifdef _WIN32
 std::string Utf8(const wchar_t* text) {
     if (text == nullptr) return {};
     const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0,
@@ -30,15 +35,62 @@ std::string Utf8(const wchar_t* text) {
     return result;
 }
 
+#else
+std::string Utf8(const char* text) { return text ? text : ""; }
+#endif
+
+bool VerifyBackend(isomr::GuestJniBackend& jvm, std::string* error) {
+    using Handle = isomr::GuestJniBackend::Handle;
+    Handle probe = 0, other = 0, factory = 0, instance = 0, method = 0;
+    Handle wrong_shape = 0, unused = 0;
+    std::string expected;
+    if (!jvm.FindClass("isomr/Probe", &probe, error) || !probe ||
+        !jvm.FindClass("java/lang/String", &other, error) || !other ||
+        !jvm.GetMethodId(probe, "probe", "()Lisomr/Probe;", true,
+                         &factory, error) || !factory ||
+        !jvm.GetMethodId(probe, "instanceProbe", "()Lisomr/Probe;", false,
+                         &method, error) || !method ||
+        !jvm.GetMethodId(other, "substring", "(I)Ljava/lang/String;", false,
+                         &wrong_shape, error) || !wrong_shape ||
+        !jvm.CallObjectMethod(probe, factory, true, &instance, error) || !instance)
+        return false;
+
+    // Reject invalid call shapes and receivers before entering the JVM.
+    if (jvm.CallObjectMethod(other, factory, true, &unused, &expected) ||
+        jvm.CallObjectMethod(other, method, false, &unused, &expected) ||
+        jvm.CallObjectMethod(instance, wrong_shape, false, &unused, &expected) ||
+        jvm.CallVoidMethod(instance, method, &expected) ||
+        jvm.DeleteGlobalRef(instance, &expected) ||
+        jvm.DetachCurrentThread(&expected) || jvm.Shutdown(&expected))
+        return false;
+    if (!jvm.DeleteLocalRef(probe, error) ||
+        !jvm.CallObjectMethod(instance, method, false, &unused, error) || !unused ||
+        !jvm.DeleteLocalRef(unused, error) ||
+        !jvm.DeleteLocalRef(instance, error) ||
+        !jvm.DeleteLocalRef(other, error) ||
+        !jvm.DeleteMethod(wrong_shape, error) ||
+        !jvm.DeleteMethod(method, error) || !jvm.DeleteMethod(factory, error))
+        return false;
+    return !jvm.DeleteMethod(factory, &expected) && jvm.method_count() == 0 &&
+           jvm.reference_count() == 0;
+}
+
 }  // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
     if (argc != 3) return Fail("arguments");
 
-    isomr::DesktopJvm jvm;
+    isomr::GuestJniBackend jvm;
     std::string error;
     const std::string class_path = Utf8(argv[2]);
-    if (!jvm.Start(argv[1], class_path, &error)) return Fail("jvm-start", error);
+    if (!jvm.Start(Utf8(argv[1]), class_path, &error)) return Fail("jvm-start", error);
+
+    if (!VerifyBackend(jvm, &error)) return Fail("backend-lifetime", error);
+    std::puts("ISOMR_JVM_BACKEND lifetime=pass receiver=pass signature=pass");
 
     constexpr std::uint64_t kHeapBase = 0x730000000000ULL;
     constexpr std::uint64_t kImportBase = 0x690000000000ULL;

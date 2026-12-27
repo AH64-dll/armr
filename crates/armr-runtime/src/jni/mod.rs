@@ -141,6 +141,7 @@ fn framework_method_results_match_fields() {
         Some(1_f32.to_bits())
     );
 }
+pub mod desktop;
 pub mod dispatch;
 pub mod handles;
 pub mod members;

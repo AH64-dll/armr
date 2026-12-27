@@ -67,8 +67,16 @@ ABI 17 starts routing framework methods through Rust member dispatch.
 Integer and Long use signed conversions on the correct call paths.
 Uri.encode handles zero and surrogate pairs. Intent reads the supplied
 default for missing extras. File and StatFs use the mounted filesystem
-instead of returning a constant capacity for every long method. Backend
-calls and most Java method dispatch still need migration.
+instead of returning a constant capacity for every long method. At
+`37771b0` all four CI jobs passed, with 312 local Rust tests, seven
+Linux programs and 73 ARM64 checks.
+
+ABI 18 moves VM loading, reference and method ownership, thread attachment
+and the desktop JNI call boundary into Rust. The Linux gate now runs the
+same in-process Java probe as Windows. Added checks cover wrong receiver
+types, mismatched signatures, deletion of the original class handle and
+refusal to shut down with outstanding resources. The compatibility host
+still needs its remaining method dispatch and lifecycle code migrated.
 
 ## Import registry and CPU sessions (M5 step 7)
 

@@ -116,6 +116,16 @@ Intent getters without extras return the supplied default. File and
 StatFs report the mounted volume's byte and block counts using statvfs.
 An empty compatibility path selects the guest data mount.
 
+ABI 18 replaces the desktop JVM adapter with `jni/desktop.rs` and
+`desktop_abi.rs`. Only the desktop smoke test starts a JVM. It loads a
+host-selected JDK by absolute path. The guest receives opaque handles,
+and Rust checks thread ownership, call shape and receiver type before a
+Java call. Each method ID holds a global reference to its declaring
+class until deletion. Only threads attached by the bridge are detached
+by it. Shutdown requires the creator thread and empty handle tables.
+The backend supports zero-argument object calls and zero-argument
+instance void calls. It does not execute Android bytecode.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up
