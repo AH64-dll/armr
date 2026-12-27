@@ -395,8 +395,8 @@ public:
                                                  std::string* error);
     // Data-driven compat policy: lines `kind|class|method|sig|value` with
     // empty/'*'-wildcard fields; consulted before the fail-closed rejects.
-    std::size_t LoadCompatOverrides(const std::string& path,
-                                    std::string* error);
+    std::size_t LoadCompatOverrides(const std::string& path, std::string* error,
+                                    bool offline_only = false);
     bool CreateCompatibilityStringReference(std::string_view value,
                                             std::uint64_t* reference,
                                             std::string* error);
@@ -792,6 +792,7 @@ private:
     using GlobalObjectReference = ObjectReference;
     RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
     RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
+    std::uint64_t offline_consent_error_ = 0;  // owned by the global reference table
     struct ObjectArrayElement {
         bool is_class = false;
         std::uint64_t identity = 0;

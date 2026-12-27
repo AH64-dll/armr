@@ -1,6 +1,8 @@
 # Shared answers for Google Play services (GMS). Lowest priority: loaded after
 # data-root/compat-overrides.txt and games/<id>.compat, so a game file can
-# always override a line here. Format: kind|class|method|signature|value
+# always override a line here. The native-only host embeds this table as its
+# last fallback even if a standalone install omits games/lib. The shared table
+# is not offered to the desktop JVM backend. Format: kind|class|method|signature|value
 #
 # ARMR does not ship, emulate or fake Google Play services. These lines tell
 # the truth, "Play services is not installed", through the official
@@ -14,17 +16,29 @@
 
 # GoogleApiAvailability.getInstance() returns a typed compat object, so the
 # availability call below can be reached.
-object|com/google/android/gms/common/GoogleApiAvailability|getInstance|*|
-object|com/google/android/gms/common/GoogleApiAvailabilityLight|getInstance|*|
+object|com/google/android/gms/common/GoogleApiAvailability|getInstance|()Lcom/google/android/gms/common/GoogleApiAvailability;|
+object|com/google/android/gms/common/GoogleApiAvailabilityLight|getInstance|()Lcom/google/android/gms/common/GoogleApiAvailabilityLight;|
 # ConnectionResult.SERVICE_MISSING = 1
-int|com/google/android/gms/common/GoogleApiAvailability|isGooglePlayServicesAvailable|*|1
-int|com/google/android/gms/common/GoogleApiAvailabilityLight|isGooglePlayServicesAvailable|*|1
-int|com/google/android/gms/common/GooglePlayServicesUtil|isGooglePlayServicesAvailable|*|1
-int|com/google/android/gms/common/GooglePlayServicesUtilLight|isGooglePlayServicesAvailable|*|1
+int|com/google/android/gms/common/GoogleApiAvailability|isGooglePlayServicesAvailable|(Landroid/content/Context;)I|1
+int|com/google/android/gms/common/GoogleApiAvailability|isGooglePlayServicesAvailable|(Landroid/content/Context;I)I|1
+int|com/google/android/gms/common/GoogleApiAvailabilityLight|isGooglePlayServicesAvailable|(Landroid/content/Context;)I|1
+int|com/google/android/gms/common/GoogleApiAvailabilityLight|isGooglePlayServicesAvailable|(Landroid/content/Context;I)I|1
+int|com/google/android/gms/common/GooglePlayServicesUtil|isGooglePlayServicesAvailable|(Landroid/content/Context;)I|1
+int|com/google/android/gms/common/GooglePlayServicesUtil|isGooglePlayServicesAvailable|(Landroid/content/Context;I)I|1
+int|com/google/android/gms/common/GooglePlayServicesUtilLight|isGooglePlayServicesAvailable|(Landroid/content/Context;)I|1
+int|com/google/android/gms/common/GooglePlayServicesUtilLight|isGooglePlayServicesAvailable|(Landroid/content/Context;I)I|1
 # There is nothing the user could install inside ARMR to fix it.
-boolean|com/google/android/gms/common/GoogleApiAvailability|isUserResolvableError|*|false
-boolean|com/google/android/gms/common/GoogleApiAvailabilityLight|isUserResolvableError|*|false
-boolean|com/google/android/gms/common/GooglePlayServicesUtil|isUserResolvableError|*|false
+boolean|com/google/android/gms/common/GoogleApiAvailability|isUserResolvableError|(I)Z|false
+boolean|com/google/android/gms/common/GoogleApiAvailabilityLight|isUserResolvableError|(I)Z|false
+boolean|com/google/android/gms/common/GooglePlayServicesUtil|isUserRecoverableError|(I)Z|false
 # Showing the "update Play services" dialog does nothing and reports no dialog.
-boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|*|false
-void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|*|
+boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|(Landroid/app/Activity;II)Z|false
+boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|(Landroid/app/Activity;IILandroid/content/DialogInterface$OnCancelListener;)Z|false
+boolean|com/google/android/gms/common/GoogleApiAvailability|showErrorDialogFragment|(Landroid/app/Activity;ILandroidx/activity/result/ActivityResultLauncher;Landroid/content/DialogInterface$OnCancelListener;)Z|false
+void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|(Landroid/content/Context;I)V|
+void|com/google/android/gms/common/GoogleApiAvailability|showErrorNotification|(Landroid/content/Context;Lcom/google/android/gms/common/ConnectionResult;)V|
+
+# UMP is a separate SDK. A native-only host cannot collect consent; expose the
+# reason on its offline failure callback, never an approval, ID, or user choice.
+int|com/google/android/ump/FormError|getErrorCode|()I|3
+string|com/google/android/ump/FormError|getMessage|()Ljava/lang/String;|No consent service is available in the native-only host
