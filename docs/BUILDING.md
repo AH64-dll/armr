@@ -146,3 +146,49 @@ background and writes its log to `.runtime/`; `./armr stop pvz1` ends it.
 
 The game window uses X11 (XWayland on Wayland desktops). Set
 `SDL_VIDEODRIVER=wayland` to try native Wayland.
+
+### Using the Linux CI runtime without building it
+
+From a passing **ARMR pull request checks** run, download the
+`armr-linux-runtime` artifact. Extract the GitHub ZIP, then unpack its
+`armr-linux-runtime.tar.gz` in a new directory. The inner tar preserves the
+execute bits of `armr` (the CLI) and `ArmrCtrEntryProbe` (the game host).
+The third binary, `libarmr_audio_host.so`, is the Rust audio backend. It is
+included even when no usable audio device is present.
+
+Use the matching source checkout for game profiles and scripts. From its
+root, where `games/` lives:
+
+```sh
+export ARMR_HOME="$PWD"
+export ARMR_BUILD_DIR="/absolute/path/to/unpacked/armr-linux-runtime"
+(cd "$ARMR_BUILD_DIR" && sha256sum --check SHA256SUMS)
+test "$(git rev-parse HEAD)" = "$(cat "$ARMR_BUILD_DIR/BUILD-COMMIT")"
+"$ARMR_BUILD_DIR/armr" list
+```
+
+This is an **Ubuntu 24.04 x86-64 CI build, not a standalone installer**.
+Install the matching Linux runtime dependencies listed above; the archive
+contains no system libraries, game payloads, accounts, or saves. CI runs
+the project's own test game using the unpacked host. It doesn't establish
+commercial game support, physical GPU performance, or audible output.
+Debug/test programs and the static library are separate under
+`armr-linux-build-diagnostics` for failed or manually requested runs.
+
+### Windows: verify the project's own Android game
+
+On an x64 Windows machine with a native ARMR build, Python 3.10+, and the
+Windows Android NDK installed, run from the repository root:
+
+```powershell
+python tests/game/build.py
+if ($LASTEXITCODE -ne 0) { throw 'Android guest build failed' }
+python tests/game/verify_host.py --build-dir native-runtime/win/build/aarch64
+```
+
+Set `ANDROID_NDK_HOME` to your NDK directory if needed. The verifier builds
+on the existing profile-driven host and consumes only the project’s
+`tests/game/build/testgame.apk`. It imports that package into an isolated
+temporary game library, checks the guest’s own JNI, graphics, scripted
+touch and sound-buffer report, then verifies detached run, stop and remove.
+A pass is not an audible-device, commercial-game, or performance result.
