@@ -195,6 +195,9 @@ public:
     std::size_t pending_pointer_event_count() const;
     std::size_t present_count() const { return present_count_; }
     std::size_t lit_present_count() const { return lit_present_count_; }
+    // Successful full-frame transfers (including GDI presentation), not
+    // samples. A diagnostic on a GDI frame must not require two transfers.
+    std::size_t present_transfer_count() const { return present_transfer_count_; }
     std::size_t present_readback_count() const {
         return present_readback_count_;
     }
@@ -359,20 +362,6 @@ private:
                              std::uint64_t name, std::uint64_t* result,
                              std::string* error);
     bool UseProgram(std::uint32_t program, std::string* error);
-    bool Uniform1i(std::int32_t location, std::int32_t value,
-                   std::string* error);
-    bool Uniform1f(std::int32_t location, float value, std::string* error);
-    bool Uniform1fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform2fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform4f(std::int32_t location, float x, float y, float z, float w,
-                   std::string* error);
-    bool Uniform4fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool UniformMatrix4fv(std::int32_t location, std::int32_t count,
-                          bool transpose, std::uint64_t values,
-                          std::string* error);
     bool DeleteProgram(std::uint32_t program, std::string* error);
     bool DeletePrograms(std::string* error);
     bool DeleteShaders(std::string* error);
@@ -553,6 +542,7 @@ private:
     std::size_t present_count_ = 0;
     std::size_t lit_present_count_ = 0;
     std::size_t present_readback_count_ = 0;
+    std::size_t present_transfer_count_ = 0;
     std::size_t last_present_draw_count_ = 0;
     std::size_t inactive_enabled_attribute_skip_count_ = 0;
     bool inactive_enabled_attribute_reported_ = false;
