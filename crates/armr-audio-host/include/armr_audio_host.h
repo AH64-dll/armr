@@ -72,6 +72,7 @@ void armr_audio_source_set_playing(ArmrAudioSource* source, int playing);
 int armr_audio_source_set_volume(ArmrAudioSource* source, int32_t millibels,
                                  int muted);
 void armr_audio_source_clear(ArmrAudioSource* source);
+/* Cumulative source-rate frames consumed by the mixer, not hardware play-out. */
 uint64_t armr_audio_source_played_frames(ArmrAudioSource* source);
 void armr_audio_source_close(ArmrAudioSource* source);
 /* "name|rate|channels" of the open device; returns 1 if one is open. */

@@ -54,6 +54,7 @@ public:
     bool HasVolumeControl() const noexcept;
     bool SetVolume(std::int16_t millibels, bool muted) noexcept;
     void Clear() noexcept;
+    // Cumulative source frames pulled into output callbacks; excludes underrun silence.
     std::uint64_t PlayedFrames() noexcept;
 
 private:

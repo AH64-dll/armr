@@ -219,7 +219,7 @@ pub unsafe extern "C" fn armr_audio_source_clear(source: *mut ArmrAudioSource) {
     }));
 }
 
-/// Frames the device has actually played from this source.
+/// Source frames consumed by the output callback; not a physical DAC timestamp.
 ///
 /// # Safety
 /// `source` is null or a live handle.

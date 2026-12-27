@@ -144,7 +144,10 @@ struct NativeOpenSl::Player {
     std::uint64_t next_sequence = 1;
     std::uint64_t callback = 0;
     std::uint64_t callback_context = 0;
-    std::uint64_t completed_frames = 0;
+    // Production Rust sinks count source frames mixed by their output
+    // callback, independently of queue handoff. Stop starts a new epoch.
+    std::uint64_t sink_epoch_frames = 0;
+    std::uint64_t silent_position_frames = 0;
     std::uint32_t play_state = kPlayStateStopped;
     std::uint32_t queue_index = 0;
     std::uint32_t performance_mode = 1;
@@ -157,6 +160,14 @@ struct NativeOpenSl::Player {
     // the right pace.
     std::unique_ptr<HostAudioSource> sink;
     bool sink_failed = false;
+
+    // Called with mutex held. This is callback consumption, not a measured
+    // DAC timestamp. Muted frames count; an idle device's silence does not.
+    std::uint64_t PositionFramesLocked() const noexcept {
+        if (!sink || sink_failed) return silent_position_frames;
+        const auto rendered = sink->PlayedFrames();
+        return rendered >= sink_epoch_frames ? rendered - sink_epoch_frames : 0;
+    }
 };
 
 NativeOpenSl::NativeOpenSl(GuestHeap* heap,
@@ -1097,11 +1108,14 @@ bool NativeOpenSl::PlaySetState(Aarch64ImportRegistry::Registers* r,
             return true;
         }
         player->play_state = state;
-        if (state == kPlayStateStopped) player->completed_frames = 0;
+        if (state == kPlayStateStopped) player->silent_position_frames = 0;
         if (player->sink) {
             player->sink->SetPlaying(state == kPlayStatePlaying);
-            // Audio already handed to the device must not resume later.
-            if (state == kPlayStateStopped) player->sink->Clear();
+            // PCM not yet consumed by the mixer must not resume later.
+            if (state == kPlayStateStopped) {
+                player->sink->Clear();
+                player->sink_epoch_frames = player->sink->PlayedFrames();
+            }
         }
     }
     player->changed.notify_all();
@@ -1144,7 +1158,7 @@ bool NativeOpenSl::PlayGetPosition(Aarch64ImportRegistry::Registers* r,
     {
         const std::lock_guard lock(player->mutex);
         position = static_cast<std::uint32_t>(
-            player->completed_frames * 1000ULL / player->sample_rate_hz);
+            player->PositionFramesLocked() * 1000ULL / player->sample_rate_hz);
     }
     (*r)[0] = address_space_->Write((*r)[1], &position, sizeof(position))
                   ? kSlResultSuccess
@@ -1321,6 +1335,11 @@ void NativeOpenSl::PlayerWorkerMain(
                         }
                         if (written == HostAudioWrite::kTimedOut) continue;
                         if (written != HostAudioWrite::kAccepted) {
+                            // Do not jump ahead to PCM accepted into the ring
+                            // but never consumed before the endpoint failed.
+                            player->sink->SetPlaying(false);
+                            player->silent_position_frames =
+                                player->PositionFramesLocked();
                             player->sink_failed = true;
                             std::fprintf(stderr,
                                          "ISOMR_OPENSL_SINK output=silent "
@@ -1352,10 +1371,10 @@ void NativeOpenSl::PlayerWorkerMain(
                             });
                         if (player->stop) return true;
                         if (interrupted) continue;
+                        player->silent_position_frames += buffer.frames;
                     }
                     player->queue.pop_front();
                     ++player->queue_index;
-                    player->completed_frames += buffer.frames;
                     callback = player->callback;
                     callback_context = player->callback_context;
                     queue_handle = player->queue_handle;

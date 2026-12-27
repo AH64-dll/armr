@@ -196,6 +196,34 @@ mod tests {
     }
 
     #[test]
+    fn output_clock_counts_source_frames_not_queue_writes_or_device_samples() {
+        let engine = Engine::manual(44_100, 1);
+        let layout = PcmLayout::new(22_050, 1, 16, 16, crate::SampleKind::Signed, false).unwrap();
+        let id = engine.open_source(layout, 0);
+        let block = [0x40u8; 200];
+        assert_eq!(
+            engine.write(id, &block, Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.played_frames(id), 0);
+        engine.set_playing(id, true);
+        assert!(engine.pump(30).iter().all(|s| *s > 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        engine.set_playing(id, false);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        engine.clear(id);
+        engine.set_playing(id, true);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        assert_eq!(
+            engine.write(id, &block[..4], Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.pump(8).iter().filter(|s| **s > 0.0).count(), 4);
+        assert_eq!(engine.played_frames(id), 17);
+    }
+
+    #[test]
     fn blocked_writer_wakes_when_device_consumes() {
         let engine = Arc::new(Engine::manual(1000, 1));
         let id = engine.open_source(s16_mono(1000), 0); // 80-frame ring

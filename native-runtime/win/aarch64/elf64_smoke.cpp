@@ -1611,10 +1611,23 @@ int main() {
         return Fail("opensl-queue-state");
     arguments[0] = play_interface;
     arguments[1] = position_address;
-    if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
-        !opensl_heap.Read(position_address, &position, sizeof(position)) ||
-        position != 10)
-        return Fail("opensl-play-position");
+    // A queue callback releases guest buffer ownership; it need not mean
+    // the host output callback has rendered its final source frame yet.
+    const auto position_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+            !opensl_heap.Read(position_address, &position, sizeof(position)) ||
+            position > 10)
+            return Fail("opensl-play-position");
+        if (position == 10) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < position_deadline);
+    if (position != 10) return Fail("opensl-play-position-timeout");
+    if (guest_call(0x1020, {play_interface, 1}).second != isomr::kSlResultSuccess ||
+        guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(position_address, &position, sizeof(position)) || position != 0)
+        return Fail("opensl-play-stop-resets-position");
     isomr::Aarch64ImportRegistry::Registers invalid_player{};
     invalid_player[0] = 1;
     invalid_player[1] = player_output;
