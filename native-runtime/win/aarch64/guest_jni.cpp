@@ -611,7 +611,30 @@ GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
       refs_(armr_refs_create(), armr_refs_destroy),
       heap_(heap), address_space_(address_space),
       thread_state_(thread_state), files_(files), backend_(backend) {
-    if (!arrays_ || !locals_ || !policy_ || !refs_) throw std::bad_alloc();
+    if (!arrays_ || !locals_ || !policy_ || !refs_ ||
+        !method_references_.store || !field_references_.store)
+        throw std::bad_alloc();
+}
+
+auto GuestJni::MemberTable::find(std::uint64_t address) const
+    -> std::optional<Record> {
+    ArmrMemberView view{};
+    if (!armr_member_get(store.get(), address, &view)) return std::nullopt;
+    const auto copy = [](ArmrJniText text) {
+        return std::string(text.data, text.length);
+    };
+    return Record{address, MemberReference{
+        view.identity, copy(view.type), copy(view.name), copy(view.signature),
+        view.is_static != 0, view.backend}};
+}
+
+std::uint64_t GuestJni::MemberTable::id(
+    const ArmrHeap* heap, std::uint64_t identity, std::string_view type,
+    std::string_view name, std::string_view signature, bool is_static,
+    std::uint64_t backend) const {
+    return armr_member_id(store.get(), heap,
+                          {identity, backend, is_static ? 1 : 0, JniText(type),
+                           JniText(name), JniText(signature)});
 }
 
 GuestJni::~GuestJni() = default;
@@ -1066,15 +1089,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::optional<std::string_view> class_type =
                 ClassTypeLocked((*registers)[1]);
             if (!class_identity || !class_type) return false;
-            // Stable jmethodID per declaring class/name/signature — see the
-            // matching dedup in GetMethodID for the JNIBridge proxy dispatch.
-            for (const auto& [candidate, method] : method_references_) {
-                if (method.is_static && method.name == name &&
-                    method.signature == signature &&
-                    ReceiverClassMatches(method.class_type, *class_type)) {
-                    (*registers)[0] = candidate;
-                    return true;
-                }
+            if (const auto existing = method_references_.id(
+                    nullptr, *class_identity, *class_type, name, signature, true)) {
+                (*registers)[0] = existing;
+                return true;
             }
             GuestJniBackend::Handle backend_method = 0;
             if (backend_ != nullptr) {
@@ -1090,7 +1108,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return true;
                 }
             }
-            const std::uint64_t reference = heap_->Callocate(1, 8);
+            const auto reference = method_references_.id(
+                heap_->get(), *class_identity, *class_type, name, signature,
+                true, backend_method);
             if (reference == 0) {
                 if (backend_method != 0) {
                     std::string ignored;
@@ -1100,12 +1120,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI method reference allocation failed");
                 return false;
             }
-            method_references_.emplace(
-                reference,
-                MethodReference{*class_identity, std::string(*class_type),
-                                std::move(name),
-                                std::move(signature), true,
-                                backend_method});
             (*registers)[0] = reference;
             return true;
         };
@@ -1158,16 +1172,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 class_identity = ReferenceIdentityLocked((*registers)[1]);
             if (!class_type) class_type = ClassTypeLocked((*registers)[1]);
             if (!class_identity || !class_type) return false;
-            const std::uint64_t reference = heap_->Callocate(1, 8);
+            const auto reference = field_references_.id(
+                heap_->get(), *class_identity, *class_type, name, signature, true);
             if (reference == 0) {
                 SetError(call_error,
                          "guest JNI field reference allocation failed");
                 return false;
             }
-            field_references_.emplace(
-                reference,
-                FieldReference{*class_identity, std::string(*class_type),
-                               std::move(name), std::move(signature), true});
             (*registers)[0] = reference;
             return true;
         };
@@ -1269,16 +1280,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     ReferenceIdentityLocked((*registers)[1]);
             if (!class_type) class_type = ClassTypeLocked((*registers)[1]);
             if (!class_identity || !class_type) return false;
-            const std::uint64_t reference = heap_->Callocate(1, 8);
+            const auto reference = field_references_.id(
+                heap_->get(), *class_identity, *class_type, name, signature, false);
             if (reference == 0) {
                 SetError(call_error,
                          "guest JNI field reference allocation failed");
                 return false;
             }
-            field_references_.emplace(
-                reference,
-                FieldReference{*class_identity, std::string(*class_type),
-                               std::move(name), std::move(signature), false});
             (*registers)[0] = reference;
             return true;
         };
@@ -1790,20 +1798,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     "ISOMR_CTR_GETMETHOD class=%s name=%s sig=%s\n",
                     std::string(*class_type).c_str(), name.c_str(),
                     signature.c_str());
-            // Stable jmethodID: a method id is unique per declaring class,
-            // name, and signature. Unity's JNIBridge lazily resolves each
-            // interface method via GetMethodID while the reflected Method
-            // handed to JNIBridge.invoke carries an id minted separately by
-            // CreateCompatibilityReflectedMethodReference; without dedup the
-            // proxy dispatcher's mid comparison never matches and the call
-            // throws AbstractMethodError.
-            for (const auto& [candidate, method] : method_references_) {
-                if (!method.is_static && method.name == name &&
-                    method.signature == signature &&
-                    ReceiverClassMatches(method.class_type, *class_type)) {
-                    (*registers)[0] = candidate;
-                    return true;
-                }
+            if (const auto existing = method_references_.id(
+                    nullptr, *class_identity, *class_type, name, signature, false)) {
+                (*registers)[0] = existing;
+                return true;
             }
             GuestJniBackend::Handle backend_method = 0;
             if (backend_ != nullptr) {
@@ -1819,7 +1817,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return true;
                 }
             }
-            const std::uint64_t reference = heap_->Callocate(1, 8);
+            const auto reference = method_references_.id(
+                heap_->get(), *class_identity, *class_type, name, signature,
+                false, backend_method);
             if (reference == 0) {
                 if (backend_method != 0) {
                     std::string ignored;
@@ -1832,12 +1832,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             RecordHttpObservationEventLocked(
                 HttpObservationEventKind::kMethodLookup, *class_type,
                 name, signature);
-            method_references_.emplace(
-                reference,
-                MethodReference{*class_identity, std::string(*class_type),
-                                std::move(name),
-                                std::move(signature), false,
-                                backend_method});
             (*registers)[0] = reference;
             return true;
         };
@@ -9704,18 +9698,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                              "guest JNI getFieldID class is invalid");
                     return false;
                 }
-                const std::uint64_t field_reference = heap_->Callocate(1, 8);
-                if (field_reference == 0) {
-                    SetError(call_error,
-                             "guest JNI field reference allocation failed");
+                const auto field_reference = field_references_.id(
+                    heap_->get(), *target_identity, *target_type,
+                    field_name, field_signature, static_arg != 0);
+                if (!field_reference) {
+                    SetError(call_error, "guest JNI field reference allocation failed");
                     return false;
                 }
-                field_references_.emplace(
-                    field_reference,
-                    FieldReference{*target_identity,
-                                   std::string(*target_type),
-                                   field_name, field_signature,
-                                   static_arg != 0});
                 const std::uint64_t reference = AllocateCompatibilityReference(
                     heap_, CompatibilityReferenceKind::kObject,
                     "Ljava/lang/reflect/Field;", field_signature, call_error);
@@ -9798,17 +9787,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                              "guest JNI getConstructorID class is invalid");
                     return false;
                 }
-                const std::uint64_t method_reference = heap_->Callocate(1, 8);
-                if (method_reference == 0) {
-                    SetError(call_error,
-                             "guest JNI method reference allocation failed");
+                const auto method_reference = method_references_.id(
+                    heap_->get(), *target_identity, *target_type,
+                    "<init>", ctor_signature, false);
+                if (!method_reference) {
+                    SetError(call_error, "guest JNI method reference allocation failed");
                     return false;
                 }
-                method_references_.emplace(
-                    method_reference,
-                    MethodReference{*target_identity,
-                                    std::string(*target_type), "<init>",
-                                    ctor_signature, false, 0});
                 const std::uint64_t reference = AllocateCompatibilityReference(
                     heap_, CompatibilityReferenceKind::kObject,
                     "Ljava/lang/reflect/Constructor;", ctor_signature,
@@ -9889,18 +9874,13 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                         call_error != nullptr)
                         *call_error = "trace:jni-reflect-mid-" + key;
                 }
-                const std::uint64_t method_reference = heap_->Callocate(1, 8);
-                if (method_reference == 0) {
-                    SetError(call_error,
-                             "guest JNI method reference allocation failed");
+                const auto method_reference = method_references_.id(
+                    heap_->get(), *target_identity, *target_type,
+                    method_name, method_signature, explicit_static || static_arg != 0);
+                if (!method_reference) {
+                    SetError(call_error, "guest JNI method reference allocation failed");
                     return false;
                 }
-                method_references_.emplace(
-                    method_reference,
-                    MethodReference{*target_identity,
-                                    std::string(*target_type), method_name,
-                                    method_signature,
-                                    explicit_static || static_arg != 0, 0});
                 const std::uint64_t reference = AllocateCompatibilityReference(
                     heap_, CompatibilityReferenceKind::kObject,
                     "Ljava/lang/reflect/Method;", method_signature,
@@ -13380,40 +13360,22 @@ bool GuestJni::CreateCompatibilityReflectedMethodReference(
                  "compatibility reflected method arguments are invalid");
         return false;
     }
-    std::uint64_t method_reference = 0;
-    for (const auto& [candidate, method] : method_references_) {
-        if (!method.is_static && method.name == name &&
-            method.signature == signature &&
-            ReceiverClassMatches(method.class_type, *class_type)) {
-            method_reference = candidate;
-            break;
-        }
-    }
-    bool created_method = false;
-    if (method_reference == 0) {
-        method_reference = heap_->Callocate(1, sizeof(std::uint64_t));
-        if (method_reference == 0) {
-            SetError(error,
-                     "compatibility reflected method id allocation failed");
-            return false;
-        }
-        method_references_.emplace(
-            method_reference,
-            MethodReference{*class_identity, std::string(*class_type),
-                            std::string(name), std::string(signature), false,
-                            0});
-        created_method = true;
+    const auto existing = method_references_.id(
+        nullptr, *class_identity, *class_type, name, signature, false);
+    const auto method_reference = existing ? existing : method_references_.id(
+        heap_->get(), *class_identity, *class_type, name, signature, false);
+    if (!method_reference) {
+        SetError(error, "compatibility reflected method id allocation failed");
+        return false;
     }
     constexpr std::string_view kMethodType =
         "Ljava/lang/reflect/Method;";
     const std::uint64_t allocation = AllocateCompatibilityReference(
         heap_, CompatibilityReferenceKind::kObject, kMethodType, {}, error);
     if (allocation == 0) {
-        if (created_method) {
-            method_references_.erase(method_reference);
-            std::string ignored;
-            (void)heap_->Release(method_reference, &ignored);
-        }
+        if (!existing)
+            armr_member_remove(method_references_.store.get(), heap_->get(),
+                               method_reference);
         SetError(error,
                  "compatibility reflected method object allocation failed");
         return false;
@@ -13819,18 +13781,20 @@ bool GuestJni::Shutdown(std::string* error) {
         !drain(global_class_references_, ARMR_GLOBAL_CLASS, true) ||
         !drain(object_references_, ARMR_LOCAL_OBJECT, false))
         return false;
-    for (const auto& [reference, field] : field_references_) {
-        static_cast<void>(field);
-        if (!heap_->Release(reference, error)) return false;
+    for (const auto* table : {&field_references_, &method_references_}) {
+        auto* store = table->store.get();
+        while (const auto id = armr_member_first(store)) {
+            ArmrMemberView member{};
+            if (!armr_member_get(store, id, &member)) return false;
+            if (backend_ && member.backend &&
+                !backend_->DeleteMethod(member.backend, error))
+                return false;
+            if (!armr_member_remove(store, heap_->get(), id)) {
+                SetError(error, "guest JNI member release failed");
+                return false;
+            }
+        }
     }
-    field_references_.clear();
-    for (const auto& [reference, method] : method_references_) {
-        if (backend_ != nullptr &&
-            !backend_->DeleteMethod(method.backend, error))
-            return false;
-        if (!heap_->Release(reference, error)) return false;
-    }
-    method_references_.clear();
     if (!drain(class_references_, ARMR_LOCAL_CLASS, false)) return false;
     while (const auto block = armr_refs_query(refs_.get(), ARMR_REF_PINNED, 0, 0)) {
         if (!heap_->Release(block, error) ||

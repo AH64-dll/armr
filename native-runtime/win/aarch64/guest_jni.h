@@ -5,6 +5,7 @@
 #include "armr_locals.h"
 #include "armr_policy.h"
 #include "armr_refs.h"
+#include "armr_members.h"
 #include <stdexcept>
 #include <utility>
 #include "import_registry.h"
@@ -721,7 +722,7 @@ private:
         }
     };
     RefTable<ClassReference, ARMR_LOCAL_CLASS> class_references_{refs_.get()};
-    struct MethodReference {
+    struct MemberReference {
         std::uint64_t class_identity;
         std::string class_type;
         std::string name;
@@ -729,15 +730,24 @@ private:
         bool is_static;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, MethodReference> method_references_;
-    struct FieldReference {
-        std::uint64_t class_identity;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        bool is_static;
+    struct MemberTable {
+        std::unique_ptr<ArmrMembers, decltype(&armr_members_destroy)> store{
+            armr_members_create(), armr_members_destroy};
+        using Record = std::pair<std::uint64_t, MemberReference>;
+        std::optional<Record> find(std::uint64_t address) const;
+        std::nullopt_t end() const { return std::nullopt; }
+        bool contains(std::uint64_t address) const {
+            ArmrMemberView view{};
+            return armr_member_get(store.get(), address, &view) != 0;
+        }
+        std::size_t size() const { return armr_member_count(store.get()); }
+        std::uint64_t id(const ArmrHeap* heap, std::uint64_t identity,
+                         std::string_view type, std::string_view name,
+                         std::string_view signature, bool is_static,
+                         std::uint64_t backend = 0) const;
     };
-    std::unordered_map<std::uint64_t, FieldReference> field_references_;
+    MemberTable method_references_;
+    MemberTable field_references_;
     struct ObjectReference {
         std::uint64_t identity;
         std::uint64_t method_reference;

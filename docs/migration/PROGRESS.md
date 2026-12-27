@@ -46,8 +46,13 @@ ABI 14 moves the four handle tables, class identity lookup, alias counts,
 deleted-class tracking and retained guest blocks to Rust. The ARM64
 fixture compares repeated class lookups across a global alias and checks
 that distinct strings with equal contents keep distinct identities.
-The JNI step remains open. C++ still supplies stable string payloads,
-method and field records, backend calls and most dispatch.
+
+ABI 15 moves method and field records and guest ID allocation into Rust.
+Ordinary and reflected lookups share IDs. Repeated field lookups no
+longer allocate new handles. Static and instance members, overloads and
+members of different declaring classes remain distinct.
+The JNI step remains open. C++ still supplies native payloads for class
+and object references, backend calls and most dispatch.
 
 ## Import registry and CPU sessions (M5 step 7)
 

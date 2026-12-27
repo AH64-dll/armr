@@ -90,6 +90,13 @@ handle keeps its guest memory pinned until shutdown. Recovering an inline
 class transfers the block back to the live table so teardown releases it
 once.
 
+ABI 15 gives methods and fields separate Rust tables in `jni/members.rs`.
+Their keys contain the declaring class identity, static flag, name and
+signature. Names and signatures remain byte strings to preserve modified
+UTF-8. Reflection and ordinary lookup share the same guest IDs. The
+tables allocate those IDs from the guest heap and release them at VM
+shutdown. C++ copies the selected record for dispatch under the JNI lock.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

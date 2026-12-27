@@ -511,6 +511,23 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void CheckJniMembers(JNIEnv* env) {
+    auto one = env->FindClass("dev/armr/testgame/Metadata");
+    auto field = env->GetStaticFieldID(one, "count", "I");
+    auto method = env->GetMethodID(one, "length", "()J");
+    env->DeleteLocalRef(one);
+    auto two = env->FindClass("dev/armr/testgame/Metadata");
+    auto second = env->GetStaticFieldID(two, "count", "I");
+    auto instance = env->GetFieldID(two, "count", "I");
+    Check("jni-field-id", field && field == second && instance &&
+          instance != field && instance == env->GetFieldID(two, "count", "I"));
+    auto overload = env->GetMethodID(two, "length", "(I)J");
+    auto class_method = env->GetStaticMethodID(two, "length", "()J");
+    Check("jni-method-id", method && method == env->GetMethodID(two, "length", "()J") &&
+          overload && overload != method && class_method && class_method != method);
+    env->DeleteLocalRef(two);
+}
+
 void CheckJniHandles(JNIEnv* env) {
     auto first = env->FindClass("java/lang/String");
     auto other = env->FindClass("java/lang/Object");
@@ -704,6 +721,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     CheckJniArrays(env);
     CheckJniLocals(env);
     CheckJniHandles(env);
+    CheckJniMembers(env);
     CheckJniObjects(env);
     CheckLibc();
     CheckProcess();

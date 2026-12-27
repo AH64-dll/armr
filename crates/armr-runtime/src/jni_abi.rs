@@ -3,7 +3,7 @@ use super::*;
 use crate::jni;
 #[repr(C)]
 pub(super) struct Name {
-    data: *const c_char,
+    pub(super) data: *const c_char,
     pub(super) len: usize,
 }
 impl Name {
