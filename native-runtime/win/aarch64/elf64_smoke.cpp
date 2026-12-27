@@ -1,5 +1,6 @@
 #include "rust_modules.h"
 #include "smoke_host.h"
+#include "aaudio_smoke.h"
 
 #include "aarch64_guest_session.h"
 #include "aarch64_profile_runtime.h"
@@ -539,6 +540,10 @@ int TestAarch64ProfileWorkerLifetimeSlices() {
 }  // namespace
 
 int main() {
+    const auto aaudio_fixture = isomr::host::Env("ARMR_SMOKE_OWNED_AAUDIO_FIXTURE");
+    if (!aaudio_fixture.empty())
+        return isomr::test::RunLinkedAAudioFixture<Callbacks>(
+            isomr::host::PathFromUtf8(aaudio_fixture));
     // These fixtures verify the core allocator algorithm (first-fit,
     // coalescing, free indexing, access control, OOM) with deterministic
     // tight-packing. Disable the device-allocator fidelity layer (overflow
@@ -1255,11 +1260,13 @@ int main() {
                 return true;
             };
         });
-    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 32);
+    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 96);
     isomr::NativeOpenSl opensl(
         &opensl_heap, &opensl_address_space,
         isomr::NativeOpenSlMode::kTimedDiscard, &opensl_threads);
-    if (!opensl.RegisterImports(&opensl_imports, &import_error) ||
+    isomr::NativeAAudio aaudio(&opensl_address_space);
+    if (!aaudio.RegisterImports(&opensl_imports, &import_error) ||
+        !opensl.RegisterImports(&opensl_imports, &import_error) ||
         !opensl_imports.Register(
             "isomr_host_double",
             [](isomr::Aarch64ImportRegistry::Registers* registers,
@@ -1286,6 +1293,7 @@ int main() {
     std::uint64_t play_iid = 0;
     std::uint64_t buffer_iid = 0;
     std::uint64_t android_queue_iid = 0;
+    std::uint64_t volume_iid = 0;
     std::uint64_t configuration_iid = 0;
     if (!engine_iid_symbol || !volume_iid_symbol || !play_iid_symbol ||
         !buffer_iid_symbol || !android_queue_iid_symbol ||
@@ -1294,6 +1302,8 @@ int main() {
         opensl_imports.ResolveCallable("SL_IID_VOLUME") ||
         !opensl_heap.Read(*engine_iid_symbol, &engine_iid,
                           sizeof(engine_iid)) ||
+        !opensl_heap.Read(*volume_iid_symbol, &volume_iid, sizeof(volume_iid)) ||
+        volume_iid == 0 ||
         !opensl_heap.Read(*play_iid_symbol, &play_iid, sizeof(play_iid)) ||
         !opensl_heap.Read(*buffer_iid_symbol, &buffer_iid,
                           sizeof(buffer_iid)) ||
@@ -1357,6 +1367,9 @@ int main() {
             return std::pair<bool, std::uint64_t>{callbacks.valid(),
                                                   jit.GetRegister(0)};
         };
+    if (const char* failure = isomr::test::RunAAudioGuestSmoke(
+            opensl_heap, opensl_imports, guest_call)) return Fail(failure);
+    aaudio.Shutdown();
     const std::uint64_t output = opensl_heap.Allocate(8);
     const std::uint64_t interface_output = opensl_heap.Allocate(8);
     const std::uint64_t mix_output = opensl_heap.Allocate(8);
@@ -1423,17 +1436,17 @@ int main() {
     const std::uint64_t source_address = opensl_heap.Allocate(16);
     const std::uint64_t sink_locator_address = opensl_heap.Allocate(16);
     const std::uint64_t sink_address = opensl_heap.Allocate(16);
-    const std::uint64_t requested_iids_address = opensl_heap.Allocate(16);
-    const std::uint64_t required_iids_address = opensl_heap.Allocate(8);
+    const std::uint64_t requested_iids_address = opensl_heap.Allocate(24);
+    const std::uint64_t required_iids_address = opensl_heap.Allocate(12);
     const std::array<std::uint32_t, 2> queue_locator{0x800007bdU, 2};
     const std::array<std::uint32_t, 8> format{
         4, 2, 48000000, 32, 32, 3, 2, 3};
     const OpenSlPointerPair source{queue_locator_address, format_address};
     const OpenSlOutputMixLocator sink_locator{4, 0, output_mix};
     const OpenSlPointerPair sink{sink_locator_address, 0};
-    const std::array<std::uint64_t, 2> requested_iids{
-        buffer_iid, configuration_iid};
-    const std::array<std::uint32_t, 2> required_iids{1, 1};
+    const std::array<std::uint64_t, 3> requested_iids{
+        buffer_iid, configuration_iid, volume_iid};
+    const std::array<std::uint32_t, 3> required_iids{1, 1, 1};
     if (queue_locator_address == 0 || format_address == 0 ||
         source_address == 0 || sink_locator_address == 0 ||
         sink_address == 0 || requested_iids_address == 0 ||
@@ -1500,6 +1513,45 @@ int main() {
     arguments[0] = player;
     if (guest_call(0x1020, arguments).second != isomr::kSlResultSuccess)
         return Fail("opensl-player-realize");
+
+    // Enter all volume slots through guest code. An SLmillibel getter writes
+    // exactly two bytes; an SLboolean getter writes four.
+    arguments = {};
+    arguments[0] = player;
+    arguments[1] = volume_iid;
+    arguments[2] = interface_output;
+    std::uint64_t volume_itf = 0, volume_table = 0;
+    if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(interface_output, &volume_itf, sizeof(volume_itf)) ||
+        !opensl_heap.Read(volume_itf, &volume_table, sizeof(volume_table)))
+        return Fail("opensl-get-volume-interface");
+    const auto volume_call = [&](std::size_t slot, std::uint64_t arg,
+                                 std::uint32_t expected) {
+        std::uint64_t target = 0;
+        if (!opensl_heap.Read(volume_table + slot * sizeof(target), &target,
+                              sizeof(target)) || target == 0) return false;
+        const auto result = guest_call(0x1000, {volume_itf, arg}, target);
+        return result.first && result.second == expected;
+    };
+    const auto volume_get = [&](std::size_t slot, std::uint32_t value) {
+        const std::uint64_t sentinel = 0xfefefefefefefefeULL;
+        std::uint64_t actual = 0;
+        const auto mask = slot == 4 ? 0xffffffffULL : 0xffffULL;
+        return opensl_heap.Write(interface_output, &sentinel, sizeof(sentinel)) &&
+               volume_call(slot, interface_output, isomr::kSlResultSuccess) &&
+               opensl_heap.Read(interface_output, &actual, sizeof(actual)) &&
+               actual == ((sentinel & ~mask) | (value & mask));
+    };
+    if (!volume_get(1, 0) || !volume_get(2, 0) || !volume_get(4, 0) ||
+        !volume_call(0, static_cast<std::uint16_t>(-600), isomr::kSlResultSuccess) ||
+        !volume_call(0, 1, isomr::kSlResultParameterInvalid) ||
+        !volume_call(3, 1, isomr::kSlResultSuccess) ||
+        !volume_get(1, static_cast<std::uint16_t>(-600)) || !volume_get(4, 1) ||
+        !volume_call(0, 0, isomr::kSlResultSuccess) || !volume_get(4, 1) ||
+        !volume_call(3, 0, isomr::kSlResultSuccess) || !volume_get(4, 0) ||
+        !volume_call(1, 0, isomr::kSlResultParameterInvalid) ||
+        !volume_call(8, 0, isomr::kSlResultFeatureUnsupported))
+        return Fail("opensl-volume-state-and-guest-widths");
 
     const std::uint64_t play_output = opensl_heap.Allocate(8);
     const std::uint64_t queue_output = opensl_heap.Allocate(8);
@@ -1569,10 +1621,23 @@ int main() {
         return Fail("opensl-queue-state");
     arguments[0] = play_interface;
     arguments[1] = position_address;
-    if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
-        !opensl_heap.Read(position_address, &position, sizeof(position)) ||
-        position != 10)
-        return Fail("opensl-play-position");
+    // A queue callback releases guest buffer ownership; it need not mean
+    // the host output callback has rendered its final source frame yet.
+    const auto position_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+            !opensl_heap.Read(position_address, &position, sizeof(position)) ||
+            position > 10)
+            return Fail("opensl-play-position");
+        if (position == 10) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < position_deadline);
+    if (position != 10) return Fail("opensl-play-position-timeout");
+    if (guest_call(0x1020, {play_interface, 1}).second != isomr::kSlResultSuccess ||
+        guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(position_address, &position, sizeof(position)) || position != 0)
+        return Fail("opensl-play-stop-resets-position");
     isomr::Aarch64ImportRegistry::Registers invalid_player{};
     invalid_player[0] = 1;
     invalid_player[1] = player_output;
@@ -1599,6 +1664,8 @@ int main() {
     arguments[0] = player;
     if (!guest_call(0x1060, arguments).first)
         return Fail("opensl-player-destroy-joins-callback");
+    if (!volume_call(3, 1, isomr::kSlResultParameterInvalid))
+        return Fail("opensl-volume-rejects-destroyed-player");
     arguments[0] = output_mix;
     if (!guest_call(0x1060, arguments).first)
         return Fail("opensl-output-mix-destroy");
@@ -17252,6 +17319,23 @@ int main() {
         integrated_call("__isomr_jni_from_reflected_method",
                         *integrated_main_environment, reflected_string))
         return Fail("guest-jni-reflected-method-behavior");
+
+    // Exercise the registered JNI wrappers, not just the Rust frame encoder.
+    // String.length creates no JNI references: a change in live guest heap
+    // count here means a temporary call frame escaped its dispatch.
+    const auto live_before_jni_calls = integrated_runtime.heap().allocation_count();
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        if (integrated_call("__isomr_jni_call_int_method",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method) != 5 ||
+            integrated_call("__isomr_jni_call_int_method_a",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method, 0) != 5)
+            return Fail("guest-jni-adapter-scalar-loop");
+    }
+    if (integrated_runtime.heap().allocation_count() != live_before_jni_calls)
+        return Fail("guest-jni-adapter-frame-lifetime");
+    std::puts("ISOMR_GUEST_JNI argument-frames=64 direct=32 array=32 live-allocation-delta=0");
 
     const std::size_t reflected_owner_object_count =
         integrated_runtime.jni().object_reference_count();

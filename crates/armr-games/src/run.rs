@@ -15,12 +15,10 @@ pub enum Status {
     Running(u32),
 }
 
-fn host(library: &Library, profile: &Profile) -> Result<PathBuf> {
+fn host(build: &Path, profile: &Profile) -> Result<PathBuf> {
     let name = profile.program.as_deref().unwrap_or(HOST);
     let name = name.strip_suffix(".exe").unwrap_or(name);
-    let path = library
-        .build_folder()
-        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let path = build.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if path.is_file() {
         return Ok(path);
     }
@@ -40,7 +38,7 @@ fn host(library: &Library, profile: &Profile) -> Result<PathBuf> {
 
 /// Splits an argument template at spaces outside double quotes, then fills
 /// in the placeholders, so paths with spaces stay one argument.
-fn template(library: &Library, profile: &Profile, text: &str) -> Result<Vec<String>> {
+fn template(library: &Library, build: &Path, profile: &Profile, text: &str) -> Result<Vec<String>> {
     let mut parts = vec![String::new()];
     let mut quoted = false;
     for letter in text.chars() {
@@ -51,7 +49,7 @@ fn template(library: &Library, profile: &Profile, text: &str) -> Result<Vec<Stri
         }
     }
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut build = text(&library.build_folder());
+    let mut build = text(build);
     build.push(std::path::MAIN_SEPARATOR);
     let root_library = text(&profile.payload.join(&profile.root_library));
     parts
@@ -140,9 +138,13 @@ pub fn run(library: &Library, id: &str, wait: bool, options: &[String]) -> Resul
         }
         Status::Stopped => {}
     }
-    let host = host(library, &profile)?;
+    // Resolve the override in the invoking process, before setting the
+    // child's current directory. Use the same absolute build path in the
+    // executable lookup, PID record and {build} arguments.
+    let build = std::path::absolute(library.build_folder()).context("game host build folder")?;
+    let host = host(&build, &profile)?;
     let mut arguments = match &profile.arguments {
-        Some(text) => template(library, &profile, text)?,
+        Some(text) => template(library, &build, &profile, text)?,
         None => vec![
             "--game".into(),
             id.into(),
@@ -253,6 +255,7 @@ mod tests {
         let profile = Profile::parse(library.root(), "g", text).unwrap();
         let arguments = template(
             &library,
+            &library.build_folder(),
             &profile,
             "{rootlib}  {data} x=1 host=\"{repo}/c d.dll\"",
         );

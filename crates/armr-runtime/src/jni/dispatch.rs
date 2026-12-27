@@ -3,7 +3,7 @@
 use super::{
     arrays::Memory,
     handles::{Entry, GLOBAL_OBJECT, LOCAL_OBJECT},
-    input_device, intent, java_string,
+    input_device, java_string,
     locals::Locals,
     members::Member,
     numbers,
@@ -16,10 +16,13 @@ use armr_jni::abi::VaList;
 
 pub enum Reply {
     Unmatched,
+    Throw(&'static str, &'static str),
     Bits(u64),
     String(Vec<u8>),
     Object(&'static str, Vec<u8>),
     IntArray(Vec<u32>),
+    LocalAlias(u64),
+    ExtrasSnapshot(u64),
 }
 type Result<T> = std::result::Result<T, &'static str>;
 pub struct Call<'a> {
@@ -101,6 +104,15 @@ impl Call<'_> {
         if m.key.is_static != (kind == 4) {
             return Ok(Unmatched);
         }
+        // NewObjectV used to construct every File with an empty payload.
+        // Other constructor families stay in their native dispatch path.
+        if kind == 7 {
+            return if class == "java/io/File" && name == "<init>" {
+                super::file_constructor::construct(self, sig, arg)
+            } else {
+                Ok(Unmatched)
+            };
+        }
         if matches!(kind, 1..=3 | 5 | 6) && !self.store.events.is_empty() {
             if let Ok(receiver) = self.object(self.receiver) {
                 if let Some(event) = self.store.events.get(&receiver.identity) {
@@ -108,12 +120,35 @@ impl Call<'_> {
                 }
             }
         }
+        if super::bundle::class(class) {
+            return self.bundle(kind, class, name, sig, arg);
+        }
         if kind != 4
             && (matches!(class, super::preferences::FILE | super::preferences::EDITOR)
                 || name == "getSharedPreferences"
                 || (class == "java/lang/Object" && name == "putString"))
         {
             return self.preferences(kind, class, name, sig, arg);
+        }
+        if kind == 0 && super::context_dir::is_context(class) {
+            if let Some(dir) = super::context_dir::Dir::lookup(name, sig) {
+                return super::context_dir::invoke(self, dir, arg);
+            }
+        }
+        if class == "java/io/File" {
+            let file_path = || {
+                let receiver = self.object(self.receiver)?;
+                if normalize(text(&receiver.payload.name)) != class {
+                    return Err("invalid JNI File receiver");
+                }
+                Ok(self.store.text(receiver.identity))
+            };
+            if let Some(op) = super::file_path::Op::lookup(kind, name, sig) {
+                return op.run(file_path()?, self.files.and_then(Files::guest_cwd));
+            }
+            if let Some(query) = super::file_query::Query::lookup(kind, name, sig) {
+                return Ok(Bits(query.get(self.files, file_path()?)));
+            }
         }
         match (kind, class, name, sig) {
             (4, input_device::DEVICE, "getDeviceIds", "()[I") => {
@@ -217,23 +252,7 @@ impl Call<'_> {
                     _ => Bits(n as u64),
                 })
             }
-            (1..=3, "android/content/Intent", _, _)
-                if intent::default_extra(name, sig, 0).is_some()
-                    && sig.ends_with(match kind {
-                        1 => 'I',
-                        2 => 'J',
-                        _ => 'Z',
-                    }) =>
-            {
-                let receiver = self.object(self.receiver)?;
-                if normalize(text(&receiver.payload.name)) != class {
-                    return Err("invalid Intent receiver");
-                }
-                arg(0)?;
-                Ok(Bits(
-                    intent::default_extra(name, sig, arg(1)?).ok_or("invalid Intent default")?,
-                ))
-            }
+            (0..=3 | 6, "android/content/Intent", _, _) => self.intent_extras(kind, name, sig, arg),
             (1 | 2, "java/io/File" | "android/os/StatFs" | "android/os/StatFsV", _, _)
                 if sig == if kind == 1 { "()I" } else { "()J" } =>
             {

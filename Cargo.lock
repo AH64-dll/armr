@@ -90,6 +90,7 @@ dependencies = [
  "armr-package",
  "armr-session",
  "armr-types",
+ "zip",
 ]
 
 [[package]]

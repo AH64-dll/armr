@@ -135,6 +135,10 @@ impl Engine {
         self.shared.lock().set_playing(id, playing);
     }
 
+    pub fn set_volume(&self, id: SourceId, millibels: i32, muted: bool) -> bool {
+        self.shared.lock().set_volume(id, millibels, muted)
+    }
+
     pub fn clear(&self, id: SourceId) {
         self.shared.lock().clear(id);
         self.shared.space.notify_all();
@@ -189,6 +193,34 @@ mod tests {
 
     fn s16_mono(rate: u32) -> PcmLayout {
         PcmLayout::new(rate, 1, 16, 16, SampleKind::Signed, false).unwrap()
+    }
+
+    #[test]
+    fn output_clock_counts_source_frames_not_queue_writes_or_device_samples() {
+        let engine = Engine::manual(44_100, 1);
+        let layout = PcmLayout::new(22_050, 1, 16, 16, crate::SampleKind::Signed, false).unwrap();
+        let id = engine.open_source(layout, 0);
+        let block = [0x40u8; 200];
+        assert_eq!(
+            engine.write(id, &block, Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.played_frames(id), 0);
+        engine.set_playing(id, true);
+        assert!(engine.pump(30).iter().all(|s| *s > 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        engine.set_playing(id, false);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        engine.clear(id);
+        engine.set_playing(id, true);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        assert_eq!(
+            engine.write(id, &block[..4], Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.pump(8).iter().filter(|s| **s > 0.0).count(), 4);
+        assert_eq!(engine.played_frames(id), 17);
     }
 
     #[test]

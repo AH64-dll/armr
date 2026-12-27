@@ -163,7 +163,7 @@ impl Call<'_> {
         let value = match (name, params) {
             ("clear", "(") => {
                 prefs.pending.entry(id).or_default().clear = true;
-                return Ok(Bits(self.receiver));
+                return Ok(LocalAlias(self.receiver));
             }
             ("remove", "(Ljava/lang/String;") => None,
             ("putInt", "(Ljava/lang/String;I") => Some(Value::Int(arg(1)? as u32)),
@@ -186,7 +186,7 @@ impl Call<'_> {
             .or_default()
             .changes
             .insert(key.into(), value);
-        Ok(Bits(self.receiver))
+        Ok(LocalAlias(self.receiver))
     }
 }
 #[test]

@@ -7,6 +7,8 @@ extern "C" {
 #endif
 typedef struct ArmrPolicy ArmrPolicy;
 ArmrPolicy* armr_policy_create(void);
+// No desktop JVM: retain truthful offline answers even without a profile file.
+ArmrPolicy* armr_policy_create_offline(void);
 void armr_policy_destroy(ArmrPolicy*);
 size_t armr_policy_load(ArmrPolicy*, ArmrJniText, char*, size_t);
 // 0 absent, 1 integer, 2 vector bits, 3 string, 4 object, 5 array, -1 error.

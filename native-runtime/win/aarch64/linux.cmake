@@ -87,6 +87,7 @@ add_library(ArmrRuntimeCore STATIC
     rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
+    native_aaudio.cpp
     host_platform.cpp
     rust_registry.cpp
     host_window_sdl.cpp
@@ -152,6 +153,8 @@ foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
 endforeach()
 
 enable_testing()
+include("${CMAKE_CURRENT_SOURCE_DIR}/jni_framework_smoke.cmake")
+armr_add_jni_framework_smoke(ArmrRuntimeCore "${JAVA_JVM_LIBRARY}" "${armr_probe_classes}")
 # Starting the guest runtime also initializes SDL, even for a JVM probe.
 add_test(NAME desktop-jni COMMAND sh -c
     "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$@\"; else exec xvfb-run -a \"$@\"; fi"

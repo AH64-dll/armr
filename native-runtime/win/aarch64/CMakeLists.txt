@@ -176,6 +176,7 @@ add_library(ArmrElf64Loader STATIC
     rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
+    native_aaudio.cpp
     host_platform.cpp
     worker_execution_telemetry.h
     rust_registry.cpp)
@@ -305,11 +306,16 @@ target_compile_features(ArmrGuestJniDesktopSmoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrGuestJniDesktopSmoke PRIVATE ArmrElf64Loader)
 add_dependencies(ArmrGuestJniDesktopSmoke ArmrProbeClasses)
 
+enable_testing()
+include("${CMAKE_CURRENT_SOURCE_DIR}/jni_framework_smoke.cmake")
+armr_add_jni_framework_smoke(ArmrElf64Loader "${ISOMR_JAVA_HOME}/bin/server/jvm.dll"
+                             "${ISOMR_PROBE_CLASSES}")
+
 foreach(isomr_angle_target
         ArmrNativeGlesSmoke ArmrElf64Smoke ArmrElf64Probe
         ArmrBionicJumpsSmoke ArmrProfileProbe ArmrCandyEntrySmoke
         ArmrCandyEntryProbe ${ISOMR_EXPERIMENTAL_CTR_TARGETS}
-        ArmrGuestJniDesktopSmoke)
+        ArmrGuestJniDesktopSmoke ArmrJniFrameworkSmoke)
     isomr_stage_angle_runtime(${isomr_angle_target})
     isomr_stage_luajit_runtime(${isomr_angle_target})
 endforeach()

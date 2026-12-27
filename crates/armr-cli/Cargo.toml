@@ -26,3 +26,6 @@ native-activity-fixture = ["dep:armr-native-activity"]
 supervised-activity = ["native-activity-fixture", "dep:armr-launcher"]
 worker-activity-fixture = ["native-activity-fixture", "armr-native-activity/worker-jni"]
 supervised-worker-activity = ["supervised-activity", "worker-activity-fixture"]
+
+[dev-dependencies]
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }

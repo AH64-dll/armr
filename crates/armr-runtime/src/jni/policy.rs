@@ -2,7 +2,12 @@
 //! it, so an invalid line never activates the valid prefix of a file.
 use std::{fs, io};
 #[derive(Default)]
-pub struct Policy(Vec<Entry>);
+pub struct Policy {
+    configured: Vec<Entry>,
+    // Only the compatibility host, never a live Java backend, gets these.
+    // Kept separate so configured data-root, per-game and shared files win.
+    offline_defaults: Vec<Entry>,
+}
 struct Entry {
     kind: String,
     class: String,
@@ -64,6 +69,15 @@ fn parse_value(kind: &str, raw: &str) -> Option<Value> {
     })
 }
 impl Policy {
+    pub fn for_offline_host() -> Result<Self, String> {
+        let mut policy = Self::default();
+        policy.append(include_str!(
+            "../../../../games/lib/play-services-absent.compat"
+        ))?;
+        policy.offline_defaults = std::mem::take(&mut policy.configured);
+        Ok(policy)
+    }
+
     fn append(&mut self, text: &str) -> Result<usize, String> {
         let mut layer = Vec::new();
         for (index, line) in text.lines().enumerate() {
@@ -86,8 +100,8 @@ impl Policy {
                 result,
             });
         }
-        self.0.extend(layer);
-        Ok(self.0.len())
+        self.configured.extend(layer);
+        Ok(self.configured.len())
     }
     pub fn load(&mut self, path: &str) -> Result<usize, String> {
         match fs::read_to_string(path) {
@@ -98,8 +112,9 @@ impl Policy {
     }
     pub fn find(&self, kind: &str, class: &str, name: &str, signature: &str) -> Option<&Value> {
         let kind = canonical(kind);
-        self.0
+        self.configured
             .iter()
+            .chain(&self.offline_defaults)
             .find(|e| {
                 e.kind == kind
                     && matches(&e.class, class)
@@ -145,4 +160,62 @@ fn tracked_profile_layers_parse() {
             .append(&std::fs::read_to_string(&path).unwrap())
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
+}
+
+#[test]
+fn offline_availability_is_explicit_scoped_and_lower_priority_than_profiles() {
+    const AVAIL: &str = "com/google/android/gms/common/GoogleApiAvailability";
+    const NAME: &str = "isGooglePlayServicesAvailable";
+    const CONTEXT: &str = "(Landroid/content/Context;)I";
+    let desktop = Policy::default();
+    assert_eq!(desktop.find("int", AVAIL, NAME, CONTEXT), None);
+    let mut offline = Policy::for_offline_host().unwrap();
+    for (kind, class) in [
+        ("int", AVAIL),
+        (
+            "int",
+            "com/google/android/gms/common/GoogleApiAvailabilityLight",
+        ),
+        (
+            "static-int",
+            "com/google/android/gms/common/GooglePlayServicesUtil",
+        ),
+        (
+            "static-int",
+            "com/google/android/gms/common/GooglePlayServicesUtilLight",
+        ),
+    ] {
+        for sig in [CONTEXT, "(Landroid/content/Context;I)I"] {
+            assert_eq!(offline.find(kind, class, NAME, sig), Some(&Value::Bits(1)));
+        }
+    }
+    assert_eq!(offline.find("int", AVAIL, NAME, "()I"), None);
+    assert_eq!(offline.find("boolean", AVAIL, NAME, CONTEXT), None);
+    assert_eq!(offline.find("int", "dev/armr/Other", NAME, CONTEXT), None);
+    assert_eq!(offline.find("int", AVAIL, "someOtherCall", CONTEXT), None);
+    let ty = "()Lcom/google/android/gms/common/GoogleApiAvailability;";
+    assert_eq!(
+        offline.find("static-object", AVAIL, "getInstance", ty),
+        Some(&Value::Object(String::new()))
+    );
+    assert_eq!(
+        offline.find(
+            "static-object",
+            AVAIL,
+            "getInstance",
+            "()Ljava/lang/Object;"
+        ),
+        None
+    );
+    // Explicit supported profile layers still precede the shared fallback.
+    assert_eq!(
+        offline
+            .append(&format!("int|{AVAIL}|{NAME}|{CONTEXT}|16"))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        offline.find("int", AVAIL, NAME, CONTEXT),
+        Some(&Value::Bits(16))
+    );
 }

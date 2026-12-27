@@ -40,6 +40,7 @@ function main()
     call("checkFramework", armr.new_object("java/io/File"),
          armr.new_object("android/os/StatFs"), armr.new_object("android/content/Intent"))
     call("checkPreferences", armr.new_object("android/content/Context"))
+    call("checkFilePath", armr.new_object("android/content/Context"))
     call("checkMotion", armr.new_motion_event(2, 12.25, 36.5, 12345678901))
     call("checkBuilder", armr.new_object("java/lang/StringBuilder"))
     local mixed, err = armr.call_export_entry("armr_test_arguments", {
@@ -48,6 +49,18 @@ function main()
         {f64=17.5}, 18, {f32=19.5},
     })
     if mixed ~= 42 then error(err or "mixed register and stack call failed") end
+    local failures_seen = 0
+    for _, task in ipairs(armr.take_ui_tasks()) do
+        if task.handle == 7101 then error("offline consent must not signal success") end
+        if task.handle == 7102 then
+            assert(task.class == "com/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener")
+            assert(task.name == "onConsentInfoUpdateFailure" and task.sig == "(Lcom/google/android/ump/FormError;)V")
+            assert(task.arg ~= 0)
+            call("checkOfflineFormError", task.arg)
+            failures_seen = failures_seen + 1
+        end
+    end
+    assert(failures_seen == 1, "expected exactly one offline consent failure")
     call("resize", W, H)
     armr.show_window()
 

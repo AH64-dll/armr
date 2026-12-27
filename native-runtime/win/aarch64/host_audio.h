@@ -14,7 +14,11 @@
 #include <memory>
 #include <string>
 
+struct ArmrAAudioApi;
+
 namespace isomr {
+// Optional v1 extension (null for older helpers). Does not open a device.
+const ArmrAAudioApi* HostAAudioApi() noexcept;
 
 enum class HostAudioSampleKind : std::uint32_t {
     kSigned = 0,
@@ -50,7 +54,11 @@ public:
     HostAudioWrite Write(const void* data, std::size_t size,
                          std::uint32_t timeout_ms) noexcept;
     void SetPlaying(bool playing) noexcept;
+    // Older v1 backends may not implement the optional volume entry point.
+    bool HasVolumeControl() const noexcept;
+    bool SetVolume(std::int16_t millibels, bool muted) noexcept;
     void Clear() noexcept;
+    // Cumulative source frames pulled into output callbacks; excludes underrun silence.
     std::uint64_t PlayedFrames() noexcept;
 
 private:

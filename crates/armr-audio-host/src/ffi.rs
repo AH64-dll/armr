@@ -9,7 +9,7 @@ use crate::format::{PcmLayout, SampleKind};
 use crate::mixer::SourceId;
 use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub const ABI_VERSION: u32 = 1;
@@ -44,17 +44,18 @@ pub struct ArmrAudioSource {
     id: SourceId,
 }
 
-static ENGINE: Mutex<Option<Arc<Engine>>> = Mutex::new(None);
+// The last source releases the output device, including on guest teardown.
+static ENGINE: Mutex<Weak<Engine>> = Mutex::new(Weak::new());
 
-fn engine() -> Result<Arc<Engine>, String> {
+pub(crate) fn engine() -> Result<Arc<Engine>, String> {
     let mut slot = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(engine) = slot.as_ref() {
+    if let Some(engine) = slot.upgrade() {
         if !engine.device_lost() {
-            return Ok(engine.clone());
+            return Ok(engine);
         }
     }
     let engine = Arc::new(Engine::open_default_device()?);
-    *slot = Some(engine.clone());
+    *slot = Arc::downgrade(&engine);
     Ok(engine)
 }
 
@@ -181,6 +182,28 @@ pub unsafe extern "C" fn armr_audio_source_set_playing(
     }));
 }
 
+/// Changes the effective gain of one player, including buffered frames.
+/// Returns 1 on success or 0 for an invalid player, gain, or mute flag.
+///
+/// # Safety
+/// `source` is null or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn armr_audio_source_set_volume(
+    source: *mut ArmrAudioSource,
+    millibels: i32,
+    muted: c_int,
+) -> c_int {
+    if source.is_null() || !matches!(muted, 0 | 1) {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: caller guarantees a live handle.
+        let src = unsafe { &*source };
+        c_int::from(src.engine.set_volume(src.id, millibels, muted != 0))
+    }))
+    .unwrap_or(0)
+}
+
 /// Drops all queued audio for the source.
 ///
 /// # Safety
@@ -197,7 +220,7 @@ pub unsafe extern "C" fn armr_audio_source_clear(source: *mut ArmrAudioSource) {
     }));
 }
 
-/// Frames the device has actually played from this source.
+/// Source frames consumed by the output callback; not a physical DAC timestamp.
 ///
 /// # Safety
 /// `source` is null or a live handle.
@@ -239,7 +262,7 @@ pub unsafe extern "C" fn armr_audio_source_close(source: *mut ArmrAudioSource) {
 pub unsafe extern "C" fn armr_audio_device_info(buf: *mut c_char, len: usize) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         let slot = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_ref() {
+        match slot.upgrade() {
             Some(engine) if !engine.device_lost() => {
                 let i = engine.info();
                 write_error(
@@ -287,12 +310,43 @@ mod tests {
     }
 
     #[test]
+    fn volume_abi_preserves_gain_on_invalid_calls_and_mute_keeps_playing() {
+        let engine = Arc::new(Engine::manual(48_000, 1));
+        let layout = PcmLayout::new(48_000, 1, 16, 16, SampleKind::Signed, false).unwrap();
+        let id = engine.open_source(layout, 0);
+        let mut source = ArmrAudioSource {
+            engine: engine.clone(),
+            id,
+        };
+        let pcm: Vec<u8> = [16384i16; 3].iter().flat_map(|s| s.to_le_bytes()).collect();
+        // SAFETY: the source and PCM remain alive for every ABI call below.
+        unsafe {
+            assert_eq!(
+                armr_audio_source_write(&mut source, pcm.as_ptr(), pcm.len(), 0),
+                1
+            );
+            armr_audio_source_set_playing(&mut source, 1);
+            assert_eq!(armr_audio_source_set_volume(&mut source, -2000, 0), 1);
+            for (level, mute) in [(0, -1), (0, 2), (-32_769, 0), (1, 0)] {
+                assert_eq!(armr_audio_source_set_volume(&mut source, level, mute), 0);
+            }
+            assert!((engine.pump(1)[0] - 0.05).abs() < 1e-6);
+            assert_eq!(armr_audio_source_set_volume(&mut source, -2000, 1), 1);
+            assert_eq!(engine.pump(1), vec![0.0]);
+            assert_eq!(armr_audio_source_set_volume(&mut source, 0, 0), 1);
+            assert_eq!(engine.pump(1), vec![0.5]);
+            assert_eq!(armr_audio_source_played_frames(&mut source), 3);
+        }
+    }
+
+    #[test]
     fn null_handles_are_harmless() {
         unsafe {
             assert_eq!(
                 armr_audio_source_write(std::ptr::null_mut(), [0u8].as_ptr(), 1, 0),
                 WRITE_INVALID
             );
+            assert_eq!(armr_audio_source_set_volume(std::ptr::null_mut(), 0, 0), 0);
             armr_audio_source_set_playing(std::ptr::null_mut(), 1);
             armr_audio_source_clear(std::ptr::null_mut());
             armr_audio_source_close(std::ptr::null_mut());
