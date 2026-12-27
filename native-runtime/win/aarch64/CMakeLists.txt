@@ -154,8 +154,9 @@ target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrElf64Loader STATIC
-    aarch64_guest_session.cpp
-    aarch64_profile_runtime.cpp
+    dynarmic_adapter.cpp
+    native_profile.cpp
+    ../../../games/ctr.diagnostics.cpp
     rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
@@ -177,7 +178,7 @@ add_library(ArmrElf64Loader STATIC
     host_audio.cpp
     host_platform.cpp
     worker_execution_telemetry.h
-    import_registry.cpp)
+    rust_registry.cpp)
 # host_audio.cpp loads the Rust audio library (crates/armr-audio-host) at run
 # time; nothing links against it.
 target_sources(ArmrElf64Loader PRIVATE native_gles.cpp native_opensles.cpp
@@ -299,11 +300,8 @@ add_custom_target(ArmrProbeClasses ALL
     DEPENDS "${ISOMR_PROBE_CLASSES}/isomr/Probe.class")
 
 add_executable(ArmrGuestJniDesktopSmoke
-    desktop_jvm.cpp
     guest_jni_desktop_smoke.cpp)
 target_compile_features(ArmrGuestJniDesktopSmoke PRIVATE cxx_std_20)
-target_include_directories(ArmrGuestJniDesktopSmoke PRIVATE
-    "${ISOMR_JNI_INCLUDE}" "${ISOMR_JNI_WIN32_INCLUDE}")
 target_link_libraries(ArmrGuestJniDesktopSmoke PRIVATE ArmrElf64Loader)
 add_dependencies(ArmrGuestJniDesktopSmoke ArmrProbeClasses)
 

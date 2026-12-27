@@ -8,6 +8,24 @@ local frame = require("lib.frame")
 local W, H = 1280, 720
 local FRAMES = armr.env_int("ARMR_TEST_FRAMES", 180)
 
+local saved_lookup
+local metadata = "dev/armr/testgame/Metadata"
+armr.jni{kind="long", class=metadata, name="length", sig="()J",
+    fn=function(ctx)
+        saved_lookup = ctx.file_size
+        assert(ctx.file_size("/app/assets/missing") == nil)
+        assert(ctx.file_size("/app/assets/../assets/hello.txt") == nil)
+        return ctx.file_size("/app/assets/hello.txt")
+    end}
+armr.jni{kind="string", class=metadata, name="describe",
+    sig="(Ljava/lang/String;[J)Ljava/lang/String;", fn=function(ctx)
+        assert(not pcall(saved_lookup, "/app/assets/hello.txt"))
+        local array = ctx.arg(1)
+        assert(not ctx.set_longs(array, 1, 2, 3, 4))
+        assert(ctx.set_longs(array, ctx.file_size("/app/assets/hello.txt"), 7))
+        return "hello"
+    end}
+
 function main()
     local class = armr.new_class("dev/armr/testgame/Game")
     local function call(name, ...)
@@ -18,6 +36,18 @@ function main()
     end
 
     call("create", armr.new_string("/data"))
+    call("checkMetadata", armr.new_object(metadata))
+    call("checkFramework", armr.new_object("java/io/File"),
+         armr.new_object("android/os/StatFs"), armr.new_object("android/content/Intent"))
+    call("checkPreferences", armr.new_object("android/content/Context"))
+    call("checkMotion", armr.new_motion_event(2, 12.25, 36.5, 12345678901))
+    call("checkBuilder", armr.new_object("java/lang/StringBuilder"))
+    local mixed, err = armr.call_export_entry("armr_test_arguments", {
+        1, {f64=2.5}, 3, {f32=4.5}, 5, {f64=6.5}, 7, {f32=8.5},
+        9, {f64=10.5}, 11, {f32=12.5}, 13, {f64=14.5}, 15, {f32=16.5},
+        {f64=17.5}, 18, {f32=19.5},
+    })
+    if mixed ~= 42 then error(err or "mixed register and stack call failed") end
     call("resize", W, H)
     armr.show_window()
 

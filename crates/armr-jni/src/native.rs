@@ -7,7 +7,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-const LIMIT: usize = 4096;
+pub const LIMIT: usize = 4096;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct NativeHandle(u64);
 #[derive(Debug)]
@@ -60,48 +60,15 @@ impl Natives {
         let owner = vm
             .class_name(caller.0, caller.1, class)
             .map_err(BindError::Vm)?;
-        let (table, count) = records;
-        let total = usize::try_from(count)
-            .ok()
-            .filter(|n| *n <= LIMIT)
-            .ok_or(BindError::BadCount)?;
         let mut batch = BTreeMap::new();
-        for index in 0..total {
-            let at = table
-                .checked_add((index * 24) as u64)
-                .ok_or(BindError::Memory(DispatchError::BadAddress))?;
-            let mut data = [0u8; 24];
-            if table == 0 || at.checked_add(23).is_none() || !mem.read(at, &mut data) {
-                return Err(BindError::Memory(DispatchError::BadAddress));
-            }
-            let word =
-                |n: usize| u64::from_le_bytes(data[n..n + 8].try_into().expect("record layout"));
-            let text = |a: u64| {
-                String::from_utf8(cstr(mem, a, 1024).map_err(BindError::Memory)?)
-                    .map_err(|_| BindError::InvalidMethod)
-            };
-            let name = text(word(0))?;
-            let signature = text(word(8))?;
-            let pc = word(16);
-            if name.is_empty()
-                || name
-                    .bytes()
-                    .any(|v| matches!(v, b'.' | b';' | b'[' | b'/' | b'<' | b'>'))
-                || method_signature(&signature, true).is_err()
-            {
-                return Err(BindError::InvalidMethod);
-            }
-            if pc == 0 || pc % 4 != 0 {
-                return Err(BindError::InvalidCode);
-            }
-            let mapping_id = code
-                .executable_identity(pc)
+        for (name, signature, target) in decode(records, mem, |pc| {
+            code.executable_identity(pc)
                 .filter(|id| *id != 0)
-                .ok_or(BindError::InvalidCode)?;
+                .map(|id| (pc, id))
+                .ok_or(BindError::InvalidCode)
+        })? {
             let key = (owner.to_string(), name, signature);
-            if batch.insert(key, (pc, mapping_id)).is_some() {
-                return Err(BindError::Duplicate);
-            }
+            batch.insert(key, target);
         }
         let additions = batch
             .keys()
@@ -169,4 +136,61 @@ impl Natives {
         self.entries.retain(|(name, _, _), _| name != class);
         Ok(())
     }
+}
+
+/// Decode a bounded LP64 table in registration order. These addresses are
+/// metadata only. Execution requires independent mapping checks by the caller.
+pub fn read_records(
+    records: (u64, i32),
+    mem: &impl ReadGuest,
+) -> Result<Vec<(String, String, u64)>, BindError> {
+    decode(records, mem, Ok)
+}
+
+fn decode<T>(
+    records: (u64, i32),
+    mem: &impl ReadGuest,
+    validate: impl Fn(u64) -> Result<T, BindError>,
+) -> Result<Vec<(String, String, T)>, BindError> {
+    let (table, count) = records;
+    let total = usize::try_from(count)
+        .ok()
+        .filter(|n| *n <= LIMIT)
+        .ok_or(BindError::BadCount)?;
+    let mut batch = Vec::with_capacity(total);
+    let mut seen = std::collections::BTreeSet::new();
+    for index in 0..total {
+        let at = table
+            .checked_add((index * 24) as u64)
+            .ok_or(BindError::Memory(DispatchError::BadAddress))?;
+        let mut data = [0u8; 24];
+        if table == 0 || at.checked_add(23).is_none() || !mem.read(at, &mut data) {
+            return Err(BindError::Memory(DispatchError::BadAddress));
+        }
+        let word = |n: usize| u64::from_le_bytes(data[n..n + 8].try_into().expect("record layout"));
+        let text = |a: u64| {
+            String::from_utf8(cstr(mem, a, 1024).map_err(BindError::Memory)?)
+                .map_err(|_| BindError::InvalidMethod)
+        };
+        let name = text(word(0))?;
+        let signature = text(word(8))?;
+        let pc = word(16);
+        if name.is_empty()
+            || name
+                .bytes()
+                .any(|v| matches!(v, b'.' | b';' | b'[' | b'/' | b'<' | b'>'))
+            || method_signature(&signature, true).is_err()
+        {
+            return Err(BindError::InvalidMethod);
+        }
+        if pc == 0 || pc % 4 != 0 {
+            return Err(BindError::InvalidCode);
+        }
+        let target = validate(pc)?;
+        if !seen.insert((name.clone(), signature.clone())) {
+            return Err(BindError::Duplicate);
+        }
+        batch.push((name, signature, target));
+    }
+    Ok(batch)
 }

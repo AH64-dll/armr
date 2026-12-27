@@ -40,6 +40,7 @@ pkg_check_modules(ISOMR_GLES REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(ISOMR_SDL2 REQUIRED IMPORTED_TARGET sdl2)
 find_package(Threads REQUIRED)
 find_package(JNI REQUIRED COMPONENTS JVM)
+find_package(Java REQUIRED COMPONENTS Runtime)
 
 if(ISOMR_RAPIDJSON110_INCLUDE_DIR)
     set(isomr_rapidjson_include "${ISOMR_RAPIDJSON110_INCLUDE_DIR}")
@@ -64,8 +65,9 @@ target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC
-    aarch64_guest_session.cpp
-    aarch64_profile_runtime.cpp
+    dynarmic_adapter.cpp
+    native_profile.cpp
+    ../../../games/ctr.diagnostics.cpp
     rust_dl.cpp
     bionic_jumps.cpp
     bionic_runtime.cpp
@@ -86,7 +88,7 @@ add_library(ArmrRuntimeCore STATIC
     guest_jni.cpp
     host_audio.cpp
     host_platform.cpp
-    import_registry.cpp
+    rust_registry.cpp
     host_window_sdl.cpp
     native_gles.cpp
     native_opensles.cpp)
@@ -94,8 +96,6 @@ target_compile_features(ArmrRuntimeCore PUBLIC cxx_std_20)
 target_include_directories(ArmrRuntimeCore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_include_directories(ArmrRuntimeCore SYSTEM PUBLIC
-    ${JNI_INCLUDE_DIRS})
 target_include_directories(ArmrRuntimeCore SYSTEM PRIVATE
     "${isomr_rapidjson_include}")
 # EGL without the X11 types: only host_window_sdl.cpp talks to X11, through
@@ -106,6 +106,20 @@ target_link_libraries(ArmrRuntimeCore PUBLIC
     dynarmic PkgConfig::ISOMR_LUAJIT PkgConfig::ISOMR_VORBISFILE
     PkgConfig::ISOMR_EGL PkgConfig::ISOMR_GLES PkgConfig::ISOMR_SDL2
     Threads::Threads ${CMAKE_DL_LIBS})
+
+# Compile the same Java fixture as the Windows gate with the selected JDK.
+set(armr_probe_classes "${CMAKE_CURRENT_BINARY_DIR}/java-classes")
+set(armr_probe_source "${isomr_repo_root}/java-stubs/isomr/Probe.java")
+add_custom_command(
+    OUTPUT "${armr_probe_classes}/isomr/Probe.class"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${armr_probe_classes}"
+    COMMAND "${Java_JAVA_EXECUTABLE}" -m jdk.compiler/com.sun.tools.javac.Main
+            -encoding UTF-8 -d "${armr_probe_classes}" "${armr_probe_source}"
+    DEPENDS "${armr_probe_source}" VERBATIM)
+add_custom_target(ArmrProbeClasses DEPENDS "${armr_probe_classes}/isomr/Probe.class")
+add_executable(ArmrGuestJniDesktopSmoke guest_jni_desktop_smoke.cpp)
+target_link_libraries(ArmrGuestJniDesktopSmoke PRIVATE ArmrRuntimeCore)
+add_dependencies(ArmrGuestJniDesktopSmoke ArmrProbeClasses)
 
 add_executable(ArmrBionicJumpsSmoke bionic_jumps_fixture.cpp bionic_jumps_smoke.cpp)
 target_link_libraries(ArmrBionicJumpsSmoke PRIVATE ArmrRuntimeCore)
@@ -138,6 +152,13 @@ foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
 endforeach()
 
 enable_testing()
+# Starting the guest runtime also initializes SDL, even for a JVM probe.
+add_test(NAME desktop-jni COMMAND sh -c
+    "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$@\"; else exec xvfb-run -a \"$@\"; fi"
+    desktop-jni $<TARGET_FILE:ArmrGuestJniDesktopSmoke>
+    "${JAVA_JVM_LIBRARY}" "${armr_probe_classes}")
+set_tests_properties(desktop-jni PROPERTIES TIMEOUT 60
+    ENVIRONMENT "ISOMR_ALLOW_SOFTWARE_GLES=1")
 add_test(NAME aarch64 COMMAND ArmrAarch64Smoke)
 add_test(NAME bionic-files COMMAND ArmrBionicFilesSmoke)
 add_test(NAME bionic-waitable-timer COMMAND ArmrBionicWaitableTimerSmoke)

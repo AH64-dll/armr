@@ -46,6 +46,37 @@ pub(crate) fn cstr(mem: &impl ReadGuest, base: u64, max: usize) -> Result<Vec<u8
     unreachable!()
 }
 
+/// Read the bounded NewStringUTF input without assuming when the caller
+/// wants to validate modified UTF-8.
+pub fn read_utf_bytes(mem: &impl ReadGuest, address: u64) -> Result<Vec<u8>, DispatchError> {
+    cstr(mem, address, MAX_NEW_STRING_UTF_BYTES)
+}
+
+/// Decode the little-endian jchar array supplied to NewString.
+pub fn read_utf16(
+    mem: &impl ReadGuest,
+    address: u64,
+    length: i32,
+) -> Result<JavaString, DispatchError> {
+    let count = usize::try_from(length).map_err(|_| DispatchError::InvalidLength)?;
+    if count > MAX_UTF16_UNITS {
+        return Err(DispatchError::InvalidLength);
+    }
+    let mut raw = vec![0; count * 2];
+    if !raw.is_empty()
+        && (address == 0
+            || address.checked_add((raw.len() - 1) as u64).is_none()
+            || !mem.read(address, &mut raw))
+    {
+        return Err(DispatchError::BadAddress);
+    }
+    let units: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    Ok(JavaString::from_units(&units).map_err(Error::from)?)
+}
+
 /// Dispatch precisely the supported subset of JNI 1.6 slots. A missing
 /// operation is distinct from a valid Java null, false, or void return.
 pub fn call(
@@ -117,34 +148,12 @@ pub fn call(
             let name = vm.object_type(thread, env, r)?.to_owned();
             vm.find_class(thread, env, &name)?.raw()
         }
-        163 => {
-            let count =
-                usize::try_from(args[1] as i32).map_err(|_| DispatchError::InvalidLength)?;
-            if count > MAX_UTF16_UNITS {
-                return Err(DispatchError::InvalidLength);
-            }
-            let mut raw = vec![0; count * 2];
-            if !raw.is_empty()
-                && (args[0] == 0
-                    || args[0].checked_add((raw.len() - 1) as u64).is_none()
-                    || !mem.read(args[0], &mut raw))
-            {
-                return Err(DispatchError::BadAddress);
-            }
-            let units: Vec<u16> = raw
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect();
-            vm.new_string(
-                thread,
-                env,
-                JavaString::from_units(&units).map_err(Error::from)?,
-            )?
-            .raw()
-        }
+        163 => vm
+            .new_string(thread, env, read_utf16(mem, args[0], args[1] as i32)?)?
+            .raw(),
         164 => vm.string(thread, env, r)?.units().len() as u64,
         167 => {
-            let raw = cstr(mem, args[0], MAX_NEW_STRING_UTF_BYTES)?;
+            let raw = read_utf_bytes(mem, args[0])?;
             vm.new_string(
                 thread,
                 env,

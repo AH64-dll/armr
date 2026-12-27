@@ -36,15 +36,175 @@ Source lives in `native-runtime/win/`:
 | Entry points | `aarch64/ctr_entry_probe.cpp` (`--game` host), `aarch64/candy_entry_probe.cpp`, `../../launcher/main.cpp` |
 | Profiles and scripts | `aarch64/game_profile.*`, `aarch64/game_script.cpp` (LuaJIT host) |
 | Loading | `armr-elf`, `armr-runtime/src/elf/`, `dl.rs`, native adapters `aarch64/rust_elf.cpp` and `rust_dl.cpp` |
-| Execution | `aarch64/aarch64_guest_session.cpp`, `aarch64_profile_runtime.cpp` (Dynarmic sessions, breakpoints, budgets) |
+| Execution | `armr-runtime/src/cpu.rs`, `cpu/`, `profile.rs`, native adapters `aarch64/dynarmic_adapter.cpp` and `native_profile.cpp` |
 | Memory | `armr-runtime/src/heap/`, `space.rs`, `arena.rs`, native adapter `aarch64/rust_memory.cpp` |
-| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state and TLS, linked through `aarch64/rust_modules.cpp`), `aarch64/bionic_*.cpp` (thread lifecycle, synchronization and jumps) |
-| Imports | `aarch64/import_registry.cpp` |
-| Java/JNI | `aarch64/guest_jni.cpp` |
+| libc | `../../crates/armr-runtime` (Rust: math, strings, formatting, stdio, locales, log, mappings, files, assets, time, process, signals, thread state, TLS, worker lifecycle and synchronization, linked through `aarch64/rust_modules.cpp`), `aarch64/native_workers.cpp` (host callbacks) and `bionic_jumps.cpp` |
+| Imports | `armr-runtime/src/registry.rs`, `registry/trace.rs` and the callback adapter `aarch64/rust_registry.cpp` |
+| Java/JNI | `armr-jni`, `armr-runtime/src/jni/` and `aarch64/guest_jni.cpp` |
 | Graphics | `aarch64/native_gles.cpp` |
-| Audio (paced, silent) | `aarch64/native_opensles.cpp` |
+| Audio | `aarch64/native_opensles.cpp` and `armr-audio-host` |
 | Window | `ui/game_window.cpp` |
 | Host fast paths | `aarch64/host_inflate.*`, `pvz_inflate_host.cpp`, `candy_*_host.cpp` |
+
+## Java compatibility classes
+
+ABI 11 connects the host to `armr-jni` for JNI descriptors, modified UTF-8
+and AArch64 variadic arguments. A guest NewStringUTF input is limited to
+4,096 bytes. NewString accepts up to 4,096 UTF-16 code units, which may
+require 12,288 bytes in canonical modified UTF-8. Embedded zero and
+unpaired surrogate code units survive the conversion.
+
+The live host uses `armr-runtime/src/jni/table.rs` to select the import
+name for each JavaVM and JNIEnv slot, including unsupported calls. The
+registry still assigns the actual stub addresses. The same directory
+contains separate modules for Android classes. Static fields are looked up
+by declaring class and name after validating the field ID and signature.
+The Rust reference module writes the guest object header, class and payload
+in one allocation.
+
+ABI 12 adds Rust storage for byte, int and long arrays. Copies belong to
+the underlying object identity, so a global alias can release a local
+reference's copy. JNI_COMMIT copies back and keeps the buffer. JNI_ABORT
+discards pending edits. Critical copies cover the entire array and write
+a single jboolean to isCopy. Rust also tracks local frames and pending
+exceptions per runtime and guest attachment.
+
+ABI 13 moves object arrays into the Rust store. Each slot holds an
+immutable snapshot with identity, type, method and string bytes. Repeated
+initial values share one snapshot. The final slot release queues a check
+for remaining local and global references. The host drains those checks
+iteratively so deeply nested arrays do not recurse on the host stack.
+Cycles survive until runtime shutdown.
+
+ABI 14 puts the four local and global class and object tables in
+`jni/handles.rs`. The compatibility runtime uses one class loader and
+interns class identities until shutdown. The real JVM backend keeps its
+own loader semantics. Object identity counts track local and global
+aliases separately from references held by array slots. Releasing an
+attachment no longer scans every local and global object.
+
+A deleted local compatibility
+handle keeps its guest memory pinned until shutdown. Recovering an inline
+class transfers the block back to the live table so teardown releases it
+once.
+
+ABI 15 gives methods and fields separate Rust tables in `jni/members.rs`.
+Their keys contain the declaring class identity, static flag, name and
+signature. Names and signatures remain byte strings to preserve modified
+UTF-8. Reflection and ordinary lookup share the same guest IDs. The
+tables allocate those IDs from the guest heap and release them at VM
+shutdown. C++ copies the selected record for dispatch under the JNI lock.
+
+ABI 16 replaces the native record pointers and their destructor callbacks
+with Rust-owned class names, method IDs and object contents in
+`jni/payload.rs`. Text belongs to object identity. Mutating a builder
+through a global reference updates its local aliases and any array slots
+holding that identity. Once no handles or array slots remain, Rust drops
+the text. Native dispatchers copy the data they need while under the JNI
+lock. The StringBuilder and StringBuffer append handlers encode Java
+characters as UTF-16 units in modified UTF-8, including embedded zero.
+
+ABI 17 dispatches selected framework methods in `jni/dispatch.rs`. It
+looks up the member ID, matches the class, signature and JNI call kind,
+and reads general arguments through the guest address space. Unmatched
+calls continue through the remaining host handlers. Matched calls report
+invalid arguments to the guest-call boundary.
+
+The Integer and Long handlers preserve signed values and Java narrowing
+rules. Uri.encode converts Java UTF-16 to UTF-8 before percent encoding.
+Intent getters without extras return the supplied default. File and
+StatFs report the mounted volume's byte and block counts using statvfs.
+An empty compatibility path selects the guest data mount.
+
+ABI 18 replaces the desktop JVM adapter with `jni/desktop.rs` and
+`desktop_abi.rs`. Only the desktop smoke test starts a JVM. It loads a
+host-selected JDK by absolute path. The guest receives opaque handles,
+and Rust checks thread ownership, call shape and receiver type before a
+Java call. Each method ID holds a global reference to its declaring
+class until deletion. Only threads attached by the bridge are detached
+by it. Shutdown requires the creator thread and empty handle tables.
+The backend supports zero-argument object calls and zero-argument
+instance void calls. It does not execute Android bytecode.
+
+ABI 19 decodes guest native methods in `armr-jni/src/native.rs` before
+taking the host JNI lock. The host rechecks the class reference under
+the lock and commits the batch to `jni/natives.rs`. Duplicate keys,
+malformed descriptors, null or unaligned PCs and capacity errors leave
+existing registrations intact. The registry returns guest addresses
+only. It checks handle generations, while the CPU session handles
+execution. The portable NativeActivity driver additionally binds
+registrations to executable mapping identities.
+
+ABI 20 shares the portable NewString and NewStringUTF input readers
+with the live runtime. The compatibility path defers validation of
+short modified UTF-8 inputs until the first read. Rust checks local
+ownership, resolves global aliases and pins each character copy until
+the matching release or shutdown. A release must match the original
+object and encoding. The compatibility exception-message fallback
+uses a null UTF reference for both acquisition and release. String
+contents are no longer printed when a guest requests a copy.
+
+ABI 21 supplies the current attachment to Rust member dispatch.
+Local object arguments must belong to that attachment. String.equals
+compares string contents, and length and hashCode use UTF-16 code units.
+Injected MotionEvent data lives alongside object payloads. Each copy
+has its own identity and remains usable after the original reference
+is deleted. The single-contact model returns the supplied event time
+for both down and event time. Transformations are still unsupported.
+
+ABI 22 returns typed objects and int arrays from the Rust dispatcher.
+InputDevice and MotionRange use ordinary object payloads for their ID
+and axis. The single touchscreen reports the same ID and source as
+MotionEvent. Only its X and Y ranges are available, using the logical
+DisplayMetrics dimensions. Queries for an unknown device, mismatched
+source or unsupported axis return null.
+
+SharedPreferences uses the ABI 22 object reply for named files and
+editors. Committed values are scoped to one runtime and preference file.
+Editor aliases share a pending change set until apply or commit. Clear
+runs before all pending writes, and a null string removes the key. A
+single typed value per key prevents stale values from another type.
+The compatibility implementation supports int, long, boolean and string.
+It returns the supplied default for missing or mismatched types. Commit
+acknowledges the in-memory update only. There is no disk persistence.
+
+The Rust JNI policy parser appends each .compat file only after validating
+all its rules. Earlier matches win. If no rule matches, the host consults
+the profile's Lua handlers. During a handler, ctx.file_size(path) looks up
+a regular file under a guest mount and returns nil for an inaccessible path.
+ctx.set_longs(ref, ...) writes one to sixteen values to the start of a
+long array and returns false if the reference or capacity is invalid.
+These functions expire when the handler returns.
+
+## CPU sessions and import dispatch
+
+ABI 10 separates registry ownership from implementation of the registered
+handlers. Rust allocates symbols and builds the AArch64 service stubs for
+all callable imports. Data symbols do not consume an immediate. The host
+seals the registry before execution. The journal tracks 64 dispatches by
+sequence number, so a delayed completion cannot overwrite a newer call.
+JNI histories are local to the calling host thread. The native adapter
+retains the C++ handlers that still use `std::function`.
+
+Rust stages integer and vector registers independently, aligns spilled
+arguments on the guest stack and clears reused stack space within the
+allocation. It drives execution slices, counts ticks, assigns exclusive
+monitor processors, samples PCs and checks data transfers. Fast heap
+reads check access permissions before supplying demand-zero bytes.
+The low compatibility window and synthetic return address apply only to
+data reads. Low writes are discarded, while the return address is read-only.
+
+The Rust profile owns initializer and finalizer order and caches separate
+sessions for attached calls and guest callbacks. A nested call uses a
+temporary session while the outer session is busy. Detach removes both
+cache entries. A running call retains its native handle until it returns.
+
+`armr_cpu.h` connects these services to Dynarmic. Native code still sets up
+the JIT, installs breakpoints, delivers register snapshots and memory
+watch metadata, samples host threads and invokes the host's JNI and loader
+callbacks. Optional build-specific diagnostic breakpoints live in
+`games/ctr.diagnostics.cpp`. They install on the owning thread and track
+installation on the session itself.
 
 ## ELF loading and libdl
 

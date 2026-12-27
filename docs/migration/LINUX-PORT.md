@@ -95,16 +95,17 @@ UndefinedBehaviorSanitizer on Linux.
   starts and stops games. `xtask/linux_core.sh` builds it and the sound
   library next to the host.
 
-52 of the 65 original translation units now compile on Linux. The 13 that do
-not are the game-window shell and the programs that need Win32:
+The Linux gate includes `guest_jni_desktop_smoke.cpp` with the Rust JVM
+adapter and a JDK 17+ Java fixture. The game-window shell and several
+programs still need platform work:
 
 * `ui/game_window.cpp`, `ui/chat_head_overlay.cpp` (the ARMR shell with
   title bar, toolbar and overlay; the plain SDL window replaces it on Linux
   for now)
 * the other probes and tools: `candy_entry_probe.cpp` (the dedicated Candy
   Crush host), `elf64_probe.cpp`, `profile_probe.cpp`, `armr_call_view.cpp`
-* smokes that need Win32: `chat_head_smoke.cpp`, `bionic_jumps_smoke.cpp`,
-  `candy_entry_smoke.cpp`, `thread_smoke.cpp`, `guest_jni_desktop_smoke.cpp`
+* smokes that need Win32 include `chat_head_smoke.cpp`,
+  `candy_entry_smoke.cpp` and `thread_smoke.cpp`
   (P6, P7)
 * `candy_webp_103_shim.cpp` (needs the pinned libwebp 1.0.3 source; builds
   once the Linux script fetches it)

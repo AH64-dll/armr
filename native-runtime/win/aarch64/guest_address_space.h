@@ -47,6 +47,8 @@ public:
 
     GuestHeap* heap() const { return heap_; }
 
+    const ArmrSpace* get() const { return &space_; }
+
 private:
     GuestHeap* heap_;
     ArmrSpace space_;

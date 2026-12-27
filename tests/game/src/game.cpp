@@ -511,6 +511,271 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void JNICALL NativeProbe(JNIEnv*, jclass) {}
+
+void CheckJniNatives(JNIEnv* env) {
+    auto type = env->FindClass("dev/armr/testgame/NativeProbe");
+    const JNINativeMethod method{"probe", "()V", reinterpret_cast<void*>(NativeProbe)};
+    const JNINativeMethod duplicate[]{method, method};
+    Check("jni-register", type && env->RegisterNatives(type, &method, 1) == JNI_OK &&
+          env->RegisterNatives(type, duplicate, 2) == JNI_ERR &&
+          env->RegisterNatives(type, &method, 1) == JNI_OK);
+    Check("jni-unregister", type && env->UnregisterNatives(type) == JNI_OK &&
+          env->UnregisterNatives(type) == JNI_OK);
+    env->DeleteLocalRef(type);
+}
+
+void CheckJniMembers(JNIEnv* env) {
+    auto one = env->FindClass("dev/armr/testgame/Metadata");
+    auto field = env->GetStaticFieldID(one, "count", "I");
+    auto method = env->GetMethodID(one, "length", "()J");
+    env->DeleteLocalRef(one);
+    auto two = env->FindClass("dev/armr/testgame/Metadata");
+    auto second = env->GetStaticFieldID(two, "count", "I");
+    auto instance = env->GetFieldID(two, "count", "I");
+    Check("jni-field-id", field && field == second && instance &&
+          instance != field && instance == env->GetFieldID(two, "count", "I"));
+    auto overload = env->GetMethodID(two, "length", "(I)J");
+    auto class_method = env->GetStaticMethodID(two, "length", "()J");
+    Check("jni-method-id", method && method == env->GetMethodID(two, "length", "()J") &&
+          overload && overload != method && class_method && class_method != method);
+    env->DeleteLocalRef(two);
+}
+
+void CheckJniHandles(JNIEnv* env) {
+    auto first = env->FindClass("java/lang/String");
+    auto other = env->FindClass("java/lang/Object");
+    auto global = env->NewGlobalRef(first);
+    env->DeleteLocalRef(first);
+    auto second = env->FindClass("java/lang/String");
+    Check("jni-class-identity", global && second && other &&
+          env->IsSameObject(global, second) && !env->IsSameObject(second, other));
+    env->DeleteGlobalRef(global);
+    env->DeleteLocalRef(second);
+    env->DeleteLocalRef(other);
+
+    auto a = env->NewStringUTF("equal");
+    auto b = env->NewStringUTF("equal");
+    auto alias = env->NewGlobalRef(a);
+    auto copy = env->NewLocalRef(alias);
+    env->DeleteLocalRef(a);
+    Check("jni-alias-identity", alias && copy && b &&
+          env->IsSameObject(alias, copy) && !env->IsSameObject(copy, b));
+    env->DeleteGlobalRef(alias);
+    env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(b);
+}
+
+void CheckJniObjects(JNIEnv* env) {
+    jclass object = env->FindClass("java/lang/Object");
+    jlongArray inner = env->NewLongArray(1);
+    jlong value = 0x123456789LL;
+    env->SetLongArrayRegion(inner, 0, 1, &value);
+    jobjectArray outer = env->NewObjectArray(2, object, inner);
+    env->DeleteLocalRef(inner);
+    env->SetObjectArrayElement(outer, 0, nullptr);
+    auto child = static_cast<jlongArray>(env->GetObjectArrayElement(outer, 1));
+    env->SetObjectArrayElement(outer, 1, nullptr);
+    jlong actual = 0;
+    if (child) env->GetLongArrayRegion(child, 0, 1, &actual);
+    Check("jni-nested-array", actual == value && env->GetArrayLength(outer) == 2 &&
+          !env->GetObjectArrayElement(outer, 0));
+    env->DeleteLocalRef(child);
+    jstring item = env->NewStringUTF("inside");
+    env->SetObjectArrayElement(outer, 0, item);
+    auto alias = static_cast<jobjectArray>(env->NewGlobalRef(outer));
+    env->DeleteLocalRef(item);
+    env->DeleteLocalRef(outer);
+    auto copy = static_cast<jstring>(env->GetObjectArrayElement(alias, 0));
+    env->DeleteGlobalRef(alias);
+    const char* bytes = copy ? env->GetStringUTFChars(copy, nullptr) : nullptr;
+    Check("jni-object-array-alias", bytes && strcmp(bytes, "inside") == 0);
+    if (bytes) env->ReleaseStringUTFChars(copy, bytes);
+    env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(object);
+}
+
+void CheckJniLocals(JNIEnv* env) {
+    bool pushed = env->PushLocalFrame(2) == JNI_OK;
+    jstring saved = nullptr;
+    if (pushed) {
+        env->NewStringUTF("temporary");
+        if (env->PushLocalFrame(1) == JNI_OK) {
+            auto child = env->NewStringUTF("keep");
+            saved = static_cast<jstring>(env->PopLocalFrame(child));
+        }
+        saved = static_cast<jstring>(env->PopLocalFrame(saved));
+    }
+    Check("jni-nested-frames", saved && env->GetStringLength(saved) == 4);
+    if (saved) env->DeleteLocalRef(saved);
+
+    auto type = env->FindClass("java/lang/IllegalStateException");
+    const bool thrown = type && env->ThrowNew(type, "armr-test") == JNI_OK;
+    const bool pending = env->ExceptionCheck();
+    auto first = env->ExceptionOccurred();
+    auto second = env->ExceptionOccurred();
+    if (first) env->DeleteLocalRef(first);
+    const bool retained = env->ExceptionCheck();
+    env->ExceptionClear();
+    const bool cleared = !env->ExceptionCheck();
+    Check("jni-exception-alias", thrown && pending && first && second &&
+          first != second && retained && cleared && env->IsInstanceOf(second, type));
+    if (second) env->DeleteLocalRef(second);
+    if (type) env->DeleteLocalRef(type);
+}
+
+void CheckJniArrays(JNIEnv* env) {
+    // One element beyond the old fixed 1 MiB critical scratch buffer.
+    constexpr jsize length = 131073;
+    jlongArray numbers = env->NewLongArray(length);
+    const jlong seed = 0x123456789LL;
+    if (numbers) env->SetLongArrayRegion(numbers, length - 1, 1, &seed);
+    jboolean flags[4] = {JNI_FALSE, 7, 8, 9};
+    auto* copy = numbers ? static_cast<jlong*>(
+        env->GetPrimitiveArrayCritical(numbers, flags)) : nullptr;
+    const bool read = copy && copy[length - 1] == seed;
+    if (copy) {
+        copy[length - 1] = seed + 1;
+        env->ReleasePrimitiveArrayCritical(numbers, copy, 0);
+    }
+    jlong updated = 0;
+    if (numbers) env->GetLongArrayRegion(numbers, length - 1, 1, &updated);
+    Check("jni-critical-long", read && updated == seed + 1);
+    Check("jni-copy-flag-width", flags[0] == JNI_TRUE && flags[1] == 7 &&
+          flags[2] == 8 && flags[3] == 9);
+    if (numbers) env->DeleteLocalRef(numbers);
+
+    jintArray ints = env->NewIntArray(3);
+    auto alias = ints ? static_cast<jintArray>(env->NewGlobalRef(ints)) : nullptr;
+    jint* values = ints ? env->GetIntArrayElements(ints, nullptr) : nullptr;
+    if (values) {
+        values[1] = 17;
+        env->ReleaseIntArrayElements(ints, values, JNI_COMMIT);
+        values[1] = 99;
+        env->ReleaseIntArrayElements(alias ? alias : ints, values, JNI_ABORT);
+    }
+    jint observed = 0;
+    if (alias) env->GetIntArrayRegion(alias, 1, 1, &observed);
+    Check("jni-commit-abort-alias", observed == 17);
+    if (alias) env->DeleteGlobalRef(alias);
+    if (ints) env->DeleteLocalRef(ints);
+}
+
+void CheckInputDevice(JNIEnv* env) {
+    auto cls = env->FindClass("android/view/InputDevice");
+    auto ids_method = env->GetStaticMethodID(cls, "getDeviceIds", "()[I");
+    auto get = env->GetStaticMethodID(cls, "getDevice", "(I)Landroid/view/InputDevice;");
+    auto ids = static_cast<jintArray>(env->CallStaticObjectMethod(cls, ids_method));
+    jint id = -1;
+    if (ids && env->GetArrayLength(ids) == 1)
+        env->GetIntArrayRegion(ids, 0, 1, &id);
+    auto device = env->CallStaticObjectMethod(cls, get, id);
+    auto get_id = env->GetMethodID(cls, "getId", "()I");
+    auto supports = env->GetMethodID(cls, "supportsSource", "(I)Z");
+    Check("jni-input-device", device && id > 0 &&
+          env->CallIntMethod(device, get_id) == id &&
+          env->CallBooleanMethod(device, supports, 0x1002) &&
+          !env->CallBooleanMethod(device, supports, 0x2002) &&
+          !env->CallStaticObjectMethod(cls, get, id + 1));
+    auto range = env->GetMethodID(cls, "getMotionRange",
+        "(II)Landroid/view/InputDevice$MotionRange;");
+    auto x = env->CallObjectMethod(device, range, 0, 0x1002);
+    auto y = env->CallObjectMethod(device, range, 1, 0x1002);
+    Check("jni-input-unsupported", !env->CallObjectMethod(device, range, 0, 0x2002) &&
+          !env->CallObjectMethod(device, range, 99, 0x1002));
+    env->DeleteLocalRef(device);
+    auto ranges = env->FindClass("android/view/InputDevice$MotionRange");
+    auto axis = env->GetMethodID(ranges, "getAxis", "()I");
+    auto span = env->GetMethodID(ranges, "getRange", "()F");
+    Check("jni-input-ranges", x && y && env->CallIntMethod(x, axis) == 0 &&
+          env->CallIntMethod(y, axis) == 1 &&
+          env->CallFloatMethod(x, span) == 1280.0f &&
+          env->CallFloatMethod(y, span) == 720.0f);
+    env->DeleteLocalRef(x);
+    env->DeleteLocalRef(y);
+    env->DeleteLocalRef(ranges);
+    env->DeleteLocalRef(ids);
+    env->DeleteLocalRef(cls);
+}
+
+void CheckJniText(JNIEnv* env) {
+    const jchar units[] = {0x41, 0, 0xd83d, 0xde00, 0xd800};
+    const unsigned char encoded[] = {0x41, 0xc0, 0x80, 0xed, 0xa0, 0xbd,
+                                     0xed, 0xb8, 0x80, 0xed, 0xa0, 0x80, 0};
+    jstring value = env->NewString(units, 5);
+    const char* bytes = value ? env->GetStringUTFChars(value, nullptr) : nullptr;
+    Check("jni-modified-utf8", bytes && env->GetStringLength(value) == 5 &&
+          env->GetStringUTFLength(value) == 12 &&
+          memcmp(bytes, encoded, sizeof(encoded)) == 0);
+    jboolean flags[] = {JNI_FALSE, 0x55};
+    auto alias = static_cast<jstring>(env->NewGlobalRef(value));
+    const jchar* copy = alias ? env->GetStringChars(alias, flags) : nullptr;
+    Check("jni-string-alias", copy && flags[0] == JNI_TRUE && flags[1] == 0x55 &&
+          memcmp(copy, units, sizeof(units)) == 0);
+    auto cls = env->FindClass("java/lang/String");
+    auto length = env->GetMethodID(cls, "length", "()I");
+    auto equals = env->GetMethodID(cls, "equals", "(Ljava/lang/Object;)Z");
+    auto hash = env->GetMethodID(cls, "hashCode", "()I");
+    auto empty = env->GetMethodID(cls, "isEmpty", "()Z");
+    auto duplicate = env->NewString(units, 5);
+    auto blank = env->NewStringUTF("");
+    unsigned expected = 0;
+    for (auto unit : units) expected = expected * 31 + unit;
+    Check("jni-string-methods", length && equals && hash && empty && duplicate &&
+          blank && env->CallIntMethod(alias, length) == 5 &&
+          static_cast<unsigned>(env->CallIntMethod(value, hash)) == expected &&
+          env->CallBooleanMethod(value, equals, duplicate) &&
+          !env->CallBooleanMethod(value, equals, blank) &&
+          !env->CallBooleanMethod(value, equals, cls) &&
+          env->CallBooleanMethod(blank, empty));
+    env->DeleteLocalRef(blank);
+    env->DeleteLocalRef(duplicate);
+    env->DeleteLocalRef(cls);
+    if (copy) env->ReleaseStringChars(value, copy);
+    if (bytes) env->ReleaseStringUTFChars(alias ? alias : value, bytes);
+    if (alias) env->DeleteGlobalRef(alias);
+    if (value) env->DeleteLocalRef(value);
+
+    jchar wide[4096];
+    for (auto& ch : wide) ch = 0x4e2d;
+    value = env->NewString(wide, 4096);
+    const jchar* text = value ? env->GetStringChars(value, nullptr) : nullptr;
+    Check("jni-utf16-capacity", text && env->GetStringLength(value) == 4096 &&
+          env->GetStringUTFLength(value) == 12288 &&
+          memcmp(wide, text, sizeof(wide)) == 0);
+    if (text) env->ReleaseStringChars(value, text);
+    if (value) env->DeleteLocalRef(value);
+}
+
+void CheckJniFields(JNIEnv* env) {
+    const auto check_int = [env](const char* cls, const char* name, jint expected) {
+        jclass type = env->FindClass(cls);
+        if (!type) return false;
+        jfieldID field = env->GetStaticFieldID(type, name, "I");
+        const bool ok = field && env->GetStaticIntField(type, field) == expected;
+        env->DeleteLocalRef(type);
+        return ok;
+    };
+    Check("jni-audio-flags",
+          check_int("android/media/AudioManager", "GET_DEVICES_INPUTS", 1) &&
+          check_int("android/media/AudioManager", "GET_DEVICES_OUTPUTS", 2) &&
+          check_int("android/media/AudioDeviceInfo", "TYPE_WIRED_HEADSET", 3) &&
+          check_int("android/media/AudioDeviceInfo", "TYPE_WIRED_HEADPHONES", 4));
+    Check("jni-signed-field",
+          check_int("android/content/pm/ActivityInfo",
+                    "SCREEN_ORIENTATION_UNSPECIFIED", -1));
+    jclass context = env->FindClass("android/content/Context");
+    jfieldID token = context ? env->GetStaticFieldID(
+        context, "TELEPHONY_SERVICE", "Ljava/lang/String;") : nullptr;
+    auto service = token ? static_cast<jstring>(
+        env->GetStaticObjectField(context, token)) : nullptr;
+    const char* text = service ? env->GetStringUTFChars(service, nullptr) : nullptr;
+    Check("jni-context-service", text && strcmp(text, "phone") == 0);
+    if (text) env->ReleaseStringUTFChars(service, text);
+    if (service) env->DeleteLocalRef(service);
+    if (context) env->DeleteLocalRef(context);
+}
+
 }  // namespace
 
 extern "C" {
@@ -528,12 +793,222 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     report = fopen((std::string(path) + "/report.txt").c_str(), "w");
     env->ReleaseStringUTFChars(data_dir, path);
     Check("jni-string", report != nullptr);
+    CheckJniFields(env);
+    CheckJniText(env);
+    CheckInputDevice(env);
+    CheckJniArrays(env);
+    CheckJniLocals(env);
+    CheckJniHandles(env);
+    CheckJniMembers(env);
+    CheckJniNatives(env);
+    CheckJniObjects(env);
     CheckLibc();
     CheckProcess();
     CheckCpp();
     CheckThreads();
     CheckFiles();
     Check("sound-start", StartSound());
+}
+
+// Exercise both AAPCS64 argument banks and interleaved stack spills.
+JNIEXPORT jlong JNICALL armr_test_arguments(
+    JNIEnv* env, jlong a, jdouble b, jlong c, jfloat d, jlong e, jdouble f,
+    jlong g, jfloat h, jlong i, jdouble j, jlong k, jfloat l, jlong m,
+    jdouble n, jlong o, jfloat p, jdouble q, jlong r, jfloat s) {
+    const bool ok = env && a == 1 && b == 2.5 && c == 3 && d == 4.5f &&
+                    e == 5 && f == 6.5 && g == 7 && h == 8.5f &&
+                    i == 9 && j == 10.5 && k == 11 && l == 12.5f &&
+                    m == 13 && n == 14.5 && o == 15 && p == 16.5f &&
+                    q == 17.5 && r == 18 && s == 19.5f;
+    Check("mixed-register-stack-call", ok);
+    return ok ? 42 : 0;
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
+    JNIEnv* env, jclass, jobject context) {
+    if (env->PushLocalFrame(32) != JNI_OK) {
+        Check("jni-preferences-frame", false);
+        return;
+    }
+    auto cls = env->FindClass("android/content/Context");
+    auto prefs = env->FindClass("android/content/SharedPreferences");
+    auto editor = env->FindClass("android/content/SharedPreferences$Editor");
+    auto open = env->GetMethodID(cls, "getSharedPreferences",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences;");
+    auto edit = env->GetMethodID(prefs, "edit", "()Landroid/content/SharedPreferences$Editor;");
+    auto contains = env->GetMethodID(prefs, "contains", "(Ljava/lang/String;)Z");
+    auto getInt = env->GetMethodID(prefs, "getInt", "(Ljava/lang/String;I)I");
+    auto getLong = env->GetMethodID(prefs, "getLong", "(Ljava/lang/String;J)J");
+    auto getString = env->GetMethodID(prefs, "getString",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    auto putInt = env->GetMethodID(editor, "putInt",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;");
+    auto putLong = env->GetMethodID(editor, "putLong",
+        "(Ljava/lang/String;J)Landroid/content/SharedPreferences$Editor;");
+    auto putString = env->GetMethodID(editor, "putString",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;");
+    auto clear = env->GetMethodID(editor, "clear", "()Landroid/content/SharedPreferences$Editor;");
+    auto apply = env->GetMethodID(editor, "apply", "()V");
+    auto commit = env->GetMethodID(editor, "commit", "()Z");
+    auto file = env->NewStringUTF("first");
+    auto key = env->NewStringUTF("key");
+    auto other = env->NewStringUTF("other");
+    auto first = env->CallObjectMethod(context, open, file, 0);
+    auto second = env->CallObjectMethod(context, open, other, 0);
+    auto a = env->CallObjectMethod(first, edit);
+    auto b = env->CallObjectMethod(first, edit);
+    auto chained = env->CallObjectMethod(a, putInt, key, -42);
+    env->CallObjectMethod(b, putString, key, other);
+    Check("jni-preferences-pending", env->IsSameObject(a, chained) &&
+          !env->CallBooleanMethod(first, contains, key) &&
+          env->CallIntMethod(first, getInt, key, 71) == 71);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-apply", env->CallIntMethod(first, getInt, key, 0) == -42 &&
+          !env->CallBooleanMethod(second, contains, key));
+    auto ok = env->CallBooleanMethod(b, commit);
+    auto stored = static_cast<jstring>(env->CallObjectMethod(first, getString, key, nullptr));
+    const char* text = stored ? env->GetStringUTFChars(stored, nullptr) : nullptr;
+    Check("jni-preferences-commit", ok && text && strcmp(text, "other") == 0);
+    if (text) env->ReleaseStringUTFChars(stored, text);
+    constexpr jlong number = 0x123456789aLL;
+    env->CallObjectMethod(a, putLong, other, number);
+    env->CallObjectMethod(a, clear);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-clear", !env->CallBooleanMethod(first, contains, key) &&
+          env->CallLongMethod(first, getLong, other, jlong{0}) == number);
+    env->CallObjectMethod(a, putString, other, nullptr);
+    env->CallVoidMethod(a, apply);
+    Check("jni-preferences-remove", !env->CallBooleanMethod(first, contains, other));
+    env->PopLocalFrame(nullptr);
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMotion(
+    JNIEnv* env, jclass, jobject event) {
+    auto cls = env->FindClass("android/view/MotionEvent");
+    auto obtain = env->GetStaticMethodID(cls, "obtain",
+        "(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;");
+    auto x = env->GetMethodID(cls, "getX", "()F");
+    auto y = env->GetMethodID(cls, "getY", "(I)F");
+    auto action = env->GetMethodID(cls, "getActionMasked", "()I");
+    auto time = env->GetMethodID(cls, "getEventTime", "()J");
+    auto source = env->GetMethodID(cls, "isFromSource", "(I)Z");
+    auto copy = obtain ? env->CallStaticObjectMethod(cls, obtain, event) : nullptr;
+    Check("jni-motion-copy", copy && !env->IsSameObject(event, copy));
+    env->DeleteLocalRef(event);
+    Check("jni-motion-data", copy && x && y && action && time && source &&
+          env->CallFloatMethod(copy, x) == 12.25f &&
+          env->CallFloatMethod(copy, y, 0) == 36.5f &&
+          env->CallIntMethod(copy, action) == 2 &&
+          env->CallLongMethod(copy, time) == 12345678901LL &&
+          env->CallBooleanMethod(copy, source, 0x1002) &&
+          !env->CallBooleanMethod(copy, source, 0x2002));
+    if (copy) env->DeleteLocalRef(copy);
+    env->DeleteLocalRef(cls);
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(
+    JNIEnv* env, jclass, jobject file, jobject volume, jobject intent) {
+    auto longs = env->FindClass("java/lang/Long");
+    auto box = env->GetStaticMethodID(longs, "valueOf", "(J)Ljava/lang/Long;");
+    auto unbox = env->GetMethodID(longs, "longValue", "()J");
+    auto narrow = env->GetMethodID(longs, "intValue", "()I");
+    const jlong n = -0x100000003LL;
+    auto value = env->CallStaticObjectMethod(longs, box, n);
+    Check("jni-boxed-long", value && env->CallLongMethod(value, unbox) == n &&
+          env->CallIntMethod(value, narrow) == -3);
+
+    auto ints = env->FindClass("java/lang/Integer");
+    auto integer = env->CallStaticObjectMethod(
+        ints, env->GetStaticMethodID(ints, "valueOf", "(I)Ljava/lang/Integer;"), -57);
+    auto decimal = static_cast<jstring>(env->CallObjectMethod(
+        integer, env->GetMethodID(ints, "toString", "()Ljava/lang/String;")));
+    const char* digits = decimal ? env->GetStringUTFChars(decimal, nullptr) : nullptr;
+    Check("jni-boxed-int", digits && strcmp(digits, "-57") == 0 &&
+          env->CallLongMethod(integer, env->GetMethodID(ints, "longValue", "()J")) == -57);
+    if (digits) env->ReleaseStringUTFChars(decimal, digits);
+
+    auto uri = env->FindClass("android/net/Uri");
+    auto encode = env->GetStaticMethodID(uri, "encode",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    const jchar units[] = {0, 0xd83d, 0xde00, '/', ' ', '%'};
+    auto encoded = static_cast<jstring>(env->CallStaticObjectMethod(
+        uri, encode, env->NewString(units, 6), env->NewStringUTF("/")));
+    const char* bytes = encoded ? env->GetStringUTFChars(encoded, nullptr) : nullptr;
+    Check("jni-uri-utf8", bytes && strcmp(bytes, "%00%F0%9F%98%80/%20%25") == 0);
+    if (bytes) env->ReleaseStringUTFChars(encoded, bytes);
+
+    const auto read = [env](jobject object, const char* name) {
+        auto cls = env->GetObjectClass(object);
+        auto id = env->GetMethodID(cls, name, "()J");
+        return env->CallLongMethod(object, id);
+    };
+    const jlong total = read(file, "getTotalSpace");
+    const jlong size = read(volume, "getBlockSizeLong");
+    const jlong blocks = read(volume, "getBlockCountLong");
+    Check("jni-volume", total > 0 && size > 0 && blocks == total / size &&
+          read(volume, "getTotalBytes") == total &&
+          read(file, "getUsableSpace") <= total);
+
+    auto cls = env->GetObjectClass(intent);
+    auto key = env->NewStringUTF("absent");
+    auto get_int = env->GetMethodID(cls, "getIntExtra", "(Ljava/lang/String;I)I");
+    auto get_long = env->GetMethodID(cls, "getLongExtra", "(Ljava/lang/String;J)J");
+    auto get_bool = env->GetMethodID(cls, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
+    Check("jni-intent-defaults", env->CallIntMethod(intent, get_int, key, -1) == -1 &&
+          env->CallLongMethod(intent, get_long, key, n) == n &&
+          env->CallBooleanMethod(intent, get_bool, key, JNI_TRUE) == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkBuilder(
+    JNIEnv* env, jclass, jobject builder) {
+    auto cls = env->GetObjectClass(builder);
+    auto append = env->GetMethodID(cls, "append", "(C)Ljava/lang/StringBuilder;");
+    auto append_text = env->GetMethodID(
+        cls, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;");
+    auto as_string = env->GetMethodID(cls, "toString", "()Ljava/lang/String;");
+    auto array = env->NewObjectArray(1, cls, builder);
+    auto alias = env->NewGlobalRef(builder);
+    env->CallObjectMethod(alias, append, 0x20ac);
+    env->CallObjectMethod(builder, append, 0);
+    auto empty = env->NewStringUTF("");
+    env->CallObjectMethod(alias, append_text, empty);
+    const auto check = [&](jobject receiver) {
+        auto text = static_cast<jstring>(env->CallObjectMethod(receiver, as_string));
+        const jchar* units = text ? env->GetStringChars(text, nullptr) : nullptr;
+        const bool ok = units && env->GetStringLength(text) == 2 &&
+                        units[0] == 0x20ac && units[1] == 0;
+        if (units) env->ReleaseStringChars(text, units);
+        if (text) env->DeleteLocalRef(text);
+        return ok;
+    };
+    Check("jni-builder-alias", check(builder) && check(alias));
+    env->DeleteLocalRef(builder);
+    env->DeleteGlobalRef(alias);
+    auto recovered = env->GetObjectArrayElement(array, 0);
+    env->DeleteLocalRef(array);
+    Check("jni-builder-array", recovered && check(recovered));
+    env->DeleteLocalRef(recovered);
+    env->DeleteLocalRef(empty);
+    env->DeleteLocalRef(cls);
+}
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMetadata(
+    JNIEnv* env, jclass, jobject target) {
+    jclass cls = env->GetObjectClass(target);
+    auto length = env->GetMethodID(cls, "length", "()J");
+    Check("jni-mounted-size", length && env->CallLongMethod(target, length) == 23);
+    auto describe = env->GetMethodID(
+        cls, "describe", "(Ljava/lang/String;[J)Ljava/lang/String;");
+    jlongArray output = env->NewLongArray(3);
+    jlong values[] = {0, 0, 99};
+    env->SetLongArrayRegion(output, 0, 3, values);
+    auto name = static_cast<jstring>(env->CallObjectMethod(
+        target, describe, env->NewStringUTF("key"), output));
+    env->GetLongArrayRegion(output, 0, 3, values);
+    const char* text = name ? env->GetStringUTFChars(name, nullptr) : nullptr;
+    Check("jni-script-array", text && strcmp(text, "hello") == 0 &&
+          values[0] == 23 && values[1] == 7 && values[2] == 99);
+    if (text) env->ReleaseStringUTFChars(name, text);
 }
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_resize(JNIEnv*, jclass,

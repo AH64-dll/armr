@@ -4,6 +4,140 @@
 **Integration** uses pull requests into `main`. The owner merges.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 
+## JNI (M5 step 8, in progress)
+
+`rust-guest-jni` stacks on #10. ABI 11 links `armr-jni` into the host.
+The first changes split Android fields and selected methods by class and
+unify JNI table construction. The 233 environment slots include four
+reserved slots, 121 implemented slots and 108 unsupported slots. Several
+narrow integer calls share a handler. The import count remains 999, with
+473 handlers registered directly from Rust.
+
+The test game exercises audio flags and device IDs, signed static fields,
+the Context service token, modified UTF-8 and a maximum-size UTF-16 string.
+See [Java compatibility classes](../ARCHITECTURE.md#java-compatibility-classes).
+At the first checkpoint, 297 workspace tests, both Clippy targets, formatting,
+inventory and seven native Linux programs passed. The software GLES run
+passed 53 checks with 181 frames, two touches, 144 audio callbacks and
+921,600 lit pixels at frame 120. The original ELF fixture caught two
+regressions during the port. Static fields reject an unrelated class,
+and short malformed strings are rejected at decode time as before.
+
+ABI 12 moves byte, int and long arrays, local frames, pending exceptions
+and .compat parsing into Rust. A critical array copy previously stopped
+at one MiB and overwrote three bytes beyond isCopy. The ARM64 fixture
+checks the last element beyond that boundary, guard bytes, aliases,
+commit and abort. It also checks local frame promotion and exception
+identity. The host no longer answers unrelated long methods with a
+constant asset size. Profile code can query files under guest mounts
+and fill a checked long array. Commit `4a7bffe` passed 302 Rust tests, both
+Clippy targets, seven Linux programs and 60 ARM64 checks. Software GLES
+recorded 181 frames, 921,600 lit pixels at frame 120, two touches and 140
+audio callbacks.
+
+ABI 13 adds object array storage, typed slot updates and retention of
+nested array identities after their original handles are deleted.
+Reference cycles are reclaimed at shutdown. Local verification passed
+303 Rust tests, both Clippy targets, formatting, inventory, seven Linux
+programs and 62 ARM64 checks. The software GLES run recorded 181 frames,
+921,600 lit pixels at frame 120, two touches and 142 audio callbacks.
+
+ABI 14 moves the four handle tables, class identity lookup, alias counts,
+deleted-class tracking and retained guest blocks to Rust. The ARM64
+fixture compares repeated class lookups across a global alias and checks
+that distinct strings with equal contents keep distinct identities.
+
+ABI 15 moves method and field records and guest ID allocation into Rust.
+Ordinary and reflected lookups share IDs. Repeated field lookups no
+longer allocate new handles. Static and instance members, overloads and
+members of different declaring classes remain distinct.
+All four CI jobs passed at `be3f093`. Local testing passed 307 Rust tests,
+seven Linux programs and 66 ARM64 checks.
+
+ABI 16 moves class and object contents into Rust. StringBuilder and
+StringBuffer append through shared object identities. Test coverage
+includes an empty string, a non-ASCII UTF-16 character, embedded zero,
+writes through a global alias and recovery from an array after the last
+standalone reference is deleted. Local verification passed 309 Rust
+tests, seven Linux programs and 68 ARM64 checks. Software GLES reported
+181 frames, 921,600 lit pixels at frame 120, two touches and 142 audio
+callbacks.
+
+ABI 17 starts routing framework methods through Rust member dispatch.
+Integer and Long use signed conversions on the correct call paths.
+Uri.encode handles zero and surrogate pairs. Intent reads the supplied
+default for missing extras. File and StatFs use the mounted filesystem
+instead of returning a constant capacity for every long method. At
+`37771b0` all four CI jobs passed, with 312 local Rust tests, seven
+Linux programs and 73 ARM64 checks.
+
+ABI 18 moves VM loading, reference and method ownership, thread attachment
+and the desktop JNI call boundary into Rust. The Linux gate now runs the
+same in-process Java probe as Windows. Added checks cover wrong receiver
+types, mismatched signatures, deletion of the original class handle and
+refusal to shut down with outstanding resources. The compatibility host
+still needs its remaining method dispatch and lifecycle code migrated.
+
+ABI 19 moves RegisterNatives and UnregisterNatives storage and batch
+validation to Rust. The compatibility host uses the same LP64 parser as
+the portable JNI driver. Replacements keep their numeric ID and advance
+the generation. Resets no longer recycle stale IDs. The ARM64 fixture
+checks duplicate rejection, replacement and idempotent unregister.
+
+ABI 20 moves string input, length, character copies and release
+(slots 163–170) into Rust. The ARM64 game acquires a UTF-16 copy
+through a global alias, checks the one-byte isCopy output and releases
+both encodings through the opposite alias. Unit tests cover stale
+copies, cross-thread local access, wrong encodings and cleanup.
+
+ABI 21 moves String.equals, String.length and MotionEvent data and
+accessors to Rust. String.hashCode and isEmpty now return Java results.
+Event data is reclaimed with the last alias or retained array element.
+The ARM64 checks cover string comparisons, hashes, event copying,
+source masks, coordinates and a timestamp wider than 32 bits.
+
+ABI 22 moves touchscreen discovery and coordinate ranges to Rust and
+removes both C++ lookup tables. The ARM64 fixture enumerates the
+touchscreen, checks source filtering and reads both ranges after
+deleting the device reference. Dimensions follow the default logical
+surface, which is still fixed at 1280 by 720.
+
+SharedPreferences now uses Rust member dispatch and object cleanup
+without changing the ABI. The ARM64 fixture exercises independent
+editors, file isolation, apply, commit, clear and removal. Preferences
+remain in memory until runtime shutdown. Float, string sets, listeners
+and persistent storage remain open.
+
+## Import registry and CPU sessions (M5 step 7)
+
+The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,
+stub generation, journal, thread-local dispatch history, AAPCS64 argument
+staging, execution loop, processor allocation, guest memory routing and
+profile lifecycle into Rust. The same 473 of 999 handlers run in Rust.
+See [CPU sessions and import dispatch](../ARCHITECTURE.md#cpu-sessions-and-import-dispatch).
+
+Nested calls now borrow a temporary JIT without replacing the outer
+session's signal registration. A small guest stack no longer clears
+memory below its allocation. Protected reads fail even when demand-zero
+compatibility is enabled. The ARM64 test game exercises a mixed call
+that exhausts both register banks and checks stack arguments.
+
+All 290 workspace tests passed. Formatting, baseline inventory and Clippy
+on Linux and for the Windows target also passed. All seven Linux native
+tests passed. Five additional runs each of the jump and ELF fixtures passed.
+The ELF fixture emitted 22 call telemetry records and 10 sort records.
+The test game passed 48 checks on software GLES, including the mixed call.
+It rendered 181 frames with two touches and 147 audio callbacks. The
+present probe measured 921,600 lit pixels at frame 120. Restart and stop
+also passed.
+
+The old registry and session implementation files have been removed from
+both build paths. Native adapters still contain substantial Dynarmic
+callbacks, fault reporting, host sampling and profile integration. The
+existing optional diagnostic hooks moved to `games/ctr.diagnostics.cpp`.
+Commercial games, physical GPU output, audible playback and Windows
+gameplay remain unverified.
+
 ## Threads and synchronization (M5 step 6)
 
 The `rust-thread-lifecycle` branch stacks on #8. ABI 9 routes 49 more

@@ -137,3 +137,31 @@ pub(super) fn times(host: &Host, addr: u64, file: &File) -> Result<()> {
     }
     file.set_times(times).map_err(errno)
 }
+
+impl Files {
+    /// Resolve only absolute guest names inside a configured mount.
+    pub fn mounted_size(&self, name: &str) -> Option<u64> {
+        if !name.starts_with('/') || name.len() > self.max_path as usize || name.contains('\0') {
+            return None;
+        }
+        let loc = self.location(name).ok()?;
+        let metadata = loc.mount.dir.metadata(loc.path).ok()?;
+        metadata.is_file().then(|| metadata.len())
+    }
+}
+
+impl Files {
+    pub fn mounted_volume(&self, path: &str) -> Option<crate::jni::storage::Volume> {
+        if !path.starts_with('/') || path.len() > self.max_path as usize || path.contains('\0') {
+            return None;
+        }
+        let mount = self.location(path).ok()?.mount;
+        let stats = fs2::statvfs(&mount.root).ok()?;
+        Some(crate::jni::storage::Volume {
+            total: stats.total_space(),
+            free: stats.free_space(),
+            available: stats.available_space(),
+            unit: stats.allocation_granularity().max(1),
+        })
+    }
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aarch64_guest_session.h"
+#include "armr_cpu.h"
 #include "rust_files.h"
 #include "bionic_time.h"
 #include "guest_jni.h"
@@ -221,42 +222,8 @@ private:
     std::unordered_map<std::uint64_t, std::weak_ptr<Aarch64GuestSession>>
         signal_sessions_;
     mutable std::mutex signal_sessions_mutex_;
-    // Comparator/callback executor cache. Imports such as bsearch/qsort and
-    // JNI callbacks invoke guest code through executor_factory; creating a
-    // fresh Aarch64GuestSession (1 MiB stack + full Dynarmic jit state) per
-    // call dominated Unity/IL2CPP startup, which issues tens of thousands of
-    // metadata bsearches. One persistent session per guest thread keeps the
-    // jit block cache warm across calls. A slot marked in_use falls back to a
-    // one-shot session so nested guest calls (bsearch inside a comparator)
-    // stay safe.
-    struct SharedExecutor {
-        std::shared_ptr<Aarch64GuestSession> session;
-        std::atomic<bool> in_use{false};
-    };
-    std::unordered_map<std::uint64_t, std::shared_ptr<SharedExecutor>>
-        executor_sessions_;
-    std::mutex executor_sessions_mutex_;
-    // Attached-thread call session cache. JNI registered-native and
-    // address calls invoked on a guest-attached thread (e.g. il2cpp's
-    // System.Reflection Method.invoke, issued tens of thousands of times
-    // during CTR content deserialization) previously built a fresh
-    // Aarch64GuestSession (1 MiB stack + full Dynarmic jit state) per call.
-    // One persistent session per guest thread, reused across calls, removes
-    // that per-call alloc/jit-warm cost. A slot marked in_use falls back to a
-    // one-shot session so nested attached calls (a reflectively-invoked
-    // method that itself invokes Method.invoke) cannot deadlock on
-    // call_mutex_.
-    std::unordered_map<std::uint64_t, std::shared_ptr<SharedExecutor>>
-        attached_call_sessions_;
-    std::mutex attached_call_sessions_mutex_;
-    // ISOMR_RAISE_PROBE diagnostics: sessions created before libil2cpp
-    // loads cannot take raise breakpoints; each Call wrapper lazily
-    // installs them on its own session (breakpoints are owner-bound).
-    static bool RaiseProbeEnabled();
-    void EnsureMainRaiseProbe();
-    std::function<bool(Aarch64GuestSession*)> raise_probe_install_fn_;
-    std::unordered_set<Aarch64GuestSession*> raise_probe_done_;
-    std::mutex raise_probe_mutex_;
+    void TraceRoutine(std::uint64_t function, bool ok) const;
+    void InstallDiagnostics(Aarch64GuestSession* session) const;
     // ISOMR_PC_SAMPLE=1: host-side PC sampler. A detached thread polls every
     // registered session's program_counter() every few ms and bins the PCs
     // that sit inside guest code (i.e. actively executing guest work, not
@@ -271,19 +238,19 @@ private:
     std::mutex pc_sampler_mutex_;
     std::unordered_map<std::uint64_t, std::uint64_t> pc_sampler_hist_;
     std::uint64_t pc_sampler_total_ = 0;
+    bool Step(ArmrProfileStep op, std::string* error,
+              std::span<const std::uint64_t> values = {}) const;
+    bool Loaded() const { return armr_profile_query(profile_.get(), ARMR_PROFILE_LOADED) != 0; }
+    bool Owner() const { return armr_profile_query(profile_.get(), ARMR_PROFILE_OWNER) != 0; }
+    bool Ready() const { return armr_profile_query(profile_.get(), ARMR_PROFILE_READY) != 0; }
+    std::unique_ptr<ArmrProfile, decltype(&armr_profile_destroy)> profile_;
     Aarch64ProfileRuntimeConfig config_;
     std::unique_ptr<Aarch64ExclusiveMonitor> exclusive_monitor_;
     std::unique_ptr<BionicRuntime> runtime_;
     std::unique_ptr<Elf64ModuleSet> modules_;
     std::unique_ptr<Aarch64GuestSession> main_session_;
-    std::vector<std::uint64_t> initializers_;
     std::uint64_t entry_point_ = 0;
-    bool load_attempted_ = false;
-    bool loaded_ = false;
-    bool initializers_attempted_ = false;
-    bool initializers_ran_ = false;
     bool main_attached_ = false;
-    std::thread::id load_thread_{};
 };
 
 }  // namespace isomr

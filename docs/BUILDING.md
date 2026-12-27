@@ -13,7 +13,7 @@ separate and described at the end of this page.
 | CMake 3.20+ and Ninja | Both must be on `PATH` (the VS installer can provide them) |
 | PowerShell 7 (`pwsh`) | Windows PowerShell 5.1 also works for the build itself |
 | Git | Used to verify pinned dependency revisions |
-| JDK 17+ | Only `javac` is used, to compile one small JNI test class |
+| JDK 17+ | Compiles the Java probe and supplies the JVM for the desktop JNI test |
 | [Rust](https://rustup.rs) (rustup) | Builds parts of the runtime, the `armr` command and the sound library `armr_audio_host.dll`. The pinned toolchain (1.85.1) installs itself from `rust-toolchain.toml`. |
 | [vcpkg](https://github.com/microsoft/vcpkg) | Supplies ANGLE, LuaJIT, libvorbis, Boost headers and Dear ImGui |
 
@@ -123,8 +123,10 @@ Mesa and `xvfb` so the graphics test also runs without a desktop); leave it
 out once they are installed.
 The script fetches Dynarmic at the pinned revision into `.armr-work/`,
 applies the runtime's Dynarmic patch, builds into
-`native-runtime/linux/build/` and runs the seven host tests with `ctest`. It
-needs no game files. The graphics test opens a hidden window on your
+`native-runtime/linux/build/` and runs eight host tests with `ctest`.
+The `desktop-jni` test loads the JDK's JVM library and exercises the
+in-process bridge with `java-stubs/isomr/Probe.java`. The normal game
+host uses the compatibility runtime. These tests need no game files. The graphics test opens a hidden window on your
 desktop, or on a virtual X server when there is no desktop.
 
 To run the test game, install the Android NDK, set `ANDROID_NDK_HOME`, and run
