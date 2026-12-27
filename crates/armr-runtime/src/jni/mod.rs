@@ -145,6 +145,7 @@ pub mod desktop;
 pub mod dispatch;
 pub mod handles;
 pub mod members;
+pub mod natives;
 mod numbers;
 pub mod objects;
 pub mod payload;

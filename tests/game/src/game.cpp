@@ -511,6 +511,20 @@ bool PixelIs(float x, float y, int r, int g, int b) {
     return same;
 }
 
+void JNICALL NativeProbe(JNIEnv*, jclass) {}
+
+void CheckJniNatives(JNIEnv* env) {
+    auto type = env->FindClass("dev/armr/testgame/NativeProbe");
+    const JNINativeMethod method{"probe", "()V", reinterpret_cast<void*>(NativeProbe)};
+    const JNINativeMethod duplicate[]{method, method};
+    Check("jni-register", type && env->RegisterNatives(type, &method, 1) == JNI_OK &&
+          env->RegisterNatives(type, duplicate, 2) == JNI_ERR &&
+          env->RegisterNatives(type, &method, 1) == JNI_OK);
+    Check("jni-unregister", type && env->UnregisterNatives(type) == JNI_OK &&
+          env->UnregisterNatives(type) == JNI_OK);
+    env->DeleteLocalRef(type);
+}
+
 void CheckJniMembers(JNIEnv* env) {
     auto one = env->FindClass("dev/armr/testgame/Metadata");
     auto field = env->GetStaticFieldID(one, "count", "I");
@@ -722,6 +736,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     CheckJniLocals(env);
     CheckJniHandles(env);
     CheckJniMembers(env);
+    CheckJniNatives(env);
     CheckJniObjects(env);
     CheckLibc();
     CheckProcess();

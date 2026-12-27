@@ -78,6 +78,12 @@ types, mismatched signatures, deletion of the original class handle and
 refusal to shut down with outstanding resources. The compatibility host
 still needs its remaining method dispatch and lifecycle code migrated.
 
+ABI 19 moves RegisterNatives and UnregisterNatives storage and batch
+validation to Rust. The compatibility host uses the same LP64 parser as
+the portable JNI driver. Replacements keep their numeric ID and advance
+the generation. Resets no longer recycle stale IDs. The ARM64 fixture
+checks duplicate rejection, replacement and idempotent unregister.
+
 ## Import registry and CPU sessions (M5 step 7)
 
 The `rust-cpu-sessions` branch stacks on #9. ABI 10 moves the symbol table,

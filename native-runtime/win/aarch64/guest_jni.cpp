@@ -322,7 +322,6 @@ constexpr std::uint32_t kJniVersion16 = 0x00010006U;
 // phases (deserialization loops that marshal object refs per record).
 std::atomic<std::uint64_t> ref_op_counts[3];
 constexpr std::size_t kMaximumObjectArrayLength = 1024U * 1024U;
-constexpr std::size_t kMaximumRegisteredNativeMethods = 4096;
 
 std::chrono::steady_clock::time_point UiTaskReadyAt(
     std::uint64_t delay_milliseconds) {
@@ -336,13 +335,6 @@ std::chrono::steady_clock::time_point UiTaskReadyAt(
             static_cast<std::uint64_t>(maximum_delay.count())));
     return now + std::chrono::milliseconds(bounded_delay);
 }
-
-struct GuestJniNativeMethod {
-    std::uint64_t name;
-    std::uint64_t signature;
-    std::uint64_t function;
-};
-static_assert(sizeof(GuestJniNativeMethod) == 24);
 
 enum class CompatibilityReferenceKind {
     kClass,
@@ -611,7 +603,7 @@ GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
       refs_(armr_refs_create(), armr_refs_destroy),
       heap_(heap), address_space_(address_space),
       thread_state_(thread_state), files_(files), backend_(backend) {
-    if (!arrays_ || !locals_ || !policy_ || !refs_ ||
+    if (!natives_ || !arrays_ || !locals_ || !policy_ || !refs_ ||
         !method_references_.store || !field_references_.store)
         throw std::bad_alloc();
 }
@@ -784,74 +776,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
 
             const std::int32_t count = static_cast<std::int32_t>(
                 static_cast<std::uint32_t>((*registers)[3]));
-            if (count < 0 ||
-                static_cast<std::uint32_t>(count) >
-                    kMaximumRegisteredNativeMethods) {
+            ArmrNativeBatch* raw = nullptr;
+            const int result = armr_natives_stage(
+                address_space_->get(), (*registers)[2], count, &raw);
+            std::unique_ptr<ArmrNativeBatch, decltype(&armr_natives_discard)>
+                batch(raw, armr_natives_discard);
+            if (result < 0) {
+                SetError(call_error,
+                         "guest JNI RegisterNatives table or metadata is unreadable");
+                return false;
+            }
+            if (!result) {
                 (*registers)[0] = JniResult(kJniError);
                 return true;
             }
-            if (count == 0) {
-                (*registers)[0] = JniResult(kJniOk);
-                return true;
-            }
-            if ((*registers)[2] == 0) {
-                SetError(call_error,
-                         "guest JNI RegisterNatives method array is null");
-                return false;
-            }
-
-            std::vector<RegisteredNativeMethod> staged;
-            try {
-                staged.reserve(static_cast<std::size_t>(count));
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI RegisterNatives staging allocation failed");
-                return false;
-            }
-            for (std::int32_t index = 0; index < count; ++index) {
-                const std::size_t offset =
-                    static_cast<std::size_t>(index) *
-                    sizeof(GuestJniNativeMethod);
-                if ((*registers)[2] >
-                    std::numeric_limits<std::uint64_t>::max() - offset) {
-                    SetError(call_error,
-                             "guest JNI RegisterNatives method array overflowed");
-                    return false;
-                }
-                GuestJniNativeMethod method{};
-                if (!address_space_->Read((*registers)[2] + offset, &method,
-                                          sizeof(method))) {
-                    SetError(call_error,
-                             "guest JNI RegisterNatives method array is unreadable");
-                    return false;
-                }
-                std::string name;
-                std::string signature;
-                if (!ReadGuestText(address_space_, method.name,
-                                   "native method name", &name, call_error) ||
-                    !ReadGuestText(address_space_, method.signature,
-                                   "native method signature", &signature,
-                                   call_error))
-                    return false;
-                if (method.function == 0 || !IsMethodSignature(signature)) {
-                    (*registers)[0] = JniResult(kJniError);
-                    return true;
-                }
-                const bool duplicate = std::any_of(
-                    staged.begin(), staged.end(),
-                    [&](const RegisteredNativeMethod& candidate) {
-                        return candidate.name == name &&
-                               candidate.signature == signature;
-                    });
-                if (duplicate) {
-                    (*registers)[0] = JniResult(kJniError);
-                    return true;
-                }
-                staged.push_back(RegisteredNativeMethod{
-                    {}, class_type, std::move(name), std::move(signature),
-                    method.function});
-            }
-
             const std::lock_guard lock(mutex_);
             const std::optional<std::string_view> current_type =
                 ClassTypeLocked((*registers)[1]);
@@ -861,62 +799,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI RegisterNatives class became invalid");
                 return false;
             }
-            std::size_t additions = 0;
-            for (const RegisteredNativeMethod& method : staged) {
-                const auto existing = std::find_if(
-                    registered_native_methods_.begin(),
-                    registered_native_methods_.end(),
-                    [&](const RegisteredNativeMethod& candidate) {
-                        return candidate.class_type == method.class_type &&
-                               candidate.name == method.name &&
-                               candidate.signature == method.signature;
-                    });
-                if (existing == registered_native_methods_.end()) ++additions;
-            }
-            if (additions > kMaximumRegisteredNativeMethods -
-                                registered_native_methods_.size()) {
-                (*registers)[0] = JniResult(kJniError);
-                return true;
-            }
-            std::vector<RegisteredNativeMethod> updated;
-            try {
-                updated = registered_native_methods_;
-                updated.reserve(updated.size() + additions);
-            } catch (const std::bad_alloc&) {
-                SetError(call_error,
-                         "guest JNI RegisterNatives registry allocation failed");
-                return false;
-            }
-            std::uint64_t next_id = next_registered_native_id_;
-            for (RegisteredNativeMethod& method : staged) {
-                const auto existing = std::find_if(
-                    updated.begin(), updated.end(),
-                    [&](const RegisteredNativeMethod& candidate) {
-                        return candidate.class_type == method.class_type &&
-                               candidate.name == method.name &&
-                               candidate.signature == method.signature;
-                    });
-                if (existing != updated.end()) {
-                    if (existing->handle.generation ==
-                        std::numeric_limits<std::uint64_t>::max()) {
-                        (*registers)[0] = JniResult(kJniError);
-                        return true;
-                    }
-                    existing->function = method.function;
-                    ++existing->handle.generation;
-                    continue;
-                }
-                if (next_id == 0 ||
-                    next_id == std::numeric_limits<std::uint64_t>::max()) {
-                    (*registers)[0] = JniResult(kJniError);
-                    return true;
-                }
-                method.handle = RegisteredNativeHandle{next_id++, 1};
-                updated.push_back(std::move(method));
-            }
-            registered_native_methods_.swap(updated);
-            next_registered_native_id_ = next_id;
-            (*registers)[0] = JniResult(kJniOk);
+            (*registers)[0] = JniResult(armr_natives_commit(
+                natives_.get(), JniText(class_type), batch.get())
+                ? kJniOk : kJniError);
             return true;
         };
     const auto from_reflected_method =
@@ -1046,12 +931,8 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI UnregisterNatives class is invalid");
                 return false;
             }
-            std::erase_if(
-                registered_native_methods_,
-                [&](const RegisteredNativeMethod& method) {
-                    return method.class_type == *class_type;
-                });
-            (*registers)[0] = JniResult(kJniOk);
+            (*registers)[0] = JniResult(armr_natives_remove(
+                natives_.get(), JniText(*class_type)) ? kJniOk : kJniError);
             return true;
         };
     const auto get_static_method_id =
@@ -13434,8 +13315,10 @@ bool GuestJni::Shutdown(std::string* error) {
             return false;
     }
     armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, 0, 0);
-    registered_native_methods_.clear();
-    next_registered_native_id_ = 1;
+    if (!armr_natives_remove(natives_.get(), {})) {
+        SetError(error, "guest JNI native registry reset failed");
+        return false;
+    }
     const auto drain = [this, error](auto& table, ArmrRefKind kind, bool global) {
         while (const auto ref = armr_refs_query(refs_.get(), ARMR_REF_FIRST, kind, 0)) {
             const auto record = table.find(ref);
@@ -13540,29 +13423,32 @@ std::uint64_t GuestJni::vm_address() const {
 
 std::size_t GuestJni::registered_native_count() const {
     const std::lock_guard lock(mutex_);
-    return registered_native_methods_.size();
+    return armr_natives_list(natives_.get(), nullptr, 0);
 }
 
 std::vector<GuestJni::RegisteredNativeDescriptor>
 GuestJni::RegisteredNativesForClass(std::string_view class_type) const {
-    const std::lock_guard lock(mutex_);
-    std::vector<RegisteredNativeDescriptor> descriptors;
-    for (const RegisteredNativeMethod& method : registered_native_methods_) {
-        if (method.class_type != class_type) continue;
-        descriptors.push_back(RegisteredNativeDescriptor{
-            method.class_type, method.name, method.signature});
-    }
+    auto descriptors = AllRegisteredNatives();
+    std::erase_if(descriptors, [&](const auto& d) {
+        return d.class_type != class_type;
+    });
     return descriptors;
 }
 
 std::vector<GuestJni::RegisteredNativeDescriptor>
 GuestJni::AllRegisteredNatives() const {
     const std::lock_guard lock(mutex_);
+    std::vector<ArmrNativeDescriptor> views(
+        armr_natives_list(natives_.get(), nullptr, 0));
+    if (armr_natives_list(natives_.get(), views.data(), views.size()) !=
+        views.size()) return {};
     std::vector<RegisteredNativeDescriptor> descriptors;
-    descriptors.reserve(registered_native_methods_.size());
-    for (const RegisteredNativeMethod& method : registered_native_methods_) {
+    descriptors.reserve(views.size());
+    for (const auto& view : views) {
         descriptors.push_back(RegisteredNativeDescriptor{
-            method.class_type, method.name, method.signature});
+            std::string(view.type.data, view.type.length),
+            std::string(view.name.data, view.name.length),
+            std::string(view.signature.data, view.signature.length)});
     }
     return descriptors;
 }
@@ -13572,15 +13458,12 @@ GuestJni::FindRegisteredNative(std::string_view class_type,
                                std::string_view name,
                                std::string_view signature) const {
     const std::lock_guard lock(mutex_);
-    const auto found = std::find_if(
-        registered_native_methods_.begin(), registered_native_methods_.end(),
-        [&](const RegisteredNativeMethod& method) {
-            return method.class_type == class_type && method.name == name &&
-                   method.signature == signature;
-        });
-    return found != registered_native_methods_.end()
-               ? std::optional<RegisteredNativeHandle>(found->handle)
-               : std::nullopt;
+    RegisteredNativeHandle handle{};
+    handle.id = armr_natives_find(natives_.get(),
+        {JniText(class_type), JniText(name), JniText(signature)},
+        &handle.generation);
+    if (!handle.id) return std::nullopt;
+    return handle;
 }
 
 std::optional<std::uint64_t> GuestJni::FindRegisteredNativeFunction(
@@ -13599,18 +13482,14 @@ bool GuestJni::ResolveRegisteredNativeTarget(RegisteredNativeHandle handle,
                                              std::uint64_t* function,
                                              std::string* error) const {
     const std::lock_guard lock(mutex_);
-    const auto found = std::find_if(
-        registered_native_methods_.begin(), registered_native_methods_.end(),
-        [&](const RegisteredNativeMethod& method) {
-            return method.handle == handle;
-        });
-    if (function == nullptr || handle.id == 0 || handle.generation == 0 ||
-        found == registered_native_methods_.end()) {
+    const auto pc = armr_natives_resolve(
+        natives_.get(), handle.id, handle.generation);
+    if (!function || !pc) {
         SetError(error,
                  "registered guest JNI native handle is stale or invalid");
         return false;
     }
-    *function = found->function;
+    *function = pc;
     return true;
 }
 

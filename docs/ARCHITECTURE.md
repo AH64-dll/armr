@@ -126,6 +126,15 @@ by it. Shutdown requires the creator thread and empty handle tables.
 The backend supports zero-argument object calls and zero-argument
 instance void calls. It does not execute Android bytecode.
 
+ABI 19 decodes guest native methods in `armr-jni/src/native.rs` before
+taking the host JNI lock. The host rechecks the class reference under
+the lock and commits the batch to `jni/natives.rs`. Duplicate keys,
+malformed descriptors, null or unaligned PCs and capacity errors leave
+existing registrations intact. The registry returns guest addresses
+only. It checks handle generations, while the CPU session handles
+execution. The portable NativeActivity driver additionally binds
+registrations to executable mapping identities.
+
 The Rust JNI policy parser appends each .compat file only after validating
 all its rules. Earlier matches win. If no rule matches, the host consults
 the profile's Lua handlers. During a handler, ctx.file_size(path) looks up

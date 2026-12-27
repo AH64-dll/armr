@@ -236,7 +236,7 @@ test game and the Windows gate pass.
 | 5. ELF loader and `dlopen` | Ready for review in #8 | 3,000 | Uses `armr-elf` in the running host. Rust handles 424 of 999 imports. |
 | 6. Threads and synchronization | Ready for review in #9 | 4,200 | Rust handles 473 of 999 imports, owns worker lifetimes and runs thread-local destructors at exit. |
 | 7. Import registry and CPU sessions | Ready for review in #10 | 8,200 | Rust owns registration, call frames, execution budgets, session caching and profile lifetime. The native Dynarmic and host adapters still need shrinking. See PROGRESS.md. |
-| 8. JNI | In progress on `rust-guest-jni` | 18,000 | Rust handles class fields, strings, slot and reference layout, primitive and object arrays, local frames, exceptions, handle tables, object contents, member IDs, selected framework methods and .compat rules. The desktop JVM adapter is in Rust. Move remaining dispatch out of `guest_jni.cpp`. |
+| 8. JNI | In progress on `rust-guest-jni` | 18,000 | Rust handles class fields, strings, slot and reference layout, primitive and object arrays, local frames, exceptions, handle tables, object contents, member IDs, native registration, selected framework methods and .compat rules. The desktop JVM adapter is in Rust. Move remaining dispatch out of `guest_jni.cpp`. |
 | 9. OpenGL ES and OpenSL | `native_gles`, `native_opensles` | 15,000 | A table of entry points checked against the headers; M6 goes here |
 | 10. Scripts, host programs, window | `game_script`, `*_probe`, `ui/`, `launcher/` | 8,700 | `armr` becomes the game host |
 

@@ -6,6 +6,7 @@
 #include "armr_policy.h"
 #include "armr_refs.h"
 #include "armr_members.h"
+#include "armr_natives.h"
 #include "armr_java.h"
 #include <stdexcept>
 #include <utility>
@@ -900,15 +901,8 @@ private:
     };
     std::unordered_map<std::uint64_t, AlertDialogBuilderStorage>
         alert_dialog_builders_;
-    struct RegisteredNativeMethod {
-        RegisteredNativeHandle handle;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        std::uint64_t function = 0;
-    };
-    std::vector<RegisteredNativeMethod> registered_native_methods_;
-    std::uint64_t next_registered_native_id_ = 1;
+    std::unique_ptr<ArmrNatives, decltype(&armr_natives_destroy)> natives_{
+        armr_natives_create(), armr_natives_destroy};
     std::string uncaught_exception_build_id_;
     std::optional<std::array<std::uint8_t, 4>>
         allowed_screen_orientations_;
