@@ -152,9 +152,13 @@ foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
 endforeach()
 
 enable_testing()
-add_test(NAME desktop-jni COMMAND ArmrGuestJniDesktopSmoke
+# Starting the guest runtime also initializes SDL, even for a JVM probe.
+add_test(NAME desktop-jni COMMAND sh -c
+    "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$@\"; else exec xvfb-run -a \"$@\"; fi"
+    desktop-jni $<TARGET_FILE:ArmrGuestJniDesktopSmoke>
     "${JAVA_JVM_LIBRARY}" "${armr_probe_classes}")
-set_tests_properties(desktop-jni PROPERTIES TIMEOUT 60)
+set_tests_properties(desktop-jni PROPERTIES TIMEOUT 60
+    ENVIRONMENT "ISOMR_ALLOW_SOFTWARE_GLES=1")
 add_test(NAME aarch64 COMMAND ArmrAarch64Smoke)
 add_test(NAME bionic-files COMMAND ArmrBionicFilesSmoke)
 add_test(NAME bionic-waitable-timer COMMAND ArmrBionicWaitableTimerSmoke)
