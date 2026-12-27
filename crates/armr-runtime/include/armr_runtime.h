@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 10u
+#define ARMR_RT_VERSION 22u
 
 #ifdef __cplusplus
 extern "C" {

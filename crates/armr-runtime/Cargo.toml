@@ -12,6 +12,9 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 armr-bionic = { path = "../armr-bionic" }
 armr-elf = { path = "../armr-elf" }
+armr-jni = { path = "../armr-jni" }
+jni-sys = "=0.3.1"
+libloading = "=0.8.9"
 armr-platform = { path = "../armr-platform" }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 cap-std = "=3.4.5"

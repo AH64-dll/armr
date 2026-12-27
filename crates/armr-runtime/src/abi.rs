@@ -11,15 +11,33 @@ mod file_abi;
 mod platform;
 pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 22;
 #[path = "arena.rs"]
 pub(crate) mod arena;
 #[path = "cpu_abi.rs"]
 mod cpu_abi;
+#[path = "desktop_abi.rs"]
+mod desktop_abi;
 #[path = "elf_abi.rs"]
 pub(crate) mod elf_abi;
 #[path = "heap_abi.rs"]
 mod heap_abi;
+#[path = "jni_abi.rs"]
+mod jni_abi;
+#[path = "jni_arrays_abi.rs"]
+mod jni_arrays_abi;
+#[path = "jni_dispatch_abi.rs"]
+mod jni_dispatch_abi;
+#[path = "jni_handles_abi.rs"]
+mod jni_handles_abi;
+#[path = "jni_locals_abi.rs"]
+mod jni_locals_abi;
+#[path = "jni_members_abi.rs"]
+mod jni_members_abi;
+#[path = "jni_natives_abi.rs"]
+mod jni_natives_abi;
+#[path = "jni_strings_abi.rs"]
+mod jni_strings_abi;
 #[path = "registry_abi.rs"]
 mod registry_abi;
 #[path = "space.rs"]

@@ -300,11 +300,8 @@ add_custom_target(ArmrProbeClasses ALL
     DEPENDS "${ISOMR_PROBE_CLASSES}/isomr/Probe.class")
 
 add_executable(ArmrGuestJniDesktopSmoke
-    desktop_jvm.cpp
     guest_jni_desktop_smoke.cpp)
 target_compile_features(ArmrGuestJniDesktopSmoke PRIVATE cxx_std_20)
-target_include_directories(ArmrGuestJniDesktopSmoke PRIVATE
-    "${ISOMR_JNI_INCLUDE}" "${ISOMR_JNI_WIN32_INCLUDE}")
 target_link_libraries(ArmrGuestJniDesktopSmoke PRIVATE ArmrElf64Loader)
 add_dependencies(ArmrGuestJniDesktopSmoke ArmrProbeClasses)
 

@@ -1,6 +1,15 @@
 #pragma once
 
 #include "guest_jni_backend.h"
+#include "armr_arrays.h"
+#include "armr_locals.h"
+#include "armr_policy.h"
+#include "armr_refs.h"
+#include "armr_members.h"
+#include "armr_natives.h"
+#include "armr_java.h"
+#include <stdexcept>
+#include <utility>
 #include "import_registry.h"
 
 #include <array>
@@ -58,6 +67,9 @@ struct ScriptedJniContext {
     // Reads argument `index` out of the call's va_list (registers[3]).
     bool Arg(std::size_t index, std::uint64_t* value,
              std::string* error) const;
+    std::optional<std::uint64_t> FileSize(std::string_view path) const;
+    bool SetLongs(std::uint64_t ref, const std::uint64_t* values,
+                  std::size_t count);
     void SetResult(std::uint64_t value);
     void SetFloatResult(float value);
     void SetDoubleResult(double value);
@@ -541,9 +553,7 @@ public:
     std::optional<bool> platform_splash_visible() const;
     std::optional<bool> haptics_in_external_display_enabled() const;
     std::uint64_t haptics_vibrate_request_count() const;
-    bool has_pending_thrown_exception() const {
-        return exception_pending().reference != 0;
-    }
+    bool has_pending_thrown_exception() const;
     // Compatibility dispatch: Unity's JNIBridge protocol leaves a
     // NoSuchMethodError pending after probing an interface proxy method;
     // the Java proxy layer on Android catches and clears it. The host
@@ -612,13 +622,9 @@ public:
     bool IsObjectReferenceOfType(std::uint64_t reference,
                                  std::string_view type) const;
 
-    struct CompatOverride {
-        std::string kind;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        std::string value;
-    };
+    std::optional<bool> TryJavaCallLocked(ArmrJavaCall kind,
+                                         Aarch64ImportRegistry::Registers* registers,
+                                         std::string* error);
     bool ApplyCompatOverride(const char* kind, const std::string& class_type,
                              const std::string& name,
                              const std::string& signature, void* registers,
@@ -628,8 +634,6 @@ public:
     // only exposes locked-context operations.
     void set_scripted_jni_handler(
         std::function<bool(ScriptedJniContext&)> handler);
-    std::vector<CompatOverride> compat_overrides_;
-    bool compat_overrides_loaded_ = false;
     // Backing store for AndroidPlatform.setToStringStore/getFromStringStore
     // (the Glu platform's named-value service: storage paths and similar).
     std::unordered_map<std::string, std::string> compat_string_store_;
@@ -672,6 +676,10 @@ private:
     bool WriteGuestPointer(std::uint64_t output, std::uint64_t value,
                            std::string* error) const;
 
+    std::unique_ptr<ArmrArrays, decltype(&armr_arrays_destroy)> arrays_;
+    std::unique_ptr<ArmrLocals, decltype(&armr_locals_destroy)> locals_;
+    std::unique_ptr<ArmrPolicy, decltype(&armr_policy_destroy)> policy_;
+    std::unique_ptr<ArmrRefs, decltype(&armr_refs_destroy)> refs_;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* address_space_ = nullptr;
     BionicThreadState* thread_state_ = nullptr;
@@ -687,19 +695,51 @@ private:
         std::string type;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, ClassReference> class_references_;
-    // Local class refs already deleted once. DeleteLocalRef tolerates
-    // untracked references as a no-op (il2cpp reflection cleanup double-
-    // deletes reflected Method objects), but a second delete of a known
-    // class ref still refuses — matching the IndirectRefTable contract the
-    // smoke suite pins. Class refs are few, so the tombstone stays bounded;
-    // a reused heap address is tracked again and never reaches this set.
-    std::unordered_set<std::uint64_t> deleted_class_references_;
-    // Heap blocks of compat objects/classes whose ref entry was dropped but
-    // whose storage stayed mapped (the guest may still hold the raw
-    // address). Released at Shutdown so teardown still drains the heap.
-    std::unordered_set<std::uint64_t> retained_reference_blocks_;
-    struct MethodReference {
+    // Rust owns the records. Dispatchers copy values before calling into
+    // other handlers, which may modify the object or invalidate its handle.
+    template <typename T, ArmrRefKind Kind>
+    struct RefTable {
+        using Record = std::optional<std::pair<std::uint64_t, T>>;
+        ArmrRefs* store;
+        Record find(std::uint64_t address) const {
+            ArmrRefView view{};
+            if (!armr_refs_get(store, Kind, address, &view)) return std::nullopt;
+            T result{};
+            result.identity = view.identity;
+            result.backend = view.backend;
+            result.type.assign(view.name.data, view.name.length);
+            if constexpr (Kind == ARMR_LOCAL_OBJECT || Kind == ARMR_GLOBAL_OBJECT) {
+                result.method_reference = view.method;
+                result.string_value.assign(view.value.data, view.value.length);
+            }
+            return Record(std::in_place, address, std::move(result));
+        }
+        std::nullopt_t end() const { return std::nullopt; }
+        bool contains(std::uint64_t address) const {
+            ArmrRefView view{};
+            return armr_refs_get(store, Kind, address, &view) != 0;
+        }
+        std::size_t count(std::uint64_t address) const { return contains(address) ? 1 : 0; }
+        std::size_t size() const {
+            return static_cast<std::size_t>(
+                armr_refs_query(store, ARMR_REF_COUNT, Kind, 0));
+        }
+        void emplace(std::uint64_t address, const T& entry) {
+            ArmrRefView view{entry.identity, entry.backend, 0,
+                             {entry.type.data(), entry.type.size()}, {}};
+            if constexpr (Kind == ARMR_LOCAL_OBJECT || Kind == ARMR_GLOBAL_OBJECT) {
+                view.method = entry.method_reference;
+                view.value = {entry.string_value.data(), entry.string_value.size()};
+            }
+            if (!armr_refs_put(store, Kind, address, view))
+                throw std::logic_error("invalid or duplicate JNI reference");
+        }
+        void erase(const Record& record, bool pin = false) {
+            armr_refs_remove(store, Kind, record->first, pin);
+        }
+    };
+    RefTable<ClassReference, ARMR_LOCAL_CLASS> class_references_{refs_.get()};
+    struct MemberReference {
         std::uint64_t class_identity;
         std::string class_type;
         std::string name;
@@ -707,15 +747,24 @@ private:
         bool is_static;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, MethodReference> method_references_;
-    struct FieldReference {
-        std::uint64_t class_identity;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        bool is_static;
+    struct MemberTable {
+        std::unique_ptr<ArmrMembers, decltype(&armr_members_destroy)> store{
+            armr_members_create(), armr_members_destroy};
+        using Record = std::pair<std::uint64_t, MemberReference>;
+        std::optional<Record> find(std::uint64_t address) const;
+        std::nullopt_t end() const { return std::nullopt; }
+        bool contains(std::uint64_t address) const {
+            ArmrMemberView view{};
+            return armr_member_get(store.get(), address, &view) != 0;
+        }
+        std::size_t size() const { return armr_member_count(store.get()); }
+        std::uint64_t id(const ArmrHeap* heap, std::uint64_t identity,
+                         std::string_view type, std::string_view name,
+                         std::string_view signature, bool is_static,
+                         std::uint64_t backend = 0) const;
     };
-    std::unordered_map<std::uint64_t, FieldReference> field_references_;
+    MemberTable method_references_;
+    MemberTable field_references_;
     struct ObjectReference {
         std::uint64_t identity;
         std::uint64_t method_reference;
@@ -723,7 +772,7 @@ private:
         std::string string_value;
         GuestJniBackend::Handle backend = 0;
     };
-    std::unordered_map<std::uint64_t, ObjectReference> object_references_;
+    RefTable<ObjectReference, ARMR_LOCAL_OBJECT> object_references_{refs_.get()};
     // AndroidPlatform.scheduleEvent(JJ)V captures: the launcher loop drains
     // these and fires the matching onTimerEvent guest export, replacing the
     // Java handler thread the compat runtime does not run.
@@ -739,63 +788,10 @@ private:
     // the launcher loop completes each capture with a failure status so the
     // caller's completion (ad-load finished) still runs instead of parking.
     std::vector<std::uint64_t> pending_networker_completions_;
-    struct LocalReferenceFrame {
-        std::size_t requested_capacity = 0;
-        std::vector<std::uint64_t> created_references;
-    };
-    std::unordered_map<std::uint64_t,
-                       std::vector<LocalReferenceFrame>>
-        local_reference_frames_;
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        local_reference_owners_;
-    struct GlobalClassReference {
-        std::uint64_t identity;
-        std::string type;
-        GuestJniBackend::Handle backend = 0;
-    };
-    struct GlobalObjectReference {
-        std::uint64_t identity;
-        std::uint64_t method_reference;
-        std::string type;
-        std::string string_value;
-        GuestJniBackend::Handle backend = 0;
-    };
-    std::unordered_map<std::uint64_t, GlobalClassReference>
-        global_class_references_;
-    std::unordered_map<std::uint64_t, GlobalObjectReference>
-        global_object_references_;
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        string_character_buffers_;
-    std::unordered_map<std::uint64_t, std::uint64_t>
-        string_utf_character_buffers_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint8_t>>
-        byte_arrays_;
-    // Fields carried by MotionEvent compatibility objects so the
-    // getAction/getX/getEventTime family answers real values.
-    struct MotionEventStorage {
-        int action = 0;
-        float x = 0.0f;
-        float y = 0.0f;
-        std::int64_t event_time_ms = 0;
-    };
-    std::unordered_map<std::uint64_t, MotionEventStorage> motion_events_;
-    // Synthetic touchscreen device: Unity polls InputDevice.getDeviceIds and
-    // drops injected MotionEvents when no touch source is registered, so the
-    // splash's tap gate never opens. Map a device-object ref to its id so the
-    // getSources/getId/isVirtual family answers a real touchscreen.
-    std::unordered_map<std::uint64_t, std::uint64_t> input_devices_;
-    // InputDevice.MotionRange objects handed back by getMotionRange so Unity
-    // can read the touch axes' extent.
-    struct InputRangeStorage {
-        int axis = 0;
-        float min = 0.0f;
-        float max = 0.0f;
-    };
-    std::unordered_map<std::uint64_t, InputRangeStorage> input_ranges_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>>
-        int_arrays_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>
-        long_arrays_;
+    using GlobalClassReference = ClassReference;
+    using GlobalObjectReference = ObjectReference;
+    RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
+    RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
     struct ObjectArrayElement {
         bool is_class = false;
         std::uint64_t identity = 0;
@@ -803,12 +799,10 @@ private:
         std::string type;
         std::string string_value;
     };
-    struct ObjectArrayStorage {
-        std::string type;
-        std::string element_type;
-        std::vector<std::optional<ObjectArrayElement>> elements;
-    };
-    std::unordered_map<std::uint64_t, ObjectArrayStorage> object_arrays_;
+    static ArmrElement View(const std::optional<ObjectArrayElement>& element);
+    bool ReadElement(std::uint64_t id, std::size_t index,
+                     std::optional<ObjectArrayElement>* out) const;
+    bool ReclaimLocked(std::uint64_t identity, std::string* error);
     struct InterfaceProxyStorage {
         std::uint64_t native_handle = 0;
         std::vector<std::string> interfaces;
@@ -859,19 +853,6 @@ private:
         bool consumed = false;
     };
     std::unordered_map<std::uint64_t, ScannerStorage> scanners_;
-    struct SharedPreferencesEditorStorage {
-        std::string preference_name;
-        std::unordered_map<std::string, std::int32_t> pending_ints;
-        std::unordered_map<std::string, std::string> pending_strings;
-    };
-    std::unordered_map<std::uint64_t, SharedPreferencesEditorStorage>
-        shared_preferences_editors_;
-    std::unordered_map<
-        std::string, std::unordered_map<std::string, std::int32_t>>
-        shared_preferences_ints_;
-    std::unordered_map<
-        std::string, std::unordered_map<std::string, std::string>>
-        shared_preferences_strings_;
     struct AlertDialogBuilderStorage {
         std::string title;
         std::string message;
@@ -881,25 +862,8 @@ private:
     };
     std::unordered_map<std::uint64_t, AlertDialogBuilderStorage>
         alert_dialog_builders_;
-    struct RegisteredNativeMethod {
-        RegisteredNativeHandle handle;
-        std::string class_type;
-        std::string name;
-        std::string signature;
-        std::uint64_t function = 0;
-    };
-    std::vector<RegisteredNativeMethod> registered_native_methods_;
-    std::uint64_t next_registered_native_id_ = 1;
-    struct ByteArrayBuffer {
-        std::uint64_t identity;
-        std::size_t length;
-    };
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        byte_array_buffers_;
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        int_array_buffers_;
-    std::unordered_map<std::uint64_t, ByteArrayBuffer>
-        long_array_buffers_;
+    std::unique_ptr<ArmrNatives, decltype(&armr_natives_destroy)> natives_{
+        armr_natives_create(), armr_natives_destroy};
     std::string uncaught_exception_build_id_;
     std::optional<std::array<std::uint8_t, 4>>
         allowed_screen_orientations_;
@@ -953,16 +917,7 @@ private:
     GuestJniCompatibilityConfig compatibility_;
     std::optional<bool> haptics_in_external_display_enabled_;
     std::uint64_t haptics_vibrate_requests_ = 0;
-    // JNI pending-exception state is per-thread by specification; kept in
-    // thread_local storage so concurrent guest contexts never observe each
-    // other's exceptions.
-    struct PendingExceptionState {
-        bool pending = false;
-        std::string type;
-        std::string message;
-        std::uint64_t reference = 0;
-    };
-    static PendingExceptionState& exception_pending();
+    std::uint64_t Attachment() const;
     std::optional<bool> keep_screen_on_;
     bool startup_loading_finished_ = false;
     bool input_map_provider_initialized_ = false;
@@ -981,12 +936,12 @@ private:
     bool ff_base_sdk_initialized_ = false;
     auto FindOwnedLocalClassReferenceLocked(
         std::uint64_t reference) const
-        -> std::unordered_map<std::uint64_t,
-                              ClassReference>::const_iterator;
+        -> decltype(class_references_)::Record;
     auto FindOwnedLocalObjectReferenceLocked(
         std::uint64_t reference) const
-        -> std::unordered_map<std::uint64_t,
-                              ObjectReference>::const_iterator;
+        -> decltype(object_references_)::Record;
+    std::optional<std::uint64_t> ResolveReferenceLocked(
+        std::uint64_t reference, bool backend) const;
     bool IsClassReferenceLocked(std::uint64_t reference) const;
     // Resurrect a stale-but-live compat class ref: il2cpp hands jclass
     // values across threads and caches, so a ref whose map entry was dropped

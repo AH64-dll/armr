@@ -26,7 +26,16 @@ impl JavaString {
         if bytes.len() > MAX_NEW_STRING_UTF_BYTES {
             return Err(TextError::TooLong);
         }
-        let mut units = Vec::with_capacity(bytes.len());
+        Self::from_storage(bytes)
+    }
+
+    /// A NewString input can contain 4096 UTF-16 units. Its canonical
+    /// representation may therefore exceed the NewStringUTF input limit.
+    pub fn from_storage(bytes: &[u8]) -> Result<Self, TextError> {
+        if bytes.len() > 3 * MAX_UTF16_UNITS {
+            return Err(TextError::TooLong);
+        }
+        let mut units = Vec::with_capacity(bytes.len().min(MAX_UTF16_UNITS));
         let mut it = bytes.iter().copied();
         while let Some(head) = it.next() {
             let (mut cp, tail, minimum) = match head {
@@ -52,6 +61,9 @@ impl JavaString {
                 let shifted = cp - 0x10000;
                 units.push((0xd800 + (shifted >> 10)) as u16);
                 units.push((0xdc00 + (shifted & 1023)) as u16);
+            }
+            if units.len() > MAX_UTF16_UNITS {
+                return Err(TextError::TooLong);
             }
         }
         Ok(Self(units))
@@ -95,4 +107,19 @@ impl JavaString {
         }
         bytes
     }
+}
+
+#[test]
+fn canonical_storage_limit_is_measured_in_utf16_units() {
+    let original = JavaString::from_units(&[0x4e2d; MAX_UTF16_UNITS]).unwrap();
+    let encoded = original.modified_utf8();
+    assert_eq!(JavaString::from_storage(&encoded), Ok(original));
+    assert_eq!(
+        JavaString::from_modified_utf8(&encoded),
+        Err(TextError::TooLong)
+    );
+    assert_eq!(
+        JavaString::from_storage(&[b'a'; MAX_UTF16_UNITS + 1]),
+        Err(TextError::TooLong)
+    );
 }

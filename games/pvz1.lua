@@ -845,6 +845,18 @@ function pre_initializers()
     end
 end
 
+-- The importer extracts this pack into the writable guest mount.
+armr.jni{kind="long", name="Resources_GetAssetFileSize",
+    sig="(Ljava/lang/String;)J", fn=function(ctx)
+        return ctx.file_size("/data/main.rsb.raw") or 0
+    end}
+armr.jni{kind="string", name="Resources_GetAssetFileInfo",
+    sig="(Ljava/lang/String;[J)Ljava/lang/String;", fn=function(ctx)
+        local size = ctx.file_size("/data/main.rsb.raw")
+        if not size or not ctx.set_longs(ctx.arg(1), size, 0) then return "" end
+        return "main.rsb"
+    end}
+
 function main()
     resolve_sites()
     ENV = armr.env()
