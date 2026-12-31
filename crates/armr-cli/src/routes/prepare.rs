@@ -87,6 +87,9 @@ fn new_library(
         f.write_all(profile.as_bytes())
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;
+        // Import reopens this profile read-only. On Windows its share mode
+        // excludes writable handles, including our own after sync_all.
+        drop(f);
         let lib = Library::at(dest);
         armr_games::import(&lib, "app", apk, false)?;
         let p = lib.profile("app")?;

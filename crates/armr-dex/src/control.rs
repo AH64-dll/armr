@@ -255,6 +255,69 @@ pub(super) fn put_long(regs: &mut [Value], i: u16, n: i64) -> Result<()> {
     pair.copy_from_slice(&[Value::Long(n), Value::WideHigh]);
     Ok(())
 }
+fn object_value(value: Value) -> bool {
+    matches!(
+        value,
+        Value::Int(0)
+            | Value::Exception(_)
+            | Value::Inflater
+            | Value::OwnPackage
+            | Value::PackageManager
+            | Value::PackageInfo
+            | Value::Activity
+            | Value::Intent
+            | Value::NullBundle
+            | Value::View(_)
+            | Value::PrimitiveArray(_)
+            | Value::Resources
+            | Value::ResourceText(_)
+            | Value::Str(_)
+    )
+}
+pub(super) fn move_registers(op: u8, w: u16, extra: &[u16]) -> Result<(u16, u16)> {
+    match op {
+        0x01 | 0x04 | 0x07 => Ok(((w >> 8) & 15, w >> 12)),
+        0x02 | 0x05 | 0x08 => Ok((
+            w >> 8,
+            *extra
+                .first()
+                .ok_or_else(|| invalid("truncated DEX instruction"))?,
+        )),
+        0x03 | 0x06 | 0x09 => {
+            if w != u16::from(op) {
+                return Err(invalid("DEX 32x move has a nonzero reserved high byte"));
+            }
+            let dst = *extra
+                .first()
+                .ok_or_else(|| invalid("truncated DEX instruction"))?;
+            let src = *extra
+                .get(1)
+                .ok_or_else(|| invalid("truncated DEX instruction"))?;
+            Ok((dst, src))
+        }
+        _ => Err(invalid("not a managed DEX move opcode")),
+    }
+}
+fn move_scalar(regs: &mut [Value], dst: u16, src: u16) -> Result<()> {
+    let n = get(regs, src)?;
+    put(regs, dst, n)
+}
+fn move_wide(regs: &mut [Value], dst: u16, src: u16) -> Result<()> {
+    let n = get_long(regs, src)?;
+    put_long(regs, dst, n)
+}
+fn move_object(regs: &mut [Value], dst: u16, src: u16) -> Result<()> {
+    let value = *regs
+        .get(usize::from(src))
+        .ok_or_else(|| invalid("invalid move source register"))?;
+    if !object_value(value) {
+        return Err(invalid("uninitialized move source"));
+    }
+    *regs
+        .get_mut(usize::from(dst))
+        .ok_or_else(|| invalid("invalid move destination register"))? = value;
+    Ok(())
+}
 fn long_arithmetic(op: u8, a: i64, b: i64) -> i64 {
     match op {
         0 => a.wrapping_add(b),
@@ -298,9 +361,18 @@ pub(super) fn step(
     let a = dst & 15;
     let b = dst >> 4;
     match op {
-        0x04 => {
-            let n = get_long(regs, b)?;
-            put_long(regs, a, n)?;
+        0x01..=0x09 => {
+            let extra = code
+                .get(*pos..)
+                .ok_or_else(|| invalid("truncated DEX instruction"))?;
+            let (dst, src) = move_registers(op, w, extra)?;
+            match op {
+                0x01..=0x03 => move_scalar(regs, dst, src)?,
+                0x04..=0x06 => move_wide(regs, dst, src)?,
+                0x07..=0x09 => move_object(regs, dst, src)?,
+                _ => unreachable!(),
+            }
+            *pos += armr_package::managed_instruction_width(w)? - 1;
         }
         0x16..=0x19 => {
             let n = match op {
@@ -378,10 +450,6 @@ pub(super) fn step(
                 i32::from(code[*pos]) | (i32::from(code[*pos + 1]) << 16),
             )?;
             *pos += 2;
-        }
-        0x01 => {
-            let n = get(regs, b)?;
-            put(regs, a, n)?;
         }
         0x28..=0x2a => *pos = layout.jump(at)?,
         0x2b | 0x2c => {
@@ -485,6 +553,92 @@ mod tests {
         duplicate[8] = 0xffff;
         duplicate[9] = 0xffff;
         assert!(Layout::new(&duplicate).is_err());
+    }
+
+    #[test]
+    fn high_register_move_decoding_covers_22x_and_32x() {
+        assert_eq!(move_registers(0x01, 0x3201, &[]).unwrap(), (2, 3));
+        for op in [0x02u8, 0x05, 0x08] {
+            let w = 0xaa00 | u16::from(op);
+            assert_eq!(move_registers(op, w, &[0x1234]).unwrap(), (0xaa, 0x1234));
+            assert!(move_registers(op, w, &[]).is_err());
+        }
+        for op in [0x03u8, 0x06, 0x09] {
+            assert_eq!(
+                move_registers(op, u16::from(op), &[0x1234, 0x5678]).unwrap(),
+                (0x1234, 0x5678)
+            );
+            assert!(move_registers(op, u16::from(op) | 0x0100, &[0x1234, 0x5678]).is_err());
+            assert!(move_registers(op, u16::from(op), &[0x1234]).is_err());
+        }
+        assert!(move_registers(0x00, 0, &[]).is_err());
+    }
+
+    #[test]
+    fn high_register_moves_preserve_categories_and_frame_bounds() {
+        let mut r = [Value::Unset; 24];
+        put(&mut r, 18, 7).unwrap();
+        move_scalar(&mut r, 16, 18).unwrap();
+        assert!(r[16] == Value::Int(7));
+        assert!(move_scalar(&mut r, 24, 16).is_err());
+        assert!(move_scalar(&mut r, 16, 24).is_err());
+
+        r[18] = Value::Int(0);
+        move_object(&mut r, 16, 18).unwrap();
+        assert!(r[16] == Value::Int(0));
+        assert!(move_object(&mut r, 24, 16).is_err());
+        r[17] = Value::NullBundle;
+        move_object(&mut r, 19, 17).unwrap();
+        assert!(r[19] == Value::NullBundle);
+        r[17] = Value::Int(1);
+        assert!(move_object(&mut r, 20, 17).is_err());
+        assert!(r[20] == Value::Unset);
+        r[17] = Value::Long(9);
+        assert!(move_object(&mut r, 20, 17).is_err());
+        assert!(move_scalar(&mut r, 20, 17).is_err());
+        assert!(move_scalar(&mut r, 20, 19).is_err());
+
+        put_long(&mut r, 18, i64::MIN + 3).unwrap();
+        move_wide(&mut r, 16, 18).unwrap();
+        assert_eq!(get_long(&r, 16).unwrap(), i64::MIN + 3);
+
+        put_long(&mut r, 20, i64::MAX - 2).unwrap();
+        move_wide(&mut r, 21, 20).unwrap();
+        assert_eq!(get_long(&r, 21).unwrap(), i64::MAX - 2);
+        assert!(get_long(&r, 20).is_err());
+
+        assert!(move_wide(&mut r, 23, 16).is_err());
+        assert!(move_wide(&mut r, 16, 23).is_err());
+    }
+
+    #[test]
+    fn step_executes_high_register_moves() {
+        let mut regs = [Value::Unset; 24];
+        put(&mut regs, 18, 7).unwrap();
+        let code = [0x1002u16, 0x0012];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert!(regs[16] == Value::Int(7));
+
+        let mut wide = [Value::Unset; 24];
+        put_long(&mut wide, 18, 123_456_789).unwrap();
+        let code = [0x0006u16, 0x0010, 0x0012];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut wide, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 3);
+        assert_eq!(get_long(&wide, 16).unwrap(), 123_456_789);
+
+        let mut objects = [Value::Unset; 24];
+        objects[18] = Value::NullBundle;
+        let code = [0x1008u16, 0x0012];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut objects, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert!(objects[16] == Value::NullBundle);
     }
 
     #[test]

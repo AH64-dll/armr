@@ -821,36 +821,6 @@ impl Host {
                         "managed return does not match declared method signature",
                     ))
                 }
-                0x07 => {
-                    // move-object 12x
-                    let from = (w >> 12) as usize;
-                    let to = ((w >> 8) & 15) as usize;
-                    let value = *regs
-                        .get(from)
-                        .ok_or_else(|| invalid("invalid move source register"))?;
-                    if !matches!(
-                        value,
-                        Value::Int(0)
-                            | Value::Exception(_)
-                            | Value::Inflater
-                            | Value::OwnPackage
-                            | Value::PackageManager
-                            | Value::PackageInfo
-                            | Value::Activity
-                            | Value::Intent
-                            | Value::NullBundle
-                            | Value::View(_)
-                            | Value::PrimitiveArray(_)
-                            | Value::Resources
-                            | Value::ResourceText(_)
-                            | Value::Str(_)
-                    ) {
-                        return Err(invalid("uninitialized move source"));
-                    }
-                    *regs
-                        .get_mut(to)
-                        .ok_or_else(|| invalid("invalid move destination register"))? = value;
-                }
                 0x22 => {
                     let kind = views::view_type(program, fetch(pos)?)?;
                     pos += 1;
@@ -962,6 +932,17 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
             }
             let word = body.insns[at];
             let op = word as u8;
+            if (0x01..=0x09).contains(&op) {
+                let (dst, src) =
+                    control::move_registers(op, word, &body.insns[at + 1..at + width])?;
+                let words = if (0x04..=0x06).contains(&op) { 2 } else { 1 };
+                if [dst, src]
+                    .iter()
+                    .any(|&reg| usize::from(reg) + words > body.registers)
+                {
+                    return Err(invalid("managed move register exceeds its frame"));
+                }
+            }
             if (0x52..=0x5f).contains(&op) {
                 fields::admit(&p, body, op, usize::from(body.insns[at + 1]))?;
             }

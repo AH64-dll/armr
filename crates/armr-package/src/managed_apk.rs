@@ -11,6 +11,12 @@ use armr_types::{ArmrError, ErrorKind, Result};
 use std::path::Path;
 pub const MANAGED_APK_BYTES: u64 = 8 * 1024 * 1024;
 pub const MANAGED_APK_ENTRIES: usize = 128;
+
+fn widget_resource_id_setter(class: &str, name: &str, signature: &str) -> bool {
+    matches!(class, "android/widget/TextView" | "android/widget/EditText")
+        && name == "setText"
+        && signature == "(I)V"
+}
 pub fn owned_managed_activity(path: &Path) -> Result<ManagedProgram> {
     owned_managed_activity_for_package(path, None)
 }
@@ -116,9 +122,7 @@ pub fn owned_managed_activity_for_package(
         .used_calls
         .iter()
         .map(|&id| &program.refs[id])
-        .any(|r| {
-            r.class == "android/widget/TextView" && r.name == "setText" && r.signature == "(I)V"
-        });
+        .any(|r| widget_resource_id_setter(&r.class, &r.name, &r.signature));
     let needs_layout = program
         .used_calls
         .iter()
@@ -160,4 +164,38 @@ pub fn owned_managed_activity_for_package(
     program.explicit_window_theme = m.explicit_theme;
     program.manifest_package = Some(m.package);
     Ok(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widget_resource_id_setter;
+
+    #[test]
+    fn widget_resource_id_setter_accepts_only_exact_id_overloads() {
+        assert!(widget_resource_id_setter(
+            "android/widget/TextView",
+            "setText",
+            "(I)V"
+        ));
+        assert!(widget_resource_id_setter(
+            "android/widget/EditText",
+            "setText",
+            "(I)V"
+        ));
+        for (class, name, signature) in [
+            (
+                "android/widget/TextView",
+                "setText",
+                "(Ljava/lang/CharSequence;)V",
+            ),
+            ("android/widget/EditText", "setText", "(I)Z"),
+            ("android/widget/Button", "setText", "(I)V"),
+            ("android/widget/EditText", "append", "(I)V"),
+        ] {
+            assert!(
+                !widget_resource_id_setter(class, name, signature),
+                "{class} {name}{signature}"
+            );
+        }
+    }
 }

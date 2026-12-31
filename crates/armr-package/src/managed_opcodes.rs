@@ -1,6 +1,12 @@
 //! Widths of the explicitly supported executable DEX subset. Shared by code discovery and execution.
 use armr_types::{ArmrError, ErrorKind, Result};
 pub fn managed_instruction_width(w: u16) -> Result<usize> {
+    if matches!(w as u8, 0x03 | 0x06 | 0x09) && w != u16::from(w as u8) {
+        return Err(ArmrError::new(
+            ErrorKind::InvalidInput,
+            "DEX 32x instruction has a nonzero reserved high byte",
+        ));
+    }
     Ok(match w as u8 {
         0 if w == 0 => 1,
         0x01
@@ -39,9 +45,12 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x90..=0x92
         | 0x95..=0x97
         | 0xd8..=0xda
-        | 0xdd..=0xdf => 2,
+        | 0xdd..=0xdf
+        | 0x02
+        | 0x05
+        | 0x08 => 2,
         0x18 => 5,
-        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x6e..=0x71 | 0x74..=0x77 => 3,
+        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x03 | 0x06 | 0x09 | 0x6e..=0x71 | 0x74..=0x77 => 3,
         op => {
             return Err(ArmrError::new(
                 ErrorKind::Unsupported,
@@ -99,5 +108,16 @@ mod tests {
             assert_eq!(managed_instruction_width(op).unwrap(), 3);
         }
         assert!(managed_instruction_width(0x78).is_err());
+    }
+
+    #[test]
+    fn high_register_move_widths_match_dex_formats() {
+        for op in [0x02u16, 0x05, 0x08] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+        for op in [0x03u16, 0x06, 0x09] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 3);
+            assert!(managed_instruction_width(op | 0x0100).is_err());
+        }
     }
 }

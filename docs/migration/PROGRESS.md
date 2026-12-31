@@ -615,3 +615,24 @@ A6 remains held. Main-owned transactional late module namespace with committed-o
 ## Checkpoint protocol
 Only lead advances remote rust-migration and verified authorized main checkpoints, with no force push. Check previous main head and preserve user edits; never publish WIP defaults. Record UTC, task ID, lane, exact parent/base/change SHA, coverage delta, actual checks/platform, reviewer and blockers; preserve last verified SHA. A commit cannot contain its own hash: its file history identifies the ledger checkpoint. See full plan for criteria and resume workflow.
 
+
+### EI.19 — Windows preparation handle and DEX high-register moves (source checkpoint)
+
+Hosted run #76 verified both variants of the same owned Android Activity through
+prepare/import, its actual onCreate log and completed lifecycle on Ubuntu.
+Its AAudio pump test also confirmed one completion per error callback, with the
+correct delivery outcome; this is not a speaker-quality test. The Windows Rust
+job reached the *same* new test but could not reopen games/app.profile:
+Windows error 32. The profile writer is now closed after sync, before the
+importer reopens it with FILE_SHARE_READ. The same Windows test remains required.
+No sharing flag, synchronization, verification, or test was removed.
+
+Implemented six DEX 22x/32x move variants for scalar, object and paired-long
+registers. Bounds are checked on preparation and again when executed; the
+32x reserved high byte and reference/scalar categories remain checked. Existing
+execution, multi-DEX and call budgets are unchanged. Added category, high-frame
+and overlapping-wide checks. Managed APK resource discovery now recognizes the
+same EditText.setText(int) overload already accepted by the interpreter.
+These source changes have not yet passed the next hosted gate. They do not add
+the mixed Java/native loader, prove a publisher game runs, or deliver Google
+Play services.
