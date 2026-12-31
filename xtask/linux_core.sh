@@ -71,9 +71,15 @@ elif ! git -C "$dynarmic_dir" apply --reverse --check "$patch" 2>/dev/null; then
     exit 1
 fi
 
+owned_ffi_cmake=-DISOMR_BUILD_OWNED_DYNARMIC_FFI=OFF
+if [[ "${ISOMR_BUILD_OWNED_DYNARMIC_FFI:-0}" == "1" ]]; then
+    owned_ffi_cmake=-DISOMR_BUILD_OWNED_DYNARMIC_FFI=ON
+fi
+
 cmake -S "$repo_root/native-runtime/win/aarch64" -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DISOMR_DYNARMIC_SOURCE="$dynarmic_dir"
+    -DISOMR_DYNARMIC_SOURCE="$dynarmic_dir" \
+    "$owned_ffi_cmake"
 cmake --build "$build_dir"
 
 

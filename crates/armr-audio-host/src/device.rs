@@ -18,14 +18,24 @@ pub struct DeviceThread {
     join: Option<JoinHandle<()>>,
 }
 
+fn trace_open(stage: &str) {
+    if cfg!(target_os = "windows")
+        && std::env::var_os("ARMR_TRACE_AUDIO_OPEN").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        eprintln!("ARMR_AUDIO_OPEN stage={stage}");
+    }
+}
+
 impl DeviceThread {
     pub fn start(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<Self, String> {
+        trace_open("device-thread-start");
         let (ready_tx, ready_rx) = mpsc::channel::<Result<Arc<Shared>, String>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let join = thread::Builder::new()
             .name("armr-audio-device".into())
             .spawn(move || match open_stream(make) {
                 Ok((stream, shared)) => {
+                    trace_open("source-opened");
                     let _ = ready_tx.send(Ok(shared));
                     // Park until the owner drops us; the stream renders on
                     // the backend's own thread meanwhile.
@@ -33,6 +43,7 @@ impl DeviceThread {
                     drop(stream);
                 }
                 Err(e) => {
+                    trace_open("open-stream-failed");
                     let _ = ready_tx.send(Err(e));
                 }
             })
@@ -76,14 +87,21 @@ pub(crate) fn preferred_output_rate() -> Option<u32> {
 
 fn open_stream(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<(cpal::Stream, Arc<Shared>), String> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "no default audio output device".to_string())?;
+    trace_open("default-output-query");
+    let device = host.default_output_device().ok_or_else(|| {
+        trace_open("no-default-output");
+        "no default audio output device".to_string()
+    })?;
+    trace_open("default-output-found");
     let name = device.name().unwrap_or_else(|_| "default".into());
-    let supported = device
-        .default_output_config()
-        .map_err(|e| format!("cannot query output format of '{name}': {e}"))?;
+    trace_open("default-format-query");
+    let supported = device.default_output_config().map_err(|e| {
+        trace_open("default-format-failed");
+        format!("cannot query output format of '{name}': {e}")
+    })?;
+    trace_open("default-format-ready");
     let format = supported.sample_format();
+    trace_open("cpal-open-attempt");
     // Default remains the OS's choice. A local user may explicitly ask for
     // a smaller buffer; a device may round, reject, or replace the request.
     // Always report the observed period through the AudioManager, never this

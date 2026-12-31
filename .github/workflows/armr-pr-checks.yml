@@ -83,6 +83,8 @@ jobs:
         run: python xtask/ci_public_inputs.py
       - name: Build the runtime core and stage the Rust audio helper
         id: native_compile
+        env:
+          ISOMR_BUILD_OWNED_DYNARMIC_FFI: ${{ github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && '1' || '0' }}
         run: xtask/linux_core.sh --provision --defer-host-tests
       - name: Run all native host conformance checks
         run: ctest --test-dir native-runtime/linux/build --output-on-failure
@@ -98,6 +100,21 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           sh "$f/build.sh" "$scratch"
           python3 "$f/check_pcm.py" "$d/ArmrElf64Smoke" "$d/libarmr_audio_host.so" "$scratch/libowned_aaudio.so"
+      - name: Execute the DEX-declared JNI integer method in its owned ARM64 library
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.native_compile.outcome == 'success'"
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          dir="$PWD/native-runtime/linux/build"
+          test -f "$dir/libarmr_dynarmic_owned.so"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          python3 fixtures/migration/dex-activity/build_fixture.py --mixed-call --out "$scratch/generated"
+          unzip -p "$scratch/generated/owned-dex.apk" classes.dex > "$scratch/classes.dex"
+          unzip -p "$scratch/generated/owned-dex.apk" lib/arm64-v8a/libarmr_arithmetic.so > "$scratch/arithmetic.so"
+          RUSTFLAGS="-L native=$dir" LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            cargo run --locked --release --target-dir "$dir/rust" -p armr-native-activity \
+            --features owned-jni-probe --example owned_static_jint -- "$scratch/classes.dex" "$scratch/arithmetic.so"
       - name: Package the actual Linux CLI, native host and audio library
         id: package
         if: "!cancelled() && steps.native_compile.outcome == 'success'"

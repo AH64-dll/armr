@@ -32,6 +32,14 @@ if(NOT DEFINED ISOMR_DYNARMIC_SOURCE)
     message(FATAL_ERROR "ISOMR_DYNARMIC_SOURCE is required")
 endif()
 
+option(ISOMR_BUILD_OWNED_DYNARMIC_FFI
+    "Build the opt-in Rust-owned Dynarmic CPU bridge shared library" OFF)
+if(ISOMR_BUILD_OWNED_DYNARMIC_FFI)
+    # This option links the existing Dynarmic static archive into a shared
+    # library. Set PIC before Dynarmic and its bundled static targets exist.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ISOMR_LUAJIT REQUIRED IMPORTED_TARGET luajit)
 pkg_check_modules(ISOMR_VORBISFILE REQUIRED IMPORTED_TARGET vorbisfile)
@@ -62,6 +70,16 @@ endif()
 add_executable(ArmrAarch64Smoke aarch64_smoke.cpp)
 target_compile_features(ArmrAarch64Smoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
+
+if(ISOMR_BUILD_OWNED_DYNARMIC_FFI)
+    # Reuse the already-created dynarmic target; do not add a second Dynarmic
+    # build through native/dynarmic-ffi/CMakeLists.txt.
+    add_library(armr_dynarmic_owned SHARED
+        ../../../native/dynarmic-ffi/owned.cpp)
+    target_compile_features(armr_dynarmic_owned PRIVATE cxx_std_20)
+    target_compile_definitions(armr_dynarmic_owned PRIVATE ARMR_BUILDING_OWNED)
+    target_link_libraries(armr_dynarmic_owned PRIVATE dynarmic)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 add_library(ArmrRuntimeCore STATIC

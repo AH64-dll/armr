@@ -18,8 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 mod namespace;
+#[cfg(feature = "owned-jni-probe")]
+mod static_jint;
 use armr_memory::stack::GuestStack;
 use namespace::Namespace;
+#[cfg(feature = "owned-jni-probe")]
+pub use static_jint::call_owned_static_jint;
 const BASE: u64 = 0x1000_0000;
 const TRAPS: u64 = 0x2000_0000;
 const RETURN: u64 = TRAPS + 0x1000;

@@ -171,6 +171,29 @@ impl Jni {
             .delete(self.t, self.e, g, RefKind::Global)
             .map_err(|_| fault())
     }
+    /// The caller proved the app-owned DEX declaration and entered a native local frame.
+    #[cfg(feature = "owned-jni-probe")]
+    pub(crate) fn owned_declared_class(
+        &mut self,
+        class: &armr_package::DexClass,
+    ) -> Result<u64, Fault> {
+        let name = class.name.as_str();
+        self.vm.register_class(name).map_err(|_| fault())?;
+        let local = self
+            .vm
+            .find_class(self.t, self.e, name)
+            .map_err(|_| fault())?;
+        if local == Ref::NULL
+            || self
+                .vm
+                .class_name(self.t, self.e, local)
+                .map_err(|_| fault())?
+                != name
+        {
+            return Err(Fault::Ownership);
+        }
+        Ok(local.raw())
+    }
     pub(crate) fn begin(&mut self) -> Result<(), Fault> {
         self.vm.begin_native(self.t, self.e).map_err(|_| fault())
     }

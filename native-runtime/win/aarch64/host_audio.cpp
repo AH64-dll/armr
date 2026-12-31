@@ -119,8 +119,21 @@ void* LoadSymbol(void* module, const char* name) {
 }
 #endif
 
+void TraceOpenStage(const char* stage) {
+#ifdef _WIN32
+    static const bool enabled = EnvironmentValue(L"ARMR_TRACE_AUDIO_OPEN") == L"1";
+    if (enabled) {
+        std::fprintf(stderr, "ARMR_AUDIO_OPEN stage=%s\n", stage);
+        std::fflush(stderr);
+    }
+#else
+    (void)stage;
+#endif
+}
+
 Library LoadLibraryOnce() {
     Library lib;
+    TraceOpenStage("plugin-lookup");
     if (AudioDisabledByEnvironment()) {
         lib.failure = "disabled by ARMR_AUDIO=0";
         return lib;
@@ -131,6 +144,7 @@ Library LoadLibraryOnce() {
     HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
                                     LOAD_WITH_ALTERED_SEARCH_PATH);
     if (module == nullptr) {
+        TraceOpenStage("plugin-missing");
         lib.failure = "armr_audio_host.dll not found next to the runtime";
         return lib;
     }
@@ -148,9 +162,11 @@ Library LoadLibraryOnce() {
         return lib;
     }
 #endif
+    TraceOpenStage("plugin-loaded-binary");
     const auto version = reinterpret_cast<AbiVersionFn>(
         LoadSymbol(module, "armr_audio_abi_version"));
     if (version == nullptr || version() != kAbiVersion) {
+        TraceOpenStage("plugin-abi-mismatch");
         lib.failure = "armr_audio_host has an unexpected ABI version";
         return lib;  // the module stays loaded; it is tiny and harmless
     }
@@ -182,6 +198,7 @@ Library LoadLibraryOnce() {
         lib.set_playing == nullptr || lib.clear == nullptr ||
         lib.played_frames == nullptr || lib.close == nullptr ||
         lib.device_info == nullptr) {
+        TraceOpenStage("plugin-missing-entry");
         lib.failure = "armr_audio_host is missing an entry point";
         return lib;
     }
@@ -193,6 +210,7 @@ Library LoadLibraryOnce() {
             a->count <= 256 && a->name && a->open && a->cancel && a->close &&
             a->dispatch) lib.aaudio = a;
     }
+    TraceOpenStage("plugin-loaded");
     lib.loaded = true;
     return lib;
 }
@@ -275,15 +293,20 @@ std::unique_ptr<HostAudioSource> OpenHostAudioSource(
     abi.big_endian = format.big_endian ? 1U : 0U;
     abi.ring_frames_hint = format.ring_frames_hint;
     char message[256] = {0};
+    TraceOpenStage("host-open-enter");
     void* handle = lib.open(&abi, message, sizeof(message));
     if (handle == nullptr) {
+        TraceOpenStage("host-open-failed");
         if (error != nullptr) *error = message;
         return nullptr;
     }
     try {
-        return std::make_unique<HostAudioSource>(handle);
+        auto source = std::make_unique<HostAudioSource>(handle);
+        TraceOpenStage("host-source-opened");
+        return source;
     } catch (...) {
         lib.close(handle);
+        TraceOpenStage("host-source-alloc-failed");
         if (error != nullptr) *error = "out of memory";
         return nullptr;
     }
