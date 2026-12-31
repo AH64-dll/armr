@@ -133,6 +133,7 @@ gap_seen:
     str wzr,[x19,28]
     str wzr,[x19,32]
     str wzr,[x19,36]
+    str wzr,[x19,40]          // callback progress diagnostic, not PCM
     mov x0,x20
     adr x1,error_local
     mov x2,x19
@@ -201,6 +202,9 @@ callbacks_done:
     ldr w4,[x19,24]
     cmp w4,3
     b.ne fail
+    ldr w4,[x19,40]
+    cmp w4,3
+    b.ne fail
     mov x0,x21
     bl AAudioStream_getFramesWritten
     cmp x0,192
@@ -259,12 +263,17 @@ guest_aaudio_callback:
 callback_local:
     // Same actual stream: its getter must still work from the callback, but
     // synchronous close must return AAUDIO_ERROR_INVALID_STATE, not deadlock.
+    mov w4,1
+    str w4,[x1,40]          // callback entered, before first stack write
     stp x29,x30,[sp,#-48]!
     stp x0,x1,[sp,#16]
     stp x2,x3,[sp,#32]
     bl AAudioStream_getFormat
     cmp w0,4
     b.ne bad_callback_stacked
+    ldr x4,[sp,#24]
+    mov w5,2
+    str w5,[x4,40]          // nested getter returned expected format
     ldr x0,[sp,#16]
     bl AAudioStream_close
     cmn w0,895
@@ -272,6 +281,8 @@ callback_local:
     ldp x2,x3,[sp,#32]
     ldp x0,x1,[sp,#16]
     ldp x29,x30,[sp],#48
+    mov w4,3
+    str w4,[x1,40]          // synchronous close was correctly refused
     cmp w3,64
     b.ne bad_callback
     ldr x4,[x1,8]

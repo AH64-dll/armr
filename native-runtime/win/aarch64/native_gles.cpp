@@ -237,6 +237,7 @@ void APIENTRY glTexBuffer(GLenum target, GLenum internalformat,
 #include <SDL2/SDL.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <cerrno>
@@ -5005,7 +5006,9 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
         switch(op) {
             case ARMR_DRAW_COLOR_MASK:{
                 using Fn=void(APIENTRY*)(GLuint,GLboolean,GLboolean,GLboolean,GLboolean);
-                reinterpret_cast<Fn>(proc)(a[0],a[1],a[2],a[3],a[4]);break;
+                reinterpret_cast<Fn>(proc)(a[0], static_cast<GLboolean>(a[1]),
+                    static_cast<GLboolean>(a[2]), static_cast<GLboolean>(a[3]),
+                    static_cast<GLboolean>(a[4]));break;
             }
             case ARMR_DRAW_ENABLE:case ARMR_DRAW_DISABLE:{
                 using Fn=void(APIENTRY*)(GLenum,GLuint);
@@ -9308,20 +9311,20 @@ bool NativeGles::GetProcAddress(const Aarch64ImportRegistry* registry,
         op && eglGetCurrentContext()!=EGL_NO_CONTEXT &&
         (!HasSamplerCore(*op) || !eglGetProcAddress(function_name.c_str())))
         return true;
-    for(std::uint32_t op=0;const char* name=armr_egl_sync_name_v1(op);++op)
-        if(function_name==name&&(!egl_fence_sync_available_||(op==4&&!egl_wait_sync_available_)))
+    for(std::uint32_t op=0;const char* procedure=armr_egl_sync_name_v1(op);++op)
+        if(function_name==procedure&&(!egl_fence_sync_available_||(op==4&&!egl_wait_sync_available_)))
             return true;
     if (eglGetCurrentContext()!=EGL_NO_CONTEXT) {
-        for(std::uint32_t op=0;const char* name=armr_sync_name_v1(op);++op)
-            if(function_name==name&&(!HasGlesCoreMinor('0')||!eglGetProcAddress(name)))
+        for(std::uint32_t op=0;const char* procedure=armr_sync_name_v1(op);++op)
+            if(function_name==procedure&&(!HasGlesCoreMinor('0')||!eglGetProcAddress(procedure)))
                 return true;
     }
     if ((function_name=="glCompressedTexImage3D"||function_name=="glCompressedTexSubImage3D")&&
         eglGetCurrentContext()!=EGL_NO_CONTEXT&&
         (!HasGlesCoreMinor('0')||!eglGetProcAddress(function_name.c_str())))return true;
     if (eglGetCurrentContext()!=EGL_NO_CONTEXT) {
-        for(std::uint32_t op=ARMR_TEXTURE_IIV;const char* name=armr_texture_name_v1(op);++op)
-            if(function_name==name&&(!HasGlesCoreMinor('2')||!eglGetProcAddress(name)))
+        for(std::uint32_t op=ARMR_TEXTURE_IIV;const char* procedure=armr_texture_name_v1(op);++op)
+            if(function_name==procedure&&(!HasGlesCoreMinor('2')||!eglGetProcAddress(procedure)))
                 return true;
     }
     if (const auto op=DrawBufferCoreOp(function_name);

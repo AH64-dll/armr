@@ -1,5 +1,6 @@
 #pragma once
 #include "guest_heap.h"
+#include "aarch64_guest_session.h"
 #include "guest_address_space.h"
 #include "elf64_modules.h"
 #include "dynarmic/interface/A64/a64.h"
@@ -13,6 +14,8 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <memory>
+#include <utility>
 #include <thread>
 
 namespace isomr::test {
@@ -29,16 +32,31 @@ int RunLinkedAAudioFixture(const std::wstring& path) {
                            {"libaaudio.so"});
     uint64_t terminal=0, permitted_callback=0, permitted_error=0;
     BionicThreadState state(&heap); BionicTls tls(&state,&memory);
+    // Exercise the same owning, stackful session used for production callbacks.
+    // The main fixture is deliberately a freestanding leaf JIT, but its audio
+    // callbacks now call nested imports and require real ABI stack/TLS state.
     BionicThreads workers(&heap,&memory,&state,&tls,
-        [&](BionicThreads::GuestExecutorContext,std::string*) -> BionicThreads::GuestCall {
-            return [&](uint64_t entry,const std::array<uint64_t,8>& args,uint64_t* result,std::string*) {
-                if (!result || !terminal || !entry || (entry!=permitted_callback && entry!=permitted_error)) return false;
-                GuestCallbacks cb(&modules,terminal,&imports,&heap);
-                Dynarmic::A64::UserConfig cfg;cfg.callbacks=&cb;
-                Dynarmic::A64::Jit aj(cfg);cb.Attach(&aj);aj.SetPC(entry);
-                for(std::size_t i=0;i<args.size();++i)aj.SetRegister(i,args[i]);
-                aj.SetRegister(30,terminal);aj.Run();*result=aj.GetRegister(0);
-                return cb.valid();
+        [&](BionicThreads::GuestExecutorContext context,
+            std::string* factory_error) -> BionicThreads::GuestCall {
+            auto session = Aarch64GuestSession::Create(
+                &modules, &imports, &heap, context.thread_handle,
+                16U * 1024U, 1000000U, factory_error);
+            if (!session) return {};
+            std::shared_ptr<Aarch64GuestSession> owned(std::move(session));
+            return [&, owned](uint64_t entry,const std::array<uint64_t,8>& args,
+                              uint64_t* result,std::string* call_error) {
+                if (!result || !terminal || !entry ||
+                    (entry!=permitted_callback && entry!=permitted_error)) return false;
+                if (!owned->Call(entry, args, result, call_error)) {
+                    std::fprintf(stderr,"AAudio managed callback failed: %s\n",
+                        call_error ? call_error->c_str() : "no diagnostic");
+                    return false;
+                }
+                if (owned->stack_pointer() != owned->stack_top()) {
+                    if (call_error) *call_error = "unbalanced guest callback stack";
+                    return false;
+                }
+                return true;
             };
         });
     NativeAAudio audio(&memory,&heap,&workers);
@@ -69,11 +87,14 @@ int RunLinkedAAudioFixture(const std::wstring& path) {
     jit.SetRegister(0, scratch);
     jit.Run();
     if (!callbacks.valid() || jit.GetRegister(0) != 0) {
+        audio.Shutdown(); // No callback may mutate scratch while diagnostics are read.
         uint32_t completed=0; (void)heap.Read(scratch+24,&completed,sizeof(completed));
-        std::fprintf(stderr, "AAudio fixture failed at guest offset %llx rc=%lld callbacks=%u polls_left=%llu\n",
+        uint32_t callback_stage=0;
+        (void)heap.Read(scratch+40,&callback_stage,sizeof(callback_stage));
+        std::fprintf(stderr, "AAudio fixture failed at guest offset %llx rc=%lld callbacks=%u polls_left=%llu callback_stage=%u\n",
                      static_cast<unsigned long long>(jit.GetPC() - *entry),
                      static_cast<long long>(jit.GetRegister(0)),completed,
-                     static_cast<unsigned long long>(jit.GetRegister(22)));
+                     static_cast<unsigned long long>(jit.GetRegister(22)),callback_stage);
         return 1;
     }
     audio.Shutdown();

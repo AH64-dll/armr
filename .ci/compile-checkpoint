@@ -1,1 +1,1 @@
-EI.9: verify DEX and mount repairs, guest GLES state/error contracts, Rust-owned callback re-entry and Windows macro-safe Bionic build.
+EI.10: production stackful AAudio callback verification, exact nested re-entry/PCM and strict MSVC graphics/OpenSL portability.

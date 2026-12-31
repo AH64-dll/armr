@@ -430,12 +430,12 @@ bool NativeOpenSl::CreateObjectLocked(
         new_object.object_table->object_address();
     if (new_object.player) {
         for (const auto& binding : bindings) {
-            const auto kind = static_cast<InterfaceKind>(binding.kind);
-            if (kind == InterfaceKind::kPlay)
+            const auto interface_kind = static_cast<InterfaceKind>(binding.kind);
+            if (interface_kind == InterfaceKind::kPlay)
                 new_object.player->play_handle = binding.handle;
-            else if (kind == InterfaceKind::kBufferQueue)
+            else if (interface_kind == InterfaceKind::kBufferQueue)
                 new_object.player->queue_handle = binding.handle;
-            else if (kind == InterfaceKind::kConfiguration)
+            else if (interface_kind == InterfaceKind::kConfiguration)
                 new_object.player->configuration_handle = binding.handle;
         }
     }
