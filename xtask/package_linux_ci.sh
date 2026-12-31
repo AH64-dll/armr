@@ -19,6 +19,14 @@ for name in armr ArmrCtrEntryProbe libarmr_audio_host.so; do
     esac
     install -m "$mode" -- "$f" "$bundle/$name"
 done
+mixed=$build/rust/release/examples/owned_mixed_activity
+dynarmic=$build/libarmr_dynarmic_owned.so
+if [[ -e "$mixed" || -L "$mixed" || -e "$dynarmic" || -L "$dynarmic" ]]; then
+    [[ -f "$mixed" && ! -L "$mixed" && -x "$mixed" ]] || { echo "Missing or invalid optional diagnostic: $mixed" >&2; exit 1; }
+    [[ -f "$dynarmic" && ! -L "$dynarmic" && -s "$dynarmic" ]] || { echo "Missing optional diagnostic library: $dynarmic" >&2; exit 1; }
+    install -m 755 -- "$mixed" "$bundle/owned_mixed_activity"
+    install -m 644 -- "$dynarmic" "$bundle/libarmr_dynarmic_owned.so"
+fi
 install -m 644 -- "$repo/LICENSE" "$repo/NOTICE.md" "$bundle/"
 install -m 644 -- "$repo/Cargo.lock" "$bundle/"
 python3 "$repo/xtask/ci_runtime_notices.py" "$bundle" "$repo/.armr-work/dynarmic-9d4582339990d4eae53f1dc7160686920fc2075c"

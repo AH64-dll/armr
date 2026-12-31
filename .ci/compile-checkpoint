@@ -1,1 +1,1 @@
-EI.27: execute original DEX Activity through real owned ARM64 JNI and verify changed native-code control; keep all other platform gates.
+EI.28: verify Windows owner-thread sound-device lifecycle and run the mixed Activity from an extracted Linux package.

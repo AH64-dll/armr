@@ -7,14 +7,25 @@
 use crate::engine::{DeviceInfo, Shared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+#[cfg(not(target_os = "windows"))]
 use std::sync::mpsc;
 use std::sync::Arc;
+#[cfg(not(target_os = "windows"))]
 use std::thread::{self, JoinHandle};
+#[cfg(not(target_os = "windows"))]
 use std::time::Duration;
+
+#[cfg(target_os = "windows")]
+#[path = "device_windows.rs"]
+mod windows;
 
 pub struct DeviceThread {
     shared: Arc<Shared>,
+    #[cfg(target_os = "windows")]
+    id: Option<u64>,
+    #[cfg(not(target_os = "windows"))]
     stop: Option<mpsc::Sender<()>>,
+    #[cfg(not(target_os = "windows"))]
     join: Option<JoinHandle<()>>,
 }
 
@@ -26,6 +37,7 @@ fn trace_open(stage: &str) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl DeviceThread {
     pub fn start(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<Self, String> {
         trace_open("device-thread-start");
@@ -67,6 +79,7 @@ impl DeviceThread {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl Drop for DeviceThread {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -77,12 +90,18 @@ impl Drop for DeviceThread {
 }
 
 /// Ask CPAL for the preferred default output rate without creating a stream.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn preferred_output_rate() -> Option<u32> {
     cpal::default_host()
         .default_output_device()?
         .default_output_config()
         .ok()
         .map(|c| c.sample_rate().0)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn preferred_output_rate() -> Option<u32> {
+    windows::preferred_output_rate()
 }
 
 fn open_stream(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<(cpal::Stream, Arc<Shared>), String> {

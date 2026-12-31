@@ -126,7 +126,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$scratch/normal" --mixed-call
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$scratch/changed" --mixed-call --mixed-addend 18
-          export RUSTFLAGS="-L native=$dir"
+          export RUSTFLAGS="-L native=$dir -C link-arg=-Wl,-rpath,\$ORIGIN"
           export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cargo build --locked --release --target-dir "$dir/rust" -p armr-native-activity \
             --features owned-mixed-activity --example owned_mixed_activity
@@ -137,6 +137,31 @@ jobs:
         id: package
         if: "!cancelled() && steps.native_compile.outcome == 'success'"
         run: xtask/package_linux_ci.sh native-runtime/linux/build "$RUNNER_TEMP/armr-linux-runtime.tar.gz"
+      - name: Verify the packaged owned mixed diagnostic without build library paths
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          bundle="$tmp/armr-linux-runtime"
+          (cd "$bundle" && sha256sum --check SHA256SUMS)
+          test "$(cat "$bundle/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
+          test -x "$bundle/owned_mixed_activity"
+          test -f "$bundle/libarmr_dynarmic_owned.so"
+          # Record and check the actual staged dependencies; no hidden build-tree paths.
+          (cd "$tmp" && env -u LD_LIBRARY_PATH ldd "$bundle/owned_mixed_activity" > diagnostic-deps.txt &&
+            env -u LD_LIBRARY_PATH ldd "$bundle/libarmr_dynarmic_owned.so" >> diagnostic-deps.txt)
+          cat "$tmp/diagnostic-deps.txt"
+          ! grep -F 'not found' "$tmp/diagnostic-deps.txt" || exit 1
+          ! grep -F "$GITHUB_WORKSPACE" "$tmp/diagnostic-deps.txt" || exit 1
+          fixtures="$tmp/fixtures"
+          mkdir "$fixtures"
+          python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/normal" --mixed-call
+          python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/changed" --mixed-call --mixed-addend 18
+          env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
+          env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/changed/owned-dex.apk" dev.armr.dexfixture armr_arithmetic --expect-altered-result
       - name: Exercise a source-built Android app on the packaged Linux host
         if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         run: |
