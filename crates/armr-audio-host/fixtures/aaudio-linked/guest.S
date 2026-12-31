@@ -1,6 +1,7 @@
 // Freestanding, self-authored ARM64 fixture; x0 supplies 1056 guest-writable
 // bytes. The dynamic linker must resolve real JUMP_SLOT relocations. No NDK
-// library, APK, copyrighted samples, stack, or syscalls are required.
+// library, APK, copyrighted samples, or syscalls are required. Guest callbacks
+// preserve their registers on their ordinary managed Android thread stack.
 .text
 .global guest_aaudio_play
 .type guest_aaudio_play,%function
@@ -256,6 +257,21 @@ guest_halt:
 .type guest_aaudio_callback,%function
 guest_aaudio_callback:
 callback_local:
+    // Same actual stream: its getter must still work from the callback, but
+    // synchronous close must return AAUDIO_ERROR_INVALID_STATE, not deadlock.
+    stp x29,x30,[sp,#-48]!
+    stp x0,x1,[sp,#16]
+    stp x2,x3,[sp,#32]
+    bl AAudioStream_getFormat
+    cmp w0,4
+    b.ne bad_callback_stacked
+    ldr x0,[sp,#16]
+    bl AAudioStream_close
+    cmn w0,895
+    b.ne bad_callback_stacked
+    ldp x2,x3,[sp,#32]
+    ldp x0,x1,[sp,#16]
+    ldp x29,x30,[sp],#48
     cmp w3,64
     b.ne bad_callback
     ldr x4,[x1,8]
@@ -275,6 +291,8 @@ fill_callback:
     cmp w6,3
     cset w0,eq
     ret
+bad_callback_stacked:
+    ldp x29,x30,[sp],#48
 bad_callback:
     mov w0,99
     ret

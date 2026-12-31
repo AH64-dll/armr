@@ -37,6 +37,14 @@ typedef struct ArmrAAudioPumpHostV1 {
     int32_t (*invoke)(void*, uint64_t, const uint64_t*, uint64_t*, int32_t);
 } ArmrAAudioPumpHostV1;
 int32_t armr_aaudio_pump_run_v1(const ArmrAAudioPumpHostV1*);
+/* session_token is an opaque stable identity until the worker has joined. */
+int32_t armr_aaudio_pump_run_v2(const ArmrAAudioPumpHostV1*, const void* session_token);
+enum {
+    ARMR_AAUDIO_START = 1, ARMR_AAUDIO_OPEN = 2,
+    ARMR_AAUDIO_CLOSE = 4, ARMR_AAUDIO_ERROR_BLOCKED = 8
+};
+uint32_t armr_aaudio_import_flags_v1(const char* name);
+int32_t armr_aaudio_callback_blocked_v1(const void* session_token, uint32_t operation);
 enum {
     ARMR_AAUDIO_REJECT_DATA = 0,
     ARMR_AAUDIO_CALL_DATA = 1,

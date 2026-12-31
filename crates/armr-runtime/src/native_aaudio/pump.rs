@@ -96,7 +96,7 @@ impl Drop for Scratch<'_> {
     }
 }
 
-fn pump(host: &Host) -> bool {
+fn pump(host: &Host, session: *const c_void) -> bool {
     let mut scratch = Scratch {
         host,
         guest: 0,
@@ -129,7 +129,9 @@ fn pump(host: &Host) -> bool {
         let mut result = 0;
         if plan.kind == CALL_ERROR || plan.kind == IGNORE_ERROR {
             if plan.kind == CALL_ERROR {
-                unsafe { (host.invoke)(host.ctx, work.function, args.as_ptr(), &mut result, 1) };
+                super::callback_scope::during(session, true, || unsafe {
+                    (host.invoke)(host.ctx, work.function, args.as_ptr(), &mut result, 1)
+                });
             }
             ticket.finish(0, &[]);
             continue;
@@ -139,7 +141,10 @@ fn pump(host: &Host) -> bool {
             continue;
         }
         args[2] = scratch.guest;
-        if unsafe { (host.invoke)(host.ctx, work.function, args.as_ptr(), &mut result, 0) } != 1 {
+        if super::callback_scope::during(session, false, || unsafe {
+            (host.invoke)(host.ctx, work.function, args.as_ptr(), &mut result, 0)
+        }) != 1
+        {
             continue;
         }
         if unsafe { (host.read)(host.ctx, scratch.guest, scratch.pcm.as_mut_ptr(), n) } != 1 {
@@ -155,11 +160,19 @@ fn pump(host: &Host) -> bool {
 /// buffers only during the call. The caller joins this thread before teardown.
 #[no_mangle]
 pub unsafe extern "C" fn armr_aaudio_pump_run_v1(host: *const Host) -> i32 {
+    unsafe { armr_aaudio_pump_run_v2(host, ptr::null()) }
+}
+
+/// # Safety
+/// As v1. A non-null session token must uniquely identify the owning live native
+/// session until this worker has joined. Its address is never dereferenced.
+#[no_mangle]
+pub unsafe extern "C" fn armr_aaudio_pump_run_v2(host: *const Host, session: *const c_void) -> i32 {
     let Some(h) = (unsafe { host.as_ref() }) else {
         return 0;
     };
     if h.ctx.is_null() {
         return 0;
     }
-    i32::from(catch_unwind(AssertUnwindSafe(|| pump(h))).unwrap_or(false))
+    i32::from(catch_unwind(AssertUnwindSafe(|| pump(h, session))).unwrap_or(false))
 }

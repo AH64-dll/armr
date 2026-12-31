@@ -5,16 +5,12 @@
 #include "bionic_threads.h"
 #include "../../../crates/armr-runtime/include/armr_native_aaudio.h"
 #include <algorithm>
-#include <string_view>
 #include "../../../crates/armr-audio-host/include/armr_aaudio.h"
 
 #include <mutex>
 
 namespace isomr {
 namespace {
-thread_local const NativeAAudio* active_session = nullptr;
-thread_local std::uint64_t active_stream = 0;
-thread_local bool active_error = false;
 int32_t Read(void* ctx, uint64_t src, uint8_t* dst, size_t n) noexcept {
     try { return static_cast<GuestAddressSpace*>(ctx)->Read(src, dst, n) ? 1 : 0; }
     catch (...) { return 0; }
@@ -51,32 +47,29 @@ bool NativeAAudio::RegisterImports(Aarch64ImportRegistry* registry, std::string*
     }
     for (std::size_t i = 0; i < api_->count; ++i) {
         const char* name = api_->name(i);
-        const std::string_view op=name?name:"";
-        const bool blocked_in_error=op=="AAudioStream_requestStop" || op=="AAudioStream_requestPause" ||
-           op=="AAudioStream_close" || op=="AAudioStream_waitForStateChange" || op=="AAudioStream_read" ||
-           op=="AAudioStream_write" || op=="AAudioStreamBuilder_openStream";
+        const auto flags = armr_aaudio_import_flags_v1(name);
         if (!name || !registry->Register(name,
-                [this,i,blocked_in_error,start=op=="AAudioStream_requestStart",
-                 open=op=="AAudioStreamBuilder_openStream",close=op=="AAudioStream_close"](Aarch64ImportRegistry::Registers* regs, std::string*) {
+                [this,i,flags](Aarch64ImportRegistry::Registers* regs, std::string*) {
                     if (!regs) return false;
                     std::shared_lock guard(gate_);
                     if (closed_.load() || !session_) {
                         (*regs)[0] = static_cast<uint64_t>(-892); // AAUDIO_ERROR_INVALID_HANDLE
                         return true;
                     }
-                    if (active_session==this && active_stream!=0 && (close || (active_error && blocked_in_error))) {
+                    if ((flags & (ARMR_AAUDIO_CLOSE | ARMR_AAUDIO_ERROR_BLOCKED)) != 0 &&
+                        armr_aaudio_callback_blocked_v1(this, flags)) {
                         // The native API forbids closing a stream from its data
                         // callback. Do not wait for the worker to join itself.
                         (*regs)[0]=static_cast<uint64_t>(-895); return true;
                     }
-                    if (start && callbacks_ && api_->is_callback(session_,(*regs)[0]) && !EnsureWorker()) {
+                    if ((flags & ARMR_AAUDIO_START) != 0 && callbacks_ && api_->is_callback(session_,(*regs)[0]) && !EnsureWorker()) {
                         (*regs)[0]=static_cast<uint64_t>(-889);return true;
                     }
                     const ArmrAAudioMemory mem{memory_, Read, Write};
                     // A stream may disconnect before its first Start. Start
                     // its monitor before opening/publishing the stream handle;
                     // never reread an untrusted caller-owned output slot.
-                    if(open && callbacks_ && api_->size>=sizeof(ArmrAAudioApi) &&
+                    if ((flags & ARMR_AAUDIO_OPEN) != 0 && callbacks_ && api_->size>=sizeof(ArmrAAudioApi) &&
                        api_->builder_needs_monitor && api_->builder_needs_monitor(session_,(*regs)[0]) && !EnsureWorker()) {
                         uint64_t zero=0;
                         (*regs)[0]=static_cast<uint64_t>((!(*regs)[1]) ? -886 :
@@ -135,15 +128,8 @@ void NativeAAudio::RunWorker(const void* cookie) noexcept {
                     [](void* ctx,uint64_t p,uint8_t* dst,size_t n) noexcept -> int32_t {
                         return Read(static_cast<Context*>(ctx)->owner->memory_,p,dst,n);
                     },
-                    [](void* ctx,uint64_t fn,const uint64_t* args,uint64_t* out,int32_t error_callback) noexcept -> int32_t {
+                    [](void* ctx,uint64_t fn,const uint64_t* args,uint64_t* out,int32_t) noexcept -> int32_t {
                         auto* f=static_cast<Context*>(ctx);
-                        // Guest getters can re-enter the adapter. Restore the prior
-                        // identity after the synchronous call, including on failure.
-                        struct Restore {
-                            const NativeAAudio* previous; uint64_t stream; bool error;
-                            ~Restore() { active_session=previous; active_stream=stream; active_error=error; }
-                        } identity{active_session,active_stream,active_error};
-                        active_session=f->owner; active_stream=args[0]; active_error=error_callback!=0;
                         std::array<uint64_t,8> registers{};
                         std::copy_n(args,registers.size(),registers.begin());
                         try { return (*f->execute)(fn,registers,out,f->error) ? 1 : 0; }
@@ -151,7 +137,7 @@ void NativeAAudio::RunWorker(const void* cookie) noexcept {
                     }
                 };
                 armr_aaudio_worker_ready_v1(cookie);
-                return armr_aaudio_pump_run_v1(&host)==1;
+                return armr_aaudio_pump_run_v2(&host,this)==1;
             },&error);
     } catch (...) {
         // Returning ends the Rust worker and wakes all blocked starters.
