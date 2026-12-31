@@ -1,1 +1,1 @@
-EI.21: verify checked JNI static arguments, Android shift and ordinary update fixtures, ARM64 asset aliases and unchanged per-host package gates.
+EI.23: run EI.22 real managed and ARM64 audio checks, retain strict host assertions and trace the ordinary Windows OpenSL startup.

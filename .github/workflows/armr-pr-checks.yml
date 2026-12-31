@@ -195,6 +195,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:GITHUB_REF -eq 'refs/heads/astra-rust-ei-ci-20261231') {
+            $env:ARMR_TRACE_AUDIO_OPEN = '1'
             $cache = Join-Path $env:RUNNER_TEMP 'armr-vcpkg-archives'
             New-Item -ItemType Directory -Path $cache -Force | Out-Null
             $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"

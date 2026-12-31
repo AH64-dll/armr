@@ -5,13 +5,16 @@
 #include "guest_address_space.h"
 #include "guest_heap.h"
 #include "host_audio.h"
+#include "host_platform.h"
 #include "rust_files.h"
 #include "armr_opensl_queue.h"
 
 #include <algorithm>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string_view>
 #include <thread>
@@ -20,6 +23,16 @@
 
 namespace isomr {
 namespace {
+
+// Opt-in, bounded to the player setup path. Emit constant stage names only:
+// no device names, file paths, guest data, addresses or PCM.
+void TracePlayerOpen(const char* stage) {
+    static const bool enabled = host::EnvFlag("ARMR_TRACE_AUDIO_OPEN");
+    if (enabled) {
+        std::fprintf(stderr, "ARMR_OPENSL_OPEN stage=%s\n", stage);
+        std::fflush(stderr);
+    }
+}
 
 void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
@@ -814,6 +827,7 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
                  static_cast<unsigned long long>(config.bytes_per_frame));
     std::fflush(stderr);
 
+    TracePlayerOpen("allocate-player");
     std::shared_ptr<Player> player;
     try {
         player = std::make_shared<Player>();
@@ -827,7 +841,9 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
     player->configuration_requested = config.configuration_requested;
     {
         std::string sink_error;
+        TracePlayerOpen("open-host-source");
         player->sink = OpenHostAudioSource(config.host_format, &sink_error);
+        TracePlayerOpen(player->sink ? "source-available" : "source-unavailable");
         const ArmrWaveSink endpoint{
                 player->sink.get(),
                 [](void* s, const std::uint8_t* p, std::size_t n) noexcept -> std::int32_t {
@@ -843,9 +859,11 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
             player->media.reset(armr_wave_play_open_v1(config.wave.get(), &endpoint));
             if (!player->media) { (*r)[0] = kSlResourceLost; return true; }
         } else {
+            TracePlayerOpen("create-queue");
             player->queue.reset(armr_slq_open_v1(config.sample_rate_hz, config.bytes_per_frame,
                 config.queue_capacity, player->sink ? &endpoint : nullptr));
             if (!player->queue) { (*r)[0] = kSlResultMemoryFailure; return true; }
+            TracePlayerOpen("queue-ready");
         }
         player->volume_requested = config.volume_requested &&
             (!player->sink || player->sink->HasVolumeControl());
@@ -853,9 +871,14 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
             (*r)[0] = kSlResultFeatureUnsupported;
             return true;
         }
-        static int sink_logs = 0;
-        if (sink_logs < 8) {
-            ++sink_logs;
+        // Creation is concurrent across apps/players. Reserve up to eight
+        // diagnostics without racing on a mutable process-wide integer.
+        static std::atomic<unsigned> sink_logs{0};
+        unsigned logged = sink_logs.load(std::memory_order_relaxed);
+        while (logged < 8 && !sink_logs.compare_exchange_weak(
+                   logged, logged + 1, std::memory_order_relaxed)) {}
+        TracePlayerOpen("report-output");
+        if (logged < 8) {
             if (player->sink) {
                 std::fprintf(stderr,
                              "ISOMR_OPENSL_SINK output=host device=%s\n",
@@ -868,6 +891,7 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
             std::fflush(stderr);
         }
     }
+    TracePlayerOpen("register-player");
     std::uint64_t player_object = 0;
     {
         std::scoped_lock lock(mutex_);
@@ -893,6 +917,7 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
         // Queue feeding needs a worker immediately. File-backed players
         // already have a Rust feeder; only register a guest worker on demand.
         if (!player->media) {
+            TracePlayerOpen("start-worker");
             const std::lock_guard player_lock(player->mutex);
             if (!StartWorkerLocked(player)) {
                 DiscardUnpublishedLocked(player_object);
@@ -901,6 +926,7 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
             }
         }
     }
+    TracePlayerOpen("publish-player");
     if (!address_space_->Write((*r)[1], &player_object,
                                sizeof(player_object))) {
         StopAndJoinPlayer(player);
