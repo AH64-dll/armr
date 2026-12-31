@@ -871,38 +871,24 @@ impl Host {
                         .ok_or_else(|| invalid("invalid string destination register"))? =
                         Value::Str(id);
                 }
-                0x6e..=0x71 => {
+                0x6e..=0x71 | 0x74..=0x77 => {
                     let id = usize::from(fetch(pos)?);
                     let target = program
                         .refs
                         .get(id)
                         .ok_or_else(|| invalid("invalid DEX method reference"))?;
-                    let packed = fetch(pos + 1)?;
+                    let third = fetch(pos + 1)?;
                     pos += 2;
-                    let count = usize::from(w >> 12);
-                    if count > 5 || count > code.outputs {
-                        return Err(invalid("invalid invoke argument frame"));
-                    }
-                    let slots = [
-                        packed & 15,
-                        (packed >> 4) & 15,
-                        (packed >> 8) & 15,
-                        packed >> 12,
-                        (w >> 8) & 15,
-                    ];
-                    let mut values = [Value::Unset; 5];
-                    for i in 0..count {
-                        values[i] = *regs
-                            .get(usize::from(slots[i]))
-                            .ok_or_else(|| invalid("invalid invoke register"))?;
-                    }
+                    let (call_op, count, slots) =
+                        control::invoke_registers(op, w, third, code.outputs)?;
+                    let values = control::invoke_arguments(&regs, &slots, count)?;
                     pending = if let Some((callee, int_result)) = program.helpers.get(&id) {
                         if callee.private && callee.owner != code.owner {
                             return Err(invalid(
                                 "private app method cannot be called from another class",
                             ));
                         }
-                        if op != (if callee.is_static { 0x71 } else { 0x70 })
+                        if call_op != (if callee.is_static { 0x71 } else { 0x70 })
                             || count != callee.inputs
                             || (!callee.is_static && values.first() != Some(&Value::Activity))
                             || !values[usize::from(!callee.is_static)..count]
@@ -925,7 +911,7 @@ impl Host {
                             depth + 1,
                         )?
                     } else {
-                        self.invoke(op, target, &values[..count], program, frame)?
+                        self.invoke(call_op, target, &values[..count], program, frame)?
                     };
                     if let Some(Value::Exception(e)) = pending {
                         if let Some(target) = catch_target(code, site, e) {
@@ -988,19 +974,24 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
             if op == 0x23 {
                 arrays::array_type(&p, body.insns[at + 1])?;
             }
-            if (0x6e..=0x71).contains(&op) {
+            if let Some(call_op) = control::invoke_kind(op) {
+                let (_, count, slots) =
+                    control::invoke_registers(op, word, body.insns[at + 2], body.outputs)?;
+                if slots[..count].iter().any(|&r| r >= body.registers) {
+                    return Err(invalid("invoke references a register outside its frame"));
+                }
                 let id = usize::from(body.insns[at + 1]);
                 let target = p
                     .refs
                     .get(id)
                     .ok_or_else(|| invalid("invalid DEX method reference"))?;
                 if let Some((callee, _)) = p.helpers.get(&id) {
-                    if op != (if callee.is_static { 0x71 } else { 0x70 })
+                    if call_op != (if callee.is_static { 0x71 } else { 0x70 })
                         || (callee.private && callee.owner != body.owner)
                     {
                         return Err(invalid("helper invocation or visibility is invalid"));
                     }
-                } else if host_method(op, target, &p.class).is_none() {
+                } else if host_method(call_op, target, &p.class).is_none() {
                     return Err(unsupported(format!(
                         "method body references an unmodeled call: {}.{}{}",
                         target.class, target.name, target.signature

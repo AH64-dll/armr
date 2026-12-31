@@ -332,7 +332,7 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
                     .insns
                     .get(at..at + width)
                     .ok_or_else(|| bad("truncated selected DEX instruction"))?;
-                if (0x6e..=0x71).contains(&(w as u8)) {
+                if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
                     let id = usize::from(chunk[1]);
                     let r = refs
                         .get(id)

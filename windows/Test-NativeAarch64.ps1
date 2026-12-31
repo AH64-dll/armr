@@ -263,7 +263,7 @@ if (-not $disabledCreateBody.Contains('std::make_shared<ThreadRecord>(handle, or
 $workerRegistry = Get-Content -LiteralPath (Join-Path $repoRoot 'crates\armr-runtime\src\lifecycle\workers.rs') -Raw
 foreach ($statement in @(
     'let mut state = self.state.lock().unwrap();',
-    'if state.exiting',
+    'if self.exit.cancelled() {',
     'h.write_u64(output, handle)',
     '.spawn(move || owner.run(handle))',
     'state.records.insert(',

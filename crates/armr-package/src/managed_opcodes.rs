@@ -41,7 +41,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0xd8..=0xda
         | 0xdd..=0xdf => 2,
         0x18 => 5,
-        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x6e..=0x71 => 3,
+        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x6e..=0x71 | 0x74..=0x77 => 3,
         op => {
             return Err(ArmrError::new(
                 ErrorKind::Unsupported,
@@ -87,4 +87,17 @@ pub fn managed_item_span(code: &[u16], at: usize) -> Result<(usize, bool)> {
         return Err(bad());
     }
     Ok((width, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_invoke_width_is_three_words() {
+        for op in 0x74u16..=0x77 {
+            assert_eq!(managed_instruction_width(op).unwrap(), 3);
+        }
+        assert!(managed_instruction_width(0x78).is_err());
+    }
 }

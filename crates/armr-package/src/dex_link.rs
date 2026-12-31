@@ -55,7 +55,7 @@ impl Unit<'_> {
             if !payload {
                 let op = code[at] as u8;
                 match op {
-                    0x1a | 0x1f | 0x20 | 0x22 | 0x23 | 0x52..=0x5f | 0x6e..=0x71 => {
+                    0x1a | 0x1f | 0x20 | 0x22 | 0x23 | 0x52..=0x5f | 0x6e..=0x71 | 0x74..=0x77 => {
                         let operand = &mut code[at + 1];
                         *operand = match op {
                             0x1a => self.str_pool.index(*operand)?,
@@ -75,6 +75,7 @@ impl Unit<'_> {
         Ok(code)
     }
 }
+
 pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
     let fail = || unsupported("managed app exceeds bounded multi-DEX declaration pool");
     if !(1..=4).contains(&parts.len())
@@ -217,4 +218,30 @@ pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
     }
     joined.meta.validate_hierarchy()?;
     Ok(joined)
+}
+
+#[cfg(test)]
+mod invoke_range_tests {
+    use super::*;
+
+    #[test]
+    fn relocate_range_invoke_method_index() {
+        for op in [0x74u8, 0x75, 0x76, 0x77] {
+            let unit = Unit {
+                data: &[],
+                starts: Vec::new(),
+                end: 0,
+                types: Vec::new(),
+                str_pool: Pool { base: 0, len: 0 },
+                type_pool: Pool { base: 0, len: 0 },
+                field_pool: Pool { base: 0, len: 0 },
+                method_map: vec![7],
+            };
+            let raw = [op, 0x01, 0, 0, 0x10, 0];
+            assert_eq!(
+                unit.relocate(&raw).unwrap(),
+                vec![u16::from(op) | 0x0100, 7, 0x0010]
+            );
+        }
+    }
 }

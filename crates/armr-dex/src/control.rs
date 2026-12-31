@@ -12,6 +12,68 @@ fn offset(code: &[u16], at: usize) -> Option<i32> {
         _ => return None,
     })
 }
+pub(super) fn invoke_kind(op: u8) -> Option<u8> {
+    match op {
+        0x6e..=0x71 => Some(op),
+        0x74..=0x77 => Some(op - 6),
+        _ => None,
+    }
+}
+pub(super) fn invoke_registers(
+    op: u8,
+    word: u16,
+    third: u16,
+    max_words: usize,
+) -> Result<(u8, usize, [usize; 5])> {
+    let call_op = invoke_kind(op).ok_or_else(|| invalid("not a DEX invoke opcode"))?;
+    if (0x74..=0x77).contains(&op) {
+        let count = usize::from(word >> 8);
+        if count > 5 || count > max_words {
+            return Err(invalid("invalid invoke argument frame"));
+        }
+        let first = usize::from(third);
+        if count != 0 && first > usize::from(u16::MAX) - (count - 1) {
+            return Err(invalid("invalid invoke register"));
+        }
+        let mut slots = [0usize; 5];
+        for (i, slot) in slots.iter_mut().enumerate().take(count) {
+            *slot = first + i;
+        }
+        return Ok((call_op, count, slots));
+    }
+    let count = usize::from(word >> 12);
+    if count > 5 || count > max_words {
+        return Err(invalid("invalid invoke argument frame"));
+    }
+    Ok((
+        call_op,
+        count,
+        [
+            usize::from(third & 15),
+            usize::from((third >> 4) & 15),
+            usize::from((third >> 8) & 15),
+            usize::from(third >> 12),
+            usize::from((word >> 8) & 15),
+        ],
+    ))
+}
+pub(super) fn invoke_arguments(
+    regs: &[Value],
+    slots: &[usize; 5],
+    count: usize,
+) -> Result<[Value; 5]> {
+    if count > 5 {
+        return Err(invalid("invalid invoke argument frame"));
+    }
+    let mut values = [Value::Unset; 5];
+    for i in 0..count {
+        values[i] = *regs
+            .get(slots[i])
+            .ok_or_else(|| invalid("invalid invoke register"))?;
+    }
+    Ok(values)
+}
+
 pub(super) struct Layout {
     jumps: Vec<Option<usize>>,
     starts: Vec<bool>,
@@ -471,5 +533,48 @@ mod tests {
         assert_eq!(arithmetic(0, i32::MAX, 1).unwrap(), i32::MIN);
         assert_eq!(arithmetic(1, i32::MIN, 1).unwrap(), i32::MAX);
         assert_eq!(arithmetic(2, i32::MAX, 2).unwrap(), -2);
+    }
+}
+
+#[cfg(test)]
+mod invoke_range_tests {
+    use super::*;
+
+    #[test]
+    fn invoke_range_decodes_count_registers_and_rejects_bad_ranges() {
+        for (op, canonical) in [(0x74, 0x6e), (0x75, 0x6f), (0x76, 0x70), (0x77, 0x71)] {
+            assert_eq!(invoke_kind(op), Some(canonical));
+        }
+        assert_eq!(invoke_kind(0x78), None);
+
+        let (call_op, count, slots) = invoke_registers(0x74, 0x0374, 0x0010, 5).unwrap();
+        assert_eq!(call_op, 0x6e);
+        assert_eq!(count, 3);
+        assert_eq!(slots, [16usize, 17, 18, 0, 0]);
+
+        let (call_op, count, slots) = invoke_registers(0x77, 0x0077, 0, 0).unwrap();
+        assert_eq!(call_op, 0x71);
+        assert_eq!(count, 0);
+        assert_eq!(slots, [0usize; 5]);
+
+        assert!(invoke_registers(0x77, 0x0677, 0, 5).is_err());
+        assert!(invoke_registers(0x77, 0x0277, 0, 1).is_err());
+        assert!(invoke_registers(0x74, 0x0274, 0xffff, 5).is_err());
+        assert!(invoke_registers(0x74, 0x0274, 0xfffe, 5).is_ok());
+
+        let (call_op, count, slots) = invoke_registers(0x71, 0x1071, 0x0002, 1).unwrap();
+        assert_eq!(call_op, 0x71);
+        assert_eq!(count, 1);
+        assert_eq!(slots, [2usize, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn invoke_arguments_checks_frame_for_high_registers_and_zero_count() {
+        let slots = [16usize, 17, 0, 0, 0];
+        let frame = [Value::Int(0); 18];
+        assert!(invoke_arguments(&frame, &slots, 2).is_ok());
+        let short = [Value::Int(0); 17];
+        assert!(invoke_arguments(&short, &slots, 2).is_err());
+        assert!(invoke_arguments(&[], &[0usize; 5], 0).is_ok());
     }
 }

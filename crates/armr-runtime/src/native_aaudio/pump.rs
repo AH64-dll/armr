@@ -128,10 +128,12 @@ fn pump(host: &Host, session: *const c_void) -> bool {
         args[..4].copy_from_slice(&plan.args);
         let mut result = 0;
         if plan.kind == CALL_ERROR || plan.kind == IGNORE_ERROR {
-            if plan.kind == CALL_ERROR {
-                super::callback_scope::during(session, true, || unsafe {
+            if plan.kind == CALL_ERROR
+                && super::callback_scope::during(session, true, || unsafe {
                     (host.invoke)(host.ctx, work.function, args.as_ptr(), &mut result, 1)
-                });
+                }) != 1
+            {
+                continue;
             }
             ticket.finish(0, &[]);
             continue;
