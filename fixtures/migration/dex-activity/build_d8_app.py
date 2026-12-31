@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 args=a.parse_args()
@@ -53,7 +53,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text() if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text() if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text() if args.variant=="touchboard" else ""),
@@ -125,6 +125,10 @@ public final class LanternActivity extends Activity {
     if args.variant=="notice-board":
         files["dev/armr/paperlantern/LanternActivity.java"]=(here/"notice_board.java.inc").read_text()
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
+    if args.variant in ("inherited-activity","inherited-activity-unmodeled"):
+        base="inherited_base_unmodeled.java.inc" if args.variant=="inherited-activity-unmodeled" else "inherited_base.java.inc"
+        files["dev/armr/paperlantern/BaseActivity.java"]=(here/base).read_text()
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"inherited_activity.java.inc").read_text()
     if args.variant=="split-desk":
         files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text()
         files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text()

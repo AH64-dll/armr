@@ -226,15 +226,18 @@ enum HostMethod {
     MonotonicNanos,
     ArrayCopy,
 }
-fn host_method(op: u8, target: &ManagedRef, app: &str) -> Option<HostMethod> {
+fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<HostMethod> {
     use HostMethod::*;
+    let app = program.class.as_str();
+    let owner = if transparent_activity_base(program) == Some(target.class.as_str()) {
+        // Only DEX admission can prove this exact empty wrapper. Its validated
+        // constructor forwards to Activity; all other modeled methods are inherited.
+        BASE
+    } else {
+        target.class.as_str()
+    };
     Some(
-        match (
-            op,
-            target.class.as_str(),
-            target.name.as_str(),
-            target.signature.as_str(),
-        ) {
+        match (op, owner, target.name.as_str(), target.signature.as_str()) {
             (0x6e, owner, "findViewById", "(I)Landroid/view/View;")
                 if owner == app || owner == BASE || view_types::known(owner) =>
             {
@@ -391,6 +394,12 @@ fn host_method(op: u8, target: &ManagedRef, app: &str) -> Option<HostMethod> {
         },
     )
 }
+fn transparent_activity_base(program: &ManagedProgram) -> Option<&str> {
+    program
+        .activity_base
+        .as_ref()
+        .map(|base| base.class.as_str())
+}
 fn missing_resource(id: u32) -> ArmrError {
     unsupported(format!("Resources$NotFoundException: missing or incompatible resource {id:#010x} (resource not resolved)"))
 }
@@ -451,7 +460,11 @@ impl Host {
         use HostMethod::*;
         use Value::*;
         let constructor = frame == Frame::Constructor;
-        let host = host_method(opcode, target, &program.class);
+        let transparent = transparent_activity_base(program);
+        let activity_owner = target.class == program.class
+            || target.class == BASE
+            || transparent == Some(target.class.as_str());
+        let host = host_method(opcode, target, program);
         if let Some(provider) = self
             .jint_provider
             .as_mut()
@@ -474,11 +487,7 @@ impl Host {
         // An Application inherits Context, not Activity. Keep exact owner and
         // receiver compatibility even though these methods share implementation.
         let context_receiver = match params.first() {
-            Some(Activity) => {
-                target.class == program.class
-                    || target.class == BASE
-                    || target.class == "android/content/Context"
-            }
+            Some(Activity) => activity_owner || target.class == "android/content/Context",
             Some(Application) => matches!(
                 target.class.as_str(),
                 "android/app/Application" | "android/content/Context"
@@ -486,9 +495,7 @@ impl Host {
             _ => false,
         };
         match (host, params) {
-            (Some(FindView), [Activity, Int(id)])
-                if target.class == program.class || target.class == BASE =>
-            {
+            (Some(FindView), [Activity, Int(id)]) if activity_owner => {
                 return Ok(Some(self.views.find(None, *id)?.map_or(NullBundle, View)))
             }
             (Some(FindView), [View(i), Int(id)]) if self.views.class_is(*i, &target.class)? => {
@@ -1128,7 +1135,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     if body.owner != p.class || !own_static_jint(call_op, &p.class, target, count) {
                         return Err(invalid("JNI int native invocation must be own static (I)I"));
                     }
-                } else if host_method(call_op, target, &p.class).is_none()
+                } else if host_method(call_op, target, p).is_none()
                     && !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
                 {
                     return Err(unsupported(format!(
@@ -1465,5 +1472,105 @@ mod helper_cache_tests {
         assert!(cached_helper_layout(&mut cache, 44, &malformed).is_err());
         assert!(!cache.contains_key(&44));
         assert_eq!(cache.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod transparent_base_tests {
+    use super::*;
+    use armr_package::{ManagedBody, ManagedProgram, ManagedRef};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn body(registers: usize, inputs: usize, outputs: usize, insns: Vec<u16>) -> ManagedBody {
+        ManagedBody {
+            tries: Vec::new(),
+            owner: "test/App".into(),
+            private: false,
+            is_static: false,
+            registers,
+            inputs,
+            outputs,
+            insns,
+        }
+    }
+
+    fn method(class: &str, name: &str, signature: &str) -> ManagedRef {
+        ManagedRef {
+            class: class.into(),
+            name: name.into(),
+            signature: signature.into(),
+        }
+    }
+
+    fn program(base: Option<&str>, repeat_create_super: bool) -> ManagedProgram {
+        let refs = vec![
+            method("test/Middle", "<init>", "()V"),
+            method("test/Middle", "onCreate", "(Landroid/os/Bundle;)V"),
+            method("test/Middle", "onStart", "()V"),
+            method("test/Middle", "onResume", "()V"),
+            method("test/Middle", "onPause", "()V"),
+            method("test/Middle", "onStop", "()V"),
+            method("test/Middle", "onDestroy", "()V"),
+            method("test/App", "finish", "()V"),
+        ];
+        let constructor = body(1, 1, 1, vec![0x1070, 0, 0, 0x000e]);
+        let mut create = vec![0x206f, 1, 0x0010];
+        if repeat_create_super {
+            create.extend_from_slice(&[0x206f, 1, 0x0010]);
+        }
+        create.push(0x000e);
+        let on_create = body(2, 2, 2, create);
+        let foreground = [
+            body(1, 1, 1, vec![0x106f, 2, 0, 0x000e]),
+            body(1, 1, 1, vec![0x106f, 3, 0, 0x106e, 7, 0, 0x000e]),
+            body(1, 1, 1, vec![0x106f, 4, 0, 0x000e]),
+            body(1, 1, 1, vec![0x106f, 5, 0, 0x000e]),
+        ];
+        let on_destroy = body(1, 1, 1, vec![0x106f, 6, 0, 0x000e]);
+        ManagedProgram {
+            used_calls: BTreeSet::new(),
+            manifest_package: None,
+            layouts: BTreeMap::new(),
+            version: 0,
+            explicit_window_theme: None,
+            fields: Vec::new(),
+            instance_slots: 0,
+            class: "test/App".into(),
+            strings: Vec::new(),
+            types: Vec::new(),
+            resources: None,
+            refs,
+            constructor,
+            on_create,
+            on_destroy: Some(on_destroy),
+            on_click: None,
+            foreground: foreground.map(Some),
+            helpers: BTreeMap::new(),
+            native_jint: BTreeSet::new(),
+            activity_base: base.map(|c| armr_package::ManagedActivityBase {
+                class: c.to_owned(),
+                constructor: 0,
+                activity_constructor: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn verified_transparent_base_forwards_activity_hooks_once() {
+        let run = run_program_input(program(Some("test/Middle"), false), &[], false, |_| {
+            Ok(None)
+        })
+        .expect("verified transparent base should execute");
+        assert!(run.finished);
+    }
+
+    #[test]
+    fn unverified_transparent_calls_are_rejected() {
+        assert!(validate_program_layouts(&program(None, false), false).is_err());
+        assert!(validate_program_layouts(&program(Some("test/Other"), false), false).is_err());
+        assert!(
+            run_program_input(program(Some("test/Middle"), true), &[], false, |_| Ok(None))
+                .is_err()
+        );
     }
 }

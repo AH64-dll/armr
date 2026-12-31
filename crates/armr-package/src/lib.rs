@@ -51,8 +51,8 @@ mod dex_metadata;
 #[cfg(feature = "import-apk")]
 pub use dex_metadata::{
     managed_program_parts_with_native_jint, parse_dex_metadata, DexClass, DexField, DexMetadata,
-    DexMethod, ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef,
-    DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
+    DexMethod, ManagedActivityBase, ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram,
+    ManagedRef, DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
 };
 
 #[cfg(feature = "import-apk")]

@@ -58,6 +58,16 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
         _ => return None,
     })
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedActivityBase {
+    /// Linked DEX identity of the proven immediate package-owned base class.
+    pub class: String,
+    /// Linked method-reference ID for that base's `()V` constructor.
+    pub constructor: usize,
+    /// Linked method-reference ID for the `android.app.Activity.<init>()V`
+    /// call proven to be the base constructor's only side effect.
+    pub activity_constructor: usize,
+}
 pub struct ManagedProgram {
     /// References actually invoked by the selected bounded classes. Library method tables alone do not load resources.
     pub used_calls: BTreeSet<usize>,
@@ -69,6 +79,9 @@ pub struct ManagedProgram {
     pub fields: Vec<ManagedField>,
     pub instance_slots: usize,
     pub class: String,
+    /// Proven immediate base when the manifest Activity extends one in-APK
+    /// package-owned Activity wrapper; direct Activity subclasses keep None.
+    pub activity_base: Option<ManagedActivityBase>,
     pub strings: Vec<String>,
     pub types: Vec<String>,
     /// Optional bounded resource table read from the same base APK as the DEX.
@@ -196,6 +209,140 @@ fn native_jint_id(
     refs.iter()
         .position(|r| r.class == owner && r.name == method.name && r.signature == method.descriptor)
 }
+fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
+    let package = child_name.rsplit_once('/').map(|p| p.0);
+    if base.name != base_name
+        || base_name == child_name
+        || package.is_none()
+        || base_name.rsplit_once('/').map(|p| p.0) != package
+        || base.superclass.as_deref() != Some("android/app/Activity")
+        || ["android/", "java/", "javax/", "dalvik/"]
+            .iter()
+            .any(|p| base_name.starts_with(p))
+        || base.is_interface()
+        || base.access & !(0x1 | ABSTRACT | 0x1000) != 0
+        || !base.fields.is_empty()
+        || !base.interfaces.is_empty()
+        || base.methods.len() != 1
+    {
+        return Err(unsupported(
+            "Activity base must be one package-owned direct Activity class with only a constructor",
+        ));
+    }
+    let ctor = &base.methods[0];
+    if ctor.name != "<init>"
+        || ctor.descriptor != "()V"
+        || ctor.code_offset == 0
+        || ctor.access & CONSTRUCTOR == 0
+        || (ctor.access & 7).count_ones() > 1
+        || ctor.access & !(0x1 | 0x4 | CONSTRUCTOR | 0x1000) != 0
+    {
+        return Err(unsupported(
+            "Activity base must have one accessible concrete ()V constructor",
+        ));
+    }
+    Ok(())
+}
+fn direct_constructor_receiver(w: u16, third: u16) -> Option<u16> {
+    match w as u8 {
+        0x70 if (w >> 12) == 1 && ((w >> 8) & 0x0f) == 0 && (third >> 4) == 0 => Some(third & 0x0f),
+        0x76 if (w >> 8) == 1 => Some(third),
+        _ => None,
+    }
+}
+fn validate_activity_base_constructor(
+    base_name: &str,
+    body: &ManagedBody,
+    refs: &[ManagedRef],
+) -> Result<usize> {
+    if body.owner != base_name
+        || body.is_static
+        || body.private
+        || body.inputs != 1
+        || body.outputs != 1
+        || body.registers == 0
+        || !body.tries.is_empty()
+        || body.insns.len() != 4
+    {
+        return Err(unsupported(
+            "Activity base constructor must be a straight-line super call",
+        ));
+    }
+    let this = body.registers - 1;
+    let words = &body.insns;
+    let receiver = direct_constructor_receiver(words[0], words[2]) == Some(this as u16);
+    if !receiver || words[3] != 0x000e {
+        return Err(unsupported(
+            "Activity base constructor must invoke Activity.<init> on this and return-void",
+        ));
+    }
+    let id = usize::from(words[1]);
+    let target = refs
+        .get(id)
+        .ok_or_else(|| bad("Activity base constructor has an invalid method reference"))?;
+    if target.class != "android/app/Activity"
+        || target.name != "<init>"
+        || target.signature != "()V"
+    {
+        return Err(unsupported(
+            "Activity base constructor must call android.app.Activity.<init>()V",
+        ));
+    }
+    Ok(id)
+}
+fn validate_activity_child_constructor(
+    body: &ManagedBody,
+    base: &ManagedActivityBase,
+) -> Result<()> {
+    if body.is_static || body.inputs != 1 || body.registers == 0 {
+        return Err(unsupported(
+            "Activity constructor has an incompatible frame",
+        ));
+    }
+    let this = body.registers - 1;
+    let mut calls = 0usize;
+    let mut at = 0usize;
+    while at < body.insns.len() {
+        let (width, data) = crate::managed_item_span(&body.insns, at)?;
+        if data {
+            at += width;
+            continue;
+        }
+        let w = body.insns[at];
+        if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
+            let chunk = body
+                .insns
+                .get(at..at + 3)
+                .ok_or_else(|| bad("truncated Activity constructor call"))?;
+            let id = usize::from(chunk[1]);
+            let third = chunk[2];
+            if id == base.constructor {
+                let receiver = direct_constructor_receiver(w, third).ok_or_else(|| {
+                    unsupported(
+                        "Activity constructor must invoke the proven base constructor directly",
+                    )
+                })?;
+                if receiver != this as u16 {
+                    return Err(unsupported(
+                        "Activity constructor must invoke the proven base constructor on this",
+                    ));
+                }
+                calls += 1;
+            } else if id == base.activity_constructor {
+                return Err(unsupported(
+                    "Activity constructor must use the proven Activity base, not Activity.<init> directly",
+                ));
+            }
+        }
+        at += width;
+    }
+    if calls != 1 {
+        return Err(unsupported(
+            "Activity constructor must invoke the proven base constructor exactly once",
+        ));
+    }
+    Ok(())
+}
 #[path = "dex_link.rs"]
 mod link;
 /// Link only canonical, package-local DEX members. Never uses an external class loader.
@@ -228,14 +375,13 @@ fn managed_program_parts_inner(
     let class = meta
         .class(name)
         .ok_or_else(|| bad("manifest Activity not declared by DEX"))?;
-    if class.superclass.as_deref() != Some("android/app/Activity")
-        || class.access & (ABSTRACT | INTERFACE) != 0
+    if class.access & (ABSTRACT | INTERFACE) != 0
         || !(class.interfaces.is_empty()
             || class.interfaces.as_slice() == ["android/view/View$OnClickListener"])
         || !(2..=16).contains(&class.methods.len())
     {
         return Err(unsupported(
-            "managed pilot requires one direct Activity with at most 16 supported methods",
+            "managed pilot requires a concrete Activity with at most 16 supported methods",
         ));
     }
     if class.fields.len() > 32 {
@@ -334,6 +480,36 @@ fn managed_program_parts_inner(
             insns: unit.relocate(codes)?,
         })
     };
+    let activity_base = match class.superclass.as_deref() {
+        Some("android/app/Activity") => None,
+        Some(base_name) => {
+            let base = meta.class(base_name).ok_or_else(|| {
+                unsupported(
+                    "managed Activity must extend android.app.Activity or one package-owned Activity base",
+                )
+            })?;
+            validate_activity_base_class(name, base_name, base)?;
+            let base_ctor = &base.methods[0];
+            let base_body = body(base_name, base_ctor, 1)?;
+            let activity_constructor =
+                validate_activity_base_constructor(base_name, &base_body, &refs)?;
+            let constructor = refs
+                .iter()
+                .position(|r| r.class == base_name && r.name == "<init>" && r.signature == "()V")
+                .ok_or_else(|| bad("Activity base constructor missing from linked method table"))?;
+            let info = ManagedActivityBase {
+                class: base_name.to_owned(),
+                constructor,
+                activity_constructor,
+            };
+            let child_ctor = body(name, ctor, 1)?;
+            validate_activity_child_constructor(&child_ctor, &info)?;
+            Some(info)
+        }
+        None => return Err(unsupported(
+            "managed Activity must extend android.app.Activity or one package-owned Activity base",
+        )),
+    };
     // Follow actual instruction boundaries from the manifest Activity. Code in
     // unused classes is never initialized, decoded or sent to the interpreter.
     // For an activated class we deliberately verify ALL its methods, including
@@ -388,6 +564,15 @@ fn managed_program_parts_inner(
                     let r = refs
                         .get(id)
                         .ok_or_else(|| bad("invalid selected method reference"))?;
+                    if activity_base
+                        .as_ref()
+                        .is_some_and(|base| base.constructor == id)
+                        && !(owner == name && std::ptr::eq(m, ctor))
+                    {
+                        return Err(unsupported(
+                            "only the Activity constructor may invoke its proven Activity base constructor",
+                        ));
+                    }
                     calls.insert(id);
                     if let Some(target) = meta.class(&r.class) {
                         if !active.contains(target.name.as_str())
@@ -406,6 +591,12 @@ fn managed_program_parts_inner(
         .classes()
         .filter(|owner| owner.name != name && active.contains(owner.name.as_str()))
     {
+        if activity_base
+            .as_ref()
+            .is_some_and(|base| base.class == owner.name)
+        {
+            continue;
+        }
         if package.is_none()
             || owner.name.rsplit_once('/').map(|p| p.0) != package
             || ["java/", "javax/", "android/", "dalvik/"]
@@ -431,6 +622,12 @@ fn managed_program_parts_inner(
         if m.code_offset == 0
             && native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
                 .is_some_and(|id| native_jint.contains(&id))
+        {
+            continue;
+        }
+        if activity_base
+            .as_ref()
+            .is_some_and(|base| owner == base.class && m.name == "<init>" && m.descriptor == "()V")
         {
             continue;
         }
@@ -548,6 +745,7 @@ fn managed_program_parts_inner(
             })
             .collect::<Result<_>>()?,
         class: name.to_owned(),
+        activity_base,
         helpers,
         native_jint,
         types,
@@ -627,5 +825,163 @@ mod native_jint_tests {
         let mut with_code = method("jit", "(I)I", NATIVE | STATIC);
         with_code.code_offset = 8;
         assert_eq!(native_jint_id("demo/Main", &with_code, &refs, true), None);
+    }
+}
+
+#[cfg(test)]
+mod activity_base_tests {
+    use super::*;
+
+    fn dex_method(name: &str, descriptor: &str, access: u32, code_offset: usize) -> DexMethod {
+        DexMethod {
+            code_offset,
+            name: name.to_owned(),
+            descriptor: descriptor.to_owned(),
+            access,
+        }
+    }
+    fn base_class(methods: Vec<DexMethod>) -> DexClass {
+        DexClass {
+            name: "demo/Base".to_owned(),
+            superclass: Some("android/app/Activity".to_owned()),
+            interfaces: Vec::new(),
+            access: 0x1 | ABSTRACT,
+            fields: Vec::new(),
+            methods,
+        }
+    }
+    fn ctor_body(owner: &str, registers: usize, insns: Vec<u16>) -> ManagedBody {
+        ManagedBody {
+            tries: Vec::new(),
+            owner: owner.to_owned(),
+            private: false,
+            is_static: false,
+            registers,
+            inputs: 1,
+            outputs: 1,
+            insns,
+        }
+    }
+    fn activity_refs() -> Vec<ManagedRef> {
+        vec![ManagedRef {
+            class: "android/app/Activity".to_owned(),
+            name: "<init>".to_owned(),
+            signature: "()V".to_owned(),
+        }]
+    }
+
+    #[test]
+    fn activity_base_metadata_requires_one_accessible_trivial_ctor_class() {
+        let valid = base_class(vec![dex_method("<init>", "()V", 0x1 | CONSTRUCTOR, 1)]);
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &valid).is_ok());
+        let concrete = DexClass {
+            access: 0x1,
+            ..valid.clone()
+        };
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &concrete).is_ok());
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &valid).is_err());
+
+        let mut wrong_super = valid.clone();
+        wrong_super.superclass = Some("android/app/ListActivity".to_owned());
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &wrong_super).is_err());
+
+        let mut private_ctor = valid.clone();
+        private_ctor.methods[0].access = PRIVATE | CONSTRUCTOR;
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &private_ctor).is_err());
+
+        for flag in [STATIC, NATIVE, ABSTRACT, 0x20, 0x20000] {
+            let mut bad = valid.clone();
+            bad.methods[0].access = 0x1 | CONSTRUCTOR | flag;
+            assert!(validate_activity_base_class("demo/Main", "demo/Base", &bad).is_err());
+        }
+
+        let mut final_base = valid.clone();
+        final_base.access |= 0x10;
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &final_base).is_err());
+
+        let mut field = valid.clone();
+        field.fields.push(DexField {
+            name: "x".to_owned(),
+            descriptor: "I".to_owned(),
+            access: 0x1,
+        });
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &field).is_err());
+
+        let mut interface = valid.clone();
+        interface.interfaces.push("demo/Marker".to_owned());
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &interface).is_err());
+
+        let mut extra = valid.clone();
+        extra.methods.push(dex_method("f", "()V", 0x1, 2));
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &extra).is_err());
+
+        let mut wrong_ctor = valid.clone();
+        wrong_ctor.methods[0].descriptor = "(I)V".to_owned();
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &wrong_ctor).is_err());
+    }
+
+    #[test]
+    fn activity_base_constructor_must_only_initialize_activity_on_this() {
+        let refs = activity_refs();
+        let valid = ctor_body("demo/Base", 1, vec![0x1070, 0, 0, 0x000e]);
+        assert_eq!(
+            validate_activity_base_constructor("demo/Base", &valid, &refs).unwrap(),
+            0
+        );
+        let shifted = ctor_body("demo/Base", 2, vec![0x1070, 0, 1, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &shifted, &refs).is_ok());
+        let ranged = ctor_body("demo/Base", 18, vec![0x0176, 0, 17, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &ranged, &refs).is_ok());
+
+        let wrong_this = ctor_body("demo/Base", 1, vec![0x1070, 0, 1, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &wrong_this, &refs).is_err());
+        let extra = ctor_body("demo/Base", 1, vec![0x1070, 0, 0, 0x0000, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &extra, &refs).is_err());
+        let wrong_owner = ctor_body("demo/Other", 1, vec![0x1070, 0, 0, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &wrong_owner, &refs).is_err());
+        let wrong_target = vec![ManagedRef {
+            class: "demo/Other".to_owned(),
+            name: "<init>".to_owned(),
+            signature: "()V".to_owned(),
+        }];
+        assert!(validate_activity_base_constructor("demo/Base", &valid, &wrong_target).is_err());
+        let missing = ctor_body("demo/Base", 1, vec![0x1070, 1, 0, 0x000e]);
+        assert!(validate_activity_base_constructor("demo/Base", &missing, &refs).is_err());
+        let outputs = ManagedBody {
+            outputs: 2,
+            ..ctor_body("demo/Base", 1, vec![0x1070, 0, 0, 0x000e])
+        };
+        assert!(validate_activity_base_constructor("demo/Base", &outputs, &refs).is_err());
+        let tries = ManagedBody {
+            tries: vec![ManagedTry {
+                start: 0,
+                end: 1,
+                handlers: Vec::new(),
+            }],
+            ..ctor_body("demo/Base", 1, vec![0x1070, 0, 0, 0x000e])
+        };
+        assert!(validate_activity_base_constructor("demo/Base", &tries, &refs).is_err());
+    }
+
+    #[test]
+    fn activity_child_constructor_must_call_proven_base_once_on_this() {
+        let base = ManagedActivityBase {
+            class: "demo/Base".to_owned(),
+            constructor: 1,
+            activity_constructor: 0,
+        };
+        let valid = ctor_body("demo/Main", 2, vec![0x1070, 1, 1, 0x000e]);
+        assert!(validate_activity_child_constructor(&valid, &base).is_ok());
+        let range = ctor_body("demo/Main", 18, vec![0x0176, 1, 17, 0x000e]);
+        assert!(validate_activity_child_constructor(&range, &base).is_ok());
+
+        let no_call = ctor_body("demo/Main", 2, vec![0x000e]);
+        assert!(validate_activity_child_constructor(&no_call, &base).is_err());
+        let wrong_receiver = ctor_body("demo/Main", 2, vec![0x1070, 1, 0, 0x000e]);
+        assert!(validate_activity_child_constructor(&wrong_receiver, &base).is_err());
+        let direct_activity = ctor_body("demo/Main", 2, vec![0x1070, 0, 1, 0x000e]);
+        assert!(validate_activity_child_constructor(&direct_activity, &base).is_err());
+        let twice = ctor_body("demo/Main", 2, vec![0x1070, 1, 1, 0x1070, 1, 1, 0x000e]);
+        assert!(validate_activity_child_constructor(&twice, &base).is_err());
     }
 }

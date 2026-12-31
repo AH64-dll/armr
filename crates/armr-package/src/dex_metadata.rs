@@ -802,6 +802,6 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
 #[path = "dex_managed_image.rs"]
 mod managed_image;
 pub use managed_image::{
-    managed_program_parts, managed_program_parts_with_native_jint, ManagedBody, ManagedField,
-    ManagedFieldKind, ManagedProgram, ManagedRef,
+    managed_program_parts, managed_program_parts_with_native_jint, ManagedActivityBase,
+    ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef,
 };
