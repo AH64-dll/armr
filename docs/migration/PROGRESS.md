@@ -1,16 +1,19 @@
 # ARMR Rust migration — living progress ledger
 
-**Current local development:** [manual launch, observed rendering and remaining limits](LOCAL-HANDOFF.md). Since the workflow changed, the remote checkpoints below are historical; the integrated source is retained privately.
+## 31 December: source checkpoints and hosted builds
 
-**30 December local handoff:** [independent game, display/resource policy, native events, and the remaining acceptance gates](LOCAL-2026-12-30.md). No GitHub write or hosted CI forms part of these checkpoints.
+**Status: partial migration, not a finished product.** The public continuation branch is `astra-rust-ei-ci-20261231`. Small reviewed source checkpoints are pushed here. A change to `.ci/compile-checkpoint` opts an integration checkpoint into native Linux and Windows GitHub Actions builds. There are no per-change PRs, automatic merges to main, or binary releases from this branch. The historical local-only workflow below was superseded for this branch.
 
-**Baseline:** `04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5`
-**Active integration:** local code and local app runs, plus recoverable editable source checkpoints. No new PR, push or hosted CI. The historical PR workflow below is not the current workflow.
+| Checkpoint | What changed | Evidence / what remains |
+| --- | --- | --- |
+| [EI.1](https://github.com/AH64-dll/armr/commit/0e23b41c2ed9694be4b0087aee74c6c00111e983) | Restored the source-only EH baseline and moved Android AAudio callback input planning into Rust. | [Hosted build 68](https://github.com/AH64-dll/armr/actions/runs/52975089222): Linux native core compiled; 5 of 9 host tests passed. Initial Rust jobs stopped at formatting. This is not a verified replacement for EH. |
+| [EI.2](https://github.com/AH64-dll/armr/commit/8d6b6e51a62299edb48a903e1c7dca2854c573a1) | Rust now owns the callback worker's start, attachment handshake, closure and join. Fixed existing Rust formatting drift. | Pinned rustfmt check passed locally. Hosted verification batched with EI.3; no separate test-pass claim. |
+| [EI.3](https://github.com/AH64-dll/armr/commit/c2ae677eb0653e087a8273385d33e4bcc4c486c5) | Rust now owns work-ticket completion and PCM scratch handling. Updated named import expectations and the JNI Activity fixture; stage the Linux audio helper before host checks. | [Hosted build 70](https://github.com/AH64-dll/armr/actions/runs/52976869890) is the integration gate, not an assumed pass. Retain GLES failure context and check the actual source-built Android app separately. |
+| [Audio acceptance wiring](https://github.com/AH64-dll/armr/commit/0c424da9a735d0fcd0ce4b01fa257e68ead9b6b7) | On the next marked Linux build, execute the self-authored ARM64 callback fixture and compare exact stereo PCM at a virtual endpoint. | This check was added after build 70 was queued. No result or physical-device playback is claimed for this change yet. |
 
-**Next whole-system gate:** [JNI ownership, second native app, Windows host, measured speed and real Google prerequisites](NEXT-LOCAL-GATE.md).
+**Next:** reconcile each host failure against the guest API contract, rerun the owned app through import and launch, and verify the audio worker against a real linked ARM64 callback. The native JIT, adapter and portions of Android remain C++; headset/speaker latency, Windows hardware, compatibility with individual commercial releases, and legitimate online Google services remain separate, unverified gates.
 
-**28 December evidence:** [daily local receipts (including the latest hands-on gate)](LOCAL-2026-12-28.md). Windows-native gameplay, hardware, real third-party apps, and legitimate online Google services remain open; the Rust migration is partial.
-**Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
+**Earlier evidence:** [30 December local handoff](LOCAL-2026-12-30.md), [28 December local receipts](LOCAL-2026-12-28.md), [launch and rendering](LOCAL-HANDOFF.md), and [whole-system acceptance gates](NEXT-LOCAL-GATE.md). [Read the migration plan](RUST-MIGRATION-PLAN.md).
 
 ## 2026-12-27: continuing from plan revision 3.0
 
