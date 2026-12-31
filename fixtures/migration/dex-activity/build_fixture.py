@@ -23,6 +23,24 @@ SYSTEM = "Ljava/lang/System;"
 PACKAGE = "dev.armr.dexfixture"
 TAG = "ARMR_DEX_OWNED"
 MESSAGE = "onCreate executed"
+MIXED_IDENTITIES = {
+    "original": {
+        "package": PACKAGE,
+        "class_name": "OwnedActivity",
+        "method": "transform",
+        "library": "armr_arithmetic",
+        "soname": "libarmr_arithmetic.so",
+        "tag": TAG,
+    },
+    "alternate": {
+        "package": "org.armr.calcprobe",
+        "class_name": "ArithmeticActivity",
+        "method": "addSeventeen",
+        "library": "armr_calcprobe",
+        "soname": "libarmr_calcprobe.so",
+        "tag": "ARMR_ALT_ARITH_OK",
+    },
+}
 
 
 def p(fmt, *fields):
@@ -42,8 +60,8 @@ def align(blob):
     blob.extend(b"\0" * (-len(blob) % 4))
 
 
-def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False, int_shifts=False, request_native=False, mixed_call=False):
-    owned = "L" + package.replace(".", "/") + "/OwnedActivity;"
+def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False, int_shifts=False, request_native=False, mixed_call=False, class_name="OwnedActivity", mixed_name="transform", mixed_library="armr_arithmetic", tag=TAG):
+    owned = "L" + package.replace(".", "/") + "/" + class_name + ";"
     runnable_ty = "Ljava/lang/Runnable;"
     protos = [("V", ()), ("V", (BUNDLE,)), ("I", (STRING, STRING))]
     methods = [
@@ -72,14 +90,14 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
     if mixed_call:
         transform_proto = ("I", ("I",))
         protos.append(transform_proto)
-        methods.append((owned, "transform", transform_proto))
+        methods.append((owned, mixed_name, transform_proto))
     shorty = lambda proto: "".join(t if len(t) == 1 else "L"
                                     for t in (proto[0], *proto[1]))
-    fixture_strings = [TAG, MESSAGE, "OwnedActivity.java"]
+    fixture_strings = [tag, MESSAGE, class_name + ".java"]
     if request_native:
         fixture_strings.append("armr_unused")
     if mixed_call:
-        fixture_strings.append("armr_arithmetic")
+        fixture_strings.append(mixed_library)
     strings = sorted(set(types + [m[1] for m in methods] +
                          [shorty(x) for x in protos] + fixture_strings))
     si = {s: i for i, s in enumerate(strings)}
@@ -149,24 +167,24 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
 
         # Real Activity startup, then load the owned arithmetic library.
         emit(0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0032)
-        emit(0x001a, si["armr_arithmetic"])
+        emit(0x001a, si[mixed_library])
         emit(0x1071, method_index(SYSTEM, "loadLibrary", "V", (STRING,)), 0x0000)
         # transform(19) must return 36.
         emit(0x0113, 19)  # const/16 v1, 19
-        emit(0x1071, method_index(owned, "transform", "I", ("I",)), 0x0001)
+        emit(0x1071, method_index(owned, mixed_name, "I", ("I",)), 0x0001)
         emit(0x000a)      # move-result v0
         emit(0x0113, 36)  # const/16 v1, 36
         emit(0x0091, 0x0100)  # sub-int v0, v0, v1
         fail_if_nonzero(0)
         # transform(-3) must return 14.
         emit(0x0113, (-3) & 0xffff)  # const/16 v1, -3
-        emit(0x1071, method_index(owned, "transform", "I", ("I",)), 0x0001)
+        emit(0x1071, method_index(owned, mixed_name, "I", ("I",)), 0x0001)
         emit(0x000a)      # move-result v0
         emit(0x0113, 14)  # const/16 v1, 14
         emit(0x0091, 0x0100)  # sub-int v0, v0, v1
         fail_if_nonzero(0)
         # Only the all-checks-passed path emits the normal marker.
-        emit(0x001a, si[TAG])
+        emit(0x001a, si[tag])
         emit(0x011a, si[MESSAGE])
         emit(0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010)
         emit(0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0002)
@@ -393,7 +411,7 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
         directs.append((method_index(owned, "nativeStaticPing", "J", ("J",)), 0x109, 0))
         virtuals.append((method_index(owned, "nativePing", "I", ("I",)), 0x101, 0))
     if mixed_call:
-        directs.append((method_index(owned, "transform", "I", ("I",)), 0x109, 0))
+        directs.append((method_index(owned, mixed_name, "I", ("I",)), 0x109, 0))
     dex.extend(b"\0\0" + uleb(len(directs)) + uleb(len(virtuals)))
     for entries in (directs, virtuals):
         previous = 0
@@ -425,7 +443,7 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
                          ti[cls], pi[proto], si[method])
     struct.pack_into("<8I", dex, classes_off, ti[owned], 0x11, ti[ACTIVITY],
                      params.get((runnable_ty,), 0) if runnable else 0,
-                     si["OwnedActivity.java"], 0, class_data, 0)
+                     si[class_name + ".java"], 0, class_data, 0)
     dex[:8] = b"dex\n035\0"
     struct.pack_into("<20I", dex, 32, len(dex), 112, 0x12345678,
                      0, 0, map_off, len(strings), strings_off,
@@ -465,14 +483,14 @@ def arm64_library():
     return bytes(blob)
 
 
-def manifest(package=PACKAGE, version_code=1):
+def manifest(package=PACKAGE, version_code=1, class_name="OwnedActivity"):
     recipe = HERE.parent / "native-activity" / "build_unsigned_fixture.py"
     uri = "http://schemas.android.com/apk/res/android"
     xml = ET.fromstring(f"""
     <manifest xmlns:android="{uri}" package="{package}" android:versionCode="{version_code}">
       <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="31"/>
       <application android:hasCode="true" android:allowBackup="false" android:label="ARMR owned DEX">
-        <activity android:name=".OwnedActivity" android:exported="true">
+        <activity android:name=".{class_name}" android:exported="true">
           <intent-filter>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
@@ -501,6 +519,9 @@ def main():
                     help="Declare and call native transform(int) from armr_arithmetic")
     ap.add_argument("--mixed-addend", type=int, default=None, metavar="N",
                     help="Use unsigned 12-bit addend N for --mixed-call (default 17)")
+    ap.add_argument("--mixed-identity", choices=tuple(MIXED_IDENTITIES),
+                    default="original",
+                    help="Select the self-authored mixed fixture package/class/JNI identity")
     args = ap.parse_args()
     if args.request_native and not args.unused_arm64:
         ap.error("--request-native requires --unused-arm64")
@@ -509,14 +530,22 @@ def main():
         ap.error("--mixed-call cannot be combined with another mode")
     if args.mixed_addend is not None and not args.mixed_call:
         ap.error("--mixed-addend requires --mixed-call")
+    if args.mixed_identity != "original" and not args.mixed_call:
+        ap.error("--mixed-identity alternate requires --mixed-call")
+    profile = MIXED_IDENTITIES[args.mixed_identity]
     mixed_addend = 17 if args.mixed_addend is None else args.mixed_addend
     if not 0 <= mixed_addend <= 0xFFF:
         ap.error("--mixed-addend must be an unsigned 12-bit immediate (0..4095)")
     args.out.mkdir()
-    dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves,
+    dex = assemble(package=profile["package"],
+                   invoke_range=args.invoke_range, high_moves=args.high_moves,
                    int_shifts=args.int_shifts, request_native=args.request_native,
-                   mixed_call=args.mixed_call)
-    axml = manifest()
+                   mixed_call=args.mixed_call,
+                   class_name=profile["class_name"],
+                   mixed_name=profile["method"],
+                   mixed_library=profile["library"],
+                   tag=profile["tag"])
+    axml = manifest(package=profile["package"], class_name=profile["class_name"])
     (args.out / "classes.dex").write_bytes(dex)
     (args.out / "AndroidManifest.xml").write_bytes(axml)
     members = [("AndroidManifest.xml", axml), ("classes.dex", dex)]
@@ -524,8 +553,12 @@ def main():
         members.append(("lib/arm64-v8a/libarmr_unused.so", arm64_library()))
     if args.mixed_call:
         builder = runpy.run_path(str(HERE / "mixed_native_fixture.py"))
-        members.append(("lib/arm64-v8a/libarmr_arithmetic.so",
-                        builder["arm64_transform"](PACKAGE, addend=mixed_addend)))
+        members.append((f"lib/arm64-v8a/{profile['soname']}",
+                        builder["arm64_transform"](
+                            profile["package"], addend=mixed_addend,
+                            class_name=profile["class_name"],
+                            method_name=profile["method"],
+                            soname=profile["soname"])))
     with zipfile.ZipFile(args.out / "owned-dex.apk", "x", allowZip64=False) as out:
         for name, contents in members:
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))

@@ -200,3 +200,15 @@ sh packaging/tools/wine-managed-windows-zip.sh STAGED_ZIP EXPECTED_SHA256
 It uses
 a fresh prefix, the existing package verifier and a source-built app. Its
 success alone does not check the native Android, graphics, audio or save gates.
+
+### Opt-in Linux developer runner for bounded mixed Activities (source checkpoint EI.30)
+
+This is separate from normal game import. It is for **trusted, locally owned test APKs** declaring a single static Java `(I)I` method in the Activity and one explicit leaf ARM64 shared library. It does not emulate arbitrary Android framework code, JNI_OnLoad, ELF constructors, multiple libraries, native threads or non-integer method families. Keep the executable next to its matching shared library in a verified package.
+
+    ./owned_mixed_run --trusted-owned-apk ./owned-test.apk armr_arithmetic
+
+The final argument is the application's Android logical library name, not a host library path. The app's actual DEX must request the matching library and its declaration must resolve from the same APK. The optional developer runner prints the observed guest logs, native calls, successful load requests, opened sessions, steps and finish state. A resumed state at the end of this bounded observation is not a live game. The runner itself does not score tag text or require a fixed call count; acceptance asserts those externally for known apps.
+
+For repeatable Linux acceptance, build both the original and alternate fixtures with `fixtures/migration/dex-activity/build_fixture.py --mixed-call --out FRESH_DIR`, adding `--mixed-identity alternate` for the second. This changes package, Activity, Java method, log tag, ELF SONAME, JNI export and Android logical name. Also build the independent control using `--mixed-call --mixed-addend 18`: its manifest and DEX are byte-identical to the original and one ARM64 instruction byte changes. The packaged host must run both correctly named originals, and changing only guest code must change the actual DEX log/call behavior, not its exit status through an unrelated failure.
+
+EI.30 source does not itself establish a successful packaged launch, Windows support or acceptance of the F-Droid apps above.

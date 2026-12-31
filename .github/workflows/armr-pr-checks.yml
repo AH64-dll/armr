@@ -129,7 +129,7 @@ jobs:
           export RUSTFLAGS="-L native=$dir -C link-arg=-Wl,-rpath,\$ORIGIN"
           export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cargo build --locked --release --target-dir "$dir/rust" -p armr-native-activity \
-            --features owned-mixed-activity --example owned_mixed_activity
+            --features owned-mixed-activity --example owned_mixed_activity --example owned_mixed_run
           cli="$dir/rust/release/examples/owned_mixed_activity"
           "$cli" "$scratch/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
           "$cli" "$scratch/changed/owned-dex.apk" dev.armr.dexfixture armr_arithmetic --expect-altered-result
@@ -149,6 +149,7 @@ jobs:
           (cd "$bundle" && sha256sum --check SHA256SUMS)
           test "$(cat "$bundle/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
           test -x "$bundle/owned_mixed_activity"
+          test -x "$bundle/owned_mixed_run"
           test -f "$bundle/libarmr_dynarmic_owned.so"
           # Record and check the actual staged dependencies; no hidden build-tree paths.
           (cd "$tmp" && env -u LD_LIBRARY_PATH ldd "$bundle/owned_mixed_activity" > diagnostic-deps.txt &&
@@ -162,6 +163,21 @@ jobs:
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/changed" --mixed-call --mixed-addend 18
           env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
           env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/changed/owned-dex.apk" dev.armr.dexfixture armr_arithmetic --expect-altered-result
+          python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/alt" --mixed-call --mixed-identity alternate
+          for sample in normal alt changed; do
+            logical=armr_arithmetic
+            if [ "$sample" = alt ]; then logical=armr_calcprobe; fi
+            env -u LD_LIBRARY_PATH "$bundle/owned_mixed_run" --trusted-owned-apk "$fixtures/$sample/owned-dex.apk" "$logical" > "$tmp/$sample.log"
+            cat "$tmp/$sample.log"
+          done
+          grep -F 'guest_log tag="ARMR_DEX_OWNED" message="onCreate executed"' "$tmp/normal.log"
+          grep -F 'guest_log tag="ARMR_ALT_ARITH_OK" message="onCreate executed"' "$tmp/alt.log"
+          grep -F 'package="org.armr.calcprobe" logical="armr_calcprobe"' "$tmp/alt.log"
+          for sample in normal alt; do
+            grep -Fq 'finished=true native_calls=2 load_requests_ok=1 sessions_opened=1 guest_logs=1' "$tmp/$sample.log"
+          done
+          grep -Fq 'finished=true native_calls=1 load_requests_ok=1 sessions_opened=1 guest_logs=0' "$tmp/changed.log"
+          if grep -Fq 'guest_log tag=' "$tmp/changed.log"; then exit 1; fi
       - name: Exercise a source-built Android app on the packaged Linux host
         if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         run: |

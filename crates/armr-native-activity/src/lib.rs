@@ -39,3 +39,8 @@ pub mod owned_java_assets;
 
 #[cfg(feature = "native-jit")]
 pub mod owned_java_streams;
+
+#[cfg(feature = "owned-mixed-activity")]
+mod mixed_provider;
+#[cfg(feature = "owned-mixed-activity")]
+pub use mixed_provider::{OwnedMixedProvider, OwnedMixedProviderHandle};

@@ -32,3 +32,7 @@ required-features = ["owned-jni-probe"]
 [[example]]
 name = "owned_mixed_activity"
 required-features = ["owned-mixed-activity"]
+
+[[example]]
+name = "owned_mixed_run"
+required-features = ["owned-mixed-activity"]

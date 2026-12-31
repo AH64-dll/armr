@@ -24,6 +24,9 @@ dynarmic=$build/libarmr_dynarmic_owned.so
 if [[ -e "$mixed" || -L "$mixed" || -e "$dynarmic" || -L "$dynarmic" ]]; then
     [[ -f "$mixed" && ! -L "$mixed" && -x "$mixed" ]] || { echo "Missing or invalid optional diagnostic: $mixed" >&2; exit 1; }
     [[ -f "$dynarmic" && ! -L "$dynarmic" && -s "$dynarmic" ]] || { echo "Missing optional diagnostic library: $dynarmic" >&2; exit 1; }
+    generic=$build/rust/release/examples/owned_mixed_run
+    [[ -f "$generic" && ! -L "$generic" && -x "$generic" ]] || { echo "Missing or invalid optional mixed-Activity runner" >&2; exit 1; }
+    install -m 755 -- "$generic" "$bundle/owned_mixed_run"
     install -m 755 -- "$mixed" "$bundle/owned_mixed_activity"
     install -m 644 -- "$dynarmic" "$bundle/libarmr_dynarmic_owned.so"
 fi

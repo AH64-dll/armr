@@ -8,6 +8,12 @@ result in w0. No compiler or external file is consulted.
 import struct
 
 _SONAME = 'libarmr_arithmetic.so'
+_IDENTITIES = {
+    'dev.armr.dexfixture': ('OwnedActivity', 'transform', _SONAME),
+    'org.armr.calcprobe': (
+        'ArithmeticActivity', 'addSeventeen', 'libarmr_calcprobe.so'
+    ),
+}
 
 
 def _text(addend):
@@ -23,18 +29,22 @@ def _align(value, alignment):
     return (value + alignment - 1) & ~(alignment - 1)
 
 
-def arm64_transform(package, addend=17):
-    '''Return deterministic ELF bytes exporting the package JNI transform.'''
-    if package != 'dev.armr.dexfixture':
+def arm64_transform(package, addend=17, class_name='OwnedActivity',
+                    method_name='transform', soname=_SONAME):
+    '''Return deterministic ELF bytes exporting an authored package JNI method.'''
+    identity = _IDENTITIES.get(package)
+    if identity is None:
         raise ValueError('the fixture declares dev.armr.dexfixture.OwnedActivity')
+    if identity != (class_name, method_name, soname):
+        raise ValueError('fixture JNI identity does not match its authored package')
     text = _text(addend)
-    symbol = 'Java_dev_armr_dexfixture_OwnedActivity_transform'
+    symbol = f'Java_{package.replace(".", "_")}_{class_name}_{method_name}'
     symbol_bytes = symbol.encode('ascii')
     dynstr = (
         bytes([0])
         + symbol_bytes
         + bytes([0])
-        + _SONAME.encode('ascii')
+        + soname.encode('ascii')
         + bytes([0])
     )
     symbol_name_offset = 1
