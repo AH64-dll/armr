@@ -80,10 +80,49 @@ impl Files {
 
 #[cfg(test)]
 mod tests {
-    use crate::testing::Guest;
+    use super::*;
+
+    // Exercise the real queue descriptor table on Windows as well as Unix.
+    // The additional import-level oracle below uses the Unix libc guest harness.
+    #[test]
+    fn signal_duplicate_drains_once_and_replacement_fd_survives_drop() {
+        let files = Files::new(4096, 1024);
+        let signal = files.new_input_signal().unwrap();
+        let fd = signal.watch().fd();
+        let original = files.record(fd).unwrap();
+        let dup = lock(&files.table).insert(original.clone()).unwrap() as i32;
+        let dup_record = files.record(dup).unwrap();
+        let flag = match &lock(&dup_record).source {
+            Source::ActivitySignal(s) => Arc::clone(s),
+            _ => panic!("duplicate lost input signal"),
+        };
+        assert_eq!(readiness(&flag), Readiness::Pending);
+        signal.set(true);
+        let mut byte = [7];
+        assert_eq!(read(&flag, &mut []).unwrap(), 0);
+        assert_eq!(read(&flag, &mut byte).unwrap(), 1);
+        assert_eq!(byte, [0]);
+        assert_eq!(
+            read(&flag, &mut byte).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        lock(&files.table).remove(fd).unwrap();
+        let replacement = files.new_input_signal().unwrap();
+        assert_eq!(replacement.watch().fd(), fd);
+        drop(signal);
+        assert_eq!(read(&flag, &mut byte).unwrap(), 0);
+        assert_eq!(readiness(&flag), Readiness::Ready(8));
+        assert!(!Arc::ptr_eq(&files.record(fd).unwrap(), &original));
+        assert_eq!(
+            files.watch_looper(fd).unwrap().epoch,
+            replacement.watch().epoch
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn queue_readiness_shares_duplicates_and_drop_never_closes_a_reused_fd() {
-        let g = Guest::new();
+        let g = crate::testing::Guest::new();
         let files = g.runtime.host.filesystem().unwrap();
         let signal = files.new_input_signal().unwrap();
         let fd = signal.watch().fd() as u64;

@@ -61,7 +61,8 @@ struct Key {
     flags: i32,
 }
 enum Event {
-    Motion(Motion),
+    // Key-only queue slots stay small. Coalesced motion updates reuse the existing box.
+    Motion(Box<Motion>),
     Key(Key),
     PadKey(Key),
     Stick(gamepad::Stick),
@@ -166,7 +167,7 @@ impl Queue {
                 } else if action == 2 {
                     self.room(1)?;
                 }
-                self.enqueue(Event::Motion(event));
+                self.enqueue(Event::Motion(Box::new(event)));
             }
             self.contacts = after;
         }
@@ -176,7 +177,7 @@ impl Queue {
     fn cancel_contacts(&mut self, time: i64) -> Result<(), String> {
         self.check_time(time)?;
         if let Some(e) = self.contacts.cancel(time) {
-            self.enqueue(Event::Motion(e))
+            self.enqueue(Event::Motion(Box::new(e)))
         }
         self.last_time = time;
         Ok(())
@@ -397,7 +398,7 @@ impl State {
         let Some(q) = self.queue.as_mut() else {
             return false;
         };
-        if !q.signal.as_ref().is_some_and(|s| s.watch().fd() == fd) {
+        if q.signal.as_ref().is_none_or(|s| s.watch().fd() != fd) {
             return false;
         }
         let Some(a) = q
@@ -808,17 +809,28 @@ pub(crate) fn push_motion(
     runtime.input_queues.changed.notify_all();
     Ok(())
 }
+pub(crate) struct TouchSample {
+    pub device: i64,
+    pub finger: i64,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
 pub(crate) fn touch(
     runtime: &Runtime,
     queue: u64,
     action: i32,
-    device: i64,
-    finger: i64,
-    x: f32,
-    y: f32,
-    pressure: f32,
+    sample: TouchSample,
     time: i64,
 ) -> Result<(), String> {
+    let TouchSample {
+        device,
+        finger,
+        x,
+        y,
+        pressure,
+    } = sample;
     let mut state = runtime.input_queues.lock()?;
     let q = state.creator_queue(tid(runtime)?, queue)?;
     if action == 4 && !q.contacts.contains(Origin::Touch(device), finger) {

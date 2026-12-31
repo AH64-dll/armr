@@ -434,8 +434,7 @@ unsafe extern "C" fn armr_cpu_mapping_read(
     if out.is_null()
         || !(1..=16).contains(&n)
         || h.contains(a)
-        || a < 65536
-        || a >= 0x7fff_ffff_f000
+        || !(65536..0x7fff_ffff_f000).contains(&a)
     {
         return 0;
     }
@@ -457,8 +456,7 @@ unsafe extern "C" fn armr_cpu_mapping_write(
     if input.is_null()
         || !(1..=16).contains(&n)
         || h.contains(a)
-        || a < 65536
-        || a >= 0x7fff_ffff_f000
+        || !(65536..0x7fff_ffff_f000).contains(&a)
     {
         return 0;
     }

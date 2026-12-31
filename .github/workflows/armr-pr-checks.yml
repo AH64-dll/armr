@@ -31,9 +31,9 @@ jobs:
       - name: Prepare licensed font dependencies for the source-only checkpoint
         if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         run: python xtask/ci_public_inputs.py
-      - name: Linux audio development headers (ALSA)
+      - name: Linux audio and viewer development headers (ALSA, SDL2)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libsdl2-dev pkg-config
       - name: Pinned toolchain
         shell: bash
         run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy

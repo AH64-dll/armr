@@ -652,11 +652,13 @@ unsafe extern "C" fn armr_live_activity_contact_v1(
                     live.runtime.as_ref(),
                     q,
                     action,
-                    device,
-                    finger,
-                    x,
-                    y,
-                    pressure,
+                    input_queue_abi::TouchSample {
+                        device,
+                        finger,
+                        x,
+                        y,
+                        pressure,
+                    },
                     time,
                 )?;
             }
