@@ -1,7 +1,9 @@
 //! Stage a narrow native-only Android activity into an explicitly new local
 //! library. Never auto-execute or silently reuse an existing saved game.
 use armr_games::{Library, Result};
-use armr_package::{inspect_apk_preflight, InspectionLimits};
+use armr_package::{
+    inspect_apk_preflight, inspect_native_inventory, ArchiveKind, InspectionLimits, NativeInventory,
+};
 use std::{ffi::OsString, fs, io::Write, path::Path};
 
 pub(crate) fn prepare(args: &[OsString]) -> Result<()> {
@@ -9,16 +11,16 @@ pub(crate) fn prepare(args: &[OsString]) -> Result<()> {
     if !matches!(args.len(), 3 | 5) || args[0] != "--trusted-local-apk" {
         return Err(usage.into());
     }
-    let present = if args.len() == 5 {
+    let explicit_present = if args.len() == 5 {
         if args[3] != "--presentation" {
             return Err(usage.into());
         }
         match args[4].to_str() {
-            Some(v @ ("worker" | "owner" | "guest_owner")) => v,
+            Some(v @ ("worker" | "owner" | "guest_owner")) => Some(v),
             _ => return Err(usage.into()),
         }
     } else {
-        "worker"
+        None
     };
     let (apk, dest) = (Path::new(&args[1]), Path::new(&args[2]));
     let report = inspect_apk_preflight(apk, InspectionLimits::default()).map_err(|e| e.message)?;
@@ -32,6 +34,7 @@ pub(crate) fn prepare(args: &[OsString]) -> Result<()> {
         )
     })?;
     validate_package(&route.package)?;
+    let present = explicit_present.unwrap_or_else(|| automatic_presentation(apk));
     // The package and library names go into a strictly line-oriented profile.
     // The preflight validates the latter; no path or command from the user or
     // Android manifest is ever inserted into an executable or argument field.
@@ -42,6 +45,137 @@ pub(crate) fn prepare(args: &[OsString]) -> Result<()> {
     println!("ARMR_NATIVE_PREPARED id=app package={:?} root={:?} entry={:?} presentation={} execution=not_attempted uploads=none signature=unverified",route.package,route.root_library,route.entry,present);
     println!("To run later, use the package’s Try-Local-APK helper. Only execute software you trust: this development host is not an Android security sandbox.");
     Ok(())
+}
+
+const ALLOWED_SYSTEM_NEEDED: &[&str] = &[
+    "libc.so",
+    "libm.so",
+    "libdl.so",
+    "liblog.so",
+    "libandroid.so",
+    "libGLESv1_CM.so",
+    "libGLESv2.so",
+    "libGLESv3.so",
+    "libz.so",
+    "libstdc++.so",
+    "libjnigraphics.so",
+    "libOpenSLES.so",
+    "libmediandk.so",
+    "libaaudio.so",
+    "libnativewindow.so",
+    "libsync.so",
+];
+const GLES_DRAW_CALLS: &[&str] = &[
+    "glDrawArrays",
+    "glDrawArraysInstanced",
+    "glDrawArraysInstancedBaseInstance",
+    "glDrawElements",
+    "glDrawElementsBaseVertex",
+    "glDrawElementsIndirect",
+    "glDrawElementsInstanced",
+    "glDrawElementsInstancedBaseInstance",
+    "glDrawElementsInstancedBaseVertex",
+    "glDrawElementsInstancedBaseVertexBaseInstance",
+    "glDrawRangeElements",
+    "glDrawRangeElementsBaseVertex",
+];
+
+fn automatic_presentation(apk: &Path) -> &'static str {
+    match inspect_native_inventory(apk, true) {
+        Ok(inventory) if eligible_for_owner_presentation(&inventory) => "owner",
+        _ => "worker",
+    }
+}
+
+fn eligible_for_owner_presentation(inventory: &NativeInventory) -> bool {
+    if inventory.kind != ArchiveKind::Apk
+        || inventory.dex_present
+        || inventory.native_count != 1
+        || inventory.modules.len() != 1
+    {
+        return false;
+    }
+    let module = &inventory.modules[0];
+    if module.name.ends_with('…')
+        || module.name.contains('/')
+        || module.name.contains('\\')
+        || !module.name.ends_with(".so")
+    {
+        return false;
+    }
+    let Ok(metadata) = &module.metadata else {
+        return false;
+    };
+    if metadata.strong_imports.checked_add(metadata.weak_imports)
+        != Some(metadata.import_labels.len())
+        || metadata
+            .needed_in_apk
+            .len()
+            .checked_add(metadata.needed_external.len())
+            != Some(metadata.needed_count)
+        || !metadata.needed_in_apk.is_empty()
+        || !metadata.unsupported_relocations.is_empty()
+        || metadata.static_tls
+    {
+        return false;
+    }
+    if metadata
+        .import_labels
+        .iter()
+        .any(|(name, _, _)| name.ends_with('…'))
+    {
+        return false;
+    }
+    if metadata
+        .needed_external
+        .iter()
+        .any(|name| name.ends_with('…') || !ALLOWED_SYSTEM_NEEDED.contains(&name.as_str()))
+    {
+        return false;
+    }
+    if metadata
+        .import_labels
+        .iter()
+        .any(|(name, _, _)| forbidden_import(name))
+    {
+        return false;
+    }
+    let strong = |wanted: &str| {
+        metadata
+            .import_labels
+            .iter()
+            .any(|(name, weak, _)| !*weak && name.as_str() == wanted)
+    };
+    // glClear + glClearColor is itself an observable rendering path (no
+    // glDraw* call is necessary); geometry draws are another positive signal.
+    let paints = (strong("glClear") && strong("glClearColor"))
+        || GLES_DRAW_CALLS.iter().any(|name| strong(name));
+    paints
+        && metadata.needed_external.iter().any(|d| {
+            matches!(
+                d.as_str(),
+                "libGLESv1_CM.so" | "libGLESv2.so" | "libGLESv3.so"
+            )
+        })
+}
+
+fn forbidden_import(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("egl")
+        || lower.starts_with("vk")
+        || lower.contains("vulkan")
+        || lower.starts_with("dl")
+        || lower.starts_with("__dl")
+        || lower.contains("dlopen")
+        || lower.contains("dlsym")
+        || lower.starts_with("__loader")
+        || lower.contains("loader")
+        || lower.contains("swapbuffers")
+        || lower.contains("present")
+        || (lower.starts_with("anativewindow")
+            && !matches!(name, "ANativeWindow_getWidth" | "ANativeWindow_getHeight"))
+        || lower.starts_with("ahardwarebuffer")
+        || lower.starts_with("asurface")
 }
 
 /// Accept names only as display/profile values, never commands or paths.
@@ -126,4 +260,92 @@ pub(crate) fn prepare_managed(args: &[OsString]) -> Result<()> {
     println!("ARMR_MANAGED_PREPARED id=app package={package:?} activity={class:?} checked_method_bodies={methods} execution=not_attempted display=none uploads=none");
     println!("Run separately with the Try-Managed-APK helper. Admission does not establish Android UI or service support.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use armr_package::{NativeInventoryItem, NativeMetadata};
+
+    fn metadata(
+        imports: &[(&str, bool)],
+        needed_in_apk: &[&str],
+        needed_external: &[&str],
+    ) -> NativeMetadata {
+        NativeMetadata {
+            needed_in_apk: needed_in_apk.iter().map(|s| (*s).to_string()).collect(),
+            needed_external: needed_external.iter().map(|s| (*s).to_string()).collect(),
+            needed_count: needed_in_apk.len() + needed_external.len(),
+            strong_imports: imports.iter().filter(|(_, weak)| !*weak).count(),
+            import_labels: imports
+                .iter()
+                .map(|(name, weak)| ((*name).to_string(), *weak, None))
+                .collect(),
+            weak_imports: imports.iter().filter(|(_, weak)| *weak).count(),
+            unsupported_relocations: vec![],
+            static_tls: false,
+        }
+    }
+
+    fn inventory(metadata: NativeMetadata) -> NativeInventory {
+        NativeInventory {
+            kind: ArchiveKind::Apk,
+            entries: 1,
+            size_bytes: 1,
+            dex_present: false,
+            additional_case_resource_names: 0,
+            dex_only_candidate: false,
+            native_count: 1,
+            modules: vec![NativeInventoryItem {
+                name: "libsimple.so".into(),
+                metadata: Ok(metadata),
+            }],
+        }
+    }
+
+    #[test]
+    fn auto_owner_accepts_self_contained_strong_gles() {
+        let imports = [
+            ("glClear", false),
+            ("glClearColor", false),
+            ("ANativeWindow_getWidth", false),
+            ("ANativeWindow_getHeight", false),
+            ("pthread_create", false),
+        ];
+        let meta = metadata(
+            &imports,
+            &[],
+            &["libc.so", "libm.so", "libdl.so", "libGLESv3.so"],
+        );
+        assert!(eligible_for_owner_presentation(&inventory(meta)));
+    }
+
+    #[test]
+    fn auto_owner_falls_back_for_packaged_dso_forbidden_import_or_incomplete_inventory() {
+        let base = [
+            ("glClear", false),
+            ("glClearColor", false),
+            ("glDrawElements", false),
+        ];
+        assert!(!eligible_for_owner_presentation(&inventory(metadata(
+            &base,
+            &["libhelper.so"],
+            &["libc.so", "libGLESv3.so"],
+        ))));
+        let egl = [base[0], base[1], base[2], ("eglSwapBuffers", false)];
+        assert!(!eligible_for_owner_presentation(&inventory(metadata(
+            &egl,
+            &[],
+            &["libc.so", "libGLESv3.so"],
+        ))));
+        let dl = [base[0], base[1], base[2], ("dlopen", false)];
+        assert!(!eligible_for_owner_presentation(&inventory(metadata(
+            &dl,
+            &[],
+            &["libc.so", "libGLESv3.so"],
+        ))));
+        let mut truncated = metadata(&base, &[], &["libc.so", "libGLESv3.so"]);
+        truncated.import_labels.pop();
+        assert!(!eligible_for_owner_presentation(&inventory(truncated)));
+    }
 }

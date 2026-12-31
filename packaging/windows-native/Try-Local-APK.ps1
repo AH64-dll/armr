@@ -3,7 +3,7 @@
 param(
  [Parameter(Mandatory=$true, ParameterSetName='Prepare')][string]$Apk,
  [Parameter(Mandatory=$true, ParameterSetName='Prepare')][string]$NewLibrary,
- [Parameter(ParameterSetName='Prepare')][ValidateSet('worker','owner','guest_owner')][string]$Presentation='worker',
+ [Parameter(ParameterSetName='Prepare')][ValidateSet('worker','owner','guest_owner')][string]$Presentation,
  [Parameter(Mandatory=$true, ParameterSetName='Run')][string]$Library,
  [Parameter(Mandatory=$true, ParameterSetName='Run')][switch]$RunTrustedApp,
  [Parameter(ParameterSetName='Run')][switch]$Quick
@@ -12,7 +12,11 @@ $ErrorActionPreference='Stop'
 $bin=Join-Path $PSScriptRoot 'bin'
 $cli=Join-Path $bin 'armr.exe'
 if ($PSCmdlet.ParameterSetName -eq 'Prepare') {
-    & $cli 'prepare-native' '--trusted-local-apk' $Apk $NewLibrary '--presentation' $Presentation
+    if ($PSBoundParameters.ContainsKey('Presentation')) {
+        & $cli 'prepare-native' '--trusted-local-apk' $Apk $NewLibrary '--presentation' $Presentation
+    } else {
+        & $cli 'prepare-native' '--trusted-local-apk' $Apk $NewLibrary
+    }
     exit $LASTEXITCODE
 }
 if (-not $RunTrustedApp) { throw 'Explicit -RunTrustedApp is required; this is not an Android security sandbox.' }

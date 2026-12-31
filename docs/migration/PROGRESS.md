@@ -636,3 +636,11 @@ same EditText.setText(int) overload already accepted by the interpreter.
 These source changes have not yet passed the next hosted gate. They do not add
 the mixed Java/native loader, prove a publisher game runs, or deliver Google
 Play services.
+
+### EI.20: ordinary presentation, mixed-host fixes, measured Linux baseline
+
+- Hosted EI.18: Linux Rust passed. Linux native built and its explicit profile displayed the owned Signal Garden; its ordinary automatically prepared route selected a worker despite the absence of any application EGL swap and failed. Windows Rust reported sharing violation 32 while reopening its own newly written profile. EI.19 closes the writer before reopening. This checkpoint conservatively chooses owner presentation for a single fully inspected GLES-drawing/non-presenting library. App-managed EGL and uncertain/deferred imports retain worker routing; explicit choices remain available. No per-title lookup.
+- A third generated Android Activity explicitly exercises high scalar, object and wide move forms: the prior release refused it at opcode 0x08. Ordinary import and execution on both hosts are CI gates, not yet claimed passed at this commit.
+- Same real ARM64 Waving Cubes scene, same EI.18 Linux binary and software renderer, four counterbalanced paired launches after warmup: 21.5 vs 36.5 median rendered frames per 8-second budget (checked vs existing direct-eligible mode), won 4/4; median first swap 729 vs 548 ms. [Per-run evidence and conditions](measurements/linux-waving-cubes-EI18-memory-paired.json). Not a new optimization, commercial-game FPS or GPU hardware result.
+- Implemented per-launch caching of a managed helper's validated instruction layout on real DEX execution. Each immutable linked method is validated on first execution; errors are not cached. A separate release-mode paired check times 128 helper calls with and without caching on identical inputs and checks their result. Until it runs, no speedup is claimed for this change.
+- The [general APK checklist](GENERAL-APK-ACCEPTANCE.md) now distinguishes a Wine rehearsal of the exact Windows archive from CI on Windows, physical hardware and speaker testing. No Wine result yet. Ordinary managed/native loading, game upgrades and legitimate Google services remain incomplete.

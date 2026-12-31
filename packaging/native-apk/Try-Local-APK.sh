@@ -10,7 +10,10 @@ usage() {
 case ${1:-} in
     prepare)
         [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || usage
-        exec "$R/bin/armr" prepare-native --trusted-local-apk "$2" "$3" --presentation "${4:-worker}"
+        if [ "$#" -eq 4 ]; then
+            exec "$R/bin/armr" prepare-native --trusted-local-apk "$2" "$3" --presentation "$4"
+        fi
+        exec "$R/bin/armr" prepare-native --trusted-local-apk "$2" "$3"
         ;;
     run)
         [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || usage

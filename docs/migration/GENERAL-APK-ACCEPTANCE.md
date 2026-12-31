@@ -174,3 +174,19 @@ none of these mixed APKs has an admitted execution backend.
 
 Current outcome: static identity/native metadata verified, both title pairs
 still blocked before ordinary runtime startup. No gameplay or update pass.
+
+### Windows-package rehearsal before owner handoff
+
+In addition to the hosted native Windows gate, exercise the **exact staged
+Windows ZIP** using Wine on Linux before sending it to the owner for his
+final native Windows test. Record the commit, ZIP SHA-256, Wine version,
+prefix architecture, display/graphics driver and audio backend. Verify the
+archive manifest, EXE and DLL loading, then use a fresh disposable library
+for CLI prepare/import, real app launch, input where available, clean exit,
+and a save that persists across reopen. Exercise the visible UI and audio
+where the available Wine backend permits; label virtual output explicitly.
+Record precise errors and artifacts. If Wine cannot run a step, report it
+as blocked, not passed. A Wine-only failure needs comparison with the
+hosted Windows runner; a Wine pass is not evidence for Windows drivers,
+Victus/RTX performance or physical speakers. Retain the same archive for
+the final owner-run native Windows check. This stage has not yet been run.

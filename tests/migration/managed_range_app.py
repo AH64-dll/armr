@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the source-built control and --invoke-range owned fixtures via armr.
+"""Run the source-built control, --invoke-range and --high-moves owned fixtures via armr.
 
 Usage: python3 tests/migration/managed_range_app.py PATH/TO/built/armr
 No downloads. A pass needs actual log-marker output and a lifecycle finish
@@ -59,7 +59,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="armr-managed-range-") as raw:
         tmp = Path(raw)
         libraries = {}
-        for mode, extra in (("control", []), ("range", ["--invoke-range"])):
+        for mode, extra in (("control", []), ("range", ["--invoke-range"]),
+                            ("moves", ["--high-moves"])):
             apk_dir = tmp / f"{mode}-apk"
             checked(f"{mode} fixture build", invoke(
                 [sys.executable, str(BUILDER), "--out", str(apk_dir), *extra]))
@@ -85,8 +86,8 @@ def main():
                     + combined(result))
             results[mode] = signals
             print(f"{mode}: observed {sorted(signals)}")
-        if results["control"] != results["range"]:
-            raise SystemExit("control and range observations differ")
+        if any(signals != results["control"] for signals in results.values()):
+            raise SystemExit("control, range and moves observations differ")
 
 
 if __name__ == "__main__":

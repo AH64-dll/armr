@@ -4,8 +4,10 @@
 use armr_android::{Activity, Event};
 use armr_package::{ManagedBody, ManagedProgram, ManagedRef, ResourceLocale};
 use armr_types::{ArmrError, ErrorKind, Result};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, rc::Rc};
 mod arrays;
+#[cfg(test)]
+mod bench_helper_layout;
 mod control;
 mod fields;
 mod framework_text;
@@ -123,6 +125,19 @@ enum Frame {
     Foreground(usize),
     Click,
 }
+fn cached_helper_layout(
+    cache: &mut BTreeMap<usize, Rc<control::Layout>>,
+    id: usize,
+    code: &ManagedBody,
+) -> Result<Rc<control::Layout>> {
+    if let Some(layout) = cache.get(&id) {
+        return Ok(Rc::clone(layout));
+    }
+    let layout = Rc::new(control::Layout::new(&code.insns)?);
+    layout.validate_tries(code)?;
+    cache.insert(id, Rc::clone(&layout));
+    Ok(layout)
+}
 struct Host {
     app: Activity,
     constructed: bool,
@@ -138,6 +153,8 @@ struct Host {
     fields: Vec<Value>,
     arrays: arrays::Heap,
     views: views::Views,
+    helper_layouts: BTreeMap<usize, Rc<control::Layout>>,
+    cache_helpers: bool,
 }
 // The inspector and executor share the exact external method signatures.
 // Recognition is not execution: the caller must still satisfy register,
@@ -663,6 +680,17 @@ impl Host {
         params: &[Value],
         depth: usize,
     ) -> Result<Option<Value>> {
+        self.method_internal_id(program, code, frame, params, depth, None)
+    }
+    fn method_internal_id(
+        &mut self,
+        program: &ManagedProgram,
+        code: &ManagedBody,
+        frame: Frame,
+        params: &[Value],
+        depth: usize,
+        helper_id: Option<usize>,
+    ) -> Result<Option<Value>> {
         if depth >= 24 {
             return Err(unsupported("managed call-depth budget exhausted"));
         }
@@ -671,8 +699,18 @@ impl Host {
         }
         let mut regs = vec![Value::Unset; code.registers];
         regs[code.registers - code.inputs..].copy_from_slice(params);
-        let layout = control::Layout::new(&code.insns)?;
-        layout.validate_tries(code)?;
+        let (cached, fresh);
+        let layout: &control::Layout = match helper_id {
+            Some(id) if self.cache_helpers => {
+                cached = cached_helper_layout(&mut self.helper_layouts, id, code)?;
+                cached.as_ref()
+            }
+            _ => {
+                fresh = control::Layout::new(&code.insns)?;
+                fresh.validate_tries(code)?;
+                &fresh
+            }
+        };
         let mut delivered: Option<JavaException> = None;
         let mut pending: Option<Value> = None;
         let mut pos = 0;
@@ -696,12 +734,12 @@ impl Host {
                 return Err(unsupported("managed execution budget exhausted"));
             }
             let op = w as u8;
-            if control::step(&mut regs, &code.insns, site, &mut pos, &layout)? {
+            if control::step(&mut regs, &code.insns, site, &mut pos, layout)? {
                 continue;
             }
             match self
                 .arrays
-                .step(w, &mut regs, &code.insns, &mut pos, program, &layout)
+                .step(w, &mut regs, &code.insns, &mut pos, program, layout)
             {
                 Ok(true) => continue,
                 Ok(false) => (),
@@ -869,7 +907,7 @@ impl Host {
                                 "app helper called with wrong opcode, receiver, or arguments",
                             ));
                         }
-                        self.method_internal(
+                        self.method_internal_id(
                             program,
                             callee,
                             if *int_result {
@@ -879,6 +917,7 @@ impl Host {
                             },
                             &values[..count],
                             depth + 1,
+                            Some(id),
                         )?
                     } else {
                         self.invoke(call_op, target, &values[..count], program, frame)?
@@ -1060,7 +1099,19 @@ fn run_program_input<F>(
     program: ManagedProgram,
     launch: &[(String, i32)],
     window: bool,
+    input: F,
+) -> Result<ManagedRun>
+where
+    F: FnMut(&Surface) -> Result<Option<UserInput>>,
+{
+    run_program_input_mode(program, launch, window, input, true)
+}
+fn run_program_input_mode<F>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    window: bool,
     mut input: F,
+    cache_helpers: bool,
 ) -> Result<ManagedRun>
 where
     F: FnMut(&Surface) -> Result<Option<UserInput>>,
@@ -1110,6 +1161,8 @@ where
         fields: vec![Value::Unset; program.instance_slots],
         arrays: arrays::Heap::default(),
         views: views::Views::default(),
+        helper_layouts: BTreeMap::new(),
+        cache_helpers,
     };
     h.method(
         &program,
@@ -1213,4 +1266,38 @@ where
         finished: h.finish_requested,
         surface: h.views.snapshot(h.finish_requested),
     })
+}
+
+#[cfg(test)]
+mod helper_cache_tests {
+    use super::*;
+
+    fn body(insns: Vec<u16>) -> ManagedBody {
+        ManagedBody {
+            tries: Vec::new(),
+            owner: "A".to_owned(),
+            private: false,
+            is_static: true,
+            registers: 1,
+            inputs: 0,
+            outputs: 0,
+            insns,
+        }
+    }
+
+    #[test]
+    fn helper_layout_cache_reuses_valid_layouts_and_skips_invalid_ones() {
+        let valid = body(vec![0x000e]);
+        let mut cache = BTreeMap::new();
+        let first = cached_helper_layout(&mut cache, 42, &valid).unwrap();
+        let second = cached_helper_layout(&mut cache, 42, &valid).unwrap();
+        assert!(Rc::ptr_eq(&first, &second));
+        let other = cached_helper_layout(&mut cache, 43, &valid).unwrap();
+        assert!(!Rc::ptr_eq(&first, &other));
+
+        let malformed = body(vec![0x0078]);
+        assert!(cached_helper_layout(&mut cache, 44, &malformed).is_err());
+        assert!(!cache.contains_key(&44));
+        assert_eq!(cache.len(), 2);
+    }
 }

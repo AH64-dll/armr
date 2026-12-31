@@ -49,6 +49,10 @@ jobs:
         if: "!cancelled() && (steps.fmt.outcome == 'success' || steps.fmt.outcome == 'failure')"
         shell: bash
         run: cargo +1.85.1 test --locked --workspace --all-targets --features armr-cli/import-apk
+      - name: Measure actual managed helper execution (Linux release-mode, paired)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo +1.85.1 test --locked --release -p armr-dex bench_helper_layout_paired_release -- --ignored --nocapture
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone

@@ -1,0 +1,201 @@
+{
+  "scope": "Existing eligible direct memory table versus forced checked access; same binary. Not a new optimization or commercial, hardware-GPU, Windows or end-user FPS estimate. time-dependent animation means frames are not claimed pixel-identical.",
+  "source": "bd7554aa0b5e93b60de46288def7089435063db9",
+  "github_actions_run": 53040516766,
+  "actions_outer_zip_sha256": "6f561b9db286ab5a558b9aeac0ae37655e20a6a89d63fccbf7ab5a7636b9ced6",
+  "apk": "Unchanged ARM64 raylib Waving Cubes, 3375 animated cubes",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "command": "armr run wavingcubes --wait native-render-timeout=8",
+  "host": "Linux x86_64 cloud guest; virtual AMD EPYC 9V74 CPU; SDL offscreen, software Mesa",
+  "common_env": {
+    "SDL_VIDEODRIVER": "offscreen",
+    "LIBGL_ALWAYS_SOFTWARE": "1",
+    "ISOMR_ALLOW_SOFTWARE_GLES": "1",
+    "LP_NUM_THREADS": "2",
+    "ARMR_AUDIO": "0",
+    "ARMR_STARTUP_TIMING": "1",
+    "ARMR_REPORT_MEMORY_PATH": "1",
+    "ARMR_WINDOW_CAPTURE_INDEX": "5"
+  },
+  "comparison": "ARMR_NO_DIRECT_TABLE=1 vs variable unset; one warm-up per mode then four pairs in AB BA BA AB order. Same imported profile, 8-second budget per run; each completed successfully and produced a real 1280x720 composited fifth-swap BMP. First-swap timings are elapsed from native startup marker (not wall time for whole CLI).",
+  "result": {
+    "median_frames_checked": 21.5,
+    "median_frames_eligible": 36.5,
+    "pairs_won_by_eligible": 4,
+    "pairs": 4,
+    "median_first_swap_ms_checked": 728.858,
+    "median_first_swap_ms_eligible": 548.039
+  },
+  "trials": [
+    {
+      "index": 0,
+      "mode": "checked",
+      "warmup": true,
+      "frames": 20,
+      "wall_s": 9.2226,
+      "first_swap_ms": 1022.05,
+      "frame5_sha256": "97d8548c60a261c245d19a0fad8e33a78d696d00ed0ebf146b2b2f2b7196735a",
+      "memory_paths": [
+        "checked-requested"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 23
+      }
+    },
+    {
+      "index": 1,
+      "mode": "eligible",
+      "warmup": true,
+      "frames": 39,
+      "wall_s": 8.8673,
+      "first_swap_ms": 521.223,
+      "frame5_sha256": "5192e53ec86a1584f5d83a5b30f30554fe119acefbb662ebe0149f3c2dd5806b",
+      "memory_paths": [
+        "direct-eligible"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    },
+    {
+      "index": 2,
+      "mode": "checked",
+      "warmup": false,
+      "frames": 21,
+      "wall_s": 8.8797,
+      "first_swap_ms": 701.168,
+      "frame5_sha256": "e7cdabf4cbf3a55f948c4b7b2377f56971e95a6a0e49ce89b29227fc4744e4a0",
+      "memory_paths": [
+        "checked-requested"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 23
+      }
+    },
+    {
+      "index": 3,
+      "mode": "eligible",
+      "warmup": false,
+      "frames": 37,
+      "wall_s": 8.9107,
+      "first_swap_ms": 502.877,
+      "frame5_sha256": "3cca5e5abdf5c3a7fd683f3e1760579f63d670282f5a4c8ec7f51743f726e1a4",
+      "memory_paths": [
+        "direct-eligible"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    },
+    {
+      "index": 4,
+      "mode": "eligible",
+      "warmup": false,
+      "frames": 32,
+      "wall_s": 8.8318,
+      "first_swap_ms": 970.388,
+      "frame5_sha256": "5a06a5cb0f9d9db948ecdf0f4cfe629c833222aeae303494d46512eac0b2a919",
+      "memory_paths": [
+        "direct-eligible"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    },
+    {
+      "index": 5,
+      "mode": "checked",
+      "warmup": false,
+      "frames": 22,
+      "wall_s": 8.9995,
+      "first_swap_ms": 828.824,
+      "frame5_sha256": "af13401cf3665dd0b454c98bf8b832ff34877ec0ec2d7badc96779615ab1306a",
+      "memory_paths": [
+        "checked-requested"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    },
+    {
+      "index": 6,
+      "mode": "eligible",
+      "warmup": false,
+      "frames": 37,
+      "wall_s": 8.7952,
+      "first_swap_ms": 558.862,
+      "frame5_sha256": "405450eed83c8dfcc8f2e17ec41923e9390df691d86b8965e90d6a6904730eb7",
+      "memory_paths": [
+        "direct-eligible"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    },
+    {
+      "index": 7,
+      "mode": "checked",
+      "warmup": false,
+      "frames": 21,
+      "wall_s": 8.9599,
+      "first_swap_ms": 642.184,
+      "frame5_sha256": "a82f6cb676c633a4b34f4e5accffb4d8315911255d9b5732bc26e28f193d3c3e",
+      "memory_paths": [
+        "checked-requested"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 23
+      }
+    },
+    {
+      "index": 8,
+      "mode": "checked",
+      "warmup": false,
+      "frames": 23,
+      "wall_s": 8.9118,
+      "first_swap_ms": 756.547,
+      "frame5_sha256": "760c6b1479a010fb0999337e144a4691156186149ea11bbd4e8768edc4b581c1",
+      "memory_paths": [
+        "checked-requested"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 23
+      }
+    },
+    {
+      "index": 9,
+      "mode": "eligible",
+      "warmup": false,
+      "frames": 36,
+      "wall_s": 8.8162,
+      "first_swap_ms": 537.216,
+      "frame5_sha256": "190e8d0489f05ed77a28857a48446bfd9d7c3dbfd7f1b6a50ccf21953c7e2472",
+      "memory_paths": [
+        "direct-eligible"
+      ],
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_rgb_colors_16px_grid": 24
+      }
+    }
+  ]
+}

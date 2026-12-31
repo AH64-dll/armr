@@ -41,7 +41,7 @@ def align(blob):
     blob.extend(b"\0" * (-len(blob) % 4))
 
 
-def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False):
+def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False):
     owned = "L" + package.replace(".", "/") + "/OwnedActivity;"
     runnable_ty = "Ljava/lang/Runnable;"
     protos = [("V", ()), ("V", (BUNDLE,)), ("I", (STRING, STRING))]
@@ -116,7 +116,94 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
         dex.extend(b"".join(p("H", x) for x in instructions))
         return off
 
-    if invoke_range:
+    if high_moves:
+        ctor = code(1, 1, 1, [0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e])
+        # 32 registers: p0=this=v30, p1=state=v31. Copy both to low call
+        # registers, then reuse the dead high pair v30/v31 for wide moves.
+        units = []
+        fixups = []
+        labels = {}
+
+        def emit(*values):
+            units.extend(values)
+
+        def label(name):
+            labels[name] = len(units)
+
+        def move22(op, dst, src):
+            assert 0 <= dst <= 255 and 0 <= src <= 65535
+            emit(op | (dst << 8), src)
+
+        def move32(op, dst, src):
+            assert 0 <= dst <= 65535 and 0 <= src <= 65535
+            emit(op, dst, src)
+
+        def sub(dst, a, b):
+            emit(0x91 | (dst << 8), a | (b << 8))
+
+        def fail_if_nonzero(reg):
+            at = len(units)
+            emit(0x39 | (reg << 8), 0)
+            fixups.append((at + 1, at, "fail"))
+
+        # Enter the real superclass with copied low 35c argument registers.
+        move22(0x08, 0, 30)  # move-object/from16 v0, v30
+        move22(0x08, 1, 31)  # move-object/from16 v1, v31
+        emit(0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0010)
+
+        # Object 22x/32x: destinations start with the opposite message, so a
+        # no-op or wrong-copy move changes the actual Log tag/message.
+        emit(0x101a, si[TAG], 0x111a, si[MESSAGE])
+        emit(0x141a, si[MESSAGE], 0x151a, si[MESSAGE])
+        emit(0x161a, si[TAG], 0x171a, si[TAG])
+        emit(0x021a, si[MESSAGE], 0x031a, si[TAG])
+        move22(0x08, 20, 16)  # move-object/from16 v20, v16 (TAG)
+        move32(0x09, 21, 20)  # move-object/16 v21, v20
+        move22(0x08, 22, 17)  # move-object/from16 v22, v17 (MESSAGE)
+        move32(0x09, 23, 22)  # move-object/16 v23, v22
+        move32(0x09, 2, 21)   # move-object/16 v2, v21
+        move22(0x08, 3, 23)   # move-object/from16 v3, v23
+
+        # Scalar 22x/32x: the checked value is the result of sub-int, and each
+        # destination starts at a different wrong value.
+        for dest, value in ((24, 0x1357), (25, 0x2468),
+                            (26, 0x0b0d), (27, 0x0705)):
+            emit(0x13 | (dest << 8), value)
+        move22(0x02, 25, 24)  # move/from16 v25, v24
+        sub(25, 25, 24)
+        fail_if_nonzero(25)
+        move32(0x03, 27, 26)  # move/16 v27, v26
+        sub(27, 27, 26)
+        fail_if_nonzero(27)
+
+        # Wide 22x/32x, even pairs only. long-to-int observes the low 32 bits;
+        # wide source and wrong destinations are distinct 16-bit long values.
+        emit(0x0813, 0x1357, 0x0913, 0x0b0d)
+        emit(0x0416, 0x1111, 0x1a16, 0x2468, 0x1c16, 0x1357)
+        move22(0x05, 26, 28)  # move-wide/from16 v26, v28
+        move32(0x06, 4, 26)   # move-wide/16 v4, v26 (v4/v5 scratch)
+        emit(0x4484)          # long-to-int v4, v4
+        sub(4, 4, 8)
+        fail_if_nonzero(4)
+        emit(0x0616, 0x2222, 0x1e16, 0x0705, 0x1c16, 0x0b0d)
+        move32(0x06, 30, 28)  # move-wide/16 v30:v31, v28:v29
+        move22(0x05, 6, 30)   # move-wide/from16 v6, v30 (v6/v7 scratch)
+        emit(0x6684)          # long-to-int v6, v6
+        sub(6, 6, 9)
+        fail_if_nonzero(6)
+
+        # Success logs through the moved object references and finishes. Any
+        # failed check branches past the log; a fake/no-op move cannot pass.
+        emit(0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0032)
+        emit(0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0000, 0x000e)
+        label("fail")
+        emit(0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0000, 0x000e)
+        for offpos, at, target in fixups:
+            delta = labels[target] - at
+            assert -0x8000 <= delta <= 0x7fff
+            units[offpos] = delta & 0xffff
+        create = code(32, 2, 2, units)
+    elif invoke_range:
         # 3rc carries a 16-bit first register: keep all live values at v16+,
         # with incoming parameters at the top (p0=v16 in ctor, v18/v19 here).
         ctor = code(17, 1, 1, [
@@ -227,9 +314,11 @@ def main():
     ap.add_argument("--out", type=Path, required=True, help="New fixture output directory")
     ap.add_argument("--invoke-range", action="store_true",
                     help="Use all four 3rc invoke/range forms with v16+ registers")
+    ap.add_argument("--high-moves", action="store_true",
+                    help="Exercise high-register scalar/object/wide 22x/32x moves")
     args = ap.parse_args()
     args.out.mkdir()
-    dex = assemble(invoke_range=args.invoke_range)
+    dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves)
     axml = manifest()
     (args.out / "classes.dex").write_bytes(dex)
     (args.out / "AndroidManifest.xml").write_bytes(axml)
@@ -238,7 +327,8 @@ def main():
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             out.writestr(info, contents)
-    variant = " (3rc range)" if args.invoke_range else ""
+    variant = (" (high moves)" if args.high_moves
+               else " (3rc range)" if args.invoke_range else "")
     print(f"Authored unsigned DEX-only fixture{variant}: {len(dex)} DEX bytes "
           "(no execution attempted)")
 
