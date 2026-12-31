@@ -1620,9 +1620,18 @@ int main() {
         return Fail("shader-info-log", error);
     shader_registers[0] = shader_name;
     shader_registers[3] = 1;
+    // A refused guest destination must not claim a successful length write.
+    // Check observable memory, not the private diagnostic wording of the FFI.
+    constexpr std::int32_t kUnwrittenLogLength = -719;
+    if (!heap.Write(shader_log_length_address, &kUnwrittenLogLength,
+                    sizeof(kUnwrittenLogLength)))
+        return Fail("shader-info-log-sentinel");
     error.clear();
     if (imports.Dispatch("glGetShaderInfoLog", &shader_registers, &error) ||
-        error.find("guest log is invalid") == std::string::npos ||
+        error.empty() ||
+        !heap.Read(shader_log_length_address, &shader_log_length,
+                   sizeof(shader_log_length)) ||
+        shader_log_length != kUnwrittenLogLength ||
         !heap.Release(shader_log_address, &error) ||
         !heap.Release(shader_log_length_address, &error))
         return Fail("shader-info-log-output", error);

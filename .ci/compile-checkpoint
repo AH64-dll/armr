@@ -1,1 +1,1 @@
-EI.6: batch Windows environment, portable Rust tests, native guest-ownership and mount-mode fixtures, and real ARM64 virtual PCM capture.
+EI.9: verify DEX and mount repairs, guest GLES state/error contracts, Rust-owned callback re-entry and Windows macro-safe Bionic build.

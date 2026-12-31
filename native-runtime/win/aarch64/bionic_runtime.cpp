@@ -15,7 +15,8 @@ void SetError(std::string* error, std::string message) {
 
 void CopyNativeError(char* out,std::size_t capacity,const std::string& text) noexcept {
     if(!out || !capacity) return;
-    const auto n=std::min(capacity-1,text.size());
+    // Keep the standard algorithm callable when the Windows SDK imports its min macro.
+    const auto n = (std::min)(capacity - 1, text.size());
     std::memcpy(out,text.data(),n);
     out[n]=0;
 }
