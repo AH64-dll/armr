@@ -308,6 +308,82 @@ mod tests {
         local
     }
     #[test]
+    fn managed_selected_library_is_exact_and_default_projection_inert() {
+        let dir =
+            std::env::temp_dir().join(format!("armr-selected-lib-test-{}", std::process::id()));
+        create_root(&dir).unwrap();
+        let apk = dir.join("selected.apk");
+        let files = vec![
+            ("AndroidManifest.xml", b"fixture".as_slice(), false),
+            ("classes.dex", b"metadata only".as_slice(), false),
+            ("res/raw/sample.txt", b"kept".as_slice(), false),
+            (
+                "lib/arm64-v8a/libchosen.so",
+                b"selected member".as_slice(),
+                false,
+            ),
+            (
+                "lib/arm64-v8a/libother.so",
+                b"other ARM64 member".as_slice(),
+                false,
+            ),
+            (
+                "lib/armeabi-v7a/libchosen.so",
+                b"other ABI member".as_slice(),
+                false,
+            ),
+        ];
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
+        let (_, ordinary) = crate::archive::managed_read_only_index(
+            &mut File::open(&apk).unwrap(),
+            InspectionLimits::default(),
+        )
+        .unwrap();
+        assert!(ordinary.iter().all(|entry| !entry.name.starts_with("lib/")));
+        assert!(ordinary.iter().any(|entry| entry.name == "classes.dex"));
+        assert!(ordinary
+            .iter()
+            .any(|entry| entry.name == "res/raw/sample.txt"));
+
+        let selected = "lib/arm64-v8a/libchosen.so";
+        let (_, retained) = crate::archive::managed_read_only_index_with_library(
+            &mut File::open(&apk).unwrap(),
+            InspectionLimits::default(),
+            selected,
+        )
+        .unwrap();
+        let libraries = retained
+            .iter()
+            .filter(|entry| entry.name.starts_with("lib/"))
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(libraries, vec![selected]);
+        assert!(retained.iter().any(|entry| entry.name == "classes.dex"));
+        assert!(retained
+            .iter()
+            .any(|entry| entry.name == "res/raw/sample.txt"));
+        assert!(retained.iter().all(|entry| {
+            entry.name != "lib/arm64-v8a/libother.so"
+                && entry.name != "lib/armeabi-v7a/libchosen.so"
+        }));
+        assert!(crate::archive::managed_read_only_index_with_library(
+            &mut File::open(&apk).unwrap(),
+            InspectionLimits::default(),
+            "lib/armeabi-v7a/libchosen.so",
+        )
+        .is_err());
+
+        let missing = match crate::owned_mixed_activity_for_package(&apk, None, "missing") {
+            Ok(_) => panic!("absent selected ARM64 library was admitted"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            missing.message,
+            "managed APK has no requested ARM64 library"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn distinct_resource_case_is_a_report_not_staging_permission() {
         let dir = std::env::temp_dir().join(format!("armr-case-name-test-{}", std::process::id()));
         create_root(&dir).unwrap();

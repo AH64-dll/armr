@@ -1,7 +1,9 @@
 //! Read-only admission for one explicitly requested, locally owned diagnostic.
 //! No staging, networking or native library loading on this path.
 use crate::{
-    archive::{managed_read_only_index, ArchiveEntry, ArchiveKind},
+    archive::{
+        managed_read_only_index, managed_read_only_index_with_library, ArchiveEntry, ArchiveKind,
+    },
     dex_metadata::{managed_program_parts, managed_program_parts_with_native_jint, ManagedProgram},
     parse_binary_manifest,
     stage::extract,
@@ -21,7 +23,7 @@ pub struct OwnedMixedActivity {
     pub logical_name: String,
 }
 
-fn managed_library_member(logical_name: &str) -> Option<String> {
+pub(crate) fn managed_library_member(logical_name: &str) -> Option<String> {
     if logical_name.is_empty()
         || matches!(logical_name, "." | "..")
         || logical_name.len() > 240
@@ -117,14 +119,15 @@ fn owned_managed_activity_common(
     if size as u64 > MANAGED_APK_BYTES {
         return Err(fail("managed APK exceeds the 8 MiB file budget"));
     }
-    let (info, items) = managed_read_only_index(
-        &mut f,
-        InspectionLimits {
-            max_entries: MANAGED_APK_ENTRIES,
-            max_central_bytes: 128 * 1024,
-            max_advertised_unpacked_bytes: 8 * 1024 * 1024,
-        },
-    )?;
+    let limits = InspectionLimits {
+        max_entries: MANAGED_APK_ENTRIES,
+        max_central_bytes: 128 * 1024,
+        max_advertised_unpacked_bytes: 8 * 1024 * 1024,
+    };
+    let (info, items) = match library_member.as_deref() {
+        Some(target) => managed_read_only_index_with_library(&mut f, limits, target)?,
+        None => managed_read_only_index(&mut f, limits)?,
+    };
     // Default admission leaves lib/ members inert. The opt-in mixed route
     // extracts one exact requested ARM64 library under the same index budget;
     // the real driver validates and consumes those bytes.

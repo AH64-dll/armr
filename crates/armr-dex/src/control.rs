@@ -217,6 +217,9 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         (Value::View(_), Value::View(_))
             | (Value::PrimitiveArray(_), Value::PrimitiveArray(_))
             | (Value::Activity, Value::Activity)
+            | (Value::Application, Value::Application)
+            | (Value::Activity, Value::Application)
+            | (Value::Application, Value::Activity)
     ) {
         left == right
     } else {
@@ -265,6 +268,7 @@ fn object_value(value: Value) -> bool {
             | Value::PackageManager
             | Value::PackageInfo
             | Value::Activity
+            | Value::Application
             | Value::Intent
             | Value::NullBundle
             | Value::View(_)
@@ -765,6 +769,19 @@ mod tests {
         let layout = Layout::new(&code).unwrap();
         let mut pos = 1;
         assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+    }
+
+    #[test]
+    fn application_context_is_object_identity_distinct_from_activity() {
+        let mut regs = [Value::Unset; 2];
+        regs[1] = Value::Application;
+        move_object(&mut regs, 0, 1).unwrap();
+        assert!(regs[0] == Value::Application);
+        assert!(branch_compare(0, Value::Application, Value::Application).unwrap());
+        assert!(!branch_compare(0, Value::Application, Value::Activity).unwrap());
+        assert!(!branch_compare(0, Value::Activity, Value::Application).unwrap());
+        assert!(branch_compare(1, Value::Application, Value::Activity).unwrap());
+        assert!(!branch_compare(0, Value::Application, Value::Int(0)).unwrap());
     }
 }
 

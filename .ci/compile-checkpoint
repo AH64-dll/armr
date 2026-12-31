@@ -1,1 +1,1 @@
-EI.28: verify Windows owner-thread sound-device lifecycle and run the mixed Activity from an extracted Linux package.
+EI.29: verify exact requested ARM64 selection and the actual D8 Application Context from the staged Linux package; keep the Windows audio and native gates.

@@ -42,6 +42,21 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
+# Complete rust-toolchain.toml's toolchain and component installation once,
+# before CMake/Ninja can start multiple cargo builds that would each trigger
+# rustup's lazy installer concurrently. A standalone exact cargo without
+# rustup is intentionally accepted.
+if command -v rustup >/dev/null 2>&1; then
+    (
+        cd "$repo_root"
+        rustup show active-toolchain
+        rustup component add rustfmt clippy
+        cargo --version
+        rustfmt --version
+        cargo clippy --version
+    )
+fi
+
 if [[ ! -f "$dynarmic_dir/CMakeLists.txt" ]]; then
     mkdir -p "$work_dir"
     rm -rf "$dynarmic_dir.tmp"

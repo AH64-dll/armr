@@ -171,6 +171,17 @@ jobs:
           (cd "$tmp/armr-linux-runtime" && sha256sum --check SHA256SUMS)
           test "$(cat "$tmp/armr-linux-runtime/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
           xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime"
+      - name: Exercise Android Application Context and real missing Play services from the package
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
+          python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         run: |

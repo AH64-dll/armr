@@ -142,9 +142,10 @@ pub(crate) fn read_only_index(f: &mut File, limits: InspectionLimits) -> Result<
 /// member paths. Allow the same narrowly validated exact-case res/ names as
 /// the read-only inspector, but preserve all structural checks and budgets.
 #[cfg(feature = "import-apk")]
-pub(crate) fn managed_read_only_index(
+fn managed_read_only_index_selected(
     f: &mut File,
     limits: InspectionLimits,
+    selected_library: Option<&str>,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
     let (info, mut entries, _) = parse_index(f, limits, true)?;
     entries.retain(|entry| {
@@ -153,8 +154,38 @@ pub(crate) fn managed_read_only_index(
             "AndroidManifest.xml" | "resources.arsc"
         ) || entry.name.to_ascii_lowercase().ends_with(".dex")
             || entry.name.starts_with("res/")
+            || selected_library.is_some_and(|library| entry.name == library)
     });
     Ok((info, entries))
+}
+
+/// Default managed admission: native library entries remain entirely inert.
+#[cfg(feature = "import-apk")]
+pub(crate) fn managed_read_only_index(
+    f: &mut File,
+    limits: InspectionLimits,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
+    managed_read_only_index_selected(f, limits, None)
+}
+
+/// Opt-in managed admission retaining exactly one already-validated ARM64
+/// library member. No case folding, host lookup, or extra archive pass.
+#[cfg(feature = "import-apk")]
+pub(crate) fn managed_read_only_index_with_library(
+    f: &mut File,
+    limits: InspectionLimits,
+    selected_library: &str,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
+    let valid = selected_library
+        .strip_prefix("lib/arm64-v8a/lib")
+        .and_then(|name| name.strip_suffix(".so"))
+        .and_then(crate::managed_apk::managed_library_member)
+        .as_deref()
+        == Some(selected_library);
+    if !valid {
+        return Err(malformed("invalid selected ARM64 library member"));
+    }
+    managed_read_only_index_selected(f, limits, Some(selected_library))
 }
 fn parse_index(
     f: &mut File,

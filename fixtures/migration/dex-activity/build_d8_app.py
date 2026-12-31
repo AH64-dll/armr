@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 args=a.parse_args()
@@ -55,6 +55,7 @@ public final class LanternActivity extends Activity {
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
                "notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text() if args.variant=="offline-catalog" else ""),
+               "context-catalog":((here/"context_catalog.java.inc").read_text() if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text() if args.variant=="touchboard" else ""),
                "foreground":'Log.i("SCENE","created"); if(getIntent().getIntExtra("close",0)==1) finish();',
                "missing-resume-super":'Log.i("SCENE","created");',
@@ -146,12 +147,14 @@ public final class LanternActivity extends Activity {
                 } else if(id==17) {selected.setBackgroundColor(0xff75562d); Log.i("BOARD","leaf");}
             }""")
     if args.variant=="platform-card": files["android/app/Activity.java"]=files["android/app/Activity.java"].replace("public native void setContentView(android.view.View v);","public native void setContentView(android.view.View v);public native void setContentView(int id);")
-    if args.variant=="offline-catalog":
+    if args.variant in ("offline-catalog","context-catalog"):
         files["android/content/Context.java"]="package android.content; public class Context {public native String getPackageName(); public native android.content.pm.PackageManager getPackageManager();}"
         files["android/util/AndroidException.java"]="package android.util; public class AndroidException extends Exception {}"
         files["android/content/pm/PackageManager.java"]="package android.content.pm; public abstract class PackageManager {public static class NameNotFoundException extends android.util.AndroidException {} public abstract PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException;}"
         files["android/content/pm/PackageInfo.java"]="package android.content.pm; public class PackageInfo { public int versionCode; public native long getLongVersionCode();}"
         files["android/content/res/Resources.java"]=files["android/content/res/Resources.java"].replace("class Resources {","class Resources {public static class NotFoundException extends RuntimeException {}")
+    if args.variant=="context-catalog":
+        files["android/content/Context.java"]=files["android/content/Context.java"].replace("class Context {","class Context { public native android.content.Context getApplicationContext();")
     for name,source in files.items():
         f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source);paths.append(f)
     classes=root/"classes";classes.mkdir()
@@ -168,7 +171,7 @@ public final class LanternActivity extends Activity {
         dex_parts["classes"+("" if i==1 else str(i))+".dex"]=(folder/"classes.dex").read_bytes()
     uri="http://schemas.android.com/apk/res/android"
     manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
-    if args.variant=="offline-catalog": manifest.set("{"+uri+"}versionCode","41")
+    if args.variant in ("offline-catalog","context-catalog"): manifest.set("{"+uri+"}versionCode","41")
     xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)
     xml_layouts={}
     table=None

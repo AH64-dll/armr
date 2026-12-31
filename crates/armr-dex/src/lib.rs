@@ -27,6 +27,7 @@ enum Value {
     Exception(JavaException),
     Unset,
     Activity,
+    Application,
     NullBundle,
     PrimitiveArray(usize),
     Intent,
@@ -189,6 +190,7 @@ enum HostMethod {
     GetInflater,
     Inflate,
     ContentResource,
+    GetApplicationContext,
     GetPackageManager,
     GetPackageName,
     LookupInfo,
@@ -238,13 +240,27 @@ fn host_method(op: u8, target: &ManagedRef, app: &str) -> Option<HostMethod> {
             {
                 FindView
             }
+            (0x6e, owner, "getApplicationContext", "()Landroid/content/Context;")
+                if owner == app
+                    || owner == BASE
+                    || owner == "android/content/Context"
+                    || owner == "android/app/Application" =>
+            {
+                GetApplicationContext
+            }
             (0x6e, owner, "getPackageManager", "()Landroid/content/pm/PackageManager;")
-                if owner == app || owner == BASE || owner == "android/content/Context" =>
+                if owner == app
+                    || owner == BASE
+                    || owner == "android/content/Context"
+                    || owner == "android/app/Application" =>
             {
                 GetPackageManager
             }
             (0x6e, owner, "getPackageName", "()Ljava/lang/String;")
-                if owner == app || owner == BASE || owner == "android/content/Context" =>
+                if owner == app
+                    || owner == BASE
+                    || owner == "android/content/Context"
+                    || owner == "android/app/Application" =>
             {
                 GetPackageName
             }
@@ -343,7 +359,10 @@ fn host_method(op: u8, target: &ManagedRef, app: &str) -> Option<HostMethod> {
                 GetIntent
             }
             (0x6e, owner, "getResources", "()Landroid/content/res/Resources;")
-                if owner == BASE || owner == app || owner == "android/content/Context" =>
+                if owner == BASE
+                    || owner == app
+                    || owner == "android/content/Context"
+                    || owner == "android/app/Application" =>
             {
                 GetResources
             }
@@ -452,6 +471,20 @@ impl Host {
         if opcode == 0x6e && host.is_some() && matches!(params.first(), Some(Int(0) | NullBundle)) {
             return Ok(Some(Exception(JavaException::NullPointer)));
         }
+        // An Application inherits Context, not Activity. Keep exact owner and
+        // receiver compatibility even though these methods share implementation.
+        let context_receiver = match params.first() {
+            Some(Activity) => {
+                target.class == program.class
+                    || target.class == BASE
+                    || target.class == "android/content/Context"
+            }
+            Some(Application) => matches!(
+                target.class.as_str(),
+                "android/app/Application" | "android/content/Context"
+            ),
+            _ => false,
+        };
         match (host, params) {
             (Some(FindView), [Activity, Int(id)])
                 if target.class == program.class || target.class == BASE =>
@@ -471,11 +504,15 @@ impl Host {
                 let view = self.inflate(program, *id as u32)?;
                 self.views.attach(view)?;
             }
-            (Some(GetPackageManager), [Activity]) if self.constructed => {
-                return Ok(Some(PackageManager))
+            (Some(GetApplicationContext), [_]) if self.constructed && context_receiver => {
+                return Ok(Some(Application));
             }
-            (Some(GetPackageName), [Activity]) if self.constructed => return Ok(Some(OwnPackage)),
-            (Some(LongVersion), [PackageInfo]) => return Ok(Some(Long(program.version as i64))),
+            (Some(GetPackageManager), [_]) if self.constructed && context_receiver => {
+                return Ok(Some(PackageManager));
+            }
+            (Some(GetPackageName), [_]) if self.constructed && context_receiver => {
+                return Ok(Some(OwnPackage));
+            }
             (Some(LookupInfo), [PackageManager, requested, Int(0)]) => {
                 let name = text(program, *requested, self.locale)?;
                 return Ok(Some(if Some(name) == program.manifest_package.as_deref() {
@@ -598,7 +635,9 @@ impl Host {
             (Some(GetIntent), [Activity]) if !constructor && self.constructed => {
                 return Ok(Some(Intent))
             }
-            (Some(GetResources), [Activity]) if self.constructed => return Ok(Some(Resources)),
+            (Some(GetResources), [_]) if self.constructed && context_receiver => {
+                return Ok(Some(Resources))
+            }
             (Some(ReadString), [receiver, Int(id)])
                 if (target.class == "android/content/res/Resources" && *receiver == Resources)
                     || (target.class != "android/content/res/Resources"
@@ -871,6 +910,7 @@ impl Host {
                                     | Value::PackageInfo
                                     | Value::Intent
                                     | Value::Activity
+                                    | Value::Application
                                     | Value::Resources
                                     | Value::ResourceText(_)
                                     | Value::Str(_)
