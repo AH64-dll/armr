@@ -15,6 +15,11 @@ if [[ "${1:-}" == "--provision" ]]; then
     provision=1
     shift
 fi
+defer_host_tests=0
+if [[ "${1:-}" == "--defer-host-tests" ]]; then
+    defer_host_tests=1
+    shift
+fi
 build_dir="${1:-$repo_root/native-runtime/linux/build}"
 work_dir="$repo_root/.armr-work"
 dynarmic_url="https://github.com/azahar-emu/dynarmic.git"
@@ -70,7 +75,7 @@ cmake -S "$repo_root/native-runtime/win/aarch64" -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DISOMR_DYNARMIC_SOURCE="$dynarmic_dir"
 cmake --build "$build_dir"
-ctest --test-dir "$build_dir" --output-on-failure
+
 
 # The sound library (crates/armr-audio-host) sits next to the game host,
 # where host_audio.cpp looks for it.
@@ -84,3 +89,10 @@ echo "Sound library: $build_dir/libarmr_audio_host.so"
     --target-dir "$build_dir/rust")
 cp "$build_dir/rust/release/armr" "$build_dir/"
 echo "Command: $build_dir/armr"
+
+
+# Host tests load the audio helper at runtime. Running before it was copied
+# accidentally tested the helper-missing variant instead of this build.
+if [[ "$defer_host_tests" == 0 ]]; then
+    ctest --test-dir "$build_dir" --output-on-failure
+fi

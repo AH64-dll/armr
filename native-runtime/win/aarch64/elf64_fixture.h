@@ -120,10 +120,52 @@ inline constexpr std::array kAndroidConfigurationImports{
     "AConfiguration_setScreenHeightDp", "AConfiguration_setSmallestScreenWidthDp", "AConfiguration_setLayoutDirection", "AConfiguration_setGrammaticalGender"};
 static_assert(kAndroidConfigurationImports.size()==49);
 inline constexpr std::array kNativeActivityControlImports{"ANativeActivity_finish", "ANativeActivity_setWindowFlags"};
+// Independent ABI inventory, compared with the historical import oracle in 8269feb.
+// 95 first-party exports added to the Rust name table; the previous oracle
+// already covers the 10 later motion calls and setWindowFlags. The named
+// callback trampoline is the one additional native registration. Keeping
+// these names explicit prevents an unrelated extra from hiding a missing API.
+inline constexpr std::array kLaterRuntimeImports{
+    "AChoreographer_getInstance", "AChoreographer_postFrameCallback", "AChoreographer_postFrameCallback64",
+    "AChoreographer_postFrameCallbackDelayed", "AChoreographer_postFrameCallbackDelayed64", "AImageDecoderHeaderInfo_getAlphaFlags",
+    "AImageDecoderHeaderInfo_getAndroidBitmapFormat", "AImageDecoderHeaderInfo_getHeight", "AImageDecoderHeaderInfo_getMimeType",
+    "AImageDecoderHeaderInfo_getWidth", "AImageDecoder_createFromAAsset", "AImageDecoder_createFromBuffer",
+    "AImageDecoder_createFromFd", "AImageDecoder_decodeImage", "AImageDecoder_delete",
+    "AImageDecoder_getHeaderInfo", "AImageDecoder_getMinimumStride", "AImageDecoder_setAndroidBitmapFormat",
+    "AImageDecoder_setCrop", "AImageDecoder_setUnpremultipliedRequired", "AParcel_appendFrom",
+    "AParcel_create", "AParcel_delete", "AParcel_getDataPosition",
+    "AParcel_getDataSize", "AParcel_marshal", "AParcel_readBool",
+    "AParcel_readBoolArray", "AParcel_readByte", "AParcel_readByteArray",
+    "AParcel_readChar", "AParcel_readCharArray", "AParcel_readDouble",
+    "AParcel_readDoubleArray", "AParcel_readFloat", "AParcel_readFloatArray",
+    "AParcel_readInt32", "AParcel_readInt32Array", "AParcel_readInt64",
+    "AParcel_readInt64Array", "AParcel_readStatusHeader", "AParcel_readString",
+    "AParcel_readUint32", "AParcel_readUint32Array", "AParcel_readUint64",
+    "AParcel_readUint64Array", "AParcel_setDataPosition", "AParcel_unmarshal",
+    "AParcel_writeBool", "AParcel_writeBoolArray", "AParcel_writeByte",
+    "AParcel_writeByteArray", "AParcel_writeChar", "AParcel_writeCharArray",
+    "AParcel_writeDouble", "AParcel_writeDoubleArray", "AParcel_writeFloat",
+    "AParcel_writeFloatArray", "AParcel_writeInt32", "AParcel_writeInt32Array",
+    "AParcel_writeInt64", "AParcel_writeInt64Array", "AParcel_writeStatusHeader",
+    "AParcel_writeString", "AParcel_writeUint32", "AParcel_writeUint32Array",
+    "AParcel_writeUint64", "AParcel_writeUint64Array", "AStatus_delete",
+    "AStatus_fromExceptionCode", "AStatus_fromExceptionCodeWithMessage", "AStatus_fromServiceSpecificError",
+    "AStatus_fromServiceSpecificErrorWithMessage", "AStatus_fromStatus", "AStatus_getExceptionCode",
+    "AStatus_getMessage", "AStatus_getServiceSpecificError", "AStatus_getStatus",
+    "AStatus_isOk", "AStatus_newOk", "__openat_2",
+    "faccessat", "fdatasync", "fmemopen",
+    "fstatat", "fstatat64", "funopen",
+    "funopen64", "mkdirat", "openat",
+    "openat64", "renameat", "sched_getparam",
+    "sched_getscheduler", "unlinkat", "__armr_private_android_frame_completed",
+};
+static_assert(kLaterRuntimeImports.size()==96);
 inline std::size_t ExpectedRuntimeImports() {
-    return 999 + kDescriptorReadinessImports.size() + kNewGraphicsImports.size() + kAppMetadataImports.size() + kLp64AssetImports.size() + kTypedIntegerImports.size() + (kNativeInputImports.size()-6) + kAndroidConfigurationImports.size() + kNativeActivityControlImports.size() + ExpectedAudioImports();
+    return 999 + kDescriptorReadinessImports.size() + kNewGraphicsImports.size() + kAppMetadataImports.size() + kLp64AssetImports.size() + kTypedIntegerImports.size() + (kNativeInputImports.size()-6) + kAndroidConfigurationImports.size() + kNativeActivityControlImports.size() + kLaterRuntimeImports.size() + ExpectedAudioImports();
 }
 inline bool ImportNamesMatch(const Aarch64ImportRegistry& imports) {
+    for (const char* name : kLaterRuntimeImports)
+        if (!imports.ResolveCallable(name)) return false;
     // Exact modeled nonvirtual methods, allocation and desktop field/reflect entries replace unsupported slots.
     for (auto name : {"__isomr_jni_alloc_object",
         "__isomr_jni_call_nonvirtual_object_method",

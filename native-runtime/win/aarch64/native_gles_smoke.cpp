@@ -204,6 +204,10 @@ bool CheckHostPackScope() {
 bool CheckUniformFamily(isomr::GuestHeap& heap,
                         isomr::Aarch64ImportRegistry& imports,
                         std::string& error) {
+    const auto report_failure=[&](int line) {
+        error += " uniform conformance line " + std::to_string(line);
+        return false;
+    };
     const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
     struct Entry {
@@ -252,18 +256,18 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
     GLint ok=0;glGetShaderiv(vs,GL_COMPILE_STATUS,&ok);
     if (!ok) {
         char log[4096]{};glGetShaderInfoLog(vs,sizeof(log),nullptr,log);
-        error=log;return false;
+        error=log;return report_failure(__LINE__);
     }
-    glGetShaderiv(fs,GL_COMPILE_STATUS,&ok);if (!ok)return false;
+    glGetShaderiv(fs,GL_COMPILE_STATUS,&ok);if (!ok)return report_failure(__LINE__);
     const GLuint program=glCreateProgram();
     glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
-    glGetProgramiv(program,GL_LINK_STATUS,&ok);if (!ok)return false;
+    glGetProgramiv(program,GL_LINK_STATUS,&ok);if (!ok)return report_failure(__LINE__);
     glUseProgram(program);
     const auto guest=heap.Allocate(128);
-    if (!guest || glGetError())return false;
+    if (!guest || glGetError())return report_failure(__LINE__);
     using GetUiv=void (GL_APIENTRY *)(GLuint,GLint,GLuint*);
     const auto get_uint=reinterpret_cast<GetUiv>(eglGetProcAddress("glGetUniformuiv"));
-    if (es3 && !get_uint)return false;
+    if (es3 && !get_uint)return report_failure(__LINE__);
     const auto expect_error=[&](GLenum wanted) {
         isomr::Aarch64ImportRegistry::Registers q{};
         return imports.Dispatch("glGetError",&q,&error) && q[0]==wanted &&
@@ -273,7 +277,7 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
     // independent driver values. Sentinels after each scalar/vector/matrix
     // prove the bridge didn't copy an entire scratch buffer to the guest.
     const auto query_slot=heap.Allocate(80);
-    if(!query_slot)return false;
+    if(!query_slot)return report_failure(__LINE__);
     const auto guest_query=[&](const char* api, GLint loc, unsigned width,
                                const std::uint32_t* known) {
         std::array<std::uint8_t,80> dst{};dst.fill(0x5a);
@@ -288,7 +292,7 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
     for (const auto& e: entries) {
         const GLint loc=glGetUniformLocation(program,(e.name+"[0]").c_str());
         const GLint loc1=glGetUniformLocation(program,(e.name+"[1]").c_str());
-        if (loc<0 || loc1<0)return false;
+        if (loc<0 || loc1<0)return report_failure(__LINE__);
         const auto width=e.cols*e.rows;
         std::array<std::uint32_t,32> data{};
         for (unsigned i=0;i<width*2;++i) {
@@ -319,7 +323,7 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
                 } else r[i+1]=0xdeadbeef00000000ULL|data[i];
             }
             if(!imports.Dispatch(e.stem,&r,&error)||!expect_error(GL_NO_ERROR)||
-               !equals(loc,data.data())) {error+=" scalar "+e.stem;return false;}
+               !equals(loc,data.data())) {error+=" scalar "+e.stem;return report_failure(__LINE__);}
             ++checked;
         }
         const auto setter=e.kind==3?e.stem:e.stem+"v";
@@ -335,23 +339,23 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
            !set_array(-1,2,0,0)||!expect_error(GL_NO_ERROR)||
            !set_array(loc,0,0,0)||!expect_error(GL_NO_ERROR)||
            !set_array(loc,UINT32_MAX,0,guest)||!expect_error(GL_INVALID_VALUE)||
-           !equals(loc1,data.data()+width)){error+=" array "+setter;return false;}
+           !equals(loc1,data.data()+width)){error+=" array "+setter;return report_failure(__LINE__);}
         const char* getter=e.kind==1?"glGetUniformiv":e.kind==2?"glGetUniformuiv":"glGetUniformfv";
         if(!guest_query(getter,loc,width,data.data())||
            !guest_query(getter,loc1,width,data.data()+width)) {
-            error+=" uniform query "+e.name;return false;
+            error+=" uniform query "+e.name;return report_failure(__LINE__);
         }
         if(e.kind==3) {
             if(!set_array(loc,2,1,guest)||!expect_error(es3 ? GL_NO_ERROR : GL_INVALID_VALUE))
-                return false;
+                return report_failure(__LINE__);
             if(es3) {
                 std::array<std::uint32_t,32> reordered{};
                 for(unsigned j=0;j<2;++j)
                     for(unsigned c=0;c<e.cols;++c)
                         for(unsigned r=0;r<e.rows;++r)
                             reordered[j*width+c*e.rows+r]=data[j*width+r*e.cols+c];
-                if(!equals(loc,reordered.data())||!equals(loc1,reordered.data()+width))return false;
-            } else if(!equals(loc,data.data())||!equals(loc1,data.data()+width))return false;
+                if(!equals(loc,reordered.data())||!equals(loc1,reordered.data()+width))return report_failure(__LINE__);
+            } else if(!equals(loc,data.data())||!equals(loc1,data.data()+width))return report_failure(__LINE__);
         }
         ++checked;
     }
@@ -362,7 +366,7 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
         GLsizei actual_len=0;GLint count=0;GLenum type=0;
         char name[cap]{};
         glGetActiveUniform(program,0,cap,&actual_len,&count,&type,name);
-        if(glGetError())return false;
+        if(glGetError())return report_failure(__LINE__);
         std::memcpy(expected.data(),name,static_cast<unsigned>(actual_len)+1);
         std::memcpy(expected.data()+16,&actual_len,4);
         std::memcpy(expected.data()+24,&count,4);
@@ -372,33 +376,33 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
         r[5]=query_slot+32;r[6]=query_slot;
         if(!heap.Write(query_slot,dst.data(),dst.size())||
            !imports.Dispatch("glGetActiveUniform",&r,&error)||!expect_error(GL_NO_ERROR)||
-           !heap.Read(query_slot,dst.data(),dst.size())||dst!=expected)return false;
+           !heap.Read(query_slot,dst.data(),dst.size())||dst!=expected)return report_failure(__LINE__);
         r={};r[0]=program;r[1]=UINT32_MAX;r[2]=query_slot;
-        if(!imports.Dispatch("glGetUniformfv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+        if(!imports.Dispatch("glGetUniformfv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
     }
     {
         const std::array<float,3> rgb{0.125F,0.25F,0.5F};
         const GLint loc=glGetUniformLocation(program,"lights[1].color");
-        if(loc<0)return false;
+        if(loc<0)return report_failure(__LINE__);
         isomr::Aarch64ImportRegistry::Registers r{};
         r[0]=static_cast<std::uint32_t>(loc);r[1]=1;r[2]=guest;
         std::array<std::uint32_t,3> expected{};
         std::memcpy(expected.data(),rgb.data(),sizeof(rgb));
         if(!heap.Write(guest,rgb.data(),sizeof(rgb))||
            !imports.Dispatch("glUniform3fv",&r,&error)||!expect_error(GL_NO_ERROR)||
-           !guest_query("glGetUniformfv",loc,3,expected.data()))return false;
+           !guest_query("glGetUniformfv",loc,3,expected.data()))return report_failure(__LINE__);
     }
     // Incorrect type and missing program are ordinary guest GLES errors.
     isomr::Aarch64ImportRegistry::Registers r{};
     r[0]=static_cast<std::uint32_t>(glGetUniformLocation(program,"v1_1[0]"));
-    if(!imports.Dispatch("glUniform1f",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    if(!imports.Dispatch("glUniform1f",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
     glUseProgram(0); r={};
     if(!imports.Dispatch("glUniform1i",&r,&error)||!expect_error(GL_INVALID_OPERATION)||
-       !imports.Dispatch("glUniform2fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+       !imports.Dispatch("glUniform2fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
     r[1]=1; // invalid guest pointer is not accessed without a current program.
-    if(!imports.Dispatch("glUniform1fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    if(!imports.Dispatch("glUniform1fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
     glDeleteProgram(program);glDeleteShader(vs);glDeleteShader(fs);
-    if(glGetError()||!heap.Release(guest,&error)||!heap.Release(query_slot,&error))return false;
+    if(glGetError()||!heap.Release(guest,&error)||!heap.Release(query_slot,&error))return report_failure(__LINE__);
     std::printf("ISOMR_NATIVE_GLES uniform-query=typed-array-elements exact-guest-spans=verified\n");
     std::printf("ISOMR_NATIVE_GLES uniform-setters=%u linked-arrays=verified transpose=driver\n",checked);
     return checked==(es3?33U:19U);
@@ -407,6 +411,10 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
 bool CheckUniformBlocks(isomr::GuestHeap& heap,
                         isomr::Aarch64ImportRegistry& imports,
                         std::string& error) {
+    const auto report_failure=[&](int line) {
+        error += " uniform conformance line " + std::to_string(line);
+        return false;
+    };
     const auto* version=reinterpret_cast<const char*>(glGetString(GL_VERSION));
     if(!version||std::strncmp(version,"OpenGL ES 3.",12)!=0)return true;
     const char* vs_src="#version 300 es\nprecision highp float;layout(std140) uniform ExampleBlock{vec4 color;mat4 m;};void main(){gl_Position=m*color;}";
@@ -415,20 +423,20 @@ bool CheckUniformBlocks(isomr::GuestHeap& heap,
     glShaderSource(vs,1,&vs_src,nullptr);glCompileShader(vs);
     glShaderSource(fs,1,&fs_src,nullptr);glCompileShader(fs);
     GLuint p=glCreateProgram();glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);
-    GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok)return false;
+    GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok)return report_failure(__LINE__);
     using BlockIndex=GLuint (GL_APIENTRY *)(GLuint,const GLchar*);
     using BlockIv=void (GL_APIENTRY *)(GLuint,GLuint,GLenum,GLint*);
     using BlockName=void (GL_APIENTRY *)(GLuint,GLuint,GLsizei,GLsizei*,GLchar*);
     auto index=reinterpret_cast<BlockIndex>(eglGetProcAddress("glGetUniformBlockIndex"));
     auto iv=reinterpret_cast<BlockIv>(eglGetProcAddress("glGetActiveUniformBlockiv"));
     auto name=reinterpret_cast<BlockName>(eglGetProcAddress("glGetActiveUniformBlockName"));
-    if(!index||!iv||!name)return false;
+    if(!index||!iv||!name)return report_failure(__LINE__);
     const GLuint block=index(p,"ExampleBlock");
-    if(block==UINT32_MAX)return false;
-    GLint count=0;iv(p,block,0x8a42,&count);if(count!=2||glGetError())return false;
+    if(block==UINT32_MAX)return report_failure(__LINE__);
+    GLint count=0;iv(p,block,0x8a42,&count);if(count!=2||glGetError())return report_failure(__LINE__);
     std::array<std::uint8_t,64> initial{},actual{},expected{};
     initial.fill(0x7b);const auto guest=heap.Allocate(initial.size());
-    if(!guest)return false;
+    if(!guest)return report_failure(__LINE__);
     for (const GLenum pname:{0x8a40U,0x8a42U,0x8a43U}) {
         std::array<GLint,2> native{};
         iv(p,block,pname,native.data());
@@ -438,7 +446,7 @@ bool CheckUniformBlocks(isomr::GuestHeap& heap,
         r[0]=p;r[1]=block;r[2]=pname;r[3]=guest;
         if(glGetError()||!heap.Write(guest,initial.data(),initial.size())||
            !imports.Dispatch("glGetActiveUniformBlockiv",&r,&error)||
-           !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return false;
+           !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return report_failure(__LINE__);
     }
     char short_name[6]{};GLsizei len=0;name(p,block,sizeof(short_name),&len,short_name);
     expected=initial;std::memcpy(expected.data(),short_name,static_cast<unsigned>(len)+1);
@@ -447,9 +455,9 @@ bool CheckUniformBlocks(isomr::GuestHeap& heap,
     r[0]=p;r[1]=block;r[2]=sizeof(short_name);r[3]=guest+16;r[4]=guest;
     if(glGetError()||!heap.Write(guest,initial.data(),initial.size())||
        !imports.Dispatch("glGetActiveUniformBlockName",&r,&error)||
-       !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return false;
+       !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return report_failure(__LINE__);
     glDeleteProgram(p);glDeleteShader(vs);glDeleteShader(fs);
-    if(glGetError()||!heap.Release(guest,&error))return false;
+    if(glGetError()||!heap.Release(guest,&error))return report_failure(__LINE__);
     std::puts("ISOMR_NATIVE_GLES uniform-block=scalar,index-list,truncated-name checked");
     return true;
 }

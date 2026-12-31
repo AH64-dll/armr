@@ -77,12 +77,17 @@ jobs:
       - name: Prepare licensed font dependencies for the source-only checkpoint
         if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         run: python xtask/ci_public_inputs.py
-      - name: Build the runtime core, run the host tests
-        run: xtask/linux_core.sh --provision
+      - name: Build the runtime core and stage the Rust audio helper
+        id: native_compile
+        run: xtask/linux_core.sh --provision --defer-host-tests
+      - name: Run all native host conformance checks
+        run: ctest --test-dir native-runtime/linux/build --output-on-failure
       - name: Package the actual Linux CLI, native host and audio library
+        id: package
+        if: "!cancelled() && steps.native_compile.outcome == 'success'"
         run: xtask/package_linux_ci.sh native-runtime/linux/build "$RUNNER_TEMP/armr-linux-runtime.tar.gz"
       - name: Exercise a source-built Android app on the packaged Linux host
-        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)

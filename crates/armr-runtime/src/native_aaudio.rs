@@ -1,6 +1,8 @@
 //! Plan a guest AAudio callback before the adapter touches guest memory.
 //! All input and output fields here are guest scalar values, not host pointers.
 
+mod pump;
+
 const REJECT_DATA: u32 = 0;
 const CALL_DATA: u32 = 1;
 const CALL_ERROR: u32 = 2;

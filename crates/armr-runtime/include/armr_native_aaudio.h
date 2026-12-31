@@ -1,6 +1,7 @@
 #ifndef ARMR_NATIVE_AAUDIO_H
 #define ARMR_NATIVE_AAUDIO_H
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +25,18 @@ void armr_aaudio_worker_seal_v1(const ArmrAudioWorker*);
 void armr_aaudio_worker_join_v1(const ArmrAudioWorker*);
 void armr_aaudio_worker_free_v1(ArmrAudioWorker*);
 
+typedef struct ArmrAAudioWork ArmrAAudioWork;
+typedef struct ArmrAAudioPumpHostV1 {
+    void* context;
+    int32_t (*next)(void*, uint64_t, ArmrAAudioWork*);
+    void (*finish)(void*, const ArmrAAudioWork*, int64_t, const uint8_t*, size_t);
+    uint64_t (*allocate)(void*, size_t);
+    void (*release)(void*, uint64_t);
+    int32_t (*clear)(void*, uint64_t, size_t);
+    int32_t (*read)(void*, uint64_t, uint8_t*, size_t);
+    int32_t (*invoke)(void*, uint64_t, const uint64_t*, uint64_t*, int32_t);
+} ArmrAAudioPumpHostV1;
+int32_t armr_aaudio_pump_run_v1(const ArmrAAudioPumpHostV1*);
 enum {
     ARMR_AAUDIO_REJECT_DATA = 0,
     ARMR_AAUDIO_CALL_DATA = 1,

@@ -5,7 +5,6 @@
 #include "bionic_threads.h"
 #include "../../../crates/armr-runtime/include/armr_native_aaudio.h"
 #include <algorithm>
-#include <vector>
 #include <string_view>
 #include "../../../crates/armr-audio-host/include/armr_aaudio.h"
 
@@ -104,53 +103,56 @@ void NativeAAudio::RunWorker(const void* cookie) noexcept {
     try {
         std::string error;
         (void)threads_->RunManagedGuestLoop(
-                    [&](const BionicThreads::GuestCall& execute,std::string* why) {
-                        struct Scratch {
-                            GuestHeap* heap; uint64_t guest=0; std::vector<uint8_t> bytes;
-                            ~Scratch(){if(guest) (void)heap->ReleasePinned(guest,nullptr);}
-                        } scratch{heap_,0,{}};
-                        armr_aaudio_worker_ready_v1(cookie);
-                        uint64_t last=0;
-                        for (;;) {
-                            ArmrAAudioWork work{};
-                            const auto rc=api_->next_callback(session_,last,&work);
-                            if (rc<=0) return rc==0;
-                            last=work.stream;
-                            // Complete every acquired ticket, including failures,
-                            // so an outside close can never strand its wait.
-                            struct Ticket {
-                                const ArmrAAudioApi* api; ArmrAAudioSession* s; ArmrAAudioWork work; bool done=false;
-                                ~Ticket(){if(!done)api->finish_callback(s,&work,-1,nullptr,0);}
-                            } ticket{api_,session_,work};
-                            struct Identity {
-                                ~Identity(){active_session=nullptr;active_stream=0;active_error=false;}
-                            } identity;
-                            active_session=this;active_stream=work.stream;active_error=work.frames==0;
-                            const auto plan=armr_aaudio_guest_plan_v1(work.stream,work.function,
-                                work.user,work.frames,work.bytes);
-                            std::array<uint64_t,8> args{};
-                            std::copy_n(plan.arguments,4,args.begin());
-                            if (plan.kind==ARMR_AAUDIO_CALL_ERROR || plan.kind==ARMR_AAUDIO_IGNORE_ERROR) {
-                                if (plan.kind==ARMR_AAUDIO_CALL_ERROR) {
-                                    uint64_t unused=0; (void)execute(work.function,args,&unused,why);
-                                }
-                                api_->finish_callback(session_,&work,0,nullptr,0);ticket.done=true;continue;
-                            }
-                            if (plan.kind!=ARMR_AAUDIO_CALL_DATA) continue;
-                            if (!scratch.guest || scratch.bytes.size()<plan.pcm_bytes) {
-                                if(scratch.guest){ (void)heap_->ReleasePinned(scratch.guest,nullptr); scratch.guest=0; }
-                                scratch.bytes.resize(plan.pcm_bytes);
-                                scratch.guest=heap_->AllocatePinned(plan.pcm_bytes);
-                            }
-                            if (!scratch.guest || !memory_->Fill(scratch.guest,0,plan.pcm_bytes,why)) continue;
-                            args[2]=scratch.guest;
-                            uint64_t result=0;
-                            if (!execute(work.function,args,&result,why) ||
-                                !memory_->Read(scratch.guest,scratch.bytes.data(),plan.pcm_bytes)) continue;
-                            api_->finish_callback(session_,&work,static_cast<int32_t>(result),scratch.bytes.data(),plan.pcm_bytes);
-                            ticket.done=true;
-                        }
-                    },&error);
+            [&](const BionicThreads::GuestCall& execute,std::string* why) {
+                struct Context {
+                    NativeAAudio* owner;
+                    const BionicThreads::GuestCall* execute;
+                    std::string* error;
+                } frame{this,&execute,why};
+                const ArmrAAudioPumpHostV1 host{
+                    &frame,
+                    [](void* ctx,uint64_t last,ArmrAAudioWork* work) noexcept -> int32_t {
+                        auto* self=static_cast<Context*>(ctx)->owner;
+                        return self->api_->next_callback(self->session_,last,work);
+                    },
+                    [](void* ctx,const ArmrAAudioWork* work,int64_t result,const uint8_t* bytes,size_t n) noexcept {
+                        auto* self=static_cast<Context*>(ctx)->owner;
+                        self->api_->finish_callback(self->session_,work,result,bytes,n);
+                    },
+                    [](void* ctx,size_t n) noexcept -> uint64_t {
+                        try { return static_cast<Context*>(ctx)->owner->heap_->AllocatePinned(n); }
+                        catch(...) { return 0; }
+                    },
+                    [](void* ctx,uint64_t p) noexcept {
+                        try { (void)static_cast<Context*>(ctx)->owner->heap_->ReleasePinned(p,nullptr); }
+                        catch(...) {}
+                    },
+                    [](void* ctx,uint64_t p,size_t n) noexcept -> int32_t {
+                        auto* f=static_cast<Context*>(ctx);
+                        try { return f->owner->memory_->Fill(p,0,n,f->error) ? 1 : 0; }
+                        catch(...) { return 0; }
+                    },
+                    [](void* ctx,uint64_t p,uint8_t* dst,size_t n) noexcept -> int32_t {
+                        return Read(static_cast<Context*>(ctx)->owner->memory_,p,dst,n);
+                    },
+                    [](void* ctx,uint64_t fn,const uint64_t* args,uint64_t* out,int32_t error_callback) noexcept -> int32_t {
+                        auto* f=static_cast<Context*>(ctx);
+                        // Guest getters can re-enter the adapter. Restore the prior
+                        // identity after the synchronous call, including on failure.
+                        struct Restore {
+                            const NativeAAudio* previous; uint64_t stream; bool error;
+                            ~Restore() { active_session=previous; active_stream=stream; active_error=error; }
+                        } identity{active_session,active_stream,active_error};
+                        active_session=f->owner; active_stream=args[0]; active_error=error_callback!=0;
+                        std::array<uint64_t,8> registers{};
+                        std::copy_n(args,registers.size(),registers.begin());
+                        try { return (*f->execute)(fn,registers,out,f->error) ? 1 : 0; }
+                        catch(...) { return 0; }
+                    }
+                };
+                armr_aaudio_worker_ready_v1(cookie);
+                return armr_aaudio_pump_run_v1(&host)==1;
+            },&error);
     } catch (...) {
         // Returning ends the Rust worker and wakes all blocked starters.
     }

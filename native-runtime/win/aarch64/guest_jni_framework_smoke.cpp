@@ -153,11 +153,14 @@ void OfflineServices(Host& h) {
     Require(info != 0 && h.Invoke("boolean", info, h.Method(cls, "canRequestAds", "()Z")) == 0 &&
             h.Invoke("int", info, h.Method(cls, "getConsentStatus", "()I")) == 0,
             "no consent or ad permission exists offline");
+    // UMP accepts an Activity here, not an arbitrary Context. Keep the real
+    // assignability checks and the negative no-provider/failure-only outcome.
+    const auto activity = h.Object("Landroid/app/Activity;");
     const auto update = h.Method(cls, "requestConsentInfoUpdate",
         "(Landroid/app/Activity;Lcom/google/android/ump/ConsentRequestParameters;"
         "Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateSuccessListener;"
         "Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener;)V");
-    h.Invoke("void", info, update, {ctx, 0, 0, 0});
+    h.Invoke("void", info, update, {activity, 0, 0, 0});
     Require(h.Dispatch("exception_check") != 0, "missing failure listener silently succeeded");
     h.Dispatch("exception_clear");
 
@@ -170,7 +173,7 @@ void OfflineServices(Host& h) {
     const auto a = h.Invoke("static_object", helper, factory, {0, 7101, success});
     const auto b = h.Invoke("static_object", helper, factory, {0, 7102, failure});
     Require(a != 0 && b != 0, "failed to allocate owned listener proxies");
-    h.Invoke("void", info, update, {ctx, 0, a, b});
+    h.Invoke("void", info, update, {activity, 0, a, b});
     h.Dispatch("pop_local_frame");
     const auto tasks = h.TakeUiTasks();
     Require(tasks.size() == 1 && tasks[0].native_handle == 7102 &&
