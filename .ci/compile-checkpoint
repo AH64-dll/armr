@@ -1,1 +1,1 @@
-EI.3 integration verification: Rust AAudio callback worker and PCM ticket loop, 96 named ABI assertions, strict Activity fixture, staged audio helper, and independent real Android guest check.
+EI.6: batch Windows environment, portable Rust tests, native guest-ownership and mount-mode fixtures, and real ARM64 virtual PCM capture.

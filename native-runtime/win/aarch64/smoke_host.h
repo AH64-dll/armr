@@ -334,4 +334,19 @@ inline bool PriorityIs(int now, int original, int wanted) {
 
 #endif
 
+// Independent native metadata oracle for a *read-only* guest mount. Preserve
+// real Unix permissions instead of granting group/other read bits to a
+// private 0700/0600 scratch directory/file just to satisfy a fixture.
+inline std::optional<std::uint32_t> ExpectedReadOnlyMode(const std::wstring& path) {
+#ifdef _WIN32
+    const auto attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return std::nullopt;
+    return (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 0040555U : 0100444U;
+#else
+    struct stat info{};
+    if (::stat(Utf8(path).c_str(), &info) != 0) return std::nullopt;
+    return static_cast<std::uint32_t>(info.st_mode) & ~0222U;
+#endif
+}
+
 }  // namespace smoke

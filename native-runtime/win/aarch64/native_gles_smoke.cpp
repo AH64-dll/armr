@@ -198,6 +198,19 @@ bool CheckHostPackScope() {
     return true;
 }
 
+// The independent driver queries below are the oracle, but the program
+// passed into a *guest* API must be created and retired by that same guest
+// namespace. Host-only program names must not gain query access.
+GLuint GuestTestProgram(isomr::Aarch64ImportRegistry& imports,std::string& error) {
+    isomr::Aarch64ImportRegistry::Registers r{};
+    if (!imports.Dispatch("glCreateProgram",&r,&error)) return 0;
+    return static_cast<GLuint>(r[0]);
+}
+bool DeleteGuestTestProgram(isomr::Aarch64ImportRegistry& imports,GLuint p,std::string& error) {
+    isomr::Aarch64ImportRegistry::Registers r{};r[0]=p;
+    return imports.Dispatch("glDeleteProgram",&r,&error);
+}
+
 // Link one self-authored shader with live arrays of each GLES3 uniform
 // type; ES2 runs its complete scalar/vector/square-matrix subset. Read
 // driver state back independently after the real guest import calls.
@@ -259,7 +272,8 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
         error=log;return report_failure(__LINE__);
     }
     glGetShaderiv(fs,GL_COMPILE_STATUS,&ok);if (!ok)return report_failure(__LINE__);
-    const GLuint program=glCreateProgram();
+    const GLuint program=GuestTestProgram(imports,error);
+    if (!program)return report_failure(__LINE__);
     glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
     glGetProgramiv(program,GL_LINK_STATUS,&ok);if (!ok)return report_failure(__LINE__);
     glUseProgram(program);
@@ -401,7 +415,8 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
        !imports.Dispatch("glUniform2fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
     r[1]=1; // invalid guest pointer is not accessed without a current program.
     if(!imports.Dispatch("glUniform1fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return report_failure(__LINE__);
-    glDeleteProgram(program);glDeleteShader(vs);glDeleteShader(fs);
+    if(!DeleteGuestTestProgram(imports,program,error))return report_failure(__LINE__);
+    glDeleteShader(vs);glDeleteShader(fs);
     if(glGetError()||!heap.Release(guest,&error)||!heap.Release(query_slot,&error))return report_failure(__LINE__);
     std::printf("ISOMR_NATIVE_GLES uniform-query=typed-array-elements exact-guest-spans=verified\n");
     std::printf("ISOMR_NATIVE_GLES uniform-setters=%u linked-arrays=verified transpose=driver\n",checked);
@@ -422,7 +437,9 @@ bool CheckUniformBlocks(isomr::GuestHeap& heap,
     GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(vs,1,&vs_src,nullptr);glCompileShader(vs);
     glShaderSource(fs,1,&fs_src,nullptr);glCompileShader(fs);
-    GLuint p=glCreateProgram();glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);
+    GLuint p=GuestTestProgram(imports,error);
+    if(!p)return report_failure(__LINE__);
+    glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);
     GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok)return report_failure(__LINE__);
     using BlockIndex=GLuint (GL_APIENTRY *)(GLuint,const GLchar*);
     using BlockIv=void (GL_APIENTRY *)(GLuint,GLuint,GLenum,GLint*);
@@ -456,7 +473,8 @@ bool CheckUniformBlocks(isomr::GuestHeap& heap,
     if(glGetError()||!heap.Write(guest,initial.data(),initial.size())||
        !imports.Dispatch("glGetActiveUniformBlockName",&r,&error)||
        !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return report_failure(__LINE__);
-    glDeleteProgram(p);glDeleteShader(vs);glDeleteShader(fs);
+    if(!DeleteGuestTestProgram(imports,p,error))return report_failure(__LINE__);
+    glDeleteShader(vs);glDeleteShader(fs);
     if(glGetError()||!heap.Release(guest,&error))return report_failure(__LINE__);
     std::puts("ISOMR_NATIVE_GLES uniform-block=scalar,index-list,truncated-name checked");
     return true;

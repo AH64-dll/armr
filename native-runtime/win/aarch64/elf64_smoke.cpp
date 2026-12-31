@@ -18275,12 +18275,13 @@ int main() {
         integrated_call("statfs", *integrated_path,
                         *integrated_allocation + 128) != 0)
         return Fail("bionic-files-mount-root-lookup");
+    const auto expected_root_mode = smoke::ExpectedReadOnlyMode(graph_directory->path());
     isomr::BionicStat64 integrated_mount_root_stat{};
     isomr::BionicStatFs64 integrated_app_statfs{};
     if (!integrated_runtime.heap().Read(
             *integrated_allocation + 64, &integrated_mount_root_stat,
             sizeof(integrated_mount_root_stat)) ||
-        integrated_mount_root_stat.mode != (0040000U | 0555U) ||
+        !expected_root_mode || integrated_mount_root_stat.mode != *expected_root_mode ||
         !integrated_runtime.heap().Read(
             *integrated_allocation + 128, &integrated_app_statfs,
             sizeof(integrated_app_statfs)) ||
@@ -18896,13 +18897,14 @@ int main() {
         integrated_call("read", *integrated_descriptor,
                         *integrated_allocation + 24, 2) != 2)
         return Fail("bionic-files-read-seek");
+    const auto expected_asset_mode = smoke::ExpectedReadOnlyMode(asset_path);
     isomr::BionicStat64 descriptor_stat{};
     if (!integrated_runtime.heap().Read(*integrated_allocation + 64,
                                         &descriptor_stat,
                                         sizeof(descriptor_stat)) ||
         descriptor_stat.size !=
             static_cast<std::int64_t>(asset_bytes.size()) ||
-        descriptor_stat.mode != (0100000U | 0444U) ||
+        !expected_asset_mode || descriptor_stat.mode != *expected_asset_mode ||
         descriptor_stat.link_count == 0 || descriptor_stat.block_size != 4096 ||
         descriptor_stat.block_count != 1 ||
         descriptor_stat.modification_nanoseconds >= 1000000000ULL)
