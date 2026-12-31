@@ -65,7 +65,8 @@ mod managed_apk;
 #[cfg(feature = "import-apk")]
 pub use managed_apk::{
     owned_managed_activity, owned_managed_activity_for_package, owned_mixed_activity_for_package,
-    OwnedMixedActivity, MANAGED_APK_BYTES, MANAGED_APK_ENTRIES,
+    OwnedMixedActivity, MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES,
+    MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
 };
 
 #[cfg(feature = "import-apk")]

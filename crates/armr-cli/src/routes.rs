@@ -61,16 +61,16 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
     if inv.kind == armr_package::ArchiveKind::Apk && inv.dex_present {
         // The managed interpreter reads the APK in place, even when native host
         // staging would have to reject case-distinct sibling resources.
-        println!("managed_file_cap_bytes={} managed_entry_cap={} exceeds_file_cap={} exceeds_entry_cap={}",
-            armr_package::MANAGED_APK_BYTES,armr_package::MANAGED_APK_ENTRIES,
-            inv.size_bytes as u64 > armr_package::MANAGED_APK_BYTES,inv.entries > armr_package::MANAGED_APK_ENTRIES);
+        println!("managed_archive_envelope_bytes={} managed_archive_envelope_entries={} exceeds_archive_envelope_bytes={} exceeds_archive_envelope_entries={}",
+            armr_package::MANAGED_APK_ARCHIVE_BYTES,armr_package::MANAGED_APK_ARCHIVE_ENTRIES,
+            inv.size_bytes as u64 > armr_package::MANAGED_APK_ARCHIVE_BYTES,inv.entries > armr_package::MANAGED_APK_ARCHIVE_ENTRIES);
         match armr_dex::inspect_owned_layout(path) {
-            Ok((class,methods))=>println!("managed_pilot=layout_candidate activity={class:?} checked_method_bodies={methods} runtime_types=unverified display=none native_libraries_loaded=0"),
-            Err(e)=>println!("managed_pilot=not_admitted reason={:?}",e.message),
+            Ok((class,methods))=>println!("managed_pilot=layout_candidate scope=bounded_managed_dex activity={class:?} checked_method_bodies={methods} runtime_types=unverified display=none native_libraries_loaded=0 general_android_jni=not_supported"),
+            Err(e)=>println!("managed_pilot=not_admitted scope=bounded_managed_dex reason={:?}",e.message),
         }
     } else {
         println!("managed_pilot=not_applicable scope=direct_apk_with_root_dex");
     }
-    println!("Static report only. An external library may be supplied by Android or the runtime; filename presence does not establish symbols or versions. Dynamic loading, actual execution, device drivers, audio and Google services are not verified.");
+    println!("Static report only. Archive envelope limits do not set the bounded DEX/ELF pilot budgets; optional owned-fixture JNI diagnostics do not enable general Android JNI/Activity execution. An external library may be supplied by Android or the runtime; filename presence does not establish symbols or versions. Dynamic loading, actual execution, device drivers, audio and Google services are not verified.");
     Ok(())
 }

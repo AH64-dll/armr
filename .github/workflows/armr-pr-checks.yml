@@ -187,6 +187,15 @@ jobs:
           (cd "$tmp/armr-linux-runtime" && sha256sum --check SHA256SUMS)
           test "$(cat "$tmp/armr-linux-runtime/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
           xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime"
+      - name: Run managed APK with large unused assets from the packaged Linux host
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          python3 tests/migration/managed_range_app.py "$tmp/armr-linux-runtime/armr"
       - name: Exercise Android Application Context and real missing Play services from the package
         if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         timeout-minutes: 5

@@ -11,8 +11,25 @@ use crate::{
 };
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::path::Path;
+/// Per-selected-library / mixed payload ceiling, not a whole-archive limit.
 pub const MANAGED_APK_BYTES: u64 = 8 * 1024 * 1024;
+/// Previous compact-container bound, retained for existing API consumers.
 pub const MANAGED_APK_ENTRIES: usize = 128;
+
+/// Bounded archive envelope for large ordinary APK containers. Unused assets
+/// remain indexed metadata only and are never decompressed or retained.
+pub const MANAGED_APK_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MANAGED_APK_ARCHIVE_ENTRIES: usize = 16_384;
+pub const MANAGED_APK_CENTRAL_BYTES: usize = 8 * 1024 * 1024;
+pub const MANAGED_APK_ADVERTISED_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn managed_apk_archive_limits() -> InspectionLimits {
+    InspectionLimits {
+        max_entries: MANAGED_APK_ARCHIVE_ENTRIES,
+        max_central_bytes: MANAGED_APK_CENTRAL_BYTES,
+        max_advertised_unpacked_bytes: MANAGED_APK_ADVERTISED_BYTES,
+    }
+}
 
 /// Actual managed program plus original DEX and selected ARM64 ELF bytes from
 /// one opened APK handle for the opt-in mixed route.
@@ -114,16 +131,15 @@ fn owned_managed_activity_common(
                 .ok_or_else(|| fail("managed APK logical ARM64 library name is invalid"))
         })
         .transpose()?;
-    // Inspect size on the already-open handle; never read over the budget.
+    // Inspect size on the already-open handle; the bounded index seeks within
+    // this container, and only selected members are ever decompressed.
     let (mut f, size) = armr_platform::host_files::open_regular(path, u64::MAX)?;
-    if size as u64 > MANAGED_APK_BYTES {
-        return Err(fail("managed APK exceeds the 8 MiB file budget"));
+    if size as u64 > MANAGED_APK_ARCHIVE_BYTES {
+        return Err(fail(
+            "managed APK archive exceeds the 512 MiB file envelope",
+        ));
     }
-    let limits = InspectionLimits {
-        max_entries: MANAGED_APK_ENTRIES,
-        max_central_bytes: 128 * 1024,
-        max_advertised_unpacked_bytes: 8 * 1024 * 1024,
-    };
+    let limits = managed_apk_archive_limits();
     let (info, items) = match library_member.as_deref() {
         Some(target) => managed_read_only_index_with_library(&mut f, limits, target)?,
         None => managed_read_only_index(&mut f, limits)?,
@@ -304,8 +320,31 @@ fn owned_managed_activity_common(
 
 #[cfg(test)]
 mod tests {
-    use super::{managed_library_member, select_managed_library, widget_resource_id_setter};
+    use super::{
+        managed_apk_archive_limits, managed_library_member, select_managed_library,
+        widget_resource_id_setter, MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES,
+        MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES,
+        MANAGED_APK_ENTRIES,
+    };
     use crate::archive::ArchiveEntry;
+
+    #[test]
+    fn managed_archive_envelope_is_separate_from_payload_budgets() {
+        let limits = managed_apk_archive_limits();
+        assert_eq!(MANAGED_APK_BYTES, 8 * 1024 * 1024);
+        assert_eq!(MANAGED_APK_ENTRIES, 128);
+        assert_eq!(MANAGED_APK_ARCHIVE_BYTES, 512 * 1024 * 1024);
+        assert_eq!(limits.max_entries, MANAGED_APK_ARCHIVE_ENTRIES);
+        assert_eq!(limits.max_entries, 16_384);
+        assert!(limits.max_entries > MANAGED_APK_ENTRIES);
+        assert_eq!(limits.max_central_bytes, MANAGED_APK_CENTRAL_BYTES);
+        assert_eq!(limits.max_central_bytes, 8 * 1024 * 1024);
+        assert_eq!(
+            limits.max_advertised_unpacked_bytes,
+            MANAGED_APK_ADVERTISED_BYTES
+        );
+        assert_eq!(limits.max_advertised_unpacked_bytes, 1024 * 1024 * 1024);
+    }
 
     #[test]
     fn widget_resource_id_setter_accepts_only_exact_id_overloads() {

@@ -1,1 +1,1 @@
-EI.29: verify exact requested ARM64 selection and the actual D8 Application Context from the staged Linux package; keep the Windows audio and native gates.
+EI.31: exercise packaged mixed APK identities and large inert assets, preserve Android payload ceilings, and compare Windows GLES draw paths only after a mandatory pixel failure.

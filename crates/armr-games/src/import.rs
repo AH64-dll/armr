@@ -583,23 +583,27 @@ fn publish(work: &mut Work, mut derived: Option<&mut Work>, swaps: &mut [Swap]) 
 
 fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
     if profile.driver == armr_package::GameDriver::ManagedPilot {
-        const LIMIT: u64 = 8 * 1024 * 1024;
-        let (f, size) = armr_platform::host_files::open_regular(package, LIMIT)
-            .context("Cannot open bounded managed APK")?;
+        let envelope = armr_package::MANAGED_APK_ARCHIVE_BYTES;
+        let (f, size) = armr_platform::host_files::open_regular(package, envelope)
+            .context("Cannot open managed APK within the archive size envelope")?;
         let target = payload.join("base.apk");
         let mut out = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
             .context(target.display())?;
-        let actual = io::copy(&mut f.take(LIMIT + 1), &mut out).context("Copying managed APK")?;
-        if actual != size as u64 || actual > LIMIT {
-            return Err("Managed APK size changed while importing".into());
+        let actual = io::copy(&mut f.take(envelope.saturating_add(1)), &mut out)
+            .context("Copying managed APK")?;
+        if actual != size as u64 || actual > envelope {
+            return Err(
+                "Managed APK changed size while importing or exceeds the archive size envelope"
+                    .into(),
+            );
         }
         out.sync_all().context("Saving staged managed APK")?;
         drop(out);
         armr_package::owned_managed_activity_for_package(&target, profile.package.as_deref())
-            .context("Managed APK admission")?;
+            .context("Managed APK admission: archive size and managed program support are checked separately")?;
         return Ok(1);
     }
     let mut assets = armr_package::AssetIndexBuilder::default();

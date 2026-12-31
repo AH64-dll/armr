@@ -6,6 +6,7 @@ No downloads. A pass needs actual log-marker output and a lifecycle finish
 from each run, not just preparation or process status. The unused-ARM64 case
 must still explicitly fail when its active DEX requests that native library.
 """
+import hashlib
 import os
 import re
 import struct
@@ -20,6 +21,108 @@ BUILDER = ROOT / "fixtures/migration/dex-activity/build_fixture.py"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 EXPECTED = {"log:ARMR_DEX_OWNED:onCreate executed", "lifecycle:finished"}
 TIMEOUT = 120
+LARGE_ASSET_COUNT = 9
+LARGE_ASSET_SIZE = 1024 * 1024
+TINY_ASSET_COUNT = 128
+LARGE_ASSET_PREFIX = "assets/armr_unused_bulk/asset_"
+TINY_ASSET_PREFIX = "assets/armr_unused_tiny/entry_"
+
+
+def stored_info(name):
+    info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_STORED
+    info.external_attr = 0o100644 << 16
+    return info
+
+
+def write_large_stored(archive, name, index):
+    pattern = f"ARMR deterministic unused asset {index:02d}\n".encode("ascii")
+    block = (pattern * (65536 // len(pattern) + 1))[:65536]
+    with archive.open(stored_info(name), "w") as member:
+        remaining = LARGE_ASSET_SIZE
+        while remaining:
+            chunk = block[:min(remaining, len(block))]
+            member.write(chunk)
+            remaining -= len(chunk)
+
+
+def build_large_apk(control_apk, output):
+    with zipfile.ZipFile(control_apk) as source:
+        control_dex = source.read("classes.dex")
+        members = [(info.filename, source.read(info.filename))
+                   for info in source.infolist()]
+    with zipfile.ZipFile(output, "x", allowZip64=False) as archive:
+        for name, data in members:
+            archive.writestr(stored_info(name), data)
+        for index in range(LARGE_ASSET_COUNT):
+            write_large_stored(
+                archive, f"{LARGE_ASSET_PREFIX}{index:02d}.bin", index
+            )
+        for index in range(TINY_ASSET_COUNT):
+            archive.writestr(
+                stored_info(f"{TINY_ASSET_PREFIX}{index:03d}.txt"),
+                f"ARMR deterministic tiny asset {index:03d}\n".encode("ascii"),
+            )
+    with zipfile.ZipFile(output) as archive:
+        infos = archive.infolist()
+        if len(infos) <= 128:
+            raise SystemExit(
+                f"large fixture has only {len(infos)} central members"
+            )
+        large = [info for info in infos
+                 if info.filename.startswith(LARGE_ASSET_PREFIX)]
+        if (len(large) != LARGE_ASSET_COUNT
+                or sum(info.file_size for info in large) <= 8 * 1024 * 1024):
+            raise SystemExit(
+                "large fixture does not carry more than 8MiB of STORED assets"
+            )
+        if any(info.compress_type != zipfile.ZIP_STORED for info in large):
+            raise SystemExit("large fixture assets are not STORED")
+        if archive.read("classes.dex") != control_dex:
+            raise SystemExit("large fixture DEX differs from the owned control")
+
+
+def streaming_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while True:
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def retained_base_apk(library):
+    matches = [path for path in library.rglob("base.apk") if path.is_file()]
+    if len(matches) != 1:
+        raise SystemExit(
+            f"expected one retained base.apk under {library}, got {matches}"
+        )
+    return matches[0]
+
+
+def assert_no_unpacked_unused_assets(library):
+    reserved = {"armr_unused_bulk", "armr_unused_tiny"}
+    basenames = {
+        f"asset_{index:02d}.bin" for index in range(LARGE_ASSET_COUNT)
+    }
+    basenames.update(
+        f"entry_{index:03d}.txt" for index in range(TINY_ASSET_COUNT)
+    )
+    unpacked = []
+    for path in library.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(library)
+        if path.name in basenames or any(
+                part in reserved for part in relative.parts):
+            unpacked.append(str(relative))
+    if unpacked:
+        raise SystemExit(
+            "unused archive assets were unpacked: " +
+            ", ".join(sorted(unpacked))
+        )
 
 
 def invoke(argv, env=None):
@@ -108,6 +211,34 @@ def main():
             print(f"{mode}: observed {sorted(signals)}")
         if any(signals != results["control"] for signals in results.values()):
             raise SystemExit("control, range, moves, shifts and unused observations differ")
+
+        large_apk = tmp / "large-unused-assets.apk"
+        build_large_apk(tmp / "control-apk" / "owned-dex.apk", large_apk)
+        large_library = tmp / "large-unused-library"
+        checked("large-unused-assets prepare", invoke(
+            [str(armr), "prepare-managed", "--trusted-owned-apk",
+             str(large_apk), str(large_library)]))
+        env = os.environ.copy()
+        env["ARMR_HOME"] = str(large_library.resolve())
+        result = checked("large-unused-assets run", invoke(
+            [str(armr), "run", "app", "--wait", "--trusted-owned-apk"], env))
+        signals = observed_signals(combined(result))
+        if signals != EXPECTED:
+            raise SystemExit(
+                "large-unused-assets run missing required observations: "
+                f"expected={sorted(EXPECTED)} observed={sorted(signals)}\n"
+                + combined(result))
+        retained = retained_base_apk(large_library)
+        source_hash = streaming_sha256(large_apk)
+        retained_hash = streaming_sha256(retained)
+        if retained_hash != source_hash:
+            raise SystemExit(
+                "retained large base.apk is not byte-identical: "
+                f"source={source_hash} retained={retained_hash}")
+        assert_no_unpacked_unused_assets(large_library)
+        print("large-unused-assets: observed " + str(sorted(signals)) +
+              f" retained_base_apk_sha256={retained_hash} "
+              "unpacked_unused_assets=0")
 
         negative_dir = tmp / "native-request-apk"
         checked("native-request fixture build", invoke(

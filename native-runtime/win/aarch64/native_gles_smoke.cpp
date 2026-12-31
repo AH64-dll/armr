@@ -32,6 +32,70 @@ int Fail(const char* stage, const std::string& error = {}) {
     return 1;
 }
 
+// Evidence only after the required window-system draw has already failed.
+// This smoke returns failure unconditionally; the last two draws use its
+// disposable GL context, not a fallback in the Android runtime.
+void DiagnoseDrawElementsFailure(GLuint program_name, GLenum original_error,
+                                 const std::array<float, 12>& vertices,
+                                 const std::array<std::uint16_t, 3>& indices) {
+    GLint active = -1, prior_program = 0, enabled0 = 0, enabled1 = 0;
+    GLint array = 0, element = 0;
+    glGetProgramiv(program_name, GL_ACTIVE_ATTRIBUTES, &active);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prior_program);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &array);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &element);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled0);
+    glGetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled1);
+    const GLubyte* renderer = glGetString(GL_RENDERER);
+    const GLubyte* version = glGetString(GL_VERSION);
+    std::fprintf(stderr, "ISOMR_NATIVE_GLES draw-diag renderer=%s version=%s "
+        "original-read-error=0x%x program=%u current=%d active=%d attr0=%d "
+        "attr1=%d array=%d element=%d\n",
+        renderer ? reinterpret_cast<const char*>(renderer) : "unknown",
+        version ? reinterpret_cast<const char*>(version) : "unknown",
+        static_cast<unsigned>(original_error), static_cast<unsigned>(program_name),
+        prior_program, active, enabled0, enabled1, array, element);
+    if (glGetError() != GL_NO_ERROR || array != 0 || element != 0 ||
+        !enabled0 || !enabled1 || prior_program != static_cast<GLint>(program_name))
+        return;
+    auto probe = [&](const char* label, const void* index_data) {
+        std::array<GLubyte, 4> pixel{};
+        glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const GLenum setup = glGetError();
+        if (setup != GL_NO_ERROR) {
+            std::fprintf(stderr, "ISOMR_NATIVE_GLES draw-diag %s setup=0x%x\n",
+                         label, static_cast<unsigned>(setup));
+            return;
+        }
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, index_data);
+        const GLenum draw = glGetError();
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        const GLenum read = glGetError();
+        std::fprintf(stderr, "ISOMR_NATIVE_GLES draw-diag %s draw=0x%x read=0x%x "
+            "pixel=%u,%u,%u,%u\n", label, static_cast<unsigned>(draw),
+            static_cast<unsigned>(read), static_cast<unsigned>(pixel[0]),
+            static_cast<unsigned>(pixel[1]), static_cast<unsigned>(pixel[2]),
+            static_cast<unsigned>(pixel[3]));
+    };
+    glDisableVertexAttribArray(1);
+    probe("inactive-off-client", indices.data());
+    GLuint buffers[2]{};
+    glGenBuffers(2, buffers);
+    if (buffers[0] && buffers[1]) {
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(sizeof(vertices)),
+                     vertices.data(), GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(sizeof(indices)),
+                     indices.data(), GL_STATIC_DRAW);
+        probe("inactive-off-buffered", nullptr);
+    }
+    glDeleteBuffers(2, buffers);
+}
+
+
 // Test the Android import itself against a 1x2 driver framebuffer. The
 // caller provides the known expected colors for its two rows.
 bool CheckGuestPackedPixels(isomr::GuestHeap& heap, isomr::Aarch64ImportRegistry& imports,
@@ -2227,9 +2291,13 @@ int main() {
     std::array<std::uint8_t, 4> drawn_pixel{};
     glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
                  drawn_pixel.data());
-    if (glGetError() != GL_NO_ERROR || drawn_pixel[0] == 0 ||
-        drawn_pixel[1] == 0 || drawn_pixel[2] == 0)
+    const GLenum drawn_pixel_error = glGetError();
+    if (drawn_pixel_error != GL_NO_ERROR || drawn_pixel[0] == 0 ||
+        drawn_pixel[1] == 0 || drawn_pixel[2] == 0) {
+        DiagnoseDrawElementsFailure(program_name, drawn_pixel_error,
+                                    kDrawVertices, kDrawIndices);
         return Fail("draw-elements-driver-state");
+    }
     if (!isomr::host::SetEnv("ISOMR_DRAW_CAPTURE_BMP", kNullDevice))
         return Fail("draw-elements-capture-request");
     error.clear();
