@@ -1,7 +1,7 @@
 //! Instruction boundaries and bounded DEX integer, paired-long and control flow.
 use crate::{invalid, unsupported, Value};
-use armr_types::Result;
 pub(super) use armr_package::managed_item_span as span;
+use armr_types::Result;
 use std::collections::BTreeMap;
 fn offset(code: &[u16], at: usize) -> Option<i32> {
     let w = code[at];
@@ -15,8 +15,8 @@ fn offset(code: &[u16], at: usize) -> Option<i32> {
 pub(super) struct Layout {
     jumps: Vec<Option<usize>>,
     starts: Vec<bool>,
-    array_data: BTreeMap<usize,usize>,
-    switches: BTreeMap<usize,Vec<(i32,usize)>>,
+    array_data: BTreeMap<usize, usize>,
+    switches: BTreeMap<usize, Vec<(i32, usize)>>,
 }
 impl Layout {
     pub(super) fn new(code: &[u16]) -> Result<Self> {
@@ -24,46 +24,67 @@ impl Layout {
         let mut data_starts = vec![false; code.len()];
         let mut at = 0;
         while at < code.len() {
-            let (n, data)=span(code,at)?;
-            starts[at]=!data; data_starts[at]=data;
-            at+=n;
+            let (n, data) = span(code, at)?;
+            starts[at] = !data;
+            data_starts[at] = data;
+            at += n;
         }
-        if starts.first()!=Some(&true) {return Err(invalid("DEX code must start with an instruction"));}
+        if starts.first() != Some(&true) {
+            return Err(invalid("DEX code must start with an instruction"));
+        }
         let destination = |from: usize, off: i32, boundaries: &[bool]| {
-            from.checked_add_signed(off as isize).filter(|&i| boundaries.get(i)==Some(&true))
-                .ok_or_else(||invalid("DEX branch or switch target is not a valid boundary"))
+            from.checked_add_signed(off as isize)
+                .filter(|&i| boundaries.get(i) == Some(&true))
+                .ok_or_else(|| invalid("DEX branch or switch target is not a valid boundary"))
         };
-        let signed = |p: usize| i32::from(code[p]) | (i32::from(code[p+1])<<16);
-        let mut array_data=BTreeMap::new();
-        let mut switches=BTreeMap::new();
-        let mut total_cases=0usize;
+        let signed = |p: usize| i32::from(code[p]) | (i32::from(code[p + 1]) << 16);
+        let mut array_data = BTreeMap::new();
+        let mut switches = BTreeMap::new();
+        let mut total_cases = 0usize;
         let mut jumps = vec![None; code.len()];
         for (at, &start) in starts.iter().enumerate() {
             if !start {
                 continue;
             }
-            let op=code[at] as u8;
-            if op==0x26{
-                let table=destination(at,signed(at+1),&data_starts)?;
-                if code[table]!=0x0300{return Err(invalid("fill-array-data target is not array data"));}
-                array_data.insert(at,table);
-            }
-            if matches!(op,0x2b|0x2c){
-                if starts.get(at+3)!=Some(&true){return Err(invalid("switch has no executable default"));}
-                let table=destination(at,signed(at+1),&data_starts)?;
-                if code[table] != if op==0x2b {0x0100}else{0x0200}{return Err(invalid("incorrect DEX switch table kind"));}
-                let n=usize::from(code[table+1]);
-                total_cases+=n;
-                if total_cases>8192{return Err(unsupported("managed switch table budget exceeded"));}
-                let mut cases=Vec::with_capacity(n);
-                for j in 0..n{
-                    let (key,disp)=if op==0x2b {
-                        (signed(table+2).checked_add(j as i32).ok_or_else(||invalid("packed-switch keys overflow"))?,signed(table+4+j*2))
-                    }else{(signed(table+2+2*j),signed(table+2+2*n+2*j))};
-                    if cases.last().is_some_and(|&(prev,_)|prev>=key){return Err(invalid("sparse-switch keys must increase"));}
-                    cases.push((key,destination(at,disp,&starts)?));
+            let op = code[at] as u8;
+            if op == 0x26 {
+                let table = destination(at, signed(at + 1), &data_starts)?;
+                if code[table] != 0x0300 {
+                    return Err(invalid("fill-array-data target is not array data"));
                 }
-                switches.insert(at,cases);
+                array_data.insert(at, table);
+            }
+            if matches!(op, 0x2b | 0x2c) {
+                if starts.get(at + 3) != Some(&true) {
+                    return Err(invalid("switch has no executable default"));
+                }
+                let table = destination(at, signed(at + 1), &data_starts)?;
+                if code[table] != if op == 0x2b { 0x0100 } else { 0x0200 } {
+                    return Err(invalid("incorrect DEX switch table kind"));
+                }
+                let n = usize::from(code[table + 1]);
+                total_cases += n;
+                if total_cases > 8192 {
+                    return Err(unsupported("managed switch table budget exceeded"));
+                }
+                let mut cases = Vec::with_capacity(n);
+                for j in 0..n {
+                    let (key, disp) = if op == 0x2b {
+                        (
+                            signed(table + 2)
+                                .checked_add(j as i32)
+                                .ok_or_else(|| invalid("packed-switch keys overflow"))?,
+                            signed(table + 4 + j * 2),
+                        )
+                    } else {
+                        (signed(table + 2 + 2 * j), signed(table + 2 + 2 * n + 2 * j))
+                    };
+                    if cases.last().is_some_and(|&(prev, _)| prev >= key) {
+                        return Err(invalid("sparse-switch keys must increase"));
+                    }
+                    cases.push((key, destination(at, disp, &starts)?));
+                }
+                switches.insert(at, cases);
             }
             if let Some(off) = offset(code, at) {
                 let dest = at
@@ -78,7 +99,12 @@ impl Layout {
                 jumps[at] = Some(dest);
             }
         }
-        Ok(Self { jumps, starts, switches, array_data })
+        Ok(Self {
+            jumps,
+            starts,
+            switches,
+            array_data,
+        })
     }
     pub(super) fn validate_tries(&self, body: &armr_package::ManagedBody) -> Result<()> {
         let boundary = |at| self.starts.get(at) == Some(&true);
@@ -92,8 +118,15 @@ impl Layout {
         }
         Ok(())
     }
-    pub(super) fn is_instruction(&self,at:usize)->bool { self.starts.get(at)==Some(&true) }
-    pub(super) fn array_data(&self,site:usize)->Result<usize>{self.array_data.get(&site).copied().ok_or_else(||invalid("not a decoded primitive payload"))}
+    pub(super) fn is_instruction(&self, at: usize) -> bool {
+        self.starts.get(at) == Some(&true)
+    }
+    pub(super) fn array_data(&self, site: usize) -> Result<usize> {
+        self.array_data
+            .get(&site)
+            .copied()
+            .ok_or_else(|| invalid("not a decoded primitive payload"))
+    }
     pub(super) fn jump(&self, site: usize) -> Result<usize> {
         self.jumps[site].ok_or_else(|| invalid("not a decoded branch"))
     }
@@ -105,19 +138,29 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         return Ok(compare(op, a, b));
     }
     let null = |v| matches!(v, Value::Int(0) | Value::NullBundle);
-    let reference = |v| !matches!(v, Value::Int(_) | Value::Long(_) | Value::WideHigh | Value::Unset);
+    let reference = |v| {
+        !matches!(
+            v,
+            Value::Int(_) | Value::Long(_) | Value::WideHigh | Value::Unset
+        )
+    };
     let equal = if op > 1 {
         return Err(invalid("ordered comparison of references"));
     } else if null(left) && (null(right) || reference(right)) {
         null(right)
     } else if null(right) && reference(left) {
         false
-    } else if matches!((left,right),
-        (Value::View(_),Value::View(_)) | (Value::PrimitiveArray(_),Value::PrimitiveArray(_))
-        | (Value::Activity,Value::Activity)) {
+    } else if matches!(
+        (left, right),
+        (Value::View(_), Value::View(_))
+            | (Value::PrimitiveArray(_), Value::PrimitiveArray(_))
+            | (Value::Activity, Value::Activity)
+    ) {
         left == right
     } else {
-        return Err(unsupported("reference identities not modeled for these objects"));
+        return Err(unsupported(
+            "reference identities not modeled for these objects",
+        ));
     };
     Ok(if op == 0 { equal } else { !equal })
 }
@@ -223,9 +266,17 @@ pub(super) fn step(
                 },
             )?;
         }
-        0x8d..=0x8f=>{
-            let v=get(regs,b)?;
-            put(regs,a,match op{0x8d=>i32::from(v as i8),0x8e=>i32::from(v as u16),_=>i32::from(v as i16)})?;
+        0x8d..=0x8f => {
+            let v = get(regs, b)?;
+            put(
+                regs,
+                a,
+                match op {
+                    0x8d => i32::from(v as i8),
+                    0x8e => i32::from(v as u16),
+                    _ => i32::from(v as i16),
+                },
+            )?;
         }
         0x81 => {
             let n = get(regs, b)?;
@@ -254,7 +305,10 @@ pub(super) fn step(
             put(regs, dst, i32::from(code[*pos] as i16))?;
             *pos += 1;
         }
-        0x15 => { put(regs,dst,i32::from(code[*pos])<<16)?;*pos+=1; }
+        0x15 => {
+            put(regs, dst, i32::from(code[*pos]) << 16)?;
+            *pos += 1;
+        }
         0x14 => {
             put(
                 regs,
@@ -268,20 +322,40 @@ pub(super) fn step(
             put(regs, a, n)?;
         }
         0x28..=0x2a => *pos = layout.jump(at)?,
-        0x2b|0x2c => {
-            let key=get(regs,dst)?;
-            let cases=layout.switches.get(&at).ok_or_else(||invalid("missing switch table"))?;
-            *pos=match cases.binary_search_by_key(&key,|&(k,_)|k) {Ok(i)=>cases[i].1,Err(_)=>at+3};
+        0x2b | 0x2c => {
+            let key = get(regs, dst)?;
+            let cases = layout
+                .switches
+                .get(&at)
+                .ok_or_else(|| invalid("missing switch table"))?;
+            *pos = match cases.binary_search_by_key(&key, |&(k, _)| k) {
+                Ok(i) => cases[i].1,
+                Err(_) => at + 3,
+            };
         }
         0x32..=0x37 => {
-            if branch_compare(op - 0x32, *regs.get(a as usize).ok_or_else(||invalid("invalid branch register"))?, *regs.get(b as usize).ok_or_else(||invalid("invalid branch register"))?)? {
+            if branch_compare(
+                op - 0x32,
+                *regs
+                    .get(a as usize)
+                    .ok_or_else(|| invalid("invalid branch register"))?,
+                *regs
+                    .get(b as usize)
+                    .ok_or_else(|| invalid("invalid branch register"))?,
+            )? {
                 *pos = layout.jump(at)?;
             } else {
                 *pos += 1;
             }
         }
         0x38..=0x3d => {
-            if branch_compare(op - 0x38, *regs.get(dst as usize).ok_or_else(||invalid("invalid branch register"))?, Value::Int(0))? {
+            if branch_compare(
+                op - 0x38,
+                *regs
+                    .get(dst as usize)
+                    .ok_or_else(|| invalid("invalid branch register"))?,
+                Value::Int(0),
+            )? {
                 *pos = layout.jump(at)?;
             } else {
                 *pos += 1;
@@ -321,20 +395,33 @@ mod tests {
     fn tables_are_data_not_executable_targets() {
         // At 0, switch v0; at 3, default return. Table at 4 selects the default
         // for INT_MIN, and the switch itself for INT_MIN+1 (bounded guest loop).
-        let code=[0x002b,4,0,0x000e,0x0100,2,0,0x8000,3,0,0,0];
-        let layout=Layout::new(&code).unwrap();
-        assert_eq!(layout.switches[&0],[(i32::MIN,3),(i32::MIN+1,0)]);
+        let code = [0x002b, 4, 0, 0x000e, 0x0100, 2, 0, 0x8000, 3, 0, 0, 0];
+        let layout = Layout::new(&code).unwrap();
+        assert_eq!(layout.switches[&0], [(i32::MIN, 3), (i32::MIN + 1, 0)]);
         assert!(!layout.is_instruction(4));
-        let mut middle=code; middle[8]=1; assert!(Layout::new(&middle).is_err());
-        let mut mismatch=code; mismatch[0]=0x002c; assert!(Layout::new(&mismatch).is_err());
-        let mut overflow=code; overflow[6]=0xffff;overflow[7]=0x7fff;assert!(Layout::new(&overflow).is_err());
-        let mut interior=code; interior[1]=6;assert!(Layout::new(&interior).is_err());
-        assert!(Layout::new(&code[..code.len()-1]).is_err());
-        assert!(Layout::new(&[0x0228,0x000e,0x0200,0]).is_err());
-        assert!(Layout::new(&[0x000e,0x0200,0]).is_err());
-        let sparse=[0x002c,4,0,0x000e,0x0200,2,0xffff,0xffff,0,0,3,0,3,0];
+        let mut middle = code;
+        middle[8] = 1;
+        assert!(Layout::new(&middle).is_err());
+        let mut mismatch = code;
+        mismatch[0] = 0x002c;
+        assert!(Layout::new(&mismatch).is_err());
+        let mut overflow = code;
+        overflow[6] = 0xffff;
+        overflow[7] = 0x7fff;
+        assert!(Layout::new(&overflow).is_err());
+        let mut interior = code;
+        interior[1] = 6;
+        assert!(Layout::new(&interior).is_err());
+        assert!(Layout::new(&code[..code.len() - 1]).is_err());
+        assert!(Layout::new(&[0x0228, 0x000e, 0x0200, 0]).is_err());
+        assert!(Layout::new(&[0x000e, 0x0200, 0]).is_err());
+        let sparse = [
+            0x002c, 4, 0, 0x000e, 0x0200, 2, 0xffff, 0xffff, 0, 0, 3, 0, 3, 0,
+        ];
         assert!(Layout::new(&sparse).is_ok());
-        let mut duplicate=sparse;duplicate[8]=0xffff;duplicate[9]=0xffff;
+        let mut duplicate = sparse;
+        duplicate[8] = 0xffff;
+        duplicate[9] = 0xffff;
         assert!(Layout::new(&duplicate).is_err());
     }
 
@@ -359,12 +446,20 @@ mod tests {
 
     #[test]
     fn array_payloads_are_data_even_when_their_bytes_resemble_instructions() {
-        let code=[0x0026,4,0,0x000e,0x0300,1,3,0,0x0071,0x000e];
-        let l=Layout::new(&code).unwrap();assert_eq!(l.array_data(0).unwrap(),4);
-        assert!(!l.is_instruction(4));assert!(!l.is_instruction(8));
-        let mut wrong=code;wrong[1]=8;assert!(Layout::new(&wrong).is_err());
-        let mut truncated=code;truncated[6]=7;assert!(Layout::new(&truncated).is_err());
-        let mut unsupported=code;unsupported[5]=3;assert!(Layout::new(&unsupported).is_err());
+        let code = [0x0026, 4, 0, 0x000e, 0x0300, 1, 3, 0, 0x0071, 0x000e];
+        let l = Layout::new(&code).unwrap();
+        assert_eq!(l.array_data(0).unwrap(), 4);
+        assert!(!l.is_instruction(4));
+        assert!(!l.is_instruction(8));
+        let mut wrong = code;
+        wrong[1] = 8;
+        assert!(Layout::new(&wrong).is_err());
+        let mut truncated = code;
+        truncated[6] = 7;
+        assert!(Layout::new(&truncated).is_err());
+        let mut unsupported = code;
+        unsupported[5] = 3;
+        assert!(Layout::new(&unsupported).is_err());
     }
     #[test]
     fn offsets_are_relative_to_instruction_and_ints_wrap() {

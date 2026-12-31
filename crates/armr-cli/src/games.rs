@@ -218,10 +218,11 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
                 if interactive {
                     let mut window =
                         managed_window::Window::new(&events).map_err(|e| e.to_string())?;
-                    let observed = armr_dex::run_program_with_window_events(program, &extras, |surface| {
-                        window.next(surface)
-                    })
-                    .map_err(|e| e.to_string())?;
+                    let observed =
+                        armr_dex::run_program_with_window_events(program, &extras, |surface| {
+                            window.next(surface)
+                        })
+                        .map_err(|e| e.to_string())?;
                     window.finish().map_err(|e| e.to_string())?;
                     Ok(observed)
                 } else {

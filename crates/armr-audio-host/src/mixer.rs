@@ -200,8 +200,12 @@ impl Mixer {
         if ![left, right].iter().all(|v| (0.0..=1.0).contains(v)) {
             return false;
         }
-        let Some(src) = self.get(id) else { return false };
-        if src.layout.channels > 2 { return false; }
+        let Some(src) = self.get(id) else {
+            return false;
+        };
+        if src.layout.channels > 2 {
+            return false;
+        }
         src.gain = 1.0;
         src.stereo_position = Some([left, right]);
         true
@@ -424,7 +428,7 @@ mod tests {
         assert_eq!(stereo, [0.3125, 0.125]);
         let mut mono = [0.];
         m.render(&mut mono, 1, 48_000);
-        assert_eq!(mono, [(0.3125+0.125)*0.5]);
+        assert_eq!(mono, [(0.3125 + 0.125) * 0.5]);
         assert!(m.set_channel_gains(id, 1.0, 1.0));
         m.render(&mut stereo, 2, 48_000);
         assert_eq!(stereo, [0.5, 0.5]);

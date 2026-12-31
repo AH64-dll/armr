@@ -179,7 +179,7 @@ impl Files {
                 Source::Event(event) => Special::Event(Arc::clone(event)),
                 Source::Timer(timer) => Special::Timer(Arc::clone(timer)),
                 Source::Epoll(_) => Special::Epoll,
-                Source::ActivitySignal(_)=>Special::InputSignal,
+                Source::ActivitySignal(_) => Special::InputSignal,
                 _ => return None,
             }
         };
@@ -188,12 +188,18 @@ impl Files {
                 Special::Event(event) => event.flags(),
                 Special::Timer(timer) => timer.flags(),
                 Special::Epoll => 2,
-                Special::InputSignal=>u64::from(NONBLOCK),
+                Special::InputSignal => u64::from(NONBLOCK),
             }),
             4 => match &special {
                 Special::Event(event) => event.set_flags(arg as u32),
                 Special::Timer(timer) => timer.set_flags(arg as u32),
-                Special::InputSignal=>if (arg as u32)==NONBLOCK {Ok(0)} else {Err(95)},
+                Special::InputSignal => {
+                    if (arg as u32) == NONBLOCK {
+                        Ok(0)
+                    } else {
+                        Err(95)
+                    }
+                }
                 Special::Epoll => {
                     if arg & !3 == 0 {
                         Ok(0)

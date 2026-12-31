@@ -186,7 +186,7 @@ impl Open {
             (Source::Disk(f), true) => f.write(&bytes),
             (Source::Text(f), false) => f.read(&mut bytes),
             (Source::Reader(f), false) => f.read(&mut bytes),
-            (Source::ActivitySignal(flag),false)=>input_signal::read(flag,&mut bytes),
+            (Source::ActivitySignal(flag), false) => input_signal::read(flag, &mut bytes),
             (Source::Writer(f), true) => f.write(&bytes),
             (Source::Random, false) => getrandom::fill(&mut bytes)
                 .map(|_| size)
@@ -623,7 +623,9 @@ impl Files {
         })?;
         let pipe = match &file.source {
             Source::Reader(_) => true, // native_app_glue command *reader* only
-            Source::Event(_) | Source::Timer(_) | Source::Epoll(_) | Source::ActivitySignal(_) => false,
+            Source::Event(_) | Source::Timer(_) | Source::Epoll(_) | Source::ActivitySignal(_) => {
+                false
+            }
             #[cfg(unix)]
             Source::Writer(_) => false,
             #[cfg(windows)]

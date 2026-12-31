@@ -143,9 +143,7 @@ pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
     match update(c, name) {
         Ok(v) => c.ret_int(v),
         Err(e) if name.starts_with("pthread_") => c.ret_int(e),
-        Err(e) => {
-            c.errno_failure(e)
-        }
+        Err(e) => c.errno_failure(e),
     }
 }
 

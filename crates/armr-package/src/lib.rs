@@ -3,7 +3,10 @@
 #![forbid(unsafe_code)]
 mod archive;
 mod asset_index;
-pub use asset_index::{AssetIndex,AssetIndexBuilder,StoredAsset,ASSET_INDEX_NAME,ASSET_INDEX_CAP,reserved_asset_index_path};
+pub use asset_index::{
+    reserved_asset_index_path, AssetIndex, AssetIndexBuilder, StoredAsset, ASSET_INDEX_CAP,
+    ASSET_INDEX_NAME,
+};
 mod compat;
 pub use compat::{inspect_compat, CompatInspection};
 mod profile;
@@ -30,29 +33,44 @@ mod preflight;
 pub use preflight::{inspect_apk_preflight, ApkCodeKind, ApkPreflight, MetadataCheck};
 
 mod manifest;
-pub use manifest::{read_weighted_layout,WeightedLayout,WeightedChild,read_text_layout,AndroidTextLayout,parse_binary_manifest, ManifestInfo, MetadataReference, NativeActivityInfo, NativeActivityRoute};
+pub use manifest::{
+    parse_binary_manifest, read_text_layout, read_weighted_layout, AndroidTextLayout, ManifestInfo,
+    MetadataReference, NativeActivityInfo, NativeActivityRoute, WeightedChild, WeightedLayout,
+};
 mod native_activity;
 pub use native_activity::validate_native_activity_payload;
 
 mod resources;
-pub use resources::{parse_package_resources, parse_string_resources, PackageResources, ResourceLocale, ResourceText, StringResources, MAX_RESOURCE_TABLE};
+pub use resources::{
+    parse_package_resources, parse_string_resources, PackageResources, ResourceLocale,
+    ResourceText, StringResources, MAX_RESOURCE_TABLE,
+};
 
 #[cfg(feature = "import-apk")]
 mod dex_metadata;
 #[cfg(feature = "import-apk")]
-pub use dex_metadata::{ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef, parse_dex_metadata, DexClass, DexField, DexMetadata, DexMethod, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP, DEX_METADATA_FILES};
+pub use dex_metadata::{
+    parse_dex_metadata, DexClass, DexField, DexMetadata, DexMethod, ManagedBody, ManagedField,
+    ManagedFieldKind, ManagedProgram, ManagedRef, DEX_METADATA_FILES, DEX_METADATA_FILE_CAP,
+    DEX_METADATA_TOTAL_CAP,
+};
 
 #[cfg(feature = "import-apk")]
 mod managed_opcodes;
 #[cfg(feature = "import-apk")]
-pub use managed_opcodes::{managed_instruction_width,managed_item_span};
+pub use managed_opcodes::{managed_instruction_width, managed_item_span};
 
 #[cfg(feature = "import-apk")]
 mod managed_apk;
 #[cfg(feature = "import-apk")]
-pub use managed_apk::{owned_managed_activity,owned_managed_activity_for_package,MANAGED_APK_BYTES,MANAGED_APK_ENTRIES};
+pub use managed_apk::{
+    owned_managed_activity, owned_managed_activity_for_package, MANAGED_APK_BYTES,
+    MANAGED_APK_ENTRIES,
+};
 
 #[cfg(feature = "import-apk")]
 mod native_inventory;
 #[cfg(feature = "import-apk")]
-pub use native_inventory::{inspect_native_inventory, NativeInventory, NativeInventoryItem, NativeMetadata};
+pub use native_inventory::{
+    inspect_native_inventory, NativeInventory, NativeInventoryItem, NativeMetadata,
+};

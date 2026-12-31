@@ -13,6 +13,17 @@ typedef struct ArmrAAudioGuestPlanV1 {
     uint32_t kind;
 } ArmrAAudioGuestPlanV1;
 
+/* Native owns the JIT/heap; Rust owns worker admission, attachment handshake,
+ * OS thread and join. The entry's borrowed cookie does not escape its call. */
+typedef struct ArmrAudioWorker ArmrAudioWorker;
+typedef void (*ArmrAudioWorkerEntry)(void*, const void*);
+ArmrAudioWorker* armr_aaudio_worker_new_v1(void);
+int32_t armr_aaudio_worker_start_v1(const ArmrAudioWorker*, void*, ArmrAudioWorkerEntry);
+void armr_aaudio_worker_ready_v1(const void*);
+void armr_aaudio_worker_seal_v1(const ArmrAudioWorker*);
+void armr_aaudio_worker_join_v1(const ArmrAudioWorker*);
+void armr_aaudio_worker_free_v1(ArmrAudioWorker*);
+
 enum {
     ARMR_AAUDIO_REJECT_DATA = 0,
     ARMR_AAUDIO_CALL_DATA = 1,

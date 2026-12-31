@@ -12,7 +12,15 @@ use crate::{
 // register-only CPU path. This is a call-shape declaration, not a second
 // libm implementation. Function decorators must invalidate the hint.
 macro_rules! fp_lanes {
-    () => {0}; (fp1) => {1}; (fp2) => {2};
+    () => {
+        0
+    };
+    (fp1) => {
+        1
+    };
+    (fp2) => {
+        2
+    };
 }
 macro_rules! imports {
     ($($name:literal $([$shape:ident])? => $run:expr,)*) => {
@@ -21,7 +29,7 @@ macro_rules! imports {
     };
 }
 #[no_mangle]
-pub extern "C" fn armr_rt_scalar_fp_inputs_v1(index: usize)->u32 {
+pub extern "C" fn armr_rt_scalar_fp_inputs_v1(index: usize) -> u32 {
     u32::from(SCALAR_FP.get(index).copied().unwrap_or(0))
 }
 imports! {

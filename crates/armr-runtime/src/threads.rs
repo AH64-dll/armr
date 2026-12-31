@@ -29,7 +29,9 @@ impl Threads {
     pub fn attach(&self, h: &Host, supplied: Option<u64>) -> Outcome {
         let key = os::current();
         let mut t = self.lock();
-        if t.admission_closed {return Err("guest thread admission is closed".into());}
+        if t.admission_closed {
+            return Err("guest thread admission is closed".into());
+        }
         if let Some(current) = t.by_native.get(&key) {
             if supplied.is_some_and(|s| s != current.storage) {
                 return Err("current thread already has different guest storage".into());

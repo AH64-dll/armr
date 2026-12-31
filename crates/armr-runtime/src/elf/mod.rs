@@ -4,8 +4,8 @@
 #[path = "../../../armr-audio-host/src/aaudio/exports.rs"]
 mod aaudio_exports;
 mod session_mapping;
-pub(crate) use session_mapping::SessionMapping;
 use armr_elf::{LoadPlan, Segment, VersionRequirement, EXECUTE, READ, WRITE};
+pub(crate) use session_mapping::SessionMapping;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -237,10 +237,14 @@ impl Resolver for Dependencies<'_> {
                 return m.versions.get(symbol)?.get(req.version).copied();
             }
             if symbol.starts_with(b"AParcel_") || symbol.starts_with(b"AStatus_") {
-                return if library=="libbinder_ndk.so" && self.graph.used.contains(library) &&
-                    crate::binder_parcel::version(symbol)==Some(req.version) {
+                return if library == "libbinder_ndk.so"
+                    && self.graph.used.contains(library)
+                    && crate::binder_parcel::version(symbol) == Some(req.version)
+                {
                     (self.host)(symbol)
-                }else{None};
+                } else {
+                    None
+                };
             }
             if symbol.starts_with(b"AAudio") {
                 if library == "libaaudio.so"
@@ -428,32 +432,50 @@ mod tests {
     }
     #[test]
     fn session_cache_checks_range_permissions_lifetime_and_live_bytes() {
-        let base=0x10000;
-        let old=image(base);
-        let graph=RwLock::new(Graph {order:vec![old.clone()],root:Some(old.clone()),..Graph::default()});
-        let mut cache=SessionMapping::default();
-        let writable=base+4096;
-        let mut b=[0;4];
-        assert!(cache.write(&graph,writable,&[1,2,3,4]));
-        assert!(old.write(writable,&[7,8,9,10]));
-        assert!(cache.read(&graph,writable,&mut b)); assert_eq!(b,[7,8,9,10]);
-        assert!(!cache.write(&graph,writable-1,&[5,6]));
-        assert!(!cache.write(&graph,base,&[9]));
-        assert!(!cache.read(&graph,u64::MAX-1,&mut b));
+        let base = 0x10000;
+        let old = image(base);
+        let graph = RwLock::new(Graph {
+            order: vec![old.clone()],
+            root: Some(old.clone()),
+            ..Graph::default()
+        });
+        let mut cache = SessionMapping::default();
+        let writable = base + 4096;
+        let mut b = [0; 4];
+        assert!(cache.write(&graph, writable, &[1, 2, 3, 4]));
+        assert!(old.write(writable, &[7, 8, 9, 10]));
+        assert!(cache.read(&graph, writable, &mut b));
+        assert_eq!(b, [7, 8, 9, 10]);
+        assert!(!cache.write(&graph, writable - 1, &[5, 6]));
+        assert!(!cache.write(&graph, base, &[9]));
+        assert!(!cache.read(&graph, u64::MAX - 1, &mut b));
         // A future session reusing the base must not see the retired bytes.
-        let replacement=image(base);
-        *graph.write().unwrap()=Graph{order:vec![replacement.clone()],root:Some(replacement.clone()),..Graph::default()};
-        assert!(cache.read(&graph,writable,&mut b));assert_eq!(b,[0;4]);
-        assert!(cache.write(&graph,writable,&[5;4]));
-        assert!(old.read(writable,&mut b,false));assert_eq!(b,[7,8,9,10]);
+        let replacement = image(base);
+        *graph.write().unwrap() = Graph {
+            order: vec![replacement.clone()],
+            root: Some(replacement.clone()),
+            ..Graph::default()
+        };
+        assert!(cache.read(&graph, writable, &mut b));
+        assert_eq!(b, [0; 4]);
+        assert!(cache.write(&graph, writable, &[5; 4]));
+        assert!(old.read(writable, &mut b, false));
+        assert_eq!(b, [7, 8, 9, 10]);
         // Uncommitted dynamic libraries may be used only via the original
         // checked route: never pin them before link/load interactions commit.
-        let extra=image(base+STRIDE);
-        {let mut g=graph.write().unwrap();g.order.push(extra.clone());
-         g.pending=Some(Snapshot {count:1,next:base+STRIDE,used:BTreeSet::new()});}
-        assert!(!cache.read(&graph,extra.base+4096,&mut b));
-        graph.write().unwrap().finish(&[extra.base],false).unwrap();
-        assert!(!cache.write(&graph,extra.base+4096,&[0]));
+        let extra = image(base + STRIDE);
+        {
+            let mut g = graph.write().unwrap();
+            g.order.push(extra.clone());
+            g.pending = Some(Snapshot {
+                count: 1,
+                next: base + STRIDE,
+                used: BTreeSet::new(),
+            });
+        }
+        assert!(!cache.read(&graph, extra.base + 4096, &mut b));
+        graph.write().unwrap().finish(&[extra.base], false).unwrap();
+        assert!(!cache.write(&graph, extra.base + 4096, &[0]));
     }
 
     #[test]

@@ -25,18 +25,37 @@ pub struct ManagedBody {
 /// Field IDs are local DEX references. Only the declared Activity owns slots;
 /// platform fields have separately modeled access and cannot alias them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ManagedFieldKind { Int, Boolean, Byte, Char, Short, Long, View }
+pub enum ManagedFieldKind {
+    Int,
+    Boolean,
+    Byte,
+    Char,
+    Short,
+    Long,
+    View,
+}
 #[derive(Clone, Copy, Debug)]
 pub enum ManagedField {
     Unsupported,
     PackageVersion,
-    Own { slot: usize, kind: ManagedFieldKind, private: bool, final_field: bool },
+    Own {
+        slot: usize,
+        kind: ManagedFieldKind,
+        private: bool,
+        final_field: bool,
+    },
 }
 fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
     use ManagedFieldKind::*;
     Some(match descriptor {
-        "I"=>Int, "Z"=>Boolean, "B"=>Byte, "C"=>Char, "S"=>Short,
-        "J"=>Long, "Landroid/view/View;"=>View, _=>return None,
+        "I" => Int,
+        "Z" => Boolean,
+        "B" => Byte,
+        "C" => Char,
+        "S" => Short,
+        "J" => Long,
+        "Landroid/view/View;" => View,
+        _ => return None,
     })
 }
 pub struct ManagedProgram {
@@ -44,7 +63,7 @@ pub struct ManagedProgram {
     pub used_calls: BTreeSet<usize>,
     /// Present only on package-bound APK admission, never inferred from a Java class name.
     pub manifest_package: Option<String>,
-    pub layouts: BTreeMap<String,Vec<u8>>,
+    pub layouts: BTreeMap<String, Vec<u8>>,
     pub version: u64,
     pub explicit_window_theme: Option<u32>,
     pub fields: Vec<ManagedField>,
@@ -155,7 +174,15 @@ fn unsupported(message: &'static str) -> ArmrError {
 mod link;
 /// Link only canonical, package-local DEX members. Never uses an external class loader.
 pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgram> {
-    let link::Linked { meta, units, owners, refs, strings, types, field_refs } = link::collect(parts)?;
+    let link::Linked {
+        meta,
+        units,
+        owners,
+        refs,
+        strings,
+        types,
+        field_refs,
+    } = link::collect(parts)?;
     let class = meta
         .class(name)
         .ok_or_else(|| bad("manifest Activity not declared by DEX"))?;
@@ -174,12 +201,15 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
     }
     for field in &class.fields {
         if field.access & (STATIC | 0x40) != 0 {
-            return Err(unsupported("static or volatile Activity fields are not modeled"));
+            return Err(unsupported(
+                "static or volatile Activity fields are not modeled",
+            ));
         }
         if instance_kind(&field.descriptor).is_none() {
             return Err(unsupported("unsupported Activity field descriptor; supported: I, Z, B, C, S, J, android.view.View"));
         }
-        if field.access & !(0x7 | 0x10 | 0x80 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
+        if field.access & !(0x7 | 0x10 | 0x80 | 0x1000) != 0 || (field.access & 7).count_ones() > 1
+        {
             return Err(unsupported("unsupported Activity field modifiers"));
         }
     }
@@ -231,7 +261,8 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
         callback("onStop")?,
     ];
     let body = |owner: &str, method: &DexMethod, args| -> Result<ManagedBody> {
-        let unit = units.get(*owners.get(owner).ok_or_else(|| bad("DEX owner missing"))?)
+        let unit = units
+            .get(*owners.get(owner).ok_or_else(|| bad("DEX owner missing"))?)
             .ok_or_else(|| bad("DEX unit missing"))?;
         let bytes = unit.code(method.code_offset)?;
         let registers = half(bytes, 0)? as usize;
@@ -265,38 +296,65 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
     // unused classes is never initialized, decoded or sent to the interpreter.
     // For an activated class we deliberately verify ALL its methods, including
     // its class initializer (still unsupported), not just the first path taken.
-    let (mut active, mut calls)=(BTreeSet::new(),BTreeSet::new());
-    let mut pending=VecDeque::from([name]);
-    let mut decoded=0usize;
-    while let Some(owner)=pending.pop_front() {
-        if !active.insert(owner){continue}
-        if active.len()>8 {return Err(unsupported("more than eight executable app classes"))}
-        let c=meta.class(owner).ok_or_else(||bad("active DEX definition missing"))?;
+    let (mut active, mut calls) = (BTreeSet::new(), BTreeSet::new());
+    let mut pending = VecDeque::from([name]);
+    let mut decoded = 0usize;
+    while let Some(owner) = pending.pop_front() {
+        if !active.insert(owner) {
+            continue;
+        }
+        if active.len() > 8 {
+            return Err(unsupported("more than eight executable app classes"));
+        }
+        let c = meta
+            .class(owner)
+            .ok_or_else(|| bad("active DEX definition missing"))?;
         for m in &c.methods {
-            decoded+=1;
-            if decoded>64 {return Err(unsupported("more than 64 executable method declarations"))}
-            if m.code_offset==0 {return Err(unsupported("active class has an abstract or native method"))}
-            let unit=&units[owners[owner]];
-            let inputs=usize::from(half(unit.code(m.code_offset)?,2)?);
-            let code=body(owner,m,inputs)?;
-            let mut at=0usize;
-            while at<code.insns.len(){
-                let w=code.insns[at];let (width,data)=crate::managed_item_span(&code.insns,at)?;
-                if data {at+=width; continue;}
-                let chunk=code.insns.get(at..at+width).ok_or_else(||bad("truncated selected DEX instruction"))?;
+            decoded += 1;
+            if decoded > 64 {
+                return Err(unsupported("more than 64 executable method declarations"));
+            }
+            if m.code_offset == 0 {
+                return Err(unsupported("active class has an abstract or native method"));
+            }
+            let unit = &units[owners[owner]];
+            let inputs = usize::from(half(unit.code(m.code_offset)?, 2)?);
+            let code = body(owner, m, inputs)?;
+            let mut at = 0usize;
+            while at < code.insns.len() {
+                let w = code.insns[at];
+                let (width, data) = crate::managed_item_span(&code.insns, at)?;
+                if data {
+                    at += width;
+                    continue;
+                }
+                let chunk = code
+                    .insns
+                    .get(at..at + width)
+                    .ok_or_else(|| bad("truncated selected DEX instruction"))?;
                 if (0x6e..=0x71).contains(&(w as u8)) {
-                    let id=usize::from(chunk[1]); let r=refs.get(id).ok_or_else(||bad("invalid selected method reference"))?;
+                    let id = usize::from(chunk[1]);
+                    let r = refs
+                        .get(id)
+                        .ok_or_else(|| bad("invalid selected method reference"))?;
                     calls.insert(id);
-                    if let Some(target)=meta.class(&r.class) {
-                        if !active.contains(target.name.as_str()) && !pending.contains(&target.name.as_str()){pending.push_back(&target.name);}
+                    if let Some(target) = meta.class(&r.class) {
+                        if !active.contains(target.name.as_str())
+                            && !pending.contains(&target.name.as_str())
+                        {
+                            pending.push_back(&target.name);
+                        }
                     }
                 }
-                at+=width;
+                at += width;
             }
         }
     }
     let package = name.rsplit_once('/').map(|p| p.0);
-    for owner in meta.classes().filter(|owner| owner.name != name && active.contains(owner.name.as_str())) {
+    for owner in meta
+        .classes()
+        .filter(|owner| owner.name != name && active.contains(owner.name.as_str()))
+    {
         if package.is_none()
             || owner.name.rsplit_once('/').map(|p| p.0) != package
             || ["java/", "javax/", "android/", "dalvik/"]
@@ -348,12 +406,17 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
             }
             continue;
         }
-        if owner == name && [Some(ctor),Some(create),click,destroy].into_iter().flatten()
-            .chain(lifecycle.iter().flatten().copied()).any(|root| std::ptr::eq(m,root)) {
+        if owner == name
+            && [Some(ctor), Some(create), click, destroy]
+                .into_iter()
+                .flatten()
+                .chain(lifecycle.iter().flatten().copied())
+                .any(|root| std::ptr::eq(m, root))
+        {
             continue;
         }
-        let instance=!m.is_static();
-        if (instance && (owner!=name || m.access & PRIVATE==0))
+        let instance = !m.is_static();
+        if (instance && (owner != name || m.access & PRIVATE == 0))
             || m.name.starts_with('<')
             || m.access & (NATIVE | ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
         {
@@ -366,7 +429,10 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
             .strip_prefix('(')
             .and_then(|s| s.split_once(')'))
             .ok_or_else(|| bad("malformed static method signature"))?;
-        if params.len() + usize::from(instance) > 5 || !params.bytes().all(|c| c == b'I') || !matches!(ret, "I" | "V") {
+        if params.len() + usize::from(instance) > 5
+            || !params.bytes().all(|c| c == b'I')
+            || !matches!(ret, "I" | "V")
+        {
             return Err(unsupported(
                 "helper must accept at most five input words, integer arguments and int or void result",
             ));
@@ -376,31 +442,54 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
             .position(|r| r.class == owner && r.name == m.name && r.signature == m.descriptor)
             .ok_or_else(|| bad("defined method missing from DEX method table"))?;
         if helpers
-            .insert(id, (body(owner, m, params.len()+usize::from(instance))?, ret == "I"))
+            .insert(
+                id,
+                (
+                    body(owner, m, params.len() + usize::from(instance))?,
+                    ret == "I",
+                ),
+            )
             .is_some()
         {
             return Err(bad("duplicate static helper definition"));
         }
     }
     Ok(ManagedProgram {
-        used_calls:calls,
+        used_calls: calls,
         manifest_package: None,
         layouts: BTreeMap::new(),
         version: 0,
         explicit_window_theme: None,
         instance_slots: class.fields.len(),
-        fields: field_refs.into_iter().map(|(owner, field_name, ty)| {
-            if owner=="android/content/pm/PackageInfo" && ty=="I" && field_name=="versionCode" {
-                return Ok(ManagedField::PackageVersion);
-            }
-            if owner==name {
-                let (slot,field)=class.fields.iter().enumerate().find(|(_,entry)|entry.name==field_name && entry.descriptor==ty)
-                    .ok_or_else(||bad("referenced Activity field has no exact declared member"))?;
-                return Ok(ManagedField::Own {slot,kind:instance_kind(&ty).ok_or_else(||unsupported("unsupported Activity field type"))?,
-                    private:field.access & PRIVATE != 0,final_field:field.access & 0x10 != 0});
-            }
-            Ok(ManagedField::Unsupported)
-        }).collect::<Result<_>>()?,
+        fields: field_refs
+            .into_iter()
+            .map(|(owner, field_name, ty)| {
+                if owner == "android/content/pm/PackageInfo"
+                    && ty == "I"
+                    && field_name == "versionCode"
+                {
+                    return Ok(ManagedField::PackageVersion);
+                }
+                if owner == name {
+                    let (slot, field) = class
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
+                        .ok_or_else(|| {
+                            bad("referenced Activity field has no exact declared member")
+                        })?;
+                    return Ok(ManagedField::Own {
+                        slot,
+                        kind: instance_kind(&ty)
+                            .ok_or_else(|| unsupported("unsupported Activity field type"))?,
+                        private: field.access & PRIVATE != 0,
+                        final_field: field.access & 0x10 != 0,
+                    });
+                }
+                Ok(ManagedField::Unsupported)
+            })
+            .collect::<Result<_>>()?,
         class: name.to_owned(),
         helpers,
         types,

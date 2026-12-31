@@ -957,7 +957,8 @@ unsafe extern "C" fn armr_java_audio_configure_v1(
 
 #[no_mangle]
 extern "C" fn armr_java_audio_float_source_v1(
-    store: &mut Store, open: Option<crate::jni::audio_track::OpenSource>,
+    store: &mut Store,
+    open: Option<crate::jni::audio_track::OpenSource>,
 ) {
     store.audio_tracks.float_open = open;
 }

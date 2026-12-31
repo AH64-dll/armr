@@ -4,8 +4,8 @@
 #include <atomic>
 #include <shared_mutex>
 #include <mutex>
-#include <thread>
 
+struct ArmrAudioWorker;
 struct ArmrAAudioApi;
 struct ArmrAAudioSession;
 namespace isomr {
@@ -26,13 +26,12 @@ public:
     void Shutdown() noexcept;
 private:
     bool EnsureWorker() noexcept;
+    void RunWorker(const void* cookie) noexcept;
     GuestAddressSpace* memory_;
     GuestHeap* heap_;
     BionicThreads* threads_;
-    std::mutex worker_lock_;
-    std::thread worker_;
+    ArmrAudioWorker* worker_ = nullptr;
     bool callbacks_=false;
-    std::atomic<bool> worker_failed_=false;
     const ArmrAAudioApi* api_ = nullptr;
     ArmrAAudioSession* session_ = nullptr;
     std::shared_mutex gate_;

@@ -96,7 +96,7 @@ mod tests {
         match op {
             0 => assert_eq!(v, &[0x80000000, 0x7fc000ab, 0x3f800000, 0x3e800000]),
             8 => assert_eq!(v, &[0, 1, 0, 1]),
-            23 => assert_eq!(v,&[0x80000000,0,0,0]),
+            23 => assert_eq!(v, &[0x80000000, 0, 0, 0]),
             15 => assert_eq!(v, &[0x100, 0xff, 0x10000, 0xffffff01]),
             _ => unreachable!(),
         }
@@ -112,7 +112,13 @@ mod tests {
                 0x500
             );
         }
-        assert_eq!(OPS.iter().map(|(n,_)| n).collect::<std::collections::BTreeSet<_>>().len(),OPS.len());
+        assert_eq!(
+            OPS.iter()
+                .map(|(n, _)| n)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            OPS.len()
+        );
         assert_eq!(
             unsafe { armr_raster_apply_v1(200, &x, &f, Some(observe)) },
             0x502

@@ -223,16 +223,17 @@ impl GameProfile {
                 "native_activity_presentation requires native_activity driver",
             ));
         }
-        let (native_activity_worker_render, native_activity_guest_owner_render) = match presentation.as_str() {
-            "" | "owner" => (false,false),
-            "worker" => (true,false),
-            "guest_owner" => (false,true),
-            _ => {
-                return Err(invalid(
-                    "native_activity_presentation must be owner, worker or guest_owner",
-                ))
-            }
-        };
+        let (native_activity_worker_render, native_activity_guest_owner_render) =
+            match presentation.as_str() {
+                "" | "owner" => (false, false),
+                "worker" => (true, false),
+                "guest_owner" => (false, true),
+                _ => {
+                    return Err(invalid(
+                        "native_activity_presentation must be owner, worker or guest_owner",
+                    ))
+                }
+            };
         let recreate = take("native_activity_recreate_once");
         if !recreate.is_empty() && driver != GameDriver::NativeActivity {
             return Err(invalid(
@@ -273,7 +274,9 @@ impl GameProfile {
         let code = take("package_code_path");
         let package_code_path = if code.is_empty() { "/app".into() } else { code };
         let exe = take("exe");
-        let exe = if exe.is_empty() && driver == GameDriver::ManagedPilot { "armr.exe".into() } else if exe.is_empty() {
+        let exe = if exe.is_empty() && driver == GameDriver::ManagedPilot {
+            "armr.exe".into()
+        } else if exe.is_empty() {
             "ArmrCtrEntryProbe.exe".into()
         } else {
             exe
@@ -288,10 +291,13 @@ impl GameProfile {
         let script = script.replace('\\', "/");
         let description = take("desc");
         if driver == GameDriver::ManagedPilot
-            && (root_lib != "base.apk" || !crate::manifest::valid_package(&package_name)
-                || exe != "armr.exe" || !script.is_empty()
+            && (root_lib != "base.apk"
+                || !crate::manifest::valid_package(&package_name)
+                || exe != "armr.exe"
+                || !script.is_empty()
                 || m.get("args").is_some_and(|args| !args.is_empty())
-                || !repack.is_empty() || !extract.is_empty())
+                || !repack.is_empty()
+                || !extract.is_empty())
         {
             return Err(invalid("managed_pilot requires base.apk, a package ID, and the built-in Rust runner without custom arguments or transforms"));
         }

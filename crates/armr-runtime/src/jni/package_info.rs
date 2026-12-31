@@ -200,17 +200,34 @@ pub(crate) fn field(
     if !owned_class {
         return Ok(Reply::Unmatched);
     }
-    let known = matches!((class,name,sig),
-        (PKG | APP | ITEM, "packageName", "Ljava/lang/String;") |
-        (PKG, "versionName", "Ljava/lang/String;") |
-        (PKG, "versionCode" | "versionCodeMajor", "I") |
-        (PKG, "applicationInfo", "Landroid/content/pm/ApplicationInfo;") |
-        (APP, "targetSdkVersion" | "minSdkVersion", "I") |
-        (APP, "enabled", "Z") |
-        (APP, "dataDir" | "sourceDir" | "publicSourceDir" | "nativeLibraryDir", "Ljava/lang/String;") |
-        (APP, "splitSourceDirs" | "splitPublicSourceDirs", "[Ljava/lang/String;"));
+    let known = matches!(
+        (class, name, sig),
+        (PKG | APP | ITEM, "packageName", "Ljava/lang/String;")
+            | (PKG, "versionName", "Ljava/lang/String;")
+            | (PKG, "versionCode" | "versionCodeMajor", "I")
+            | (
+                PKG,
+                "applicationInfo",
+                "Landroid/content/pm/ApplicationInfo;"
+            )
+            | (APP, "targetSdkVersion" | "minSdkVersion", "I")
+            | (APP, "enabled", "Z")
+            | (
+                APP,
+                "dataDir" | "sourceDir" | "publicSourceDir" | "nativeLibraryDir",
+                "Ljava/lang/String;"
+            )
+            | (
+                APP,
+                "splitSourceDirs" | "splitPublicSourceDirs",
+                "[Ljava/lang/String;"
+            )
+    );
     if !known {
-        return Ok(Reply::Throw(UNAVAILABLE, "unimplemented package metadata field"));
+        return Ok(Reply::Throw(
+            UNAVAILABLE,
+            "unimplemented package metadata field",
+        ));
     }
     let tagged = store.text(id);
     if tagged.is_empty() {

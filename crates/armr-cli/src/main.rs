@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 mod games;
-#[cfg(feature = "import-apk")]
-mod routes;
 #[cfg(feature = "native-fixture")]
 mod native_fixture;
+#[cfg(feature = "import-apk")]
+mod routes;
 use armr_package::{inspect_apk_preflight, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
@@ -34,7 +34,7 @@ fn owned_route(
         (Egl, _) => return Err(ArmrError::new(ErrorKind::Unsupported, "exact EGL fixture requires the separate optional desktop or offscreen adapter; no CPU fallback")),
     })
 }
-#[cfg(feature="import-apk")]
+#[cfg(feature = "import-apk")]
 fn parse_launch_extras(tail: &[std::ffi::OsString]) -> Result<Vec<(String, i32)>> {
     if tail.len() % 3 != 0 || tail.len() > 48 {
         return Err(ArmrError::new(
@@ -80,7 +80,11 @@ fn print_managed(observed: &armr_dex::ManagedRun) {
         } else {
             "resumed"
         },
-        if observed.surface.is_some() { "software_content_available" } else { "none" }
+        if observed.surface.is_some() {
+            "software_content_available"
+        } else {
+            "none"
+        }
     );
 }
 
@@ -119,10 +123,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         #[cfg(feature = "native-fixture")]
         (Some("fixture-run"), _) => return native_fixture::run(args),
         #[cfg(feature = "import-apk")]
-        (Some("run-owned-dex"), n) if n>=3 && args[1] == "--trusted-owned-apk" => {
-            let extras=parse_launch_extras(&args[3..])?;
-            print_managed(&armr_dex::run_owned_with_extras(path(2)?,&extras)?);
-
+        (Some("run-owned-dex"), n) if n >= 3 && args[1] == "--trusted-owned-apk" => {
+            let extras = parse_launch_extras(&args[3..])?;
+            print_managed(&armr_dex::run_owned_with_extras(path(2)?, &extras)?);
         }
         #[cfg(feature = "import-apk")]
         (Some("stage-apk"), 4) if args[1] == "--authorized-local-apk" => {
@@ -133,10 +136,18 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("manifest-apk"), 2) => {
             let m = armr_package::manifest_from_apk(path(1)?, InspectionLimits::default())?;
             for (field, reference, resolved) in [
-                ("version_name", m.version_name_resource, m.version_name.is_some()),
+                (
+                    "version_name",
+                    m.version_name_resource,
+                    m.version_name.is_some(),
+                ),
                 ("min_sdk", m.min_sdk_resource, m.min_sdk.is_some()),
                 ("target_sdk", m.target_sdk_resource, m.target_sdk.is_some()),
-                ("application_enabled", m.application_enabled_resource, m.application_enabled.is_some()),
+                (
+                    "application_enabled",
+                    m.application_enabled_resource,
+                    m.application_enabled.is_some(),
+                ),
             ] {
                 if let Some(reference) = reference {
                     let kind = match reference {
@@ -146,7 +157,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     println!(
                         "{field}_resource={:#010x} kind={kind} resolution={}",
                         reference.id(),
-                        if resolved { "base-invariant" } else { "unavailable" }
+                        if resolved {
+                            "base-invariant"
+                        } else {
+                            "unavailable"
+                        }
                     );
                 }
             }
@@ -376,9 +391,9 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             }
         }
         #[cfg(feature = "import-apk")]
-        (Some("inspect-routes"), 2) => routes::inspect(path(1)?,false)?,
+        (Some("inspect-routes"), 2) => routes::inspect(path(1)?, false)?,
         #[cfg(feature = "import-apk")]
-        (Some("inspect-routes"), 3) if args[2] == "--imports" => routes::inspect(path(1)?,true)?,
+        (Some("inspect-routes"), 3) if args[2] == "--imports" => routes::inspect(path(1)?, true)?,
         (Some("inspect-compat"), 2) => {
             let info = armr_package::inspect_compat(path(1)?)?;
             println!("legacy_compat_rules={} exact={} wildcard={} nontrailing_wildcard={} repeated_selectors={} activation=unsupported values=not_replayed runtime_api_coverage=unverified",info.rules,info.exact,info.wildcard,info.nontrailing_wildcard,info.repeated_selectors);

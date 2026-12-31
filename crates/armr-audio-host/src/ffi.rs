@@ -210,12 +210,17 @@ pub unsafe extern "C" fn armr_audio_source_set_volume(
 /// A non-null source must remain a live handle throughout the call.
 #[no_mangle]
 pub unsafe extern "C" fn armr_audio_source_set_channel_gains(
-    source: *mut ArmrAudioSource, left: f32, right: f32,
+    source: *mut ArmrAudioSource,
+    left: f32,
+    right: f32,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(src) = (unsafe { source.as_ref() }) else { return 0 };
+        let Some(src) = (unsafe { source.as_ref() }) else {
+            return 0;
+        };
         c_int::from(src.engine.set_channel_gains(src.id, left, right))
-    })).unwrap_or(0)
+    }))
+    .unwrap_or(0)
 }
 
 /// Set source stereo placement without modifying the buffered PCM.

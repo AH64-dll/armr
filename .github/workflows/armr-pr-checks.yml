@@ -37,13 +37,18 @@ jobs:
       - name: Pinned toolchain
         shell: bash
         run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
-      - name: Format, lint and test the whole workspace
+      - name: Check Rust formatting (does not mask lint or tests)
+        id: fmt
         shell: bash
-        run: |
-          set -euo pipefail
-          cargo +1.85.1 fmt --all -- --check
-          cargo +1.85.1 clippy --locked --workspace --all-targets -- -D warnings
-          cargo +1.85.1 test --locked --workspace --all-targets
+        run: cargo +1.85.1 fmt --all -- --check
+      - name: Lint the whole Rust workspace
+        if: "!cancelled() && (steps.fmt.outcome == 'success' || steps.fmt.outcome == 'failure')"
+        shell: bash
+        run: cargo +1.85.1 clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test the whole Rust workspace
+        if: "!cancelled() && (steps.fmt.outcome == 'success' || steps.fmt.outcome == 'failure')"
+        shell: bash
+        run: cargo +1.85.1 test --locked --workspace --all-targets
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone

@@ -133,7 +133,8 @@ impl ManifestInfo {
             self.target_sdk = sdk(reference);
         }
         if let Some(reference) = self.application_enabled_resource {
-            self.application_enabled = reference.static_id()
+            self.application_enabled = reference
+                .static_id()
                 .and_then(|id| table.invariant_boolean(id));
         }
     }
@@ -162,7 +163,8 @@ impl ManifestInfo {
         }
         if !self.has_code
             || self.application_enabled != Some(true)
-            || ((self.activity_count != 1 || self.has_activity_alias) && !self.resolved_managed_launcher)
+            || ((self.activity_count != 1 || self.has_activity_alias)
+                && !self.resolved_managed_launcher)
             || self.native_route_issue.is_some()
             || self.min_sdk_resource.is_some()
             || self.target_sdk_resource.is_some()
@@ -175,7 +177,9 @@ impl ManifestInfo {
         })?;
         let prefix = self.package.replace('.', "/") + "/";
         if !name.starts_with(&prefix) {
-            return Err(unsupported("managed Activity must belong to the supplied application package"));
+            return Err(unsupported(
+                "managed Activity must belong to the supplied application package",
+            ));
         }
         Ok(name)
     }
@@ -186,7 +190,9 @@ impl ManifestInfo {
             ));
         }
         if self.has_activity_alias {
-            return Err(unsupported("direct NativeActivity does not resolve an activity-alias"));
+            return Err(unsupported(
+                "direct NativeActivity does not resolve an activity-alias",
+            ));
         }
         if let Some(reason) = self.native_route_issue {
             return Err(unsupported(reason));
@@ -482,10 +488,20 @@ fn attr<'a>(a: &'a Attrs, ns: &str, name: &str) -> Option<&'a Value> {
     a.get(&(ns.to_owned(), name.to_owned()))
 }
 const SUPPORTED_ANDROID_IDS: &[(&str, u32)] = &[
-    ("targetActivity",0x01010202),("exported",0x01010010),("permission",0x01010006),
-    ("theme",0x01010000),("background",0x010100d4),("orientation",0x010100c4),("layout_weight",0x01010181),
-    ("id",0x010100d0),("layout_width",0x010100f4),("layout_height",0x010100f5),
-    ("textSize",0x01010095),("autoText",0x0101016a),("capitalize",0x01010169),("text",0x0101014f),
+    ("targetActivity", 0x01010202),
+    ("exported", 0x01010010),
+    ("permission", 0x01010006),
+    ("theme", 0x01010000),
+    ("background", 0x010100d4),
+    ("orientation", 0x010100c4),
+    ("layout_weight", 0x01010181),
+    ("id", 0x010100d0),
+    ("layout_width", 0x010100f4),
+    ("layout_height", 0x010100f5),
+    ("textSize", 0x01010095),
+    ("autoText", 0x0101016a),
+    ("capitalize", 0x01010169),
+    ("text", 0x0101014f),
     ("name", 0x01010003),
     ("enabled", 0x0101000e),
     ("hasCode", 0x0101000c),
@@ -569,7 +585,7 @@ fn attrs(
             7 => Value::Resource(MetadataReference::Dynamic(value)),
             5 => Value::Dimension(value),
             4 => Value::FloatBits(value),
-            0x1c..=0x1f=>Value::Color(value),
+            0x1c..=0x1f => Value::Color(value),
             3 => Value::Text(required_string(p, value)?.to_owned()),
             0x10 | 0x11 => Value::Int(value),
             0x12 => Value::Bool(value != 0),
@@ -602,13 +618,15 @@ pub(crate) fn valid_package(s: &str) -> bool {
 }
 /// Parse binary (not text XML) AndroidManifest metadata only. Reject unreadable
 /// or resource-dependent values needed by the checked NativeActivity path.
-#[path="managed_layout_xml.rs"]
+#[path = "managed_layout_xml.rs"]
 mod managed_layout_xml;
-pub use managed_layout_xml::{read_text_layout,AndroidTextLayout};
-#[path="weighted_layout_xml.rs"] mod weighted_layout_xml;
-pub use weighted_layout_xml::{read_weighted_layout,WeightedLayout,WeightedChild};
+pub use managed_layout_xml::{read_text_layout, AndroidTextLayout};
+#[path = "weighted_layout_xml.rs"]
+mod weighted_layout_xml;
+pub use weighted_layout_xml::{read_weighted_layout, WeightedChild, WeightedLayout};
 
-#[path="managed_entry.rs"] mod managed_entry;
+#[path = "managed_entry.rs"]
+mod managed_entry;
 pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     if data.len() > MAX_XML {
         return Err(bad("manifest too large"));
@@ -628,7 +646,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     let mut meta_seen = BTreeSet::new();
     let mut sdk_seen = false;
     let mut app_seen = false;
-    let mut managed_entries=managed_entry::Entries::default();
+    let mut managed_entries = managed_entry::Entries::default();
     while at < total {
         let (kind, head, size) = chunk(&data[at..])?;
         let c = &data[at..at + size];
@@ -725,7 +743,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                         activity_count: 0,
                         has_activity_alias: false,
                         managed_candidate: None,
-                        resolved_managed_launcher:false,
+                        resolved_managed_launcher: false,
                         explicit_theme: None,
                         native_has_code_false: false,
                         native_route_issue: if !matches!(
@@ -768,8 +786,9 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                 return Err(bad("duplicate application"));
                             }
                             app_seen = true;
-                            m.explicit_theme=match attr(&a,ANDROID_URI,"theme") {
-                              Some(Value::Resource(MetadataReference::Static(id)))=>Some(*id),_=>None,
+                            m.explicit_theme = match attr(&a, ANDROID_URI, "theme") {
+                                Some(Value::Resource(MetadataReference::Static(id))) => Some(*id),
+                                _ => None,
                             };
                             (m.application_enabled, m.application_enabled_resource) =
                                 match attr(&a, ANDROID_URI, "enabled") {
@@ -811,7 +830,8 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                             }
                             if let Some(v) = attr(&a, ANDROID_URI, "name") {
                                 let n = v.text()?;
-                                if matches!(v, Value::Text(_)) && n != "android.app.NativeActivity" {
+                                if matches!(v, Value::Text(_)) && n != "android.app.NativeActivity"
+                                {
                                     let name = if n.starts_with('.') {
                                         format!("{}{}", m.package, n)
                                     } else if n.contains('.') {
@@ -819,8 +839,13 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                     } else {
                                         format!("{}.{}", m.package, n)
                                     };
-                                    if let Some(theme)=attr(&a,ANDROID_URI,"theme"){
-                                        m.explicit_theme=match theme{Value::Resource(MetadataReference::Static(id))=>Some(*id),_=>None};
+                                    if let Some(theme) = attr(&a, ANDROID_URI, "theme") {
+                                        m.explicit_theme = match theme {
+                                            Value::Resource(MetadataReference::Static(id)) => {
+                                                Some(*id)
+                                            }
+                                            _ => None,
+                                        };
                                     }
                                     m.managed_candidate = Some(name.replace('.', "/"));
                                 }
@@ -836,11 +861,19 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                         func_name_resource: None,
                                         lib_name: None,
                                         func_name: None,
-                                        fixed_portrait: match attr(&a, ANDROID_URI, "screenOrientation") {
+                                        fixed_portrait: match attr(
+                                            &a,
+                                            ANDROID_URI,
+                                            "screenOrientation",
+                                        ) {
                                             Some(Value::Int(1)) => Some(true),
                                             Some(Value::Int(0)) => Some(false),
-                                            Some(Value::Text(value)) if value == "portrait" => Some(true),
-                                            Some(Value::Text(value)) if value == "landscape" => Some(false),
+                                            Some(Value::Text(value)) if value == "portrait" => {
+                                                Some(true)
+                                            }
+                                            Some(Value::Text(value)) if value == "landscape" => {
+                                                Some(false)
+                                            }
                                             _ => None,
                                         },
                                     });
@@ -859,21 +892,25 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                 Some(Value::Text(n)) if !n.is_empty() && n.len() <= 255
                                     && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
                             );
-                            if literal_name && matches!(attr(&a, ANDROID_URI, "required"), Some(Value::Bool(false))) {
+                            if literal_name
+                                && matches!(
+                                    attr(&a, ANDROID_URI, "required"),
+                                    Some(Value::Bool(false))
+                                )
+                            {
                                 m.optional_shared_libraries += 1;
                             } else {
                                 m.native_route_issue = Some("required, unresolved or unnamed Android shared library has no configured provider");
                             }
                         }
-                        ("application", "activity-alias", "") if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() => {
+                        ("application", "activity-alias", "")
+                            if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() =>
+                        {
                             m.has_activity_alias = true;
                         }
                         (
                             "application",
-                            "service"
-                            | "receiver"
-                            | "provider"
-                            | "uses-static-library",
+                            "service" | "receiver" | "provider" | "uses-static-library",
                             "",
                         ) if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() => {
                             m.native_route_issue = Some("Android component/alias/library declarations require a broader runtime");
@@ -946,7 +983,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     if !root_closed || !stack.is_empty() || !namespace_stack.is_empty() {
         return Err(bad("incomplete binary manifest"));
     }
-    let mut result=info.ok_or_else(|| bad("manifest not found"))?;
+    let mut result = info.ok_or_else(|| bad("manifest not found"))?;
     managed_entries.finish(&mut result);
     Ok(result)
 }

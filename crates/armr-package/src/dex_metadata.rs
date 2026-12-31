@@ -488,7 +488,9 @@ impl Tables<'_> {
                     .get(index)
                     .filter(|id| u32::from(id.class) == class_id)
                     .ok_or_else(|| bad("DEX field declaration belongs to another class"))?;
-                if (access & STATIC != 0) != (list == 0) { return Err(bad("DEX static/instance field declaration mismatch")); }
+                if (access & STATIC != 0) != (list == 0) {
+                    return Err(bad("DEX static/instance field declaration mismatch"));
+                }
                 if !field_seen.insert(index) {
                     return Err(bad("duplicate declared DEX field"));
                 }
@@ -565,8 +567,12 @@ pub fn parse_dex_metadata(data: &[u8]) -> Result<DexMetadata> {
 // The ordinary inspection path never decodes or executes instructions. Only
 // an explicitly requested diagnostic receives its bounded owned code model.
 struct OwnedTables {
-    types: Vec<String>, strings: Vec<Vec<u16>>, protos: Vec<String>,
-    fields: Vec<FieldId>, methods: Vec<MethodId>, code: Option<Section>,
+    types: Vec<String>,
+    strings: Vec<Vec<u16>>,
+    protos: Vec<String>,
+    fields: Vec<FieldId>,
+    methods: Vec<MethodId>,
+    code: Option<Section>,
 }
 fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
     if data.len() > DEX_METADATA_FILE_CAP {
@@ -780,10 +786,21 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
     }
     output.validate_hierarchy()?;
     let code = tables.code;
-    Ok((output, OwnedTables { types, strings, protos, fields, methods, code }))
+    Ok((
+        output,
+        OwnedTables {
+            types,
+            strings,
+            protos,
+            fields,
+            methods,
+            code,
+        },
+    ))
 }
-
 
 #[path = "dex_managed_image.rs"]
 mod managed_image;
-pub use managed_image::{managed_program_parts, ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef};
+pub use managed_image::{
+    managed_program_parts, ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef,
+};

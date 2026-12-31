@@ -264,7 +264,10 @@ pub fn prepare_launch(
     options: &[OsString],
 ) -> Result<LaunchSpec> {
     if profile.driver == armr_package::GameDriver::ManagedPilot {
-        return Err("This managed profile uses the local console: armr run <id> --wait --trusted-owned-apk".into());
+        return Err(
+            "This managed profile uses the local console: armr run <id> --wait --trusted-owned-apk"
+                .into(),
+        );
     }
     let build = std::path::absolute(library.build_folder()).context("game host build folder")?;
     let executable = host(&build, profile)?;

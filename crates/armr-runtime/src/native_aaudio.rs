@@ -18,7 +18,11 @@ pub struct GuestPlan {
 
 impl GuestPlan {
     const fn empty(kind: u32) -> Self {
-        Self { args: [0; 4], pcm_bytes: 0, kind }
+        Self {
+            args: [0; 4],
+            pcm_bytes: 0,
+            kind,
+        }
     }
 }
 
@@ -43,7 +47,10 @@ pub extern "C" fn armr_aaudio_guest_plan_v1(
         }
         return GuestPlan::empty(IGNORE_ERROR);
     }
-    if !callable || frames > MAX_FRAMES || bytes == 0 || bytes % frames != 0
+    if !callable
+        || frames > MAX_FRAMES
+        || bytes == 0
+        || bytes % frames != 0
         || bytes / frames > MAX_FRAME_BYTES
     {
         return GuestPlan::empty(REJECT_DATA);
@@ -64,7 +71,10 @@ mod tests {
         let p = armr_aaudio_guest_plan_v1(2, 4, 9, 0, 899);
         assert_eq!(p.args, [2, 9, (-899_i64) as u64, 0]);
         assert_eq!((p.kind, p.pcm_bytes), (CALL_ERROR, 0));
-        assert_eq!(armr_aaudio_guest_plan_v1(2, 4, 9, 0, 123).kind, IGNORE_ERROR);
+        assert_eq!(
+            armr_aaudio_guest_plan_v1(2, 4, 9, 0, 123).kind,
+            IGNORE_ERROR
+        );
     }
 
     #[test]
@@ -72,13 +82,19 @@ mod tests {
         let a = armr_aaudio_guest_plan_v1(2, 8, 9, 5, 30);
         assert_eq!(a.args, [2, 9, 0, 5]);
         assert_eq!((a.kind, a.pcm_bytes), (CALL_DATA, 30));
-        assert_eq!(armr_aaudio_guest_plan_v1(2, 8, 9, 4096, 131072).kind, CALL_DATA);
+        assert_eq!(
+            armr_aaudio_guest_plan_v1(2, 8, 9, 4096, 131072).kind,
+            CALL_DATA
+        );
     }
 
     #[test]
     fn partial_frames_and_impossible_frame_strides_do_not_reach_guest() {
         for (frames, bytes) in [(1, 33), (5, 4), (3, 8), (4097, 4097), (3, u32::MAX)] {
-            assert_eq!(armr_aaudio_guest_plan_v1(2, 8, 9, frames, bytes).kind, REJECT_DATA);
+            assert_eq!(
+                armr_aaudio_guest_plan_v1(2, 8, 9, frames, bytes).kind,
+                REJECT_DATA
+            );
         }
         assert_eq!(armr_aaudio_guest_plan_v1(2, 3, 9, 2, 4).kind, REJECT_DATA);
         assert_eq!(armr_aaudio_guest_plan_v1(0, 8, 9, 2, 4).kind, REJECT_DATA);

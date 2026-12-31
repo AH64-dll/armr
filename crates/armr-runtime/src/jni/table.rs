@@ -278,7 +278,10 @@ fn complete_jni_16_layout() {
         }
         // DefineClass (5) is explicitly unsupported. A callable dispatch
         // name does not mean that every possible Android object is modeled.
-        assert_eq!(matches!(entry, Slot::Unsupported(index) if index == n), n == 5);
+        assert_eq!(
+            matches!(entry, Slot::Unsupported(index) if index == n),
+            n == 5
+        );
         if matches!(entry, Slot::Implemented(_)) {
             implemented += 1;
         }

@@ -1,6 +1,6 @@
 //! Local presenter transport: only fixed-sized frames out and bounded pointer
 //! coordinates and focused ASCII key events in. No guest filenames, titles, commands or externally selected executable.
-use armr_dex::{UserInput,Surface, VIEW_HEIGHT, VIEW_WIDTH};
+use armr_dex::{Surface, UserInput, VIEW_HEIGHT, VIEW_WIDTH};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -15,8 +15,10 @@ pub(super) struct Window {
     replay: Vec<UserInput>,
 }
 impl Window {
-    pub(super) fn new(replay:&[UserInput])->Result<Self>{
-        if replay.len()>128 || replay.iter().any(|e|!e.valid()){return Err(error("Invalid managed input rehearsal"));}
+    pub(super) fn new(replay: &[UserInput]) -> Result<Self> {
+        if replay.len() > 128 || replay.iter().any(|e| !e.valid()) {
+            return Err(error("Invalid managed input rehearsal"));
+        }
         Ok(Self {
             child: None,
             reader: None,
@@ -31,7 +33,10 @@ impl Window {
             let mut command = Command::new(p);
             command.arg("--interactive-rgb24");
             for &e in &self.replay {
-                command.arg(match e {UserInput::Tap(x,y)=>format!("{x},{y}"),UserInput::Key(k)=>format!("k{k}")});
+                command.arg(match e {
+                    UserInput::Tap(x, y) => format!("{x},{y}"),
+                    UserInput::Key(k) => format!("k{k}"),
+                });
             }
             let mut child = command
                 .stdin(Stdio::piped())
@@ -68,7 +73,14 @@ impl Window {
             return Err(error("Oversized managed window event"));
         }
         let tokens = answer.split_ascii_whitespace().collect::<Vec<_>>();
-        if let ["key",v]=tokens.as_slice(){let k=v.parse::<u8>().map_err(|_|error("invalid widget key"))?;let e=UserInput::Key(k);if !e.valid(){return Err(error("unexpected widget key"));}return Ok(Some(e));}
+        if let ["key", v] = tokens.as_slice() {
+            let k = v.parse::<u8>().map_err(|_| error("invalid widget key"))?;
+            let e = UserInput::Key(k);
+            if !e.valid() {
+                return Err(error("unexpected widget key"));
+            }
+            return Ok(Some(e));
+        }
         let ["tap", x, y] = tokens.as_slice() else {
             return Err(error("Unknown managed window event"));
         };
@@ -78,7 +90,10 @@ impl Window {
                 .filter(|v| (0..dim as i32).contains(v))
                 .ok_or_else(|| error("Managed window coordinate outside viewport"))
         };
-        Ok(Some(UserInput::Tap(num(x, VIEW_WIDTH)?, num(y, VIEW_HEIGHT)?)))
+        Ok(Some(UserInput::Tap(
+            num(x, VIEW_WIDTH)?,
+            num(y, VIEW_HEIGHT)?,
+        )))
     }
     pub(super) fn finish(&mut self) -> Result<()> {
         if let Some(mut c) = self.child.take() {

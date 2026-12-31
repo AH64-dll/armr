@@ -143,7 +143,9 @@ pub fn stage_apk(
     // Reject unsupported methods before creating any destination.
     for e in entries.iter().filter(|e| keep_entry(&e.name)) {
         if crate::reserved_asset_index_path(&e.name) {
-            return Err(invalid("Archive entry collides with reserved asset import receipt"));
+            return Err(invalid(
+                "Archive entry collides with reserved asset import receipt",
+            ));
         }
         if !matches!(e.method, 0 | 8) {
             return Err(ArmrError::new(
@@ -162,7 +164,7 @@ pub fn stage_apk(
     let payload = destination.join("payload");
     create_root(&payload)?;
     let (mut files_written, mut skipped_foreign) = (0, 0);
-    let mut assets=crate::AssetIndexBuilder::default();
+    let mut assets = crate::AssetIndexBuilder::default();
     for e in &entries {
         if !keep_entry(&e.name) {
             skipped_foreign += 1;
@@ -175,11 +177,14 @@ pub fn stage_apk(
             .open(target)?;
         extract(&mut file, e, &mut output)?;
         output.sync_all()?;
-        assets.record(&e.name,e.method==0,e.plain,e.crc);
+        assets.record(&e.name, e.method == 0, e.plain, e.crc);
         files_written += 1;
     }
-    if let Some(data)=assets.encode() {
-        let mut receipt=OpenOptions::new().create_new(true).write(true).open(payload.join(crate::ASSET_INDEX_NAME))?;
+    if let Some(data) = assets.encode() {
+        let mut receipt = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(payload.join(crate::ASSET_INDEX_NAME))?;
         receipt.write_all(&data)?;
         receipt.sync_all()?;
     }

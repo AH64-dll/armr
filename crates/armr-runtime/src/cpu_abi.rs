@@ -411,31 +411,62 @@ extern "C" fn armr_cpu_sleep(stats: &mut cpu::ImportStats, count: u64, total: u6
 use crate::elf::{Graph as ImageGraph, SessionMapping};
 use std::sync::RwLock as GraphLock;
 #[no_mangle]
-extern "C" fn armr_cpu_mapping_create()->*mut SessionMapping {
-    catch_unwind(||Box::into_raw(Box::new(SessionMapping::default()))).unwrap_or(std::ptr::null_mut())
+extern "C" fn armr_cpu_mapping_create() -> *mut SessionMapping {
+    catch_unwind(|| Box::into_raw(Box::new(SessionMapping::default())))
+        .unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
-unsafe extern "C" fn armr_cpu_mapping_destroy(p:*mut SessionMapping){
-    if !p.is_null(){
+unsafe extern "C" fn armr_cpu_mapping_destroy(p: *mut SessionMapping) {
+    if !p.is_null() {
         // SAFETY: owned by one native CPU session, released after its last operation.
-        drop(unsafe{Box::from_raw(p)});
+        drop(unsafe { Box::from_raw(p) });
     }
 }
 #[no_mangle]
-unsafe extern "C" fn armr_cpu_mapping_read(m:&mut SessionMapping, g:&GraphLock<ImageGraph>, h:&Heap,a:u64,out:*mut u8,n:usize)->u32{
-    if out.is_null() || !(1..=16).contains(&n) || h.contains(a) || a<65536 || a>=0x7fff_ffff_f000{return 0}
-    catch_unwind(AssertUnwindSafe(||{
+unsafe extern "C" fn armr_cpu_mapping_read(
+    m: &mut SessionMapping,
+    g: &GraphLock<ImageGraph>,
+    h: &Heap,
+    a: u64,
+    out: *mut u8,
+    n: usize,
+) -> u32 {
+    if out.is_null()
+        || !(1..=16).contains(&n)
+        || h.contains(a)
+        || a < 65536
+        || a >= 0x7fff_ffff_f000
+    {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: native owner supplied one writable register of n bytes.
-        m.read(g,a,unsafe{std::slice::from_raw_parts_mut(out,n)}) as u32
-    })).unwrap_or(0)
+        m.read(g, a, unsafe { std::slice::from_raw_parts_mut(out, n) }) as u32
+    }))
+    .unwrap_or(0)
 }
 #[no_mangle]
-unsafe extern "C" fn armr_cpu_mapping_write(m:&mut SessionMapping,g:&GraphLock<ImageGraph>,h:&Heap,a:u64,input:*const u8,n:usize)->u32{
-    if input.is_null() || !(1..=16).contains(&n) || h.contains(a) || a<65536 || a>=0x7fff_ffff_f000{return 0}
-    catch_unwind(AssertUnwindSafe(||{
+unsafe extern "C" fn armr_cpu_mapping_write(
+    m: &mut SessionMapping,
+    g: &GraphLock<ImageGraph>,
+    h: &Heap,
+    a: u64,
+    input: *const u8,
+    n: usize,
+) -> u32 {
+    if input.is_null()
+        || !(1..=16).contains(&n)
+        || h.contains(a)
+        || a < 65536
+        || a >= 0x7fff_ffff_f000
+    {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: native owner supplied one readable register of n bytes.
-        m.write(g,a,unsafe{std::slice::from_raw_parts(input,n)}) as u32
-    })).unwrap_or(0)
+        m.write(g, a, unsafe { std::slice::from_raw_parts(input, n) }) as u32
+    }))
+    .unwrap_or(0)
 }
 
 /// The native Android CPU counter is monotonic and shared by every guest thread.

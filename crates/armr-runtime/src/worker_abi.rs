@@ -143,7 +143,7 @@ extern "C" fn armr_workers_call(w: &Arc<Workers>, op: u32, a: u64, b: u64, c: u6
     .unwrap_or(if op < 3 { 5 } else { u64::MAX })
 }
 #[no_mangle]
-extern "C" fn armr_workers_request_exit_v1(w: &Arc<Workers>, code:c_int) {
+extern "C" fn armr_workers_request_exit_v1(w: &Arc<Workers>, code: c_int) {
     w.request_exit(code);
 }
 #[no_mangle]
@@ -154,10 +154,12 @@ extern "C" fn armr_workers_cancellation_requested_v1(w: &Arc<Workers>) -> c_int 
 extern "C" fn armr_workers_exit_status_v1(w: &Arc<Workers>, out: Option<&mut c_int>) -> c_int {
     match w.exit_code() {
         Some(code) => {
-            if let Some(out)=out { *out=code; }
+            if let Some(out) = out {
+                *out = code;
+            }
             1
         }
-        None => 0
+        None => 0,
     }
 }
 #[no_mangle]

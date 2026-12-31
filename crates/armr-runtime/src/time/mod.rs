@@ -118,7 +118,9 @@ fn sleep(c: &mut Call, micros: bool) -> Outcome {
 // The dispatch contract distinguishes an invalid clock number (guest
 // EINVAL) from a broken output pointer (diagnostic plus guest EFAULT).
 fn bad_output(c: &Call, kind: &str) -> Outcome {
-    if !c.raw_kernel { c.host.set_errno(14); }
+    if !c.raw_kernel {
+        c.host.set_errno(14);
+    }
     Err(format!("bionic {kind} output is invalid"))
 }
 pub fn dispatch(c: &mut Call, name: &str) -> Outcome {

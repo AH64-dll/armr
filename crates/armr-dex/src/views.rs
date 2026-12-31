@@ -11,11 +11,14 @@ pub(super) enum Kind {
     Params,
 }
 pub(super) fn view_type(p: &ManagedProgram, id: u16) -> Result<Kind> {
-    match p.types.get(usize::from(id)).map(String::as_str){
- Some("Landroid/widget/TextView;")=>Ok(Kind::Text),Some("Landroid/view/View;")=>Ok(Kind::Base),Some("Landroid/widget/FrameLayout;")=>Ok(Kind::Frame),
- Some("Landroid/widget/FrameLayout$LayoutParams;")=>Ok(Kind::Params),
- Some(_)=>Err(unsupported("unmodeled managed Android View class")),
- None=>Err(invalid("invalid DEX new-instance type index"))}
+    match p.types.get(usize::from(id)).map(String::as_str) {
+        Some("Landroid/widget/TextView;") => Ok(Kind::Text),
+        Some("Landroid/view/View;") => Ok(Kind::Base),
+        Some("Landroid/widget/FrameLayout;") => Ok(Kind::Frame),
+        Some("Landroid/widget/FrameLayout$LayoutParams;") => Ok(Kind::Params),
+        Some(_) => Err(unsupported("unmodeled managed Android View class")),
+        None => Err(invalid("invalid DEX new-instance type index")),
+    }
 }
 #[derive(Clone, Copy, Debug)]
 struct Spec {
@@ -43,31 +46,60 @@ pub(super) struct Views {
     focused: Option<usize>,
 }
 impl Views {
-    pub(super) fn inflate_weighted(&mut self,l:armr_package::WeightedLayout)->Result<usize>{
-        if self.heap.len()+1+l.children.len()>96 { return Err(unsupported("managed View object budget exceeded")); }
-        let top=self.allocate(Kind::Linear)?;self.initialize(top,Kind::Linear)?;self.heap[top].argb=Some(l.background);
-        let mut weights=Vec::with_capacity(l.children.len());
-        for child in l.children {
-            let i=self.allocate(Kind::Base)?;self.initialize(i,Kind::Base)?;
-            self.heap[i].argb=Some(child.color); self.heap[i].view_id=child.id;self.heap[i].parent=Some(top);
-            weights.push((i,child.weight));
+    pub(super) fn inflate_weighted(&mut self, l: armr_package::WeightedLayout) -> Result<usize> {
+        if self.heap.len() + 1 + l.children.len() > 96 {
+            return Err(unsupported("managed View object budget exceeded"));
         }
-        self.heap[top].weighted=Some((l.horizontal,weights));Ok(top)
+        let top = self.allocate(Kind::Linear)?;
+        self.initialize(top, Kind::Linear)?;
+        self.heap[top].argb = Some(l.background);
+        let mut weights = Vec::with_capacity(l.children.len());
+        for child in l.children {
+            let i = self.allocate(Kind::Base)?;
+            self.initialize(i, Kind::Base)?;
+            self.heap[i].argb = Some(child.color);
+            self.heap[i].view_id = child.id;
+            self.heap[i].parent = Some(top);
+            weights.push((i, child.weight));
+        }
+        self.heap[top].weighted = Some((l.horizontal, weights));
+        Ok(top)
     }
-    pub(super) fn inflated_text(&mut self,label:armr_package::AndroidTextLayout)->Result<usize>{
-        let i=self.allocate(Kind::Base)?;self.initialize(i,Kind::Base)?;
+    pub(super) fn inflated_text(
+        &mut self,
+        label: armr_package::AndroidTextLayout,
+    ) -> Result<usize> {
+        let i = self.allocate(Kind::Base)?;
+        self.initialize(i, Kind::Base)?;
         // ARMR preview theme, not a platform theme or an Android IME.
-        self.heap[i].argb=Some(0xfff9f9f9);self.heap[i].view_id=label.id;
-        self.heap[i].label=Some(label); Ok(i)
+        self.heap[i].argb = Some(0xfff9f9f9);
+        self.heap[i].view_id = label.id;
+        self.heap[i].label = Some(label);
+        Ok(i)
     }
-    pub(super) fn text(&mut self,i:usize,s:&str)->Result<()> {
-        if !self.class_is(i,"android/widget/TextView")? || s.len()>2048 {return Err(unsupported("invalid TextView receiver or text exceeds preview budget"))}
-        if let Some(l)=self.heap[i].label.as_mut(){l.text=s.to_owned();return Ok(())}
-        let label=armr_package::AndroidTextLayout{text:s.to_owned(),sp:14,id:self.heap[i].view_id,editable:false};
-        self.heap[i].label=Some(label);Ok(())
+    pub(super) fn text(&mut self, i: usize, s: &str) -> Result<()> {
+        if !self.class_is(i, "android/widget/TextView")? || s.len() > 2048 {
+            return Err(unsupported(
+                "invalid TextView receiver or text exceeds preview budget",
+            ));
+        }
+        if let Some(l) = self.heap[i].label.as_mut() {
+            l.text = s.to_owned();
+            return Ok(());
+        }
+        let label = armr_package::AndroidTextLayout {
+            text: s.to_owned(),
+            sp: 14,
+            id: self.heap[i].view_id,
+            editable: false,
+        };
+        self.heap[i].label = Some(label);
+        Ok(())
     }
-    pub(super) fn is_initialized_view(&self,i:usize)->bool {
-        self.heap.get(i).is_some_and(|v|v.initialized && matches!(v.kind,Kind::Base|Kind::Frame|Kind::Linear|Kind::Text))
+    pub(super) fn is_initialized_view(&self, i: usize) -> bool {
+        self.heap.get(i).is_some_and(|v| {
+            v.initialized && matches!(v.kind, Kind::Base | Kind::Frame | Kind::Linear | Kind::Text)
+        })
     }
     pub(super) fn allocate(&mut self, kind: Kind) -> Result<usize> {
         if self.heap.len() >= 96 {
@@ -136,28 +168,45 @@ impl Views {
     /// Search the actual hierarchy, not the drawn/clipped rectangle list:
     /// detached roots may be searched on their own; duplicate IDs resolve
     /// parent first, then children in insertion order, independent of size.
-    pub(super) fn find(&self, root:Option<usize>, id:i32)->Result<Option<usize>> {
-        let Some(start)=root.or(self.content) else {return Ok(None)};
+    pub(super) fn find(&self, root: Option<usize>, id: i32) -> Result<Option<usize>> {
+        let Some(start) = root.or(self.content) else {
+            return Ok(None);
+        };
         self.live(start)?;
-        if id<0 {return Ok(None)}
-        let mut todo=vec![start];
-        while let Some(i)=todo.pop() {
-            let v=self.live(i)?;
-            if v.view_id==id{return Ok(Some(i))}
-            todo.extend(v.children.iter().rev().map(|v|v.0));
-            if let Some((_,cells))=&v.weighted{todo.extend(cells.iter().rev().map(|v|v.0));}
+        if id < 0 {
+            return Ok(None);
+        }
+        let mut todo = vec![start];
+        while let Some(i) = todo.pop() {
+            let v = self.live(i)?;
+            if v.view_id == id {
+                return Ok(Some(i));
+            }
+            todo.extend(v.children.iter().rev().map(|v| v.0));
+            if let Some((_, cells)) = &v.weighted {
+                todo.extend(cells.iter().rev().map(|v| v.0));
+            }
         }
         Ok(None)
     }
-    pub(super) fn class_is(&self,i:usize,name:&str)->Result<bool>{
-        let v=self.heap.get(i).filter(|v|v.initialized).ok_or_else(||invalid("uninitialized object in reference operation"))?;
-        if v.kind==Kind::Params{return Ok(false)}
-        let editable=v.label.as_ref().is_some_and(|t|t.editable);
+    pub(super) fn class_is(&self, i: usize, name: &str) -> Result<bool> {
+        let v = self
+            .heap
+            .get(i)
+            .filter(|v| v.initialized)
+            .ok_or_else(|| invalid("uninitialized object in reference operation"))?;
+        if v.kind == Kind::Params {
+            return Ok(false);
+        }
+        let editable = v.label.as_ref().is_some_and(|t| t.editable);
         Ok(match name {
-            "android/view/View"=>true, "android/view/ViewGroup"=>matches!(v.kind,Kind::Frame|Kind::Linear),
-            "android/widget/LinearLayout"=>v.kind==Kind::Linear, "android/widget/FrameLayout"=>v.kind==Kind::Frame,
-            "android/widget/TextView"=>v.kind==Kind::Text || v.label.is_some(), "android/widget/EditText"=>editable,
-            _=>false
+            "android/view/View" => true,
+            "android/view/ViewGroup" => matches!(v.kind, Kind::Frame | Kind::Linear),
+            "android/widget/LinearLayout" => v.kind == Kind::Linear,
+            "android/widget/FrameLayout" => v.kind == Kind::Frame,
+            "android/widget/TextView" => v.kind == Kind::Text || v.label.is_some(),
+            "android/widget/EditText" => editable,
+            _ => false,
         })
     }
     pub(super) fn id(&self, i: usize) -> Result<i32> {
@@ -188,21 +237,35 @@ impl Views {
                     .then_some(id)
             })
     }
-    pub(super) fn focus_at(&mut self,x:i32,y:i32){
-        self.focused=self.content.filter(|i| self.heap[*i].label.as_ref().is_some_and(|t|t.editable) && (0..crate::VIEW_WIDTH as i32).contains(&x) && (0..crate::VIEW_HEIGHT as i32).contains(&y));
+    pub(super) fn focus_at(&mut self, x: i32, y: i32) {
+        self.focused = self.content.filter(|i| {
+            self.heap[*i].label.as_ref().is_some_and(|t| t.editable)
+                && (0..crate::VIEW_WIDTH as i32).contains(&x)
+                && (0..crate::VIEW_HEIGHT as i32).contains(&y)
+        });
     }
-    pub(super) fn key(&mut self,k:u8)->Result<()>{
-        let Some(t)=self.focused.and_then(|i|self.heap.get_mut(i)).and_then(|o|o.label.as_mut()) else{return Ok(());};
-        if k==8 {t.text.pop();}
-        else if (32..127).contains(&k) && t.text.len()<2048 {t.text.push(char::from(k));}
-        else if t.text.len()>=2048 {return Err(unsupported("managed text length budget exceeded"));}
+    pub(super) fn key(&mut self, k: u8) -> Result<()> {
+        let Some(t) = self
+            .focused
+            .and_then(|i| self.heap.get_mut(i))
+            .and_then(|o| o.label.as_mut())
+        else {
+            return Ok(());
+        };
+        if k == 8 {
+            t.text.pop();
+        } else if (32..127).contains(&k) && t.text.len() < 2048 {
+            t.text.push(char::from(k));
+        } else if t.text.len() >= 2048 {
+            return Err(unsupported("managed text length budget exceeded"));
+        }
         Ok(())
     }
     pub(super) fn attach(&mut self, i: usize) -> Result<()> {
         if self.live(i)?.parent.is_some() {
             return Err(invalid("View already has a parent"));
         }
-        self.focused=None;
+        self.focused = None;
         self.content = Some(i);
         Ok(())
     }
@@ -304,18 +367,27 @@ fn layout(objects: &[Object], root: usize, canvas: Rect) -> Vec<(usize, Rect, Re
             continue;
         }
         out.push((id, rect, clip));
-        if let Some((horizontal,cells))=&objects[id].weighted {
-            let mut extent=if *horizontal{rect.w}else{rect.h};
-            let mut total:i32=cells.iter().map(|(_,w)|i32::from(*w)).sum();
-            let mut consumed=0;
-            let mut children=Vec::with_capacity(cells.len());
-            for &(child,w) in cells {
+        if let Some((horizontal, cells)) = &objects[id].weighted {
+            let mut extent = if *horizontal { rect.w } else { rect.h };
+            let mut total: i32 = cells.iter().map(|(_, w)| i32::from(*w)).sum();
+            let mut consumed = 0;
+            let mut children = Vec::with_capacity(cells.len());
+            for &(child, w) in cells {
                 // Positive bounded integer weights; use remaining space/weight,
                 // as LinearLayout does, assigning the integer remainder to later children.
-                let span=(i64::from(extent)*i64::from(w)/i64::from(total)) as i32;
-                let mut sub=rect;
-                if *horizontal{sub.x+=consumed;sub.w=span;}else{sub.y+=consumed;sub.h=span;}
-                children.push((child,sub,clip));extent-=span;total-=i32::from(w);consumed+=span;
+                let span = (i64::from(extent) * i64::from(w) / i64::from(total)) as i32;
+                let mut sub = rect;
+                if *horizontal {
+                    sub.x += consumed;
+                    sub.w = span;
+                } else {
+                    sub.y += consumed;
+                    sub.h = span;
+                }
+                children.push((child, sub, clip));
+                extent -= span;
+                total -= i32::from(w);
+                consumed += span;
             }
             todo.extend(children.into_iter().rev());
         }
@@ -332,31 +404,57 @@ fn allocated(size: usize) -> Result<Vec<u8>> {
     b.resize(size, 0);
     Ok(b)
 }
-mod glyphs { include!("text_glyphs.rs"); }
-fn draw_label(pixels:&mut [u8],stride:u32,clip:Rect,label:&armr_package::AndroidTextLayout)->Result<usize>{
-    let glyphs=include_bytes!("text-glyphs.bin"); let size=i32::from(label.sp);
-    let sx=|n:i32| (n*size+12)/24;
-    let (mut x,mut y)=(clip.x+5,clip.y+4);let mut work=0;
+mod glyphs {
+    include!("text_glyphs.rs");
+}
+fn draw_label(
+    pixels: &mut [u8],
+    stride: u32,
+    clip: Rect,
+    label: &armr_package::AndroidTextLayout,
+) -> Result<usize> {
+    let glyphs = include_bytes!("text-glyphs.bin");
+    let size = i32::from(label.sp);
+    let sx = |n: i32| (n * size + 12) / 24;
+    let (mut x, mut y) = (clip.x + 5, clip.y + 4);
+    let mut work = 0;
     for c in label.text.bytes() {
-        if c==b'\n' {x=clip.x+5;y+=sx(30);continue;}
-        if !(32..127).contains(&c) {return Err(unsupported("text preview supports printable ASCII only"));}
-        let g=(c-32) as usize;let advance=sx(i32::from(glyphs::WIDTHS[g])).max(1);
-        if x+advance>clip.x+clip.w && x>clip.x+5 {x=clip.x+5;y+=sx(30);}
-        if y>=clip.y+clip.h {break;}
-        for yy in 0..sx(30).min(clip.y+clip.h-y).max(0) {
-            for xx in 0..sx(26).min(clip.x+clip.w-x).max(0) {
-                let index=g*26*30+((yy*24/size) as usize).min(29)*26+((xx*24/size) as usize).min(25);
-                let alpha=u32::from(glyphs[index]);
-                let out=(((y+yy) as usize)*(stride as usize)+(x+xx) as usize)*3;
-                for v in &mut pixels[out..out+3]{*v=((u32::from(*v)*(255-alpha)+26*alpha+127)/255) as u8;}
-                work+=1;
+        if c == b'\n' {
+            x = clip.x + 5;
+            y += sx(30);
+            continue;
+        }
+        if !(32..127).contains(&c) {
+            return Err(unsupported("text preview supports printable ASCII only"));
+        }
+        let g = (c - 32) as usize;
+        let advance = sx(i32::from(glyphs::WIDTHS[g])).max(1);
+        if x + advance > clip.x + clip.w && x > clip.x + 5 {
+            x = clip.x + 5;
+            y += sx(30);
+        }
+        if y >= clip.y + clip.h {
+            break;
+        }
+        for yy in 0..sx(30).min(clip.y + clip.h - y).max(0) {
+            for xx in 0..sx(26).min(clip.x + clip.w - x).max(0) {
+                let index = g * 26 * 30
+                    + ((yy * 24 / size) as usize).min(29) * 26
+                    + ((xx * 24 / size) as usize).min(25);
+                let alpha = u32::from(glyphs[index]);
+                let out = (((y + yy) as usize) * (stride as usize) + (x + xx) as usize) * 3;
+                for v in &mut pixels[out..out + 3] {
+                    *v = ((u32::from(*v) * (255 - alpha) + 26 * alpha + 127) / 255) as u8;
+                }
+                work += 1;
             }
         }
-        x+=advance;
+        x += advance;
     }
     Ok(work)
 }
-#[path="shaped_text.rs"] mod shaped_text;
+#[path = "shaped_text.rs"]
+mod shaped_text;
 impl Surface {
     /// RGB24, row-major top down; fully transparent holes require an Android window
     /// theme, which we refuse for the root instead of inventing a background.
@@ -367,14 +465,17 @@ impl Surface {
         {
             return Err(invalid("managed surface dimensions outside budget"));
         }
-        let preview_matte=self.objects[self.root].kind==Kind::Text && self.objects[self.root].argb.is_none();
+        let preview_matte =
+            self.objects[self.root].kind == Kind::Text && self.objects[self.root].argb.is_none();
         if !preview_matte && self.objects[self.root].argb.is_none_or(|v| v >> 24 != 255) {
             return Err(unsupported(
                 "this background requires Android theme/transparency composition",
             ));
         }
         let mut pixels = allocated((w * h * 3) as usize)?;
-        if preview_matte {pixels.fill(249);} // existing ARMR neutral content-preview palette; no simulated OS chrome
+        if preview_matte {
+            pixels.fill(249);
+        } // existing ARMR neutral content-preview palette; no simulated OS chrome
         let canvas = Rect {
             x: 0,
             y: 0,
@@ -409,9 +510,15 @@ impl Surface {
                     }
                 }
             }
-            if let Some(label)=&obj.label {
-                let spent=if obj.kind==Kind::Text || !label.text.is_ascii() {shaped_text::draw(&mut pixels,w,rect,clip,label)?} else {draw_label(&mut pixels,w,clip,label)?};
-                budget=budget.checked_sub(spent).ok_or_else(||unsupported("managed glyph budget exceeded"))?;
+            if let Some(label) = &obj.label {
+                let spent = if obj.kind == Kind::Text || !label.text.is_ascii() {
+                    shaped_text::draw(&mut pixels, w, rect, clip, label)?
+                } else {
+                    draw_label(&mut pixels, w, clip, label)?
+                };
+                budget = budget
+                    .checked_sub(spent)
+                    .ok_or_else(|| unsupported("managed glyph budget exceeded"))?;
             }
         }
         Ok(pixels)

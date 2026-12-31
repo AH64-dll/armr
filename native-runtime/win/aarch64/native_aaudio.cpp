@@ -5,7 +5,6 @@
 #include "bionic_threads.h"
 #include "../../../crates/armr-runtime/include/armr_native_aaudio.h"
 #include <algorithm>
-#include <future>
 #include <vector>
 #include <string_view>
 #include "../../../crates/armr-audio-host/include/armr_aaudio.h"
@@ -41,6 +40,12 @@ bool NativeAAudio::RegisterImports(Aarch64ImportRegistry* registry, std::string*
     callbacks_=heap_ && threads_ && api_->size>=offsetof(ArmrAAudioApi,enable_errors) && api_->enable_callbacks &&
         api_->is_callback && api_->next_callback && api_->finish_callback;
     if (callbacks_) {
+        worker_=armr_aaudio_worker_new_v1();
+        if (!worker_) {
+            if (error) *error="cannot create AAudio callback coordinator";
+            Shutdown();
+            return false;
+        }
         api_->enable_callbacks(session_);
         if(api_->size>=sizeof(ArmrAAudioApi) && api_->enable_errors && api_->builder_needs_monitor)
             api_->enable_errors(session_);
@@ -89,22 +94,22 @@ bool NativeAAudio::RegisterImports(Aarch64ImportRegistry* registry, std::string*
 }
 
 bool NativeAAudio::EnsureWorker() noexcept {
+    if (closed_.load() || !worker_) return false;
+    return armr_aaudio_worker_start_v1(worker_,this,[](void* context,const void* cookie) noexcept {
+        static_cast<NativeAAudio*>(context)->RunWorker(cookie);
+    }) != 0;
+}
+
+void NativeAAudio::RunWorker(const void* cookie) noexcept {
     try {
-        std::lock_guard guard(worker_lock_);
-        if (closed_.load() || worker_failed_.load()) return false;
-        if (worker_.joinable()) return true;
-        std::promise<bool> started;
-        auto ready=started.get_future();
-        worker_=std::thread([this,signal=std::move(started)]() mutable {
-            bool entered=false; std::string error;
-            try {
-                const bool ok=threads_->RunManagedGuestLoop(
+        std::string error;
+        (void)threads_->RunManagedGuestLoop(
                     [&](const BionicThreads::GuestCall& execute,std::string* why) {
                         struct Scratch {
                             GuestHeap* heap; uint64_t guest=0; std::vector<uint8_t> bytes;
                             ~Scratch(){if(guest) (void)heap->ReleasePinned(guest,nullptr);}
                         } scratch{heap_,0,{}};
-                        entered=true;signal.set_value(true);
+                        armr_aaudio_worker_ready_v1(cookie);
                         uint64_t last=0;
                         for (;;) {
                             ArmrAAudioWork work{};
@@ -146,16 +151,14 @@ bool NativeAAudio::EnsureWorker() noexcept {
                             ticket.done=true;
                         }
                     },&error);
-                if(!ok)worker_failed_.store(true);
-            } catch(...) {worker_failed_.store(true);}
-            if(!entered)signal.set_value(false);
-        });
-        return ready.get();
-    } catch(...) {return false;}
+    } catch (...) {
+        // Returning ends the Rust worker and wakes all blocked starters.
+    }
 }
 
 void NativeAAudio::Shutdown() noexcept {
     if (closed_.exchange(true)) return;
+    armr_aaudio_worker_seal_v1(worker_);
     // Wake pending writes/state waits before excluding in-flight handlers.
     // Neither a callback nor a guest memory reference survives shutdown.
     {
@@ -163,12 +166,12 @@ void NativeAAudio::Shutdown() noexcept {
         if (session_) api_->cancel(session_);
     }
     // No exclusive gate while guest callbacks may still be returning from getters.
-    std::thread joining;
-    { std::lock_guard w(worker_lock_); if(worker_.joinable()) joining=std::move(worker_); }
-    if(joining.joinable()) joining.join();
+    armr_aaudio_worker_join_v1(worker_);
     std::unique_lock guard(gate_);
     if (session_) api_->close(session_);
     session_ = nullptr;
+    armr_aaudio_worker_free_v1(worker_);
+    worker_ = nullptr;
 }
 NativeAAudio::~NativeAAudio() noexcept { Shutdown(); }
 } // namespace isomr

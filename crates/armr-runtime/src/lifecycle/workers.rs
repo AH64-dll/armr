@@ -5,7 +5,10 @@ use super::sort::Sort;
 use crate::abi::worker_abi::Native;
 use std::{
     collections::HashMap,
-    sync::{atomic::{AtomicU64,Ordering}, Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -27,18 +30,27 @@ struct Record {
 #[derive(Default)]
 struct Exit(AtomicU64);
 impl Exit {
-    const CLOSING:u64 = 1<<32;
-    const REQUESTED:u64 = 2<<32;
-    fn cancelled(&self)->bool { self.0.load(Ordering::Acquire)!=0 }
-    fn code(&self)->Option<i32> {
-        let word=self.0.load(Ordering::Acquire);
-        ((word & Self::REQUESTED)!=0).then_some(word as u32 as i32)
+    const CLOSING: u64 = 1 << 32;
+    const REQUESTED: u64 = 2 << 32;
+    fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
     }
-    fn request(&self, code:i32) {
-        let _=self.0.compare_exchange(0,Self::REQUESTED | u64::from(code as u32),Ordering::AcqRel,Ordering::Acquire);
+    fn code(&self) -> Option<i32> {
+        let word = self.0.load(Ordering::Acquire);
+        ((word & Self::REQUESTED) != 0).then_some(word as u32 as i32)
+    }
+    fn request(&self, code: i32) {
+        let _ = self.0.compare_exchange(
+            0,
+            Self::REQUESTED | u64::from(code as u32),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
     fn close(&self) {
-        let _=self.0.compare_exchange(0,Self::CLOSING,Ordering::AcqRel,Ordering::Acquire);
+        let _ = self
+            .0
+            .compare_exchange(0, Self::CLOSING, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 pub struct Workers {
@@ -194,15 +206,23 @@ impl Workers {
         let Some(handle) = self.native.host().threads().and_then(|t| t.storage()) else {
             return false;
         };
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).records
-            .get(&handle).is_some_and(|record| record.result.is_none())
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .records
+            .get(&handle)
+            .is_some_and(|record| record.result.is_none())
     }
     /// Blocking guest imports and CPU boundaries see the same cancellation.
-    pub(crate) fn is_exiting(&self) -> bool { self.exit.cancelled() }
-    pub(crate) fn exit_code(&self) -> Option<i32> { self.exit.code() }
+    pub(crate) fn is_exiting(&self) -> bool {
+        self.exit.cancelled()
+    }
+    pub(crate) fn exit_code(&self) -> Option<i32> {
+        self.exit.code()
+    }
     /// Publish the first terminal cause under the admission lock. No
     /// worker can be admitted after the process terminal outcome.
-    pub(crate) fn request_exit(&self, code:i32) {
+    pub(crate) fn request_exit(&self, code: i32) {
         let _guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.exit.request(code);
         self.changed.notify_all();
@@ -210,8 +230,8 @@ impl Workers {
     // Keep worker admission locked while sealing the actual thread
     // registry. A racing attachment/creation either refuses closure
     // without changing either gate, or is rejected afterward.
-    pub(crate) fn seal_orderly(&self, threads: &crate::threads::Threads) -> Result<(),String> {
-        let state = self.state.lock().unwrap_or_else(|e|e.into_inner());
+    pub(crate) fn seal_orderly(&self, threads: &crate::threads::Threads) -> Result<(), String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.active != 0 || !state.records.is_empty() {
             return Err("bionic runtime still has guest workers".into());
         }
@@ -221,7 +241,9 @@ impl Workers {
     }
     pub fn begin_exit(&self) -> Option<usize> {
         let mut state = self.state.lock().unwrap();
-        if state.cleanup_started { return None; }
+        if state.cleanup_started {
+            return None;
+        }
         state.cleanup_started = true;
         self.exit.close();
         Some(state.records.len())
@@ -258,22 +280,22 @@ mod tests {
     use super::Exit;
     #[test]
     fn exit_status_is_first_cause_and_zero_is_a_real_status() {
-        let exit=Exit::default();
-        assert_eq!(exit.code(),None);
+        let exit = Exit::default();
+        assert_eq!(exit.code(), None);
         assert!(!exit.cancelled());
         exit.request(0);
         exit.request(8);
         exit.close();
-        assert_eq!(exit.code(),Some(0));
+        assert_eq!(exit.code(), Some(0));
         assert!(exit.cancelled());
-        let error=Exit::default();
+        let error = Exit::default();
         error.request(-141);
         error.request(0);
-        assert_eq!(error.code(),Some(-141));
-        let cleanup=Exit::default();
+        assert_eq!(error.code(), Some(-141));
+        let cleanup = Exit::default();
         cleanup.close();
         cleanup.request(0);
         assert!(cleanup.cancelled());
-        assert_eq!(cleanup.code(),None);
+        assert_eq!(cleanup.code(), None);
     }
 }

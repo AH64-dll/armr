@@ -23,7 +23,8 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x52..=0x5f
         | 0x16
         | 0x19
-        | 0x1f | 0x20
+        | 0x1f
+        | 0x20
         | 0x22
         | 0x23
         | 0x44
@@ -53,23 +54,37 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
 /// DEX tables are aligned *data* inside code_items, not instructions. Return
 /// their total bounded extent so admission never reads data as a method call.
 pub fn managed_item_span(code: &[u16], at: usize) -> Result<(usize, bool)> {
-    let bad = || ArmrError::new(ErrorKind::InvalidInput, "invalid DEX instruction or switch payload extent");
+    let bad = || {
+        ArmrError::new(
+            ErrorKind::InvalidInput,
+            "invalid DEX instruction or switch payload extent",
+        )
+    };
     let w = *code.get(at).ok_or_else(bad)?;
     let data = matches!(w, 0x0100 | 0x0200 | 0x0300);
     let width = if data {
-        if at % 2 != 0 { return Err(bad()); }
-        let n = usize::from(*code.get(at+1).ok_or_else(bad)?);
+        if at % 2 != 0 {
+            return Err(bad());
+        }
+        let n = usize::from(*code.get(at + 1).ok_or_else(bad)?);
         match w {
-            0x0100=>4+2*n,0x0200=>2+4*n,
-            _=>{
-                if !matches!(n,1|2|4){return Err(bad());}
-                let count=usize::from(*code.get(at+2).ok_or_else(bad)?)|
-                    (usize::from(*code.get(at+3).ok_or_else(bad)?)<<16);
-                let bytes=n.checked_mul(count).ok_or_else(bad)?;
+            0x0100 => 4 + 2 * n,
+            0x0200 => 2 + 4 * n,
+            _ => {
+                if !matches!(n, 1 | 2 | 4) {
+                    return Err(bad());
+                }
+                let count = usize::from(*code.get(at + 2).ok_or_else(bad)?)
+                    | (usize::from(*code.get(at + 3).ok_or_else(bad)?) << 16);
+                let bytes = n.checked_mul(count).ok_or_else(bad)?;
                 4usize.checked_add(bytes.div_ceil(2)).ok_or_else(bad)?
             }
         }
-    } else { managed_instruction_width(w)? };
-    if width > code.len()-at {return Err(bad());}
-    Ok((width,data))
+    } else {
+        managed_instruction_width(w)?
+    };
+    if width > code.len() - at {
+        return Err(bad());
+    }
+    Ok((width, data))
 }

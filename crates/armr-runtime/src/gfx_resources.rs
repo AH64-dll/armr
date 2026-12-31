@@ -74,7 +74,10 @@ pub unsafe extern "C" fn armr_resource_dispatch_v1(
             // Every standard supported buffer parameter is one scalar.
             // Unknown extension selectors must not write into a guessed
             // scalar scratch value.
-            if !matches!(args[1], 0x8764 | 0x8765 | 0x88bb | 0x88bc | 0x911f | 0x9120 | 0x9121 | 0x821f | 0x8220) {
+            if !matches!(
+                args[1],
+                0x8764 | 0x8765 | 0x88bb | 0x88bc | 0x911f | 0x9120 | 0x9121 | 0x821f | 0x8220
+            ) {
                 return INVALID_ENUM;
             }
             if op == 3 {

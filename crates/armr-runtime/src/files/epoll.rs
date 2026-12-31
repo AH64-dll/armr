@@ -245,7 +245,8 @@ impl Files {
         })?;
         let pipe = matches!(file.source, Source::Reader(_));
         match &file.source {
-            Source::Reader(_) | Source::Event(_) | Source::Timer(_) | Source::ActivitySignal(_) => {}
+            Source::Reader(_) | Source::Event(_) | Source::Timer(_) | Source::ActivitySignal(_) => {
+            }
             #[cfg(unix)]
             Source::Writer(_) => {}
             #[cfg(windows)]

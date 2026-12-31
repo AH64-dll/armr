@@ -567,9 +567,16 @@ impl<M: super::arrays::Memory> Session<'_, M> {
                         return Ok(bits(DEAD_OBJECT));
                     }
                     let left = f32::from_bits(arg(0)? as u32);
-                    let right = if name == "setVolume" { left } else { f32::from_bits(arg(1)? as u32) };
+                    let right = if name == "setVolume" {
+                        left
+                    } else {
+                        f32::from_bits(arg(1)? as u32)
+                    };
                     if left.is_nan() || right.is_nan() {
-                        return Ok(Reply::Throw("java/lang/IllegalArgumentException", "NaN AudioTrack gain"));
+                        return Ok(Reply::Throw(
+                            "java/lang/IllegalArgumentException",
+                            "NaN AudioTrack gain",
+                        ));
                     }
                     let (left, right) = (left.clamp(0.0, 1.0), right.clamp(0.0, 1.0));
                     if let Some(set) = self.store.audio_tracks.channel_gains {
@@ -580,7 +587,9 @@ impl<M: super::arrays::Memory> Session<'_, M> {
                             _ => return Ok(bits(INVALID_OPERATION)),
                         }
                     }
-                    if left != right { return Ok(bits(INVALID_OPERATION)); }
+                    if left != right {
+                        return Ok(bits(INVALID_OPERATION));
+                    }
                     let gain = left;
                     let mb = if gain == 0.0 {
                         -9600

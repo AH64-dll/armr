@@ -195,13 +195,23 @@ impl PackageResources {
             .filter(|s| !s.styled)
             .map(|s| s.text)
     }
-    pub(crate) fn solid_color(&self,id:u32,locale:Option<ResourceLocale>)->Option<u32>{
-        if !self.paint_types.contains(&((id>>16)&255)){return None;}
-        match self.resolve(id,false,locale,Some(true))?{Value::Color(c)=>Some(c),_=>None}
+    pub(crate) fn solid_color(&self, id: u32, locale: Option<ResourceLocale>) -> Option<u32> {
+        if !self.paint_types.contains(&((id >> 16) & 255)) {
+            return None;
+        }
+        match self.resolve(id, false, locale, Some(true))? {
+            Value::Color(c) => Some(c),
+            _ => None,
+        }
     }
-    pub(crate) fn window_color(&self,id:u32,locale:Option<ResourceLocale>)->Option<u32>{
-        if self.style_type != Some((id>>16)&255){return None;}
-        match self.resolve(id,false,locale,Some(true))?{Value::StyleWindowColor(c) if c>>24==255=>Some(c),_=>None}
+    pub(crate) fn window_color(&self, id: u32, locale: Option<ResourceLocale>) -> Option<u32> {
+        if self.style_type != Some((id >> 16) & 255) {
+            return None;
+        }
+        match self.resolve(id, false, locale, Some(true))? {
+            Value::StyleWindowColor(c) if c >> 24 == 255 => Some(c),
+            _ => None,
+        }
     }
     pub fn package(&self) -> &str {
         &self.package
@@ -259,8 +269,11 @@ impl PackageResources {
         locale: Option<ResourceLocale>,
         landscape: Option<bool>,
     ) -> Option<ResourceText<'_>> {
-        let ty=(id>>16)&255;
-        if self.layout_type==Some(ty) || self.style_type==Some(ty) || self.paint_types.contains(&ty) {
+        let ty = (id >> 16) & 255;
+        if self.layout_type == Some(ty)
+            || self.style_type == Some(ty)
+            || self.paint_types.contains(&ty)
+        {
             return None;
         }
         self.raw_text(id, invariant, locale, landscape)
@@ -444,10 +457,10 @@ fn simple_entry(bytes: &[u8], keys: usize, strings: usize) -> Result<Value> {
             sub(bytes, 0, size + count * 12)?;
             // One explicit opaque windowBackground overrides the inherited value.
             // No guessing complex themes, drawables, aliases, or platform defaults.
-            if count==1 && u32at(bytes,size)?==0x01010054 {
-                let typed=sub(bytes,size+4,8)?;
-                if u16at(typed,0)?==8 && typed[2]==0 && (0x1c..=0x1f).contains(&typed[3]) {
-                    return Ok(Value::StyleWindowColor(u32at(typed,4)?));
+            if count == 1 && u32at(bytes, size)? == 0x01010054 {
+                let typed = sub(bytes, size + 4, 8)?;
+                if u16at(typed, 0)? == 8 && typed[2] == 0 && (0x1c..=0x1f).contains(&typed[3]) {
+                    return Ok(Value::StyleWindowColor(u32at(typed, 4)?));
                 }
             }
             return Ok(Value::Unsupported);
@@ -462,7 +475,7 @@ fn simple_entry(bytes: &[u8], keys: usize, strings: usize) -> Result<Value> {
         3 if (value as usize) < strings => Value::String(value),
         3 => return Err(bad("resource value string index out of range")),
         1 => Value::Reference(value),
-        0x1c..=0x1f=>Value::Color(value),
+        0x1c..=0x1f => Value::Color(value),
         0x10 | 0x11 => Value::Integer(value),
         0x12 => Value::Boolean(value != 0),
         _ => Value::Unsupported,
@@ -679,15 +692,27 @@ pub(crate) fn parse_resources_with_layouts(
             if matches!(
                 types[usize::from(ty) - 1].as_str(),
                 "string" | "integer" | "bool"
-            ) || (layouts && matches!(types[usize::from(ty) - 1].as_str(), "layout"|"color"|"drawable"|"style"))
+            ) || (layouts
+                && matches!(
+                    types[usize::from(ty) - 1].as_str(),
+                    "layout" | "color" | "drawable" | "style"
+                ))
             {
                 read_type(chunk, id, count, keys, strings.len(), &mut values)?;
             }
         }
     }
     Ok(PackageResources {
-        paint_types: types.iter().enumerate().filter(|(_,name)|matches!(name.as_str(),"color"|"drawable")).map(|(i,_)|i as u32+1).collect(),
-        style_type: types.iter().position(|t|t=="style").map(|i|i as u32+1),
+        paint_types: types
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| matches!(name.as_str(), "color" | "drawable"))
+            .map(|(i, _)| i as u32 + 1)
+            .collect(),
+        style_type: types
+            .iter()
+            .position(|t| t == "style")
+            .map(|i| i as u32 + 1),
         layout_type: types
             .iter()
             .position(|t| t == "layout")
