@@ -93,6 +93,29 @@ fn unsupported(msg: impl Into<String>) -> ArmrError {
     ArmrError::new(ErrorKind::Unsupported, msg)
 }
 
+/// Per-launch provider for the narrow declared-JNI route. The package linker
+/// supplies the implementation only after validating explicitly loaded
+/// libraries and DEX declarations. There is no default or fake provider.
+pub trait VerifiedStaticIntNativeProvider {
+    fn load_library(&mut self, logical: &str) -> Result<()>;
+    fn invoke_static_int(&mut self, owner: &str, method: &str, argument: i32) -> Result<i32>;
+}
+
+fn system_load_call(opcode: u8, target: &ManagedRef) -> bool {
+    opcode == 0x71
+        && target.class == "java/lang/System"
+        && target.name == "loadLibrary"
+        && target.signature == "(Ljava/lang/String;)V"
+}
+
+fn own_static_jint(opcode: u8, owner: &str, target: &ManagedRef, count: usize) -> bool {
+    opcode == 0x71
+        && target.class == owner
+        && !target.name.is_empty()
+        && target.signature == "(I)I"
+        && count == 1
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum UserInput {
     Tap(i32, i32),
@@ -155,6 +178,7 @@ struct Host {
     views: views::Views,
     helper_layouts: BTreeMap<usize, Rc<control::Layout>>,
     cache_helpers: bool,
+    jint_provider: Option<Box<dyn VerifiedStaticIntNativeProvider>>,
 }
 // The inspector and executor share the exact external method signatures.
 // Recognition is not execution: the caller must still satisfy register,
@@ -409,6 +433,21 @@ impl Host {
         use Value::*;
         let constructor = frame == Frame::Constructor;
         let host = host_method(opcode, target, &program.class);
+        if let Some(provider) = self
+            .jint_provider
+            .as_mut()
+            .filter(|_| system_load_call(opcode, target))
+        {
+            let [value] = params else {
+                return Err(invalid("System.loadLibrary requires one String argument"));
+            };
+            let logical = text(program, *value, self.locale)?;
+            if logical.is_empty() {
+                return Err(invalid("empty library name"));
+            }
+            provider.load_library(logical)?;
+            return Ok(None);
+        }
         // The verified virtual target exists, but the runtime receiver can be null.
         if opcode == 0x6e && host.is_some() && matches!(params.first(), Some(Int(0) | NullBundle)) {
             return Ok(Some(Exception(JavaException::NullPointer)));
@@ -890,6 +929,11 @@ impl Host {
                     let (call_op, count, slots) =
                         control::invoke_registers(op, w, third, code.outputs)?;
                     let values = control::invoke_arguments(&regs, &slots, count)?;
+                    if program.native_jint.contains(&id) && program.helpers.contains_key(&id) {
+                        return Err(invalid(
+                            "method reference is both an app helper and a JNI native",
+                        ));
+                    }
                     pending = if let Some((callee, int_result)) = program.helpers.get(&id) {
                         if callee.private && callee.owner != code.owner {
                             return Err(invalid(
@@ -919,6 +963,24 @@ impl Host {
                             depth + 1,
                             Some(id),
                         )?
+                    } else if program.native_jint.contains(&id) {
+                        if code.owner != program.class
+                            || !own_static_jint(call_op, &program.class, target, count)
+                        {
+                            return Err(invalid("invalid static native integer call"));
+                        }
+                        let [Value::Int(argument)] = &values[..count] else {
+                            return Err(invalid("native integer argument required"));
+                        };
+                        let provider = self
+                            .jint_provider
+                            .as_mut()
+                            .ok_or_else(|| unsupported("no native provider"))?;
+                        Some(Value::Int(provider.invoke_static_int(
+                            &target.class,
+                            &target.name,
+                            *argument,
+                        )?))
                     } else {
                         self.invoke(call_op, target, &values[..count], program, frame)?
                     };
@@ -952,8 +1014,7 @@ pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
 }
 /// Reads manifest identity and bytecode from the same opened APK. DEX layout
 /// admission is strictly bounded and is not a claim about runtime success.
-pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usize)> {
-    let p = armr_package::owned_managed_activity(path)?;
+fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Result<()> {
     for body in [&p.constructor, &p.on_create]
         .into_iter()
         .chain(p.on_destroy.as_ref())
@@ -983,16 +1044,16 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
                 }
             }
             if (0x52..=0x5f).contains(&op) {
-                fields::admit(&p, body, op, usize::from(body.insns[at + 1]))?;
+                fields::admit(p, body, op, usize::from(body.insns[at + 1]))?;
             }
             if matches!(op, 0x1f | 0x20) {
-                view_types::target(&p, body.insns[at + 1])?;
+                view_types::target(p, body.insns[at + 1])?;
             }
             if op == 0x22 {
-                views::view_type(&p, body.insns[at + 1])?;
+                views::view_type(p, body.insns[at + 1])?;
             }
             if op == 0x23 {
-                arrays::array_type(&p, body.insns[at + 1])?;
+                arrays::array_type(p, body.insns[at + 1])?;
             }
             if let Some(call_op) = control::invoke_kind(op) {
                 let (_, count, slots) =
@@ -1005,13 +1066,30 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
                     .refs
                     .get(id)
                     .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                if p.native_jint.contains(&id) && p.helpers.contains_key(&id) {
+                    return Err(invalid(
+                        "method reference is both an app helper and a JNI native",
+                    ));
+                }
                 if let Some((callee, _)) = p.helpers.get(&id) {
                     if call_op != (if callee.is_static { 0x71 } else { 0x70 })
                         || (callee.private && callee.owner != body.owner)
                     {
                         return Err(invalid("helper invocation or visibility is invalid"));
                     }
-                } else if host_method(call_op, target, &p.class).is_none() {
+                } else if p.native_jint.contains(&id) {
+                    if !allow_jint_provider {
+                        return Err(unsupported(format!(
+                            "method body references an unmodeled call: {}.{}{}",
+                            target.class, target.name, target.signature
+                        )));
+                    }
+                    if body.owner != p.class || !own_static_jint(call_op, &p.class, target, count) {
+                        return Err(invalid("JNI int native invocation must be own static (I)I"));
+                    }
+                } else if host_method(call_op, target, &p.class).is_none()
+                    && !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
+                {
                     return Err(unsupported(format!(
                         "method body references an unmodeled call: {}.{}{}",
                         target.class, target.name, target.signature
@@ -1021,6 +1099,19 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
             at += width;
         }
     }
+    Ok(())
+}
+
+/// Opt-in admission for the explicit JNI provider route. Ordinary inspection
+/// remains strict; this accepts only exact `System.loadLibrary` calls and
+/// linker-declared own static `(I)I` method-ids.
+pub fn validate_program_with_jint_provider(program: &ManagedProgram) -> Result<()> {
+    validate_program_layouts(program, true)
+}
+
+pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usize)> {
+    let p = armr_package::owned_managed_activity(path)?;
+    validate_program_layouts(&p, false)?;
     Ok((
         p.manifest_package
             .ok_or_else(|| invalid("Missing APK manifest identity"))?,
@@ -1040,6 +1131,26 @@ pub fn run_owned_with_extras(path: &Path, launch: &[(String, i32)]) -> Result<Ma
 }
 pub fn run_program(program: ManagedProgram, launch: &[(String, i32)]) -> Result<ManagedRun> {
     run_program_with_taps(program, launch, &[])
+}
+/// Opt-in per-launch run with an explicit JNI provider. Only programs admitted
+/// by `validate_program_with_jint_provider` can reach the provider hooks.
+pub fn run_program_with_jint_provider<P>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    provider: P,
+) -> Result<ManagedRun>
+where
+    P: VerifiedStaticIntNativeProvider + 'static,
+{
+    validate_program_with_jint_provider(&program)?;
+    run_program_input_mode_with_provider(
+        program,
+        launch,
+        false,
+        |_| Ok(None),
+        true,
+        Some(Box::new(provider)),
+    )
 }
 pub fn run_program_with_taps(
     program: ManagedProgram,
@@ -1110,8 +1221,21 @@ fn run_program_input_mode<F>(
     program: ManagedProgram,
     launch: &[(String, i32)],
     window: bool,
+    input: F,
+    cache_helpers: bool,
+) -> Result<ManagedRun>
+where
+    F: FnMut(&Surface) -> Result<Option<UserInput>>,
+{
+    run_program_input_mode_with_provider(program, launch, window, input, cache_helpers, None)
+}
+fn run_program_input_mode_with_provider<F>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    window: bool,
     mut input: F,
     cache_helpers: bool,
+    jint_provider: Option<Box<dyn VerifiedStaticIntNativeProvider>>,
 ) -> Result<ManagedRun>
 where
     F: FnMut(&Surface) -> Result<Option<UserInput>>,
@@ -1163,6 +1287,7 @@ where
         views: views::Views::default(),
         helper_layouts: BTreeMap::new(),
         cache_helpers,
+        jint_provider,
     };
     h.method(
         &program,

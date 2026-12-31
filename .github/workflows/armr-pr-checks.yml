@@ -115,6 +115,24 @@ jobs:
           RUSTFLAGS="-L native=$dir" LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             cargo run --locked --release --target-dir "$dir/rust" -p armr-native-activity \
             --features owned-jni-probe --example owned_static_jint -- "$scratch/classes.dex" "$scratch/arithmetic.so"
+      - name: Run the original mixed Android Activity and its altered ARM64 control
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.native_compile.outcome == 'success'"
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          dir="$PWD/native-runtime/linux/build"
+          test -f "$dir/libarmr_dynarmic_owned.so"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          python3 fixtures/migration/dex-activity/build_fixture.py --out "$scratch/normal" --mixed-call
+          python3 fixtures/migration/dex-activity/build_fixture.py --out "$scratch/changed" --mixed-call --mixed-addend 18
+          export RUSTFLAGS="-L native=$dir"
+          export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cargo build --locked --release --target-dir "$dir/rust" -p armr-native-activity \
+            --features owned-mixed-activity --example owned_mixed_activity
+          cli="$dir/rust/release/examples/owned_mixed_activity"
+          "$cli" "$scratch/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
+          "$cli" "$scratch/changed/owned-dex.apk" dev.armr.dexfixture armr_arithmetic --expect-altered-result
       - name: Package the actual Linux CLI, native host and audio library
         id: package
         if: "!cancelled() && steps.native_compile.outcome == 'success'"

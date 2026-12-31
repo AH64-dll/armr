@@ -158,12 +158,14 @@ dependencies = [
  "armr-android",
  "armr-bionic",
  "armr-cpu",
+ "armr-dex",
  "armr-elf",
  "armr-input",
  "armr-jni",
  "armr-memory",
  "armr-package",
  "armr-platform",
+ "armr-types",
  "sha2",
 ]
 

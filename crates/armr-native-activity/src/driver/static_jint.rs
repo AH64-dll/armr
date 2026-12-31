@@ -36,12 +36,13 @@ fn native_method<'a>(
     name: &str,
 ) -> Result<&'a DexClass, Fault> {
     let declared = metadata.class(class).ok_or(Fault::MissingEntry)?;
-    let mut matches = declared
-        .methods
-        .iter()
-        .filter(|method| method.name == name && method.descriptor == DESCRIPTOR);
+    let mut matches = declared.methods.iter().filter(|method| method.name == name);
     let method = matches.next().ok_or(Fault::MissingEntry)?;
-    if matches.next().is_some() || !method.is_native() || !method.is_static() {
+    if matches.next().is_some()
+        || method.descriptor != DESCRIPTOR
+        || !method.is_native()
+        || !method.is_static()
+    {
         return Err(Fault::Input);
     }
     Ok(declared)
@@ -93,20 +94,8 @@ fn call_one(driver: &mut Driver<NoMedia>, class: &DexClass, value: i32) -> Resul
     }
 }
 
-pub fn call_owned_static_jint(
-    dex: &[u8],
-    elf: &[u8],
-    class: &str,
-    name: &str,
-    inputs: &[i32],
-) -> Result<Vec<i32>, Fault> {
-    if dex.is_empty()
-        || elf.is_empty()
-        || dex.len() > MAX_DEX_BYTES
-        || elf.len() > MAX_ELF_BYTES
-        || inputs.is_empty()
-        || inputs.len() > MAX_INPUTS
-    {
+fn validate_request(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<(), Fault> {
+    if dex.is_empty() || elf.is_empty() || dex.len() > MAX_DEX_BYTES || elf.len() > MAX_ELF_BYTES {
         return Err(Fault::Bounds);
     }
     if class.is_empty()
@@ -120,21 +109,83 @@ pub fn call_owned_static_jint(
     {
         return Err(Fault::Input);
     }
-    let metadata = parse_dex_metadata(dex).map_err(|_| Fault::Input)?;
-    bounded_metadata(&metadata)?;
-    let declared = native_method(&metadata, class, name)?;
-    let export = exact_export(elf, class, name)?;
-    let mut driver = Driver::load(elf, &export, NoMedia)?;
-    let mut outputs = Vec::with_capacity(inputs.len());
-    for &value in inputs {
-        match call_one(&mut driver, declared, value) {
-            Ok(output) => outputs.push(output),
+    Ok(())
+}
+
+/// One explicitly app-owned static `(I)I` native binding. The validated DEX
+/// metadata and the single mapped hook-free ELF driver are retained together;
+/// each `call` reuses that mapping and entry point. Dropping without `finish`
+/// never runs cleanup implicitly.
+pub struct OwnedStaticJint {
+    driver: Driver<NoMedia>,
+    metadata: DexMetadata,
+    class: String,
+    name: String,
+    calls_left: usize,
+}
+
+impl OwnedStaticJint {
+    /// Validate the DEX declaration and hook-free ELF export, map the ELF, and
+    /// pre-resolve the exact native entry before accepting any call.
+    pub fn open(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<Self, Fault> {
+        validate_request(dex, elf, class, name)?;
+        let metadata = parse_dex_metadata(dex).map_err(|_| Fault::Input)?;
+        bounded_metadata(&metadata)?;
+        let _ = native_method(&metadata, class, name)?;
+        let export = exact_export(elf, class, name)?;
+        let driver = Driver::load(elf, &export, NoMedia)?;
+        Ok(Self {
+            driver,
+            metadata,
+            class: class.to_owned(),
+            name: name.to_owned(),
+            calls_left: MAX_INPUTS,
+        })
+    }
+
+    /// Invoke the retained single-jint native method. The first failure stops
+    /// the session; later calls fail without guest execution.
+    pub fn call(&mut self, value: i32) -> Result<i32, Fault> {
+        if self.driver.stopped {
+            return Err(Fault::Stopped);
+        }
+        if self.calls_left == 0 {
+            self.driver.stop();
+            return Err(Fault::Bounds);
+        }
+        self.calls_left -= 1;
+        let declared = native_method(&self.metadata, &self.class, &self.name)?;
+        match call_one(&mut self.driver, declared, value) {
+            Ok(output) => Ok(output),
             Err(error) => {
-                driver.stop();
-                return Err(error);
+                self.driver.stop();
+                Err(error)
             }
         }
     }
-    let _ = driver.finish_process()?;
+
+    /// Explicit normal close after all intended calls have completed.
+    pub fn finish(mut self) -> Result<(), Fault> {
+        self.driver.finish_process().map(|_| ())
+    }
+}
+
+pub fn call_owned_static_jint(
+    dex: &[u8],
+    elf: &[u8],
+    class: &str,
+    name: &str,
+    inputs: &[i32],
+) -> Result<Vec<i32>, Fault> {
+    validate_request(dex, elf, class, name)?;
+    if inputs.is_empty() || inputs.len() > MAX_INPUTS {
+        return Err(Fault::Bounds);
+    }
+    let mut session = OwnedStaticJint::open(dex, elf, class, name)?;
+    let mut outputs = Vec::with_capacity(inputs.len());
+    for &value in inputs {
+        outputs.push(session.call(value)?);
+    }
+    session.finish()?;
     Ok(outputs)
 }

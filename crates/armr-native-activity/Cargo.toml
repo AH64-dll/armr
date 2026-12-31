@@ -7,6 +7,7 @@ publish = false
 [features]
 default = []
 owned-jni-probe = ["native-jit","armr-package/import-apk"]
+owned-mixed-activity = ["owned-jni-probe","dep:armr-dex","dep:armr-types"]
 worker-jni = ["native-jit","armr-bionic/thread-runtime","armr-cpu/multi-cpu"]
 desktop-probe = ["native-jit"]
 native-jit = ["dep:sha2","dep:armr-jni","dep:armr-package","dep:armr-android","dep:armr-cpu","dep:armr-memory","dep:armr-elf","dep:armr-input","dep:armr-bionic","dep:armr-platform","armr-cpu/native-jit","armr-elf/mapped-memory"]
@@ -20,8 +21,14 @@ armr-bionic = {path="../armr-bionic",optional=true}
 armr-platform = {path="../armr-platform",optional=true}
 armr-package={path="../armr-package",optional=true}
 armr-jni={path="../armr-jni",optional=true}
+armr-dex={path="../armr-dex",optional=true}
+armr-types={path="../armr-types",optional=true}
 sha2={version="=0.10.9",default-features=false,optional=true}
 
 [[example]]
 name = "owned_static_jint"
 required-features = ["owned-jni-probe"]
+
+[[example]]
+name = "owned_mixed_activity"
+required-features = ["owned-mixed-activity"]

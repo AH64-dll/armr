@@ -1,1 +1,1 @@
-EI.25: check real owned DEX-declared ARM64 JNI integer calls on Linux; narrow normal Windows audio startup while keeping all native conformance gates.
+EI.27: execute original DEX Activity through real owned ARM64 JNI and verify changed native-code control; keep all other platform gates.

@@ -1,8 +1,8 @@
 //! Read-only admission for one explicitly requested, locally owned diagnostic.
 //! No staging, networking or native library loading on this path.
 use crate::{
-    archive::{managed_read_only_index, ArchiveKind},
-    dex_metadata::{managed_program_parts, ManagedProgram},
+    archive::{managed_read_only_index, ArchiveEntry, ArchiveKind},
+    dex_metadata::{managed_program_parts, managed_program_parts_with_native_jint, ManagedProgram},
     parse_binary_manifest,
     stage::extract,
     InspectionLimits,
@@ -11,6 +11,55 @@ use armr_types::{ArmrError, ErrorKind, Result};
 use std::path::Path;
 pub const MANAGED_APK_BYTES: u64 = 8 * 1024 * 1024;
 pub const MANAGED_APK_ENTRIES: usize = 128;
+
+/// Actual managed program plus original DEX and selected ARM64 ELF bytes from
+/// one opened APK handle for the opt-in mixed route.
+pub struct OwnedMixedActivity {
+    pub program: ManagedProgram,
+    pub dex: Vec<u8>,
+    pub elf: Vec<u8>,
+    pub logical_name: String,
+}
+
+fn managed_library_member(logical_name: &str) -> Option<String> {
+    if logical_name.is_empty()
+        || matches!(logical_name, "." | "..")
+        || logical_name.len() > 240
+        || !logical_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'.'))
+    {
+        return None;
+    }
+    Some(format!("lib/arm64-v8a/lib{logical_name}.so"))
+}
+
+fn select_managed_library<'a>(items: &'a [ArchiveEntry], target: &str) -> Result<&'a ArchiveEntry> {
+    let mut found = None;
+    for entry in items {
+        if entry.name.eq_ignore_ascii_case(target) {
+            if entry.name != target {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    "managed APK ARM64 library name does not match exact case",
+                ));
+            }
+            if found.is_some() {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    "managed APK has duplicate ARM64 library entries",
+                ));
+            }
+            found = Some(entry);
+        }
+    }
+    found.ok_or_else(|| {
+        ArmrError::new(
+            ErrorKind::Unsupported,
+            "managed APK has no requested ARM64 library",
+        )
+    })
+}
 
 fn widget_resource_id_setter(class: &str, name: &str, signature: &str) -> bool {
     matches!(class, "android/widget/TextView" | "android/widget/EditText")
@@ -26,7 +75,43 @@ pub fn owned_managed_activity_for_package(
     path: &Path,
     expected: Option<&str>,
 ) -> Result<ManagedProgram> {
+    owned_managed_activity_common(path, expected, None).map(|(program, _)| program)
+}
+
+pub fn owned_mixed_activity_for_package(
+    path: &Path,
+    expected: Option<&str>,
+    logical_library: &str,
+) -> Result<OwnedMixedActivity> {
+    let (program, payload) = owned_managed_activity_common(path, expected, Some(logical_library))?;
+    let (dex, elf) = payload.ok_or_else(|| {
+        ArmrError::new(
+            ErrorKind::Unsupported,
+            "managed mixed APK did not yield native payload bytes",
+        )
+    })?;
+    Ok(OwnedMixedActivity {
+        program,
+        dex,
+        elf,
+        logical_name: logical_library.to_owned(),
+    })
+}
+
+type OwnedNativeMembers = Option<(Vec<u8>, Vec<u8>)>;
+
+fn owned_managed_activity_common(
+    path: &Path,
+    expected: Option<&str>,
+    logical_library: Option<&str>,
+) -> Result<(ManagedProgram, OwnedNativeMembers)> {
     let fail = |why| ArmrError::new(ErrorKind::Unsupported, why);
+    let library_member = logical_library
+        .map(|name| {
+            managed_library_member(name)
+                .ok_or_else(|| fail("managed APK logical ARM64 library name is invalid"))
+        })
+        .transpose()?;
     // Inspect size on the already-open handle; never read over the budget.
     let (mut f, size) = armr_platform::host_files::open_regular(path, u64::MAX)?;
     if size as u64 > MANAGED_APK_BYTES {
@@ -40,10 +125,9 @@ pub fn owned_managed_activity_for_package(
             max_advertised_unpacked_bytes: 8 * 1024 * 1024,
         },
     )?;
-    // Bundled native libraries are inert here: lib/ members are never
-    // extracted or loaded. Active DEX methods must have bodies and the managed
-    // host-call set admits no native-loading or reflection path, so an unused
-    // .so cannot be reached. Nested APKs are still rejected.
+    // Default admission leaves lib/ members inert. The opt-in mixed route
+    // extracts one exact requested ARM64 library under the same index budget;
+    // the real driver validates and consumes those bytes.
     if info.kind != ArchiveKind::Apk || !info.nested_apks.is_empty() {
         return Err(fail(
             "managed route needs a direct Android APK without nested APKs",
@@ -68,6 +152,19 @@ pub fn owned_managed_activity_for_package(
             "managed APK needs 1–4 contiguous, canonical root DEX entries",
         ));
     }
+    if library_member.is_some() && count != 1 {
+        return Err(fail("mixed managed APK needs exactly one root DEX"));
+    }
+    let library_plain = match library_member.as_deref() {
+        Some(target) => {
+            let entry = select_managed_library(&items, target)?;
+            if entry.plain > MANAGED_APK_BYTES || entry.packed > MANAGED_APK_BYTES {
+                return Err(fail("managed ARM64 library exceeds the 8 MiB budget"));
+            }
+            Some(entry.plain)
+        }
+        None => None,
+    };
     let mut read = |name: &str| -> Result<Vec<u8>> {
         let e = items
             .iter()
@@ -75,6 +172,8 @@ pub fn owned_managed_activity_for_package(
             .ok_or_else(|| fail("managed APK has no manifest or classes.dex"))?;
         let limit = if DEX_NAMES.contains(&name) {
             4 * 1024 * 1024
+        } else if library_member.as_deref() == Some(name) {
+            MANAGED_APK_BYTES
         } else {
             1024 * 1024
         };
@@ -99,14 +198,32 @@ pub fn owned_managed_activity_for_package(
     if total > 6 * 1024 * 1024 {
         return Err(fail("managed DEX pool exceeds total uncompressed budget"));
     }
+    if let Some(library_plain) = library_plain {
+        let manifest_plain = items
+            .iter()
+            .find(|e| e.name == "AndroidManifest.xml")
+            .map_or(0, |e| e.plain);
+        let selected = manifest_plain
+            .checked_add(total)
+            .and_then(|size| size.checked_add(library_plain));
+        if selected.is_none_or(|size| size > MANAGED_APK_BYTES) {
+            return Err(fail(
+                "managed mixed APK selected manifest, DEX and library exceed 8 MiB",
+            ));
+        }
+    }
     let parts = DEX_NAMES[..count]
         .iter()
         .map(|n| read(n))
         .collect::<Result<Vec<_>>>()?;
-    let mut program = managed_program_parts(
-        &parts.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-        m.managed_probe_class()?,
-    )?;
+    let mut program = {
+        let refs = parts.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        if library_member.is_some() {
+            managed_program_parts_with_native_jint(&refs, m.managed_probe_class()?)?
+        } else {
+            managed_program_parts(&refs, m.managed_probe_class()?)?
+        }
+    };
     // Do not reject an unrelated Activity merely because its base contains a
     // table with configurations not used by this narrow managed interpreter.
     let uses_table = program
@@ -169,12 +286,23 @@ pub fn owned_managed_activity_for_package(
         | u64::from(m.version_code.unwrap_or(0));
     program.explicit_window_theme = m.explicit_theme;
     program.manifest_package = Some(m.package);
-    Ok(program)
+    let native = if let Some(target) = library_member.as_deref() {
+        let elf = read(target)?;
+        let dex = parts
+            .into_iter()
+            .next()
+            .ok_or_else(|| fail("mixed managed APK needs exactly one root DEX"))?;
+        Some((dex, elf))
+    } else {
+        None
+    };
+    Ok((program, native))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::widget_resource_id_setter;
+    use super::{managed_library_member, select_managed_library, widget_resource_id_setter};
+    use crate::archive::ArchiveEntry;
 
     #[test]
     fn widget_resource_id_setter_accepts_only_exact_id_overloads() {
@@ -203,5 +331,40 @@ mod tests {
                 "{class} {name}{signature}"
             );
         }
+    }
+
+    fn archive_entry(name: &str) -> ArchiveEntry {
+        ArchiveEntry {
+            name: name.to_owned(),
+            method: 0,
+            offset: 0,
+            packed: 0,
+            plain: 0,
+            crc: 0,
+        }
+    }
+
+    #[test]
+    fn mixed_library_request_is_exact_case_rooted_and_single() {
+        for bad in ["", ".", "..", "a/b", "a\\b", "a:b"] {
+            assert!(managed_library_member(bad).is_none(), "{bad}");
+        }
+        let target = managed_library_member("arithmetic").unwrap();
+        assert_eq!(target, "lib/arm64-v8a/libarithmetic.so");
+        let exact = [archive_entry(&target)];
+        assert!(select_managed_library(&exact, &target).is_ok());
+        let wrong = [archive_entry("lib/arm64-v8a/libother.so")];
+        assert!(select_managed_library(&wrong, &target).is_err());
+        let wrong_case = [archive_entry("lib/arm64-v8a/libArithmetic.so")];
+        assert!(select_managed_library(&wrong_case, &target).is_err());
+        let alias = [
+            archive_entry(&target),
+            archive_entry("lib/arm64-v8a/libArithmetic.so"),
+        ];
+        assert!(select_managed_library(&alias, &target).is_err());
+        let duplicate = [archive_entry(&target), archive_entry(&target)];
+        assert!(select_managed_library(&duplicate, &target).is_err());
+        let wrong_root = [archive_entry("assets/lib/arm64-v8a/libarithmetic.so")];
+        assert!(select_managed_library(&wrong_root, &target).is_err());
     }
 }
