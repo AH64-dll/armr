@@ -40,8 +40,14 @@ pub fn owned_managed_activity_for_package(
             max_advertised_unpacked_bytes: 8 * 1024 * 1024,
         },
     )?;
-    if info.kind != ArchiveKind::Apk || !info.abis.is_empty() || !info.nested_apks.is_empty() {
-        return Err(fail("managed route needs a direct DEX-only Android APK"));
+    // Bundled native libraries are inert here: lib/ members are never
+    // extracted or loaded. Active DEX methods must have bodies and the managed
+    // host-call set admits no native-loading or reflection path, so an unused
+    // .so cannot be reached. Nested APKs are still rejected.
+    if info.kind != ArchiveKind::Apk || !info.nested_apks.is_empty() {
+        return Err(fail(
+            "managed route needs a direct Android APK without nested APKs",
+        ));
     }
     const DEX_NAMES: [&str; 4] = [
         "classes.dex",

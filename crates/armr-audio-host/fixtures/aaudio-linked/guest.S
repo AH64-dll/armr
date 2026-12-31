@@ -278,6 +278,10 @@ callback_local:
     bl AAudioStream_close
     cmn w0,895
     b.ne bad_callback_stacked
+    ldr x0,[sp,#16]
+    bl AAudioStream_requestFlush
+    cmn w0,895
+    b.ne bad_callback_stacked
     ldp x2,x3,[sp,#32]
     ldp x0,x1,[sp,#16]
     ldp x29,x30,[sp],#48
@@ -313,6 +317,13 @@ guest_aaudio_error:
 error_local:
     ldr x4,[x1,8]
     cmp x4,x0
+    b.ne error_return
+    stp x29,x30,[sp,#-32]!
+    stp x1,x2,[sp,#16]
+    bl AAudioStream_requestFlush
+    ldp x1,x2,[sp,#16]
+    ldp x29,x30,[sp],#32
+    cmn w0,895
     b.ne error_return
     ldr w5,[x1,36]
     add w5,w5,1

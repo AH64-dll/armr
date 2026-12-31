@@ -9,12 +9,14 @@ const START: u32 = 1;
 const OPEN: u32 = 2;
 const CLOSE: u32 = 4;
 const ERROR_BLOCKED: u32 = 8;
+const FLUSH: u32 = 16;
 
 fn flags(name: &[u8]) -> u32 {
     match name {
         b"AAudioStream_requestStart" => START,
         b"AAudioStreamBuilder_openStream" => OPEN | ERROR_BLOCKED,
         b"AAudioStream_close" => CLOSE | ERROR_BLOCKED,
+        b"AAudioStream_requestFlush" => FLUSH,
         b"AAudioStream_requestStop"
         | b"AAudioStream_requestPause"
         | b"AAudioStream_waitForStateChange"
@@ -59,14 +61,14 @@ pub(super) fn during<T>(session: *const c_void, error: bool, call: impl FnOnce()
 
 #[no_mangle]
 pub extern "C" fn armr_aaudio_callback_blocked_v1(session: *const c_void, operation: u32) -> i32 {
-    if session.is_null() || operation & (CLOSE | ERROR_BLOCKED) == 0 {
+    if session.is_null() || operation & (CLOSE | FLUSH | ERROR_BLOCKED) == 0 {
         return 0;
     }
     ACTIVE.with(|active| {
         let (owner, error) = active.get();
         i32::from(
             owner == session as usize
-                && (operation & CLOSE != 0 || (error && operation & ERROR_BLOCKED != 0)),
+                && (operation & (CLOSE | FLUSH) != 0 || (error && operation & ERROR_BLOCKED != 0)),
         )
     })
 }
@@ -82,30 +84,37 @@ mod tests {
         let b = std::ptr::from_ref(&other).cast::<c_void>();
         let close = flags(b"AAudioStream_close");
         let stop = flags(b"AAudioStream_requestStop");
+        let flush = flags(b"AAudioStream_requestFlush");
         let getter = flags(b"AAudioStream_getFormat");
         assert_eq!(armr_aaudio_callback_blocked_v1(a, close), 0);
+        assert_eq!(armr_aaudio_callback_blocked_v1(a, flush), 0);
         during(a, false, || {
             assert_eq!(armr_aaudio_callback_blocked_v1(a, close), 1);
+            assert_eq!(armr_aaudio_callback_blocked_v1(a, flush), 1);
             assert_eq!(armr_aaudio_callback_blocked_v1(a, stop), 0);
             assert_eq!(armr_aaudio_callback_blocked_v1(a, getter), 0);
             assert_eq!(armr_aaudio_callback_blocked_v1(b, close), 0);
+            assert_eq!(armr_aaudio_callback_blocked_v1(b, flush), 0);
             std::thread::scope(|s| {
                 s.spawn(|| {
-                    assert_eq!(
-                        armr_aaudio_callback_blocked_v1(std::ptr::from_ref(&first).cast(), close),
-                        0
-                    )
+                    let ptr = std::ptr::from_ref(&first).cast::<c_void>();
+                    assert_eq!(armr_aaudio_callback_blocked_v1(ptr, close), 0);
+                    assert_eq!(armr_aaudio_callback_blocked_v1(ptr, flush), 0);
                 })
                 .join()
                 .unwrap();
             });
             during(b, true, || {
                 assert_eq!(armr_aaudio_callback_blocked_v1(b, stop), 1);
+                assert_eq!(armr_aaudio_callback_blocked_v1(b, flush), 1);
                 assert_eq!(armr_aaudio_callback_blocked_v1(b, getter), 0);
                 assert_eq!(armr_aaudio_callback_blocked_v1(a, close), 0);
+                assert_eq!(armr_aaudio_callback_blocked_v1(a, flush), 0);
             });
             assert_eq!(armr_aaudio_callback_blocked_v1(a, close), 1);
+            assert_eq!(armr_aaudio_callback_blocked_v1(a, flush), 1);
         });
         assert_eq!(armr_aaudio_callback_blocked_v1(a, close), 0);
+        assert_eq!(armr_aaudio_callback_blocked_v1(a, flush), 0);
     }
 }

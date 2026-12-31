@@ -56,20 +56,20 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
         println!("resource_backend=case_sensitive_archive_required host_staging=refused");
     }
     if inv.dex_present && inv.native_count != 0 {
-        println!("managed_native=unsupported reason=shared_managed_native_runtime_required");
+        println!("managed_native_calls=unsupported reason=shared_managed_native_runtime_required");
     }
-    if inv.dex_only_candidate && inv.additional_case_resource_names != 0 {
-        println!("managed_pilot=not_admitted reason=not_portable_for_staging");
+    if inv.kind == armr_package::ArchiveKind::Apk && inv.dex_present {
+        // The managed interpreter reads the APK in place, even when native host
+        // staging would have to reject case-distinct sibling resources.
         println!("managed_file_cap_bytes={} managed_entry_cap={} exceeds_file_cap={} exceeds_entry_cap={}",
             armr_package::MANAGED_APK_BYTES,armr_package::MANAGED_APK_ENTRIES,
             inv.size_bytes as u64 > armr_package::MANAGED_APK_BYTES,inv.entries > armr_package::MANAGED_APK_ENTRIES);
-    } else if inv.dex_only_candidate {
         match armr_dex::inspect_owned_layout(path) {
-            Ok((class,methods))=>println!("managed_pilot=layout_candidate activity={class:?} checked_method_bodies={methods} runtime_types=unverified display=none"),
+            Ok((class,methods))=>println!("managed_pilot=layout_candidate activity={class:?} checked_method_bodies={methods} runtime_types=unverified display=none native_libraries_loaded=0"),
             Err(e)=>println!("managed_pilot=not_admitted reason={:?}",e.message),
         }
     } else {
-        println!("managed_pilot=not_applicable scope=direct_dex_only_apk");
+        println!("managed_pilot=not_applicable scope=direct_apk_with_root_dex");
     }
     println!("Static report only. An external library may be supplied by Android or the runtime; filename presence does not establish symbols or versions. Dynamic loading, actual execution, device drivers, audio and Google services are not verified.");
     Ok(())

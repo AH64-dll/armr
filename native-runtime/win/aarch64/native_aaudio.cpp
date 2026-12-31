@@ -56,10 +56,11 @@ bool NativeAAudio::RegisterImports(Aarch64ImportRegistry* registry, std::string*
                         (*regs)[0] = static_cast<uint64_t>(-892); // AAUDIO_ERROR_INVALID_HANDLE
                         return true;
                     }
-                    if ((flags & (ARMR_AAUDIO_CLOSE | ARMR_AAUDIO_ERROR_BLOCKED)) != 0 &&
+                    if ((flags & (ARMR_AAUDIO_CLOSE | ARMR_AAUDIO_FLUSH |
+                                  ARMR_AAUDIO_ERROR_BLOCKED)) != 0 &&
                         armr_aaudio_callback_blocked_v1(this, flags)) {
-                        // The native API forbids closing a stream from its data
-                        // callback. Do not wait for the worker to join itself.
+                        // AAudio forbids close and requestFlush from callbacks.
+                        // Do not wait for the worker to join itself.
                         (*regs)[0]=static_cast<uint64_t>(-895); return true;
                     }
                     if ((flags & ARMR_AAUDIO_START) != 0 && callbacks_ && api_->is_callback(session_,(*regs)[0]) && !EnsureWorker()) {

@@ -62,7 +62,7 @@ fn assets_require_explicit_manager_and_scoped_data_and_live_readonly_buffers() {
         call("AAsset_getRemainingLength64", args(h2, 0, 0), &mut m),
         Ok(4)
     );
-    assert_eq!(call("AAsset_seek64", args(h2, -1, 1), &mut m), Ok(1));
+    assert_eq!(call("AAsset_seek64", args(h2, u64::MAX, 1), &mut m), Ok(1));
     assert_eq!(
         call("AAsset_getRemainingLength", args(h2, 0, 0), &mut m),
         Ok(5)

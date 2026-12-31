@@ -19,6 +19,7 @@ BUNDLE = "Landroid/os/Bundle;"
 LOG = "Landroid/util/Log;"
 STRING = "Ljava/lang/String;"
 OWNED = "Ldev/armr/dexfixture/OwnedActivity;"
+SYSTEM = "Ljava/lang/System;"
 PACKAGE = "dev.armr.dexfixture"
 TAG = "ARMR_DEX_OWNED"
 MESSAGE = "onCreate executed"
@@ -41,7 +42,7 @@ def align(blob):
     blob.extend(b"\0" * (-len(blob) % 4))
 
 
-def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False, int_shifts=False):
+def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False, int_shifts=False, request_native=False):
     owned = "L" + package.replace(".", "/") + "/OwnedActivity;"
     runnable_ty = "Ljava/lang/Runnable;"
     protos = [("V", ()), ("V", (BUNDLE,)), ("I", (STRING, STRING))]
@@ -63,11 +64,18 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
         static_proto = ("J", ("J",))
         protos.extend([instance_proto, static_proto])
         methods.extend([(owned, "nativePing", instance_proto), (owned, "nativeStaticPing", static_proto)])
+    if request_native:
+        types.append(SYSTEM)
+        load_proto = ("V", (STRING,))
+        protos.append(load_proto)
+        methods.append((SYSTEM, "loadLibrary", load_proto))
     shorty = lambda proto: "".join(t if len(t) == 1 else "L"
                                     for t in (proto[0], *proto[1]))
+    fixture_strings = [TAG, MESSAGE, "OwnedActivity.java"]
+    if request_native:
+        fixture_strings.append("armr_unused")
     strings = sorted(set(types + [m[1] for m in methods] +
-                         [shorty(x) for x in protos] +
-                         [TAG, MESSAGE, "OwnedActivity.java"]))
+                         [shorty(x) for x in protos] + fixture_strings))
     si = {s: i for i, s in enumerate(strings)}
     types.sort(key=si.__getitem__)
     ti = {t: i for i, t in enumerate(types)}
@@ -116,7 +124,23 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
         dex.extend(b"".join(p("H", x) for x in instructions))
         return off
 
-    if high_moves:
+    if request_native:
+        ctor = code(1, 1, 1, [
+            0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e
+        ])
+        # Explicitly request the unused ARM64 library before the success log.
+        # If this were skipped, a broken route could falsely pass the marker.
+        create = code(4, 2, 2, [
+            0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0032,
+            0x001a, si["armr_unused"],
+            0x1071, method_index(SYSTEM, "loadLibrary", "V", (STRING,)), 0x0000,
+            0x001a, si[TAG],
+            0x011a, si[MESSAGE],
+            0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010,
+            0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0002,
+            0x000e,
+        ])
+    elif high_moves:
         ctor = code(1, 1, 1, [0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e])
         # 32 registers: p0=this=v30, p1=state=v31. Copy both to low call
         # registers, then reuse the dead high pair v30/v31 for wide moves.
@@ -358,6 +382,32 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
     return bytes(dex)
 
 
+def arm64_library():
+    """Return a source-generated AArch64 ELF shared object; never loaded."""
+    dynstr = b"\0libarmr_unused.so\0"
+    text = struct.pack("<II", 0x52800000, 0xd65f03c0)  # mov w0,#0; ret
+    dyn_off, hash_off, sym_off, str_off, text_off = 0x100, 0x170, 0x180, 0x198, 0x1b0
+    blob = bytearray(text_off + len(text))
+    ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+    blob[:64] = struct.pack("<16sHHIQQQIHHHHHH", ident, 3, 183, 1,
+                            0, 64, 0, 0, 64, 56, 3, 64, 0, 0)
+    phdrs = [
+        (1, 5, 0, 0, 0, len(blob), len(blob), 0x1000),
+        (2, 4, dyn_off, dyn_off, dyn_off, 7 * 16, 7 * 16, 8),
+        (0x6474e551, 6, 0, 0, 0, 0, 0, 16),
+    ]
+    for i, phdr in enumerate(phdrs):
+        struct.pack_into("<IIQQQQQQ", blob, 64 + i * 56, *phdr)
+    dynamic = [(4, hash_off), (5, str_off), (6, sym_off),
+               (10, len(dynstr)), (11, 24), (14, 1), (0, 0)]
+    for i, entry in enumerate(dynamic):
+        struct.pack_into("<QQ", blob, dyn_off + i * 16, *entry)
+    struct.pack_into("<IIII", blob, hash_off, 1, 1, 0, 0)
+    blob[str_off:str_off + len(dynstr)] = dynstr
+    blob[text_off:text_off + len(text)] = text
+    return bytes(blob)
+
+
 def manifest(package=PACKAGE, version_code=1):
     recipe = HERE.parent / "native-activity" / "build_unsigned_fixture.py"
     uri = "http://schemas.android.com/apk/res/android"
@@ -386,22 +436,33 @@ def main():
                     help="Exercise high-register scalar/object/wide 22x/32x moves")
     ap.add_argument("--int-shifts", action="store_true",
                     help="Exercise int shl/shr/ushr 23x, 2addr and lit8 forms")
+    ap.add_argument("--unused-arm64", action="store_true",
+                    help="Add an unused source-generated ARM64 ELF under lib/arm64-v8a")
+    ap.add_argument("--request-native", action="store_true",
+                    help="Add System.loadLibrary for the unused ARM64 library")
     args = ap.parse_args()
+    if args.request_native and not args.unused_arm64:
+        ap.error("--request-native requires --unused-arm64")
     args.out.mkdir()
     dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves,
-                   int_shifts=args.int_shifts)
+                   int_shifts=args.int_shifts, request_native=args.request_native)
     axml = manifest()
     (args.out / "classes.dex").write_bytes(dex)
     (args.out / "AndroidManifest.xml").write_bytes(axml)
+    members = [("AndroidManifest.xml", axml), ("classes.dex", dex)]
+    if args.unused_arm64:
+        members.append(("lib/arm64-v8a/libarmr_unused.so", arm64_library()))
     with zipfile.ZipFile(args.out / "owned-dex.apk", "x", allowZip64=False) as out:
-        for name, contents in [("AndroidManifest.xml", axml), ("classes.dex", dex)]:
+        for name, contents in members:
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             out.writestr(info, contents)
-    variant = (" (high moves)" if args.high_moves else
+    variant = (" (native request)" if args.request_native else
+               " (unused ARM64)" if args.unused_arm64 else
+               " (high moves)" if args.high_moves else
                " (int shifts)" if args.int_shifts
                else " (3rc range)" if args.invoke_range else "")
-    print(f"Authored unsigned DEX-only fixture{variant}: {len(dex)} DEX bytes "
+    print(f"Authored unsigned Android fixture{variant}: {len(dex)} DEX bytes "
           "(no execution attempted)")
 
 

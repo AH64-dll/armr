@@ -25,4 +25,25 @@ The shared runner now uses `armr-bionic`'s checked allocator/memcpy/memcmp and o
 
 To exercise the real guest JNI overlap, run the same build.py command with --jni-probe and a fresh output filename. The jni-lifecycle binary taking /path/to/good.so checks the exported JNI_OnLoad/JavaVM::GetEnv/JNIEnv::GetVersion plus the activity's own JNI class identity, its instance reference, string length including a modified NUL, a guest-generated save, and lifetime of implicit local references. Compile with --jni-probe --negative-jni-version, then pass the negative .so plus --expect-unsupported-onload to check explicit refusal before activity creation. This is not ART or a live desktop JVM.
 
+## Opt-in owned asset ABI probe
+
+`asset_lifecycle.c` is written to exercise the arm64 `AAsset` surface on an x86-64 Linux host. It is optional and is not a default CI job. Prerequisites are a writable existing output directory, locally cached Cargo dependencies, Python 3, Clang, LLD, Rust, the pinned native Dynarmic library built as described in `native/dynarmic-ffi/README.md`, and a local, unmodified Android 15.0.0_r1 `native_activity.h` whose SHA-256 passes `build.py`'s check. Export `ARMR_NATIVE_LIB_DIR` as the absolute directory containing the built `libarmr_dynarmic_owned.so` (for example `$PWD/out/armr-jit`). Pass the guest C compiler and linker explicitly; no Android SDK/NDK, network access, signing key or external APK is used.
+
+From the repository root, choose a fresh output path (the build refuses to overwrite one), then run these two commands:
+
+```sh
+python3 crates/armr-android/fixtures/activity-abi/build.py --asset-probe \
+  --source-dir fixtures/migration/native-activity \
+  --native-header /path/to/android-15.0.0_r1/include/android/native_activity.h \
+  --clang /path/to/clang --lld /path/to/ld.lld \
+  --out out/libarmrassetfixture.so
+RUSTFLAGS="-L native=$ARMR_NATIVE_LIB_DIR" \
+LD_LIBRARY_PATH="$ARMR_NATIVE_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+cargo run --offline --locked --release \
+  --manifest-path crates/armr-android/fixtures/activity-abi/Cargo.toml \
+  --bin asset-lifecycle -- out/libarmrassetfixture.so
+```
+
+The runner executes the activity twice. Without grants, neither the denied name nor `original/palette` opens, the save callback is not installed, and the host requires `Delivery::NotRegistered`. With the four-byte `original/palette` grant, the guest opens two independent handles, checks the 64-bit and non-64 length/remaining/seek names across both handles, reads across byte `0xad`, verifies the read-only buffer, and closes both handles before installing a save callback returning `[0xad]`; the host requires `Delivery::Saved(vec![0xad])`, rejects traversal and late grants, and requires zero JNI references and allocations. Success is the binary's source-defined `ARMR_NATIVE_ACTIVITY_ASSET PASS ...` line. This is an ABI and service receipt, not Android OS, APK, or physical-device validation.
+
 For the separate real desktop Java process, compile the first-party ABI fixture using build.py --desktop-probe. Then run the fixture crate with --features desktop-probe --bin desktop-lifecycle -- /path/to/desktop.so . The reference Linux machine uses Java 21 and its compiler module at /usr/bin/java. There is no dependency on a game, Android SDK, third-party Java classes, GMS or a provider key.
