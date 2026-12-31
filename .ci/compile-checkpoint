@@ -1,1 +1,1 @@
-EI.13: verify the strict native Windows smoke compilation, tested host package uploads, and separate generated-profile Android launch on both hosts.
+EI.18: run the source-owned packed/range Activity pair and actual audio callback pump gate on both hosts, and verify native Linux/Windows packaging after the worker admission assertion fix.

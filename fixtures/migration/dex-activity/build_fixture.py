@@ -41,7 +41,7 @@ def align(blob):
     blob.extend(b"\0" * (-len(blob) % 4))
 
 
-def assemble(package=PACKAGE, runnable=False, native_declarations=False):
+def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False):
     owned = "L" + package.replace(".", "/") + "/OwnedActivity;"
     runnable_ty = "Ljava/lang/Runnable;"
     protos = [("V", ()), ("V", (BUNDLE,)), ("I", (STRING, STRING))]
@@ -116,19 +116,35 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False):
         dex.extend(b"".join(p("H", x) for x in instructions))
         return off
 
-    # <init>: invoke-direct {v0}, Activity.<init>(); return-void.
-    ctor = code(1, 1, 1, [
-        0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e
-    ])
-    # onCreate: real super call, Android log, then finish. p0=v2, p1=v3.
-    create = code(4, 2, 2, [
-        0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0032,
-        0x001a, si[TAG],
-        0x011a, si[MESSAGE],
-        0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010,
-        0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0002,
-        0x000e,
-    ])
+    if invoke_range:
+        # 3rc carries a 16-bit first register: keep all live values at v16+,
+        # with incoming parameters at the top (p0=v16 in ctor, v18/v19 here).
+        ctor = code(17, 1, 1, [
+            0x0176, method_index(ACTIVITY, "<init>", "V", ()), 16, 0x000e
+        ])
+        # Locals v16/v17 hold the log strings; p0=v18, p1=v19.
+        create = code(20, 2, 2, [
+            0x0275, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 18,
+            0x101a, si[TAG],
+            0x111a, si[MESSAGE],
+            0x0277, method_index(LOG, "i", "I", (STRING, STRING)), 16,
+            0x0174, method_index(ACTIVITY, "finish", "V", ()), 18,
+            0x000e,
+        ])
+    else:
+        # <init>: invoke-direct {v0}, Activity.<init>(); return-void.
+        ctor = code(1, 1, 1, [
+            0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e
+        ])
+        # onCreate: real super call, Android log, then finish. p0=v2, p1=v3.
+        create = code(4, 2, 2, [
+            0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0032,
+            0x001a, si[TAG],
+            0x011a, si[MESSAGE],
+            0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010,
+            0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0002,
+            0x000e,
+        ])
     run_code = code(1, 1, 0, [0x000e]) if runnable else None
     mapping.append((0x2001, 3 if runnable else 2, ctor))
 
@@ -209,9 +225,11 @@ def manifest():
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, required=True, help="New fixture output directory")
+    ap.add_argument("--invoke-range", action="store_true",
+                    help="Use all four 3rc invoke/range forms with v16+ registers")
     args = ap.parse_args()
     args.out.mkdir()
-    dex = assemble()
+    dex = assemble(invoke_range=args.invoke_range)
     axml = manifest()
     (args.out / "classes.dex").write_bytes(dex)
     (args.out / "AndroidManifest.xml").write_bytes(axml)
@@ -220,7 +238,9 @@ def main():
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             out.writestr(info, contents)
-    print(f"Authored unsigned DEX-only fixture: {len(dex)} DEX bytes (no execution attempted)")
+    variant = " (3rc range)" if args.invoke_range else ""
+    print(f"Authored unsigned DEX-only fixture{variant}: {len(dex)} DEX bytes "
+          "(no execution attempted)")
 
 
 if __name__ == "__main__":

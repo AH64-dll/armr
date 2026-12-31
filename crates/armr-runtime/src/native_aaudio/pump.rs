@@ -178,3 +178,102 @@ pub unsafe extern "C" fn armr_aaudio_pump_run_v2(host: *const Host, session: *co
     }
     i32::from(catch_unwind(AssertUnwindSafe(|| pump(h, session))).unwrap_or(false))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Mock {
+        next_calls: u32,
+        invoke_rc: i32,
+        invokes: u32,
+        error_flag: i32,
+        completions: u32,
+        outcome: i64,
+        saw_pcm: bool,
+    }
+    unsafe extern "C" fn next(ctx: *mut c_void, _last: u64, work: *mut Work) -> i32 {
+        let m = unsafe { &mut *ctx.cast::<Mock>() };
+        m.next_calls += 1;
+        if m.next_calls != 1 {
+            return 0;
+        }
+        unsafe {
+            *work = Work {
+                stream: 2,
+                function: 4,
+                user: 9,
+                generation: 7,
+                frames: 0,
+                bytes: 899,
+            };
+        }
+        1
+    }
+    unsafe extern "C" fn finish(
+        ctx: *mut c_void,
+        _work: *const Work,
+        outcome: i64,
+        pcm: *const u8,
+        len: usize,
+    ) {
+        let m = unsafe { &mut *ctx.cast::<Mock>() };
+        m.completions += 1;
+        m.outcome = outcome;
+        m.saw_pcm |= !pcm.is_null() || len != 0;
+    }
+    unsafe extern "C" fn allocate(_: *mut c_void, _: usize) -> u64 {
+        0
+    }
+    unsafe extern "C" fn release(_: *mut c_void, _: u64) {}
+    unsafe extern "C" fn clear(_: *mut c_void, _: u64, _: usize) -> i32 {
+        0
+    }
+    unsafe extern "C" fn read(_: *mut c_void, _: u64, _: *mut u8, _: usize) -> i32 {
+        0
+    }
+    unsafe extern "C" fn invoke(
+        ctx: *mut c_void,
+        _function: u64,
+        _args: *const u64,
+        _result: *mut u64,
+        error: i32,
+    ) -> i32 {
+        let m = unsafe { &mut *ctx.cast::<Mock>() };
+        m.invokes += 1;
+        m.error_flag = error;
+        m.invoke_rc
+    }
+
+    fn run(invoke_rc: i32) -> Mock {
+        let mut mock = Mock {
+            invoke_rc,
+            ..Mock::default()
+        };
+        let host = Host {
+            ctx: (&mut mock as *mut Mock).cast(),
+            next,
+            finish,
+            allocate,
+            release,
+            clear,
+            read,
+            invoke,
+        };
+        assert_eq!(unsafe { armr_aaudio_pump_run_v1(&host) }, 1);
+        mock
+    }
+
+    #[test]
+    fn error_ticket_completes_once_with_invocation_outcome() {
+        for (rc, outcome) in [(0, -1), (1, 0)] {
+            let m = run(rc);
+            assert_eq!(m.next_calls, 2);
+            assert_eq!((m.invokes, m.error_flag), (1, 1));
+            assert_eq!(m.completions, 1);
+            assert_eq!(m.outcome, outcome);
+            assert!(!m.saw_pcm);
+        }
+    }
+}
