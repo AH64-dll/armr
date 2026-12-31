@@ -456,18 +456,33 @@ public:
     // buffer offsets are left untouched — the host attribute already
     // references the correct buffer. Shared by the glDrawElements and
     // glDrawArrays client-array paths.
+    class InactiveAttributeScope {
+    public:
+        InactiveAttributeScope() = default;
+        ~InactiveAttributeScope();
+        InactiveAttributeScope(const InactiveAttributeScope&) = delete;
+        InactiveAttributeScope& operator=(const InactiveAttributeScope&) = delete;
+        bool Disable(std::uint32_t attribute, std::string* error);
+        void Restore();
+    private:
+        std::vector<std::uint32_t> masked_;
+        bool restored_ = false;
+    };
     bool StageClientVertexAttributes(std::uint32_t program,std::uint32_t maximum_vertex,
                                      std::size_t initial_staging,
                                      std::string* error,
-                                     std::uint32_t instances = 1);
+                                     std::uint32_t instances = 1,
+                                     InactiveAttributeScope* inactive_scope = nullptr);
     bool HasEnabledClientVertices();
     bool StageIndexedClientVertices(std::uint32_t program,std::uint32_t type, const std::uint8_t* indices,
                                     std::size_t index_bytes, std::int32_t base,
                                     std::uint32_t instances, std::uint32_t* maximum_vertex,
-                                    std::string* error);
+                                    std::string* error,
+                                    InactiveAttributeScope* inactive_scope = nullptr);
     bool StageBoundElementClients(std::uint32_t program,std::uint32_t type, std::uint64_t offset,
                                   std::size_t index_bytes, std::int32_t base,
-                                  std::uint32_t instances, std::string* error);
+                                  std::uint32_t instances, std::string* error,
+                                  InactiveAttributeScope* inactive_scope = nullptr);
     // Consume a host GL error after a draw call: log it with context, latch
     // it into the current context's guest error flags so glGetError observes it,
     // and let the call succeed. A host GL error is guest-visible state (the

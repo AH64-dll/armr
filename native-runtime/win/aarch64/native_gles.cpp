@@ -4209,6 +4209,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 (*registers)[0] = 0;
                 if (!gate("glDrawArraysInstanced", dispatch_error))
                     return false;
+                InactiveAttributeScope inactive_scope;
                 if (count > 0 && instances > 0 && HasEnabledClientVertices()) {
                     const auto program=CurrentVertexProgram();
                     if (first < 0 || !program || !OwnsProgram(program)) {
@@ -4227,11 +4228,13 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                     }
                     if (!StageClientVertexAttributes(
                             program, static_cast<std::uint32_t>(maximum_vertex), 0,
-                            dispatch_error, static_cast<std::uint32_t>(instances)))
+                            dispatch_error, static_cast<std::uint32_t>(instances),
+                            &inactive_scope))
                         return false;
                 }
                 EnsureDrawableViewport();
                 glDrawArraysInstanced(mode, first, count, instances);
+                inactive_scope.Restore();
                 LatchDrawGlError("glDrawArraysInstanced");
                 ++draw_call_count_;
                 return true;
@@ -5615,6 +5618,7 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                 // client-memory pointers: stage them like the DrawElements
                 // path so the host draw reads real vertex data instead of
                 // a stale buffer-bound attribute state.
+                InactiveAttributeScope inactive_scope;
                 if (count > 0 && HasEnabledClientVertices()) {
                     const auto program=CurrentVertexProgram();
                     if (first < 0 || !program || !OwnsProgram(program)) {
@@ -5634,11 +5638,12 @@ bool NativeGles::RegisterDeferredGlesImports(Aarch64ImportRegistry* registry,
                     }
                     if (!StageClientVertexAttributes(
                             program,static_cast<std::uint32_t>(maximum_vertex), 0,
-                            dispatch_error))
+                            dispatch_error, 1, &inactive_scope))
                         return false;
                 }
                 EnsureDrawableViewport();
                 glDrawArrays(mode, first, count);
+                inactive_scope.Restore();
                 LatchDrawGlError("glDrawArrays");
                 ++draw_call_count_;
                 // Draw-state snapshot for the first draws and then sparsely:
@@ -8243,10 +8248,36 @@ bool NativeGles::VertexAttribute3fv(std::uint32_t index,
     return CheckGlCall("glVertexAttrib3fv", error);
 }
 
+NativeGles::InactiveAttributeScope::~InactiveAttributeScope() { Restore(); }
+
+bool NativeGles::InactiveAttributeScope::Disable(std::uint32_t attribute,
+                                               std::string* error) {
+    try {
+        masked_.push_back(attribute);
+    } catch (const std::bad_alloc&) {
+        SetError(error, "native GLES draw inactive-attribute mask allocation failed");
+        return false;
+    }
+    glDisableVertexAttribArray(static_cast<GLuint>(attribute));
+    if (!CheckGlCall("glDisableVertexAttribArray(inactive draw input)", error)) {
+        masked_.pop_back();
+        return false;
+    }
+    return true;
+}
+
+void NativeGles::InactiveAttributeScope::Restore() {
+    if (restored_) return;
+    restored_ = true;
+    for (const std::uint32_t attribute : masked_)
+        glEnableVertexAttribArray(static_cast<GLuint>(attribute));
+}
+
 bool NativeGles::StageClientVertexAttributes(std::uint32_t program,std::uint32_t maximum_vertex,
                                              std::size_t initial_staging,
                                              std::string* error,
-                                             std::uint32_t instances) {
+                                             std::uint32_t instances,
+                                             InactiveAttributeScope* inactive_scope) {
     const auto ctx = CurrentVertexContext();
     auto& staging_by_index = ctx->staging_by_vao[ctx->vao];
     GLint maximum_attributes = 0;
@@ -8279,6 +8310,7 @@ bool NativeGles::StageClientVertexAttributes(std::uint32_t program,std::uint32_t
         return false;
     }
     std::unordered_set<std::uint32_t> active_attribute_locations;
+    bool active_locations_complete = true;
     std::vector<char> active_attribute_name(
         static_cast<std::size_t>(active_attribute_name_capacity));
     for (GLint active_index = 0; active_index < active_attribute_count;
@@ -8303,14 +8335,54 @@ bool NativeGles::StageClientVertexAttributes(std::uint32_t program,std::uint32_t
         const GLint location = glGetAttribLocation(
             static_cast<GLuint>(program), active_attribute_name.data());
         if (!CheckGlCall("glGetAttribLocation(draw)", error)) return false;
-        if (location < 0) continue;
-        std::uint32_t columns = 1;
-        if (active_type == GL_FLOAT_MAT2)
-            columns = 2;
-        else if (active_type == GL_FLOAT_MAT3)
-            columns = 3;
-        else if (active_type == GL_FLOAT_MAT4)
-            columns = 4;
+        if (location < 0) {
+            active_locations_complete = false;
+            continue;
+        }
+        std::uint32_t columns = 0;
+        switch (active_type) {
+            // Scalar/vector active attribute types occupy one location.
+            case 0x1406:  // GL_FLOAT
+            case 0x1404:  // GL_INT
+            case 0x1405:  // GL_UNSIGNED_INT
+            case 0x8B50:  // GL_FLOAT_VEC2
+            case 0x8B51:  // GL_FLOAT_VEC3
+            case 0x8B52:  // GL_FLOAT_VEC4
+            case 0x8B53:  // GL_INT_VEC2
+            case 0x8B54:  // GL_INT_VEC3
+            case 0x8B55:  // GL_INT_VEC4
+            case 0x8B56:  // GL_BOOL
+            case 0x8B57:  // GL_BOOL_VEC2
+            case 0x8B58:  // GL_BOOL_VEC3
+            case 0x8B59:  // GL_BOOL_VEC4
+            case 0x8DC6:  // GL_UNSIGNED_INT_VEC2
+            case 0x8DC7:  // GL_UNSIGNED_INT_VEC3
+            case 0x8DC8:  // GL_UNSIGNED_INT_VEC4
+                columns = 1;
+                break;
+            // A matrix consumes one consecutive location per column.
+            case 0x8B5A:  // GL_FLOAT_MAT2
+            case 0x8B65:  // GL_FLOAT_MAT2x3
+            case 0x8B66:  // GL_FLOAT_MAT2x4
+                columns = 2;
+                break;
+            case 0x8B5B:  // GL_FLOAT_MAT3
+            case 0x8B67:  // GL_FLOAT_MAT3x2
+            case 0x8B68:  // GL_FLOAT_MAT3x4
+                columns = 3;
+                break;
+            case 0x8B5C:  // GL_FLOAT_MAT4
+            case 0x8B69:  // GL_FLOAT_MAT4x2
+            case 0x8B6A:  // GL_FLOAT_MAT4x3
+                columns = 4;
+                break;
+            default:
+                // Unknown matrix/extension metadata could cover more than
+                // one location: conservatively mask nothing this draw.
+                active_locations_complete = false;
+                columns = 1;
+                break;
+        }
         const std::uint64_t occupied =
             static_cast<std::uint64_t>(array_size) * columns;
         if (occupied > static_cast<std::uint64_t>(maximum_attributes) ||
@@ -8339,7 +8411,8 @@ bool NativeGles::StageClientVertexAttributes(std::uint32_t program,std::uint32_t
         }
         const std::uint32_t checked_attribute =
             static_cast<std::uint32_t>(attribute);
-        if (!active_attribute_locations.contains(checked_attribute)) {
+        if (active_locations_complete &&
+            !active_attribute_locations.contains(checked_attribute)) {
             ++inactive_enabled_attribute_skip_count_;
             if (!inactive_enabled_attribute_reported_) {
                 std::fprintf(stderr,
@@ -8347,6 +8420,9 @@ bool NativeGles::StageClientVertexAttributes(std::uint32_t program,std::uint32_t
                              checked_attribute, program);
                 inactive_enabled_attribute_reported_ = true;
             }
+            if (inactive_scope != nullptr &&
+                !inactive_scope->Disable(checked_attribute, error))
+                return false;
             continue;
         }
         ArmrVertexAttrib state{};
@@ -8467,7 +8543,8 @@ bool NativeGles::HasEnabledClientVertices() {
 bool NativeGles::StageIndexedClientVertices(std::uint32_t program,std::uint32_t type, const std::uint8_t* indices,
                                             std::size_t index_bytes, std::int32_t base,
                                             std::uint32_t instances, std::uint32_t* maximum_vertex,
-                                            std::string* error) {
+                                            std::string* error,
+                                            InactiveAttributeScope* inactive_scope) {
     if (!index_bytes || !instances || !HasEnabledClientVertices()) return true;
     const auto restart = glIsEnabled(0x8d69 /* PRIMITIVE_RESTART_FIXED_INDEX */);
     const auto query_error = glGetError();
@@ -8481,12 +8558,14 @@ bool NativeGles::StageIndexedClientVertices(std::uint32_t program,std::uint32_t 
         SetError(error, "native GLES client vertex index is out of range");
         return false;
     }
-    return plan == 0 || StageClientVertexAttributes(program,*maximum_vertex, index_bytes, error, instances);
+    return plan == 0 || StageClientVertexAttributes(program,*maximum_vertex, index_bytes, error,
+                                                    instances, inactive_scope);
 }
 
 bool NativeGles::StageBoundElementClients(std::uint32_t program,std::uint32_t type, std::uint64_t offset,
                                           std::size_t bytes, std::int32_t base,
-                                          std::uint32_t instances, std::string* error) {
+                                          std::uint32_t instances, std::string* error,
+                                          InactiveAttributeScope* inactive_scope) {
     if (!bytes || !instances || !HasEnabledClientVertices()) return true;
     // Mixed storage: indices live on the driver but vertices can still live
     // in guest memory in the default VAO. Read only this draw's index range.
@@ -8505,7 +8584,7 @@ bool NativeGles::StageBoundElementClients(std::uint32_t program,std::uint32_t ty
     // Do not issue the draw while the buffer is mapped.
     std::uint32_t highest = 0;
     const bool staged = StageIndexedClientVertices(program,type, mapped, bytes, base, instances,
-                                                   &highest, error);
+                                                   &highest, error, inactive_scope);
     const auto intact = glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
     if (!CheckGlCall("element buffer unmap for client vertices", error) || !intact) return false;
     return staged;
@@ -8636,13 +8715,15 @@ bool NativeGles::DrawIndexedEs3(std::uint32_t mode, std::int32_t count,
         if (!invoke(nullptr)) return false;
         LatchDrawGlError(name);
     } else if (element_buffer_binding != 0) {
+        InactiveAttributeScope inactive_scope;
         if (!StageBoundElementClients(program,type, indices, checked_count * index_element_bytes,
                 has_base_vertex ? base_vertex : 0, static_cast<std::uint32_t>(instance_count.value_or(1)),
-                error)) return false;
+                error, &inactive_scope)) return false;
         EnsureDrawableViewport();
         const void* host_indices = reinterpret_cast<const GLvoid*>(
             static_cast<std::uintptr_t>(indices));
         if (!invoke(host_indices)) return false;
+        inactive_scope.Restore();
         LatchDrawGlError(name);
     } else {
         const std::size_t index_bytes =
@@ -8657,13 +8738,15 @@ bool NativeGles::DrawIndexedEs3(std::uint32_t mode, std::int32_t count,
                          " guest indices are unreadable");
             return false;
         }
+        InactiveAttributeScope inactive_scope;
         std::uint32_t maximum_vertex = 0;
         if (!StageIndexedClientVertices(program,type, host_indices.data(), index_bytes,
                 has_base_vertex ? base_vertex : 0, static_cast<std::uint32_t>(instance_count.value_or(1)),
-                &maximum_vertex, error)) return false;
+                &maximum_vertex, error, &inactive_scope)) return false;
         EnsureDrawableViewport();
         if (!invoke(host_indices.empty() ? nullptr : host_indices.data()))
             return false;
+        inactive_scope.Restore();
         LatchDrawGlError(name);
     }
     ++draw_call_count_;
@@ -8734,13 +8817,15 @@ bool NativeGles::DrawElements(std::uint32_t mode, std::int32_t count,
                   &element_buffer_binding);
     if (!CheckGlCall("glDrawElements state query", error)) return false;
     if (element_buffer_binding != 0) {
+        InactiveAttributeScope inactive_scope;
         if (!StageBoundElementClients(program,type, indices, checked_count * index_element_bytes,
-                                      0, 1, error)) return false;
+                                      0, 1, error, &inactive_scope)) return false;
         EnsureDrawableViewport();
         glDrawElements(static_cast<GLenum>(mode), static_cast<GLsizei>(count),
                        static_cast<GLenum>(type),
                        reinterpret_cast<const GLvoid*>(
                            static_cast<std::uintptr_t>(indices)));
+        inactive_scope.Restore();
         LatchDrawGlError("glDrawElements");
     } else {
         const std::size_t index_bytes =
@@ -8755,14 +8840,16 @@ bool NativeGles::DrawElements(std::uint32_t mode, std::int32_t count,
             return false;
         }
 
+        InactiveAttributeScope inactive_scope;
         if (!StageIndexedClientVertices(program,type, host_indices.data(), index_bytes, 0, 1,
-                                        &maximum_vertex, error)) return false;
+                                        &maximum_vertex, error, &inactive_scope)) return false;
         EnsureDrawableViewport();
         glDrawElements(static_cast<GLenum>(mode),
                        static_cast<GLsizei>(count),
                        static_cast<GLenum>(type),
                        host_indices.empty() ? nullptr
                                             : host_indices.data());
+        inactive_scope.Restore();
         LatchDrawGlError("glDrawElements");
     }
 

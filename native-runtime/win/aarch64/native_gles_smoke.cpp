@@ -906,6 +906,7 @@ int main() {
         !imports.Resolve("glCullFace") ||
         !imports.Resolve("glFrontFace") ||
         !imports.Resolve("glScissor") ||
+        !imports.Resolve("glGetVertexAttribiv") ||
         !imports.Resolve("glEnableVertexAttribArray") ||
         !imports.Resolve("glDisableVertexAttribArray") ||
         !imports.Resolve("glVertexAttribPointer") ||
@@ -2280,6 +2281,41 @@ int main() {
     glClear(GL_COLOR_BUFFER_BIT);
     if (glGetError() != GL_NO_ERROR)
         return Fail("draw-elements-black-baseline");
+    struct DrawAttribSnapshot {
+        GLint enabled = 0;
+        GLint size = 0;
+        GLint type = 0;
+        GLint normalized = 0;
+        GLint stride = 0;
+        GLint buffer = 0;
+    };
+    const auto draw_attrib_snapshot = [](GLuint index) {
+        DrawAttribSnapshot snapshot{};
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
+                            &snapshot.enabled);
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_SIZE,
+                            &snapshot.size);
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_TYPE,
+                            &snapshot.type);
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,
+                            &snapshot.normalized);
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_STRIDE,
+                            &snapshot.stride);
+        glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
+                            &snapshot.buffer);
+        return snapshot;
+    };
+    const auto same_draw_attrib = [](const DrawAttribSnapshot& left,
+                                     const DrawAttribSnapshot& right) {
+        return left.enabled == right.enabled && left.size == right.size &&
+               left.type == right.type &&
+               left.normalized == right.normalized &&
+               left.stride == right.stride && left.buffer == right.buffer;
+    };
+    const DrawAttribSnapshot draw_attrib0_before = draw_attrib_snapshot(0);
+    const DrawAttribSnapshot draw_attrib1_before = draw_attrib_snapshot(1);
+    if (glGetError() != GL_NO_ERROR)
+        return Fail("draw-elements-attribute-snapshot");
     if (!imports.Dispatch("glDrawElements", &draw_registers, &error) ||
         gles.draw_call_count() != 1 || gles.draw_readback_count() != 0 ||
         gles.lit_pixel_observed() ||
@@ -2298,6 +2334,36 @@ int main() {
                                     kDrawVertices, kDrawIndices);
         return Fail("draw-elements-driver-state");
     }
+    isomr::Aarch64ImportRegistry::Registers draw_guest_error_registers{};
+    error.clear();
+    if (!imports.Dispatch("glGetError", &draw_guest_error_registers, &error))
+        return Fail("draw-elements-guest-error-query", error);
+    if (draw_guest_error_registers[0] != GL_NO_ERROR)
+        return Fail("draw-elements-guest-error",
+                    "guest glGetError returned " +
+                        std::to_string(draw_guest_error_registers[0]));
+    const DrawAttribSnapshot draw_attrib0_after = draw_attrib_snapshot(0);
+    const DrawAttribSnapshot draw_attrib1_after = draw_attrib_snapshot(1);
+    if (!same_draw_attrib(draw_attrib0_before, draw_attrib0_after) ||
+        !same_draw_attrib(draw_attrib1_before, draw_attrib1_after) ||
+        draw_attrib1_after.enabled != GL_TRUE)
+        return Fail("draw-elements-attribute-state");
+    const std::uint64_t guest_enabled_address =
+        heap.Allocate(sizeof(std::int32_t));
+    std::int32_t guest_enabled = GL_FALSE;
+    isomr::Aarch64ImportRegistry::Registers guest_enabled_registers{};
+    guest_enabled_registers[0] = 1;
+    guest_enabled_registers[1] = GL_VERTEX_ATTRIB_ARRAY_ENABLED;
+    guest_enabled_registers[2] = guest_enabled_address;
+    error.clear();
+    if (guest_enabled_address == 0 ||
+        !imports.Dispatch("glGetVertexAttribiv", &guest_enabled_registers,
+                          &error) ||
+        !heap.Read(guest_enabled_address, &guest_enabled,
+                   sizeof(guest_enabled)) ||
+        guest_enabled != GL_TRUE ||
+        !heap.Release(guest_enabled_address, &error))
+        return Fail("draw-elements-guest-attribute-enabled", error);
     if (!isomr::host::SetEnv("ISOMR_DRAW_CAPTURE_BMP", kNullDevice))
         return Fail("draw-elements-capture-request");
     error.clear();
