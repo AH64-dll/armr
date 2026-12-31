@@ -20,11 +20,10 @@ for name in armr ArmrCtrEntryProbe libarmr_audio_host.so; do
     install -m "$mode" -- "$f" "$bundle/$name"
 done
 install -m 644 -- "$repo/LICENSE" "$repo/NOTICE.md" "$bundle/"
-install -Dm644 -- "$repo/LICENSES/MPL-2.0.txt" "$bundle/LICENSES/MPL-2.0.txt"
-install -Dm644 -- "$repo/LICENSES/MP3-dependencies-MIT.txt" "$bundle/LICENSES/MP3-dependencies-MIT.txt"
-install -Dm644 -- "$repo/LICENSES/asset-dependencies-MIT.txt" "$bundle/LICENSES/asset-dependencies-MIT.txt"
+install -m 644 -- "$repo/Cargo.lock" "$bundle/"
+python3 "$repo/xtask/ci_runtime_notices.py" "$bundle" "$repo/.armr-work/dynarmic-9d4582339990d4eae53f1dc7160686920fc2075c"
 git -C "$repo" rev-parse --verify HEAD > "$bundle/BUILD-COMMIT"
-(cd "$bundle" && sha256sum armr ArmrCtrEntryProbe libarmr_audio_host.so LICENSE NOTICE.md LICENSES/MPL-2.0.txt LICENSES/MP3-dependencies-MIT.txt LICENSES/asset-dependencies-MIT.txt BUILD-COMMIT > SHA256SUMS)
+(cd "$bundle" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 # A freshly created archive is published only if complete. Don't replace a
 # previous run's artifact if invoked locally using its path.
 tar -C "$tmp" --owner=0 --group=0 --numeric-owner -czf "$tmp/runtime.tar.gz" armr-linux-runtime

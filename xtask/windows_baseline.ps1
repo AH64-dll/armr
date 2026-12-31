@@ -1,7 +1,7 @@
 # Windows/MSVC only. Fresh native dependency tree is created under TEMP; no game or account required.
 # Explicitly opting in may download a substantial compiler/dependency build. No publishing.
 [CmdletBinding()]
-param([switch]$Provision, [string]$AngleRoot=$env:ISOMR_ANGLE_ROOT)
+param([switch]$Provision, [string]$AngleRoot=$env:ISOMR_ANGLE_ROOT, [string]$PackageOutput)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (-not $IsWindows -or [IntPtr]::Size -ne 8 -or $PSVersionTable.PSVersion.Major -lt 7) {
@@ -63,4 +63,9 @@ try {
     # Do not infer an actual interactive game session or device performance from these results.
     & ./windows/Test-NativeAarch64.ps1 @setup
     Write-Host 'Zero-payload C++ core gate completed; separate physical display/input/audio and Rust parity are unverified.'
+    if ($PackageOutput) {
+        if (-not $Provision) { throw 'Checkpoint packaging requires the pinned dependency workspace.' }
+        & python xtask/package_windows_ci.py pack $out $PackageOutput $AngleRoot $setup.DynarmicSource $setup.WebP103Source
+        if ($LASTEXITCODE -ne 0) { throw 'Windows checkpoint packaging failed.' }
+    }
 } finally { Pop-Location }

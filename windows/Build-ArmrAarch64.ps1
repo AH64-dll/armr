@@ -357,7 +357,7 @@ $armrOutput = Join-Path $buildDir "armr.exe"
 # directory overrides CARGO_TARGET_DIR, which would leave stale files here.
 Push-Location -LiteralPath $repoRoot
 try {
-    & cargo.exe build --locked --release -p armr-audio-host -p armr-cli `
+    & cargo.exe build --locked --release -p armr-audio-host -p armr-cli --features armr-cli/import-apk `
         --target-dir (Join-Path $repoRoot "target")
     $cargoExitCode = $LASTEXITCODE
 } finally {

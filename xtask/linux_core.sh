@@ -85,7 +85,7 @@ cp "$build_dir/rust/release/libarmr_audio_host.so" "$build_dir/"
 echo "Sound library: $build_dir/libarmr_audio_host.so"
 
 # The command that imports, runs and stops games.
-(cd "$repo_root" && cargo build --locked --release -p armr-cli \
+(cd "$repo_root" && cargo build --locked --release -p armr-cli --features import-apk \
     --target-dir "$build_dir/rust")
 cp "$build_dir/rust/release/armr" "$build_dir/"
 echo "Command: $build_dir/armr"

@@ -44,11 +44,11 @@ jobs:
       - name: Lint the whole Rust workspace
         if: "!cancelled() && (steps.fmt.outcome == 'success' || steps.fmt.outcome == 'failure')"
         shell: bash
-        run: cargo +1.85.1 clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo +1.85.1 clippy --locked --workspace --all-targets --features armr-cli/import-apk -- -D warnings
       - name: Test the whole Rust workspace
         if: "!cancelled() && (steps.fmt.outcome == 'success' || steps.fmt.outcome == 'failure')"
         shell: bash
-        run: cargo +1.85.1 test --locked --workspace --all-targets
+        run: cargo +1.85.1 test --locked --workspace --all-targets --features armr-cli/import-apk
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
@@ -105,6 +105,7 @@ jobs:
           tmp=$(mktemp -d)
           tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
           (cd "$tmp/armr-linux-runtime" && sha256sum --check SHA256SUMS)
+          test "$(cat "$tmp/armr-linux-runtime/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
           xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
@@ -120,7 +121,7 @@ jobs:
           xvfb-run -a env -u WAYLAND_DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 \
             python3 tests/game/verify_host.py --build-dir "$ARMR_BUILD_DIR"
       - name: Upload the tested Linux runtime
-        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-linux-runtime
@@ -128,6 +129,13 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
+      - name: Exercise the automatically generated native route without an app profile
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --generated-profile
       - name: Preserve Linux diagnostics for failed or manual runs
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231' && (failure() || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -169,14 +177,37 @@ jobs:
           [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
-        run: ./xtask/windows_baseline.ps1 -Provision
+        run: |
+          if ($env:GITHUB_REF -eq 'refs/heads/astra-rust-ei-ci-20261231') {
+            ./xtask/windows_baseline.ps1 -Provision -PackageOutput "$env:RUNNER_TEMP/armr-windows-runtime.zip"
+          } else {
+            ./xtask/windows_baseline.ps1 -Provision
+          }
       - name: Exercise the Windows PowerShell import frontend against the installed CLI
         shell: powershell
         run: ./windows/Test-ImportArmrGame.ps1
       - name: Exercise a source-built Android app on the Windows host
         if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         timeout-minutes: 6
-        run: python xtask/ci_owned_garden.py --build-dir native-runtime/win/build/aarch64
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'armr-windows-verified'
+          python xtask/package_windows_ci.py verify "$env:RUNNER_TEMP/armr-windows-runtime.zip" "$dest"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python xtask/ci_owned_garden.py --build-dir "$dest/armr-windows-runtime"
+          exit $LASTEXITCODE
+      - name: Upload the tested Windows runtime
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: armr-windows-runtime
+          path: ${{ runner.temp }}/armr-windows-runtime.zip
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+      - name: Exercise the automatically generated native route without an app profile
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: python xtask/ci_owned_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime" --generated-profile
       - name: Build and exercise the project's real ARM64 test game on Windows
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         # Reuse the published runner's installed Windows NDK. No downloaded
