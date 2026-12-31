@@ -8076,13 +8076,13 @@ int main() {
         !profile_runtime.RunInitializers(&profile_error) &&
         profile_error.find("already attempted") != std::string::npos;
     {
-        const bool shutdown_ok = profile_runtime.Shutdown(&profile_error);
+        const bool profile_shutdown_ok = profile_runtime.Shutdown(&profile_error);
         const std::uint64_t leftover_allocations =
             profile_runtime.bionic()->heap().allocation_count();
         if (!missing_export_rejected || !missing_entry_export_rejected ||
             !foreign_call_rejected || !foreign_export_rejected ||
             !foreign_shutdown_rejected || !initializer_repeat_rejected ||
-            !shutdown_ok || leftover_allocations != 0 ||
+            !profile_shutdown_ok || leftover_allocations != 0 ||
             profile_runtime.bionic()->files().open_file_count() != 0)
             return Fail("aarch64-profile-refusal-cleanup");
     }
@@ -19304,9 +19304,9 @@ int main() {
                                            &integrated_error))
         return Fail("bionic-runtime-data-symbol-release");
     {
-        const bool shutdown_ok =
+        const bool integrated_shutdown_ok =
             integrated_runtime.Shutdown(&integrated_error);
-        if (!shutdown_ok ||
+        if (!integrated_shutdown_ok ||
             integrated_runtime.jni().registered_native_count() != 0 ||
             integrated_runtime.rust_modules().mapping_count() != 0 ||
             integrated_runtime.rust_modules().stream_count() != 0 ||
@@ -19318,7 +19318,7 @@ int main() {
                          "ISOMR_ELF64 cleanup-detail shutdown=%d err=%s "
                          "natives=%zu mappings=%zu streams=%zu altstack=%zu "
                          "actions=%zu files=%zu allocs=%zu\n",
-                         (int)shutdown_ok, integrated_error.c_str(),
+                         (int)integrated_shutdown_ok, integrated_error.c_str(),
                          integrated_runtime.jni().registered_native_count(),
                          integrated_runtime.rust_modules().mapping_count(),
                          integrated_runtime.rust_modules().stream_count(),

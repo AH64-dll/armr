@@ -366,8 +366,8 @@ bool CheckUniformFamily(isomr::GuestHeap& heap,
                 std::array<std::uint32_t,32> reordered{};
                 for(unsigned j=0;j<2;++j)
                     for(unsigned c=0;c<e.cols;++c)
-                        for(unsigned r=0;r<e.rows;++r)
-                            reordered[j*width+c*e.rows+r]=data[j*width+r*e.cols+c];
+                        for(unsigned row=0;row<e.rows;++row)
+                            reordered[j*width+c*e.rows+row]=data[j*width+row*e.cols+c];
                 if(!equals(loc,reordered.data())||!equals(loc1,reordered.data()+width))return report_failure(__LINE__);
             } else if(!equals(loc,data.data())||!equals(loc1,data.data()+width))return report_failure(__LINE__);
         }

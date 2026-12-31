@@ -1,1 +1,1 @@
-EI.11: verify strict Windows GLES upload compilation; retain exact native, Rust, owned-app and audio gates on both hosts where supported.
+EI.13: verify the strict native Windows smoke compilation, tested host package uploads, and separate generated-profile Android launch on both hosts.
