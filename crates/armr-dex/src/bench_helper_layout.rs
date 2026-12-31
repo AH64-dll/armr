@@ -111,6 +111,7 @@ fn test_program() -> ManagedProgram {
         strings: vec![],
         types: vec![],
         resources: None,
+        native_jint: Default::default(),
         refs,
         constructor,
         on_create,

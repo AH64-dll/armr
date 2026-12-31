@@ -1,23 +1,33 @@
 '''Deterministic first-party AArch64 JNI shared-object fixture.
 
 The object exports one ordinary global STT_FUNC symbol for the static
-OwnedActivity.transform(int) method. It adds 17 to the jint argument in w2
-and returns the result in w0. No compiler or external file is consulted.
+OwnedActivity.transform(int) method. It adds a caller-supplied unsigned
+12-bit immediate (default 17) to the jint argument in w2 and returns the
+result in w0. No compiler or external file is consulted.
 '''
 import struct
 
 _SONAME = 'libarmr_arithmetic.so'
-_TEXT = struct.pack('<II', 0x11004440, 0xD65F03C0)  # add w0, w2, #17; ret
+
+
+def _text(addend):
+    if type(addend) is not int or not 0 <= addend <= 0xFFF:
+        raise ValueError('addend must be an unsigned 12-bit immediate (0..4095)')
+    return struct.pack('<II', 0x11000040 | (addend << 10), 0xD65F03C0)
+
+
+_TEXT = _text(17)  # add w0, w2, #17; ret
 
 
 def _align(value, alignment):
     return (value + alignment - 1) & ~(alignment - 1)
 
 
-def arm64_transform(package):
+def arm64_transform(package, addend=17):
     '''Return deterministic ELF bytes exporting the package JNI transform.'''
     if package != 'dev.armr.dexfixture':
         raise ValueError('the fixture declares dev.armr.dexfixture.OwnedActivity')
+    text = _text(addend)
     symbol = 'Java_dev_armr_dexfixture_OwnedActivity_transform'
     symbol_bytes = symbol.encode('ascii')
     dynstr = (
@@ -49,7 +59,7 @@ def arm64_transform(package):
     dynsym_off = _align(hash_off + len(hash_bytes), 8)
     dynstr_off = _align(dynsym_off + 2 * 24, 1)
     text_off = _align(dynstr_off + len(dynstr), 16)
-    dynamic_off = _align(text_off + len(_TEXT), 8)
+    dynamic_off = _align(text_off + len(text), 8)
     shstr_off = _align(dynamic_off + 7 * 16, 1)
     section_headers_off = _align(shstr_off + len(shstr), 8)
     total_size = section_headers_off + 7 * 64
@@ -64,7 +74,7 @@ def arm64_transform(package):
         0,
         4,
         text_off,
-        len(_TEXT),
+        len(text),
     )
 
     dynamic = b''.join(
@@ -115,7 +125,7 @@ def arm64_transform(package):
         (n_hash, 5, 2, hash_off, hash_off, len(hash_bytes), 2, 1, 4, 4),
         (n_dynsym, 11, 2, dynsym_off, dynsym_off, len(dynsym), 3, 1, 8, 24),
         (n_dynstr, 3, 2, dynstr_off, dynstr_off, len(dynstr), 0, 0, 1, 0),
-        (n_text, 1, 6, text_off, text_off, len(_TEXT), 0, 0, 4, 0),
+        (n_text, 1, 6, text_off, text_off, len(text), 0, 0, 4, 0),
         (n_dynamic, 6, 2, dynamic_off, dynamic_off, len(dynamic), 3, 0, 8, 16),
         (n_shstrtab, 3, 0, shstr_off, shstr_off, len(shstr), 0, 0, 1, 0),
     )
@@ -125,7 +135,7 @@ def arm64_transform(package):
     blob[hash_off : hash_off + len(hash_bytes)] = hash_bytes
     blob[dynsym_off : dynsym_off + len(dynsym)] = dynsym
     blob[dynstr_off : dynstr_off + len(dynstr)] = dynstr
-    blob[text_off : text_off + len(_TEXT)] = _TEXT
+    blob[text_off : text_off + len(text)] = text
     blob[dynamic_off : dynamic_off + len(dynamic)] = dynamic
     blob[shstr_off : shstr_off + len(shstr)] = shstr
     return bytes(blob)

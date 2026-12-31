@@ -84,6 +84,10 @@ pub struct ManagedProgram {
     /// DEX method-id -> declared static or private Activity helper. Only one-word integer
     /// parameters, with a one-word int result or void, are admitted.
     pub helpers: BTreeMap<usize, (ManagedBody, bool)>,
+    /// Linked DEX method-reference IDs proven in opt-in mode to be exact
+    /// app-owned `static native int m(int)` declarations. This is declaration
+    /// metadata only: no body, call target or library load is implied.
+    pub native_jint: BTreeSet<usize>,
 }
 // DEX code_item try_items refer to offsets inside the encoded handler list,
 // not to instructions or to offsets within an individual handler.
@@ -170,10 +174,48 @@ fn handlers(
 fn unsupported(message: &'static str) -> ArmrError {
     ArmrError::new(ErrorKind::Unsupported, message)
 }
+fn native_jint_id(
+    owner: &str,
+    method: &DexMethod,
+    refs: &[ManagedRef],
+    enabled: bool,
+) -> Option<usize> {
+    if !enabled
+        || method.code_offset != 0
+        || !method.is_native()
+        || !method.is_static()
+        || method.descriptor != "(I)I"
+        || method.name.starts_with('<')
+        || method.access & (ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
+        || ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|prefix| owner.starts_with(prefix))
+    {
+        return None;
+    }
+    refs.iter()
+        .position(|r| r.class == owner && r.name == method.name && r.signature == method.descriptor)
+}
 #[path = "dex_link.rs"]
 mod link;
 /// Link only canonical, package-local DEX members. Never uses an external class loader.
 pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgram> {
+    managed_program_parts_inner(parts, name, false)
+}
+/// Explicit opt-in to declaration-only app-owned `static native (I)I` targets.
+/// Targets are recorded as linked method IDs in `ManagedProgram::native_jint`;
+/// no body is fabricated and no call or library load is authorized here.
+pub fn managed_program_parts_with_native_jint(
+    parts: &[&[u8]],
+    name: &str,
+) -> Result<ManagedProgram> {
+    managed_program_parts_inner(parts, name, true)
+}
+fn managed_program_parts_inner(
+    parts: &[&[u8]],
+    name: &str,
+    allow_native_jint: bool,
+) -> Result<ManagedProgram> {
     let link::Linked {
         meta,
         units,
@@ -297,6 +339,7 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
     // For an activated class we deliberately verify ALL its methods, including
     // its class initializer (still unsupported), not just the first path taken.
     let (mut active, mut calls) = (BTreeSet::new(), BTreeSet::new());
+    let mut native_jint = BTreeSet::new();
     let mut pending = VecDeque::from([name]);
     let mut decoded = 0usize;
     while let Some(owner) = pending.pop_front() {
@@ -315,6 +358,14 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
                 return Err(unsupported("more than 64 executable method declarations"));
             }
             if m.code_offset == 0 {
+                if let Some(id) =
+                    native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
+                {
+                    if !native_jint.insert(id) {
+                        return Err(bad("duplicate linked native-jint declaration"));
+                    }
+                    continue;
+                }
                 return Err(unsupported("active class has an abstract or native method"));
             }
             let unit = &units[owners[owner]];
@@ -377,6 +428,12 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
         .filter(|c| active.contains(c.name.as_str()))
         .flat_map(|c| c.methods.iter().map(move |m| (c.name.as_str(), m)))
     {
+        if m.code_offset == 0
+            && native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
+                .is_some_and(|id| native_jint.contains(&id))
+        {
+            continue;
+        }
         if owner != name && m.name == "<init>" {
             if m.descriptor != "()V"
                 || m.is_static()
@@ -492,6 +549,7 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
             .collect::<Result<_>>()?,
         class: name.to_owned(),
         helpers,
+        native_jint,
         types,
         resources: None,
         strings,
@@ -508,4 +566,66 @@ pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgr
             out
         },
     })
+}
+
+#[cfg(test)]
+mod native_jint_tests {
+    use super::*;
+
+    fn method(name: &str, descriptor: &str, access: u32) -> DexMethod {
+        DexMethod {
+            code_offset: 0,
+            name: name.to_owned(),
+            descriptor: descriptor.to_owned(),
+            access,
+        }
+    }
+
+    #[test]
+    fn only_exact_opt_in_static_native_int_int_declarations_are_linked() {
+        let refs = vec![
+            ManagedRef {
+                class: "demo/Main".to_owned(),
+                name: "jit".to_owned(),
+                signature: "(I)I".to_owned(),
+            },
+            ManagedRef {
+                class: "java/lang/System".to_owned(),
+                name: "jit".to_owned(),
+                signature: "(I)I".to_owned(),
+            },
+        ];
+        let valid = method("jit", "(I)I", NATIVE | STATIC);
+        assert_eq!(native_jint_id("demo/Main", &valid, &refs, true), Some(0));
+        assert_eq!(native_jint_id("demo/Main", &valid, &refs, false), None);
+        assert_eq!(native_jint_id("demo/Other", &valid, &refs, true), None);
+        assert_eq!(
+            native_jint_id("java/lang/System", &valid, &refs, true),
+            None
+        );
+
+        for access in [
+            NATIVE,
+            NATIVE | STATIC | ABSTRACT,
+            NATIVE | STATIC | CONSTRUCTOR,
+            NATIVE | STATIC | 0x20,
+            NATIVE | STATIC | 0x20000,
+            STATIC,
+        ] {
+            let candidate = method("jit", "(I)I", access);
+            assert_eq!(native_jint_id("demo/Main", &candidate, &refs, true), None);
+        }
+        for descriptor in ["(I)V", "(J)I", "()I"] {
+            let candidate = method("jit", descriptor, NATIVE | STATIC);
+            assert_eq!(native_jint_id("demo/Main", &candidate, &refs, true), None);
+        }
+        let ctor = method("<init>", "(I)I", NATIVE | STATIC | CONSTRUCTOR);
+        assert_eq!(native_jint_id("demo/Main", &ctor, &refs, true), None);
+        let clinit = method("<clinit>", "(I)I", NATIVE | STATIC);
+        assert_eq!(native_jint_id("demo/Main", &clinit, &refs, true), None);
+
+        let mut with_code = method("jit", "(I)I", NATIVE | STATIC);
+        with_code.code_offset = 8;
+        assert_eq!(native_jint_id("demo/Main", &with_code, &refs, true), None);
+    }
 }

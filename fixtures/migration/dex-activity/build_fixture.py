@@ -499,12 +499,19 @@ def main():
                     help="Add System.loadLibrary for the unused ARM64 library")
     ap.add_argument("--mixed-call", action="store_true",
                     help="Declare and call native transform(int) from armr_arithmetic")
+    ap.add_argument("--mixed-addend", type=int, default=None, metavar="N",
+                    help="Use unsigned 12-bit addend N for --mixed-call (default 17)")
     args = ap.parse_args()
     if args.request_native and not args.unused_arm64:
         ap.error("--request-native requires --unused-arm64")
     if args.mixed_call and any((args.request_native, args.unused_arm64, args.invoke_range,
                                 args.high_moves, args.int_shifts)):
         ap.error("--mixed-call cannot be combined with another mode")
+    if args.mixed_addend is not None and not args.mixed_call:
+        ap.error("--mixed-addend requires --mixed-call")
+    mixed_addend = 17 if args.mixed_addend is None else args.mixed_addend
+    if not 0 <= mixed_addend <= 0xFFF:
+        ap.error("--mixed-addend must be an unsigned 12-bit immediate (0..4095)")
     args.out.mkdir()
     dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves,
                    int_shifts=args.int_shifts, request_native=args.request_native,
@@ -518,7 +525,7 @@ def main():
     if args.mixed_call:
         builder = runpy.run_path(str(HERE / "mixed_native_fixture.py"))
         members.append(("lib/arm64-v8a/libarmr_arithmetic.so",
-                        builder["arm64_transform"](PACKAGE)))
+                        builder["arm64_transform"](PACKAGE, addend=mixed_addend)))
     with zipfile.ZipFile(args.out / "owned-dex.apk", "x", allowZip64=False) as out:
         for name, contents in members:
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
