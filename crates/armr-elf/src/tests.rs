@@ -1161,6 +1161,63 @@ fn relocates_then_seals_relro_without_losing_adjacent_mutable_pages() {
 }
 
 #[test]
+fn accepts_only_terminal_relro_page_padding_without_mapping_extra_bytes() {
+    let mut b = relro_fixture();
+    // A linker's data LOAD ends before the boundary of its protected page.
+    // The RELRO p_memsz is rounded, but its p_filesz still matches the LOAD.
+    put64(&mut b, 64 + 56 + 40, 0x180);
+    let p = LoadPlan::parse(&b, 0x10000).unwrap();
+    assert_eq!(p.relro_pages(), &[(0x11000, 0x12000)]);
+    let mut byte = [0x5a];
+    assert_eq!(p.read(0x1117f, &mut byte, READ), Ok(()));
+    assert_eq!(byte, [0]);
+    byte = [0x5a];
+    assert_eq!(p.read(0x11180, &mut byte, READ), Err(Error::NoSegment));
+    assert_eq!(byte, [0x5a]);
+    let linked = p
+        .dynamic()
+        .unwrap()
+        .relocate(|name| (name == b"service").then_some(0xbeef00))
+        .unwrap();
+    let mut raw = [0; 8];
+    linked.read(0x11030, &mut raw, READ).unwrap();
+    assert_eq!(u64::from_le_bytes(raw), 0xbeef00);
+    #[cfg(feature = "mapped-memory")]
+    {
+        use armr_memory::Fault;
+        let mut mem = linked.address_space(0x8000, 16).unwrap();
+        assert_eq!(mem.write(0x11030, &[0; 8]), Err(Fault::Denied));
+        assert!(mem.read(0x11180, &mut byte).is_err());
+    }
+    let at = 64 + 3 * 56;
+    // It is invalid to claim phantom file bytes, or pad into a whole
+    // additional unmapped page, even when the file itself is large.
+    for (field, value) in [(at + 32, 0x101), (at + 40, 0x1001)] {
+        let mut trial = b.clone();
+        trial.resize(0x1200, 0);
+        put64(&mut trial, field, value);
+        assert!(matches!(
+            LoadPlan::parse(&trial, 0x10000),
+            Err(Error::Program)
+        ));
+    }
+    // Another real LOAD inside a separated interval is not page padding.
+    let mut gap = b.clone();
+    put16(&mut gap, 56, 5);
+    let extra = 64 + 4 * 56;
+    put32(&mut gap, extra, 1);
+    put32(&mut gap, extra + 4, READ | WRITE);
+    put64(&mut gap, extra + 8, 0x1100);
+    put64(&mut gap, extra + 16, 0x1f00);
+    put64(&mut gap, extra + 40, 0x80);
+    put64(&mut gap, extra + 48, 8);
+    assert!(matches!(
+        LoadPlan::parse(&gap, 0x10000),
+        Err(Error::Program)
+    ));
+}
+
+#[test]
 fn malformed_relro_and_unsafe_dynamic_declarations_refused() {
     let b = relro_fixture();
     let at = 64 + 3 * 56;

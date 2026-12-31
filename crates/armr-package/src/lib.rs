@@ -73,4 +73,5 @@ mod native_inventory;
 #[cfg(feature = "import-apk")]
 pub use native_inventory::{
     inspect_native_inventory, NativeInventory, NativeInventoryItem, NativeMetadata,
+    NATIVE_INVENTORY_MEMBER_MIB, NATIVE_INVENTORY_TOTAL_MIB,
 };

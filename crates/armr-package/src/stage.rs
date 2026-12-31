@@ -3,7 +3,10 @@
 //! INCOMPLETE marker; only successful CRC/size checks create COMPLETE receipt.
 //! The new staging root is private to this process under ordinary cooperative
 //! local filesystem use, not safe against a malicious same-user process.
-use crate::archive::{parse_archive, ArchiveEntry, ArchiveInfo, ArchiveKind, InspectionLimits};
+use crate::archive::{
+    parse_archive, read_only_index, ArchiveEntry, ArchiveInfo, ArchiveKind, InspectionLimits,
+    ReadOnlyIndex,
+};
 use armr_types::{ArmrError, ErrorKind, Result};
 use flate2::bufread::DeflateDecoder;
 use std::{
@@ -207,7 +210,13 @@ pub fn stage_apk(
 /// without extracting the APK or touching unrelated entries.
 pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crate::ManifestInfo> {
     let mut file = File::open(source)?;
-    let (report, entries) = parse_archive(&mut file, limits)?;
+    // Exact-name, in-memory metadata inspection only. AAPT's case-distinct
+    // resource names must not prevent reading these unique root entries.
+    let ReadOnlyIndex {
+        info: report,
+        entries,
+        ..
+    } = read_only_index(&mut file, limits)?;
     if report.kind != ArchiveKind::Apk {
         return Err(ArmrError::new(
             ErrorKind::Unsupported,
@@ -218,7 +227,7 @@ pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crat
         .iter()
         .find(|e| e.name == "AndroidManifest.xml")
         .ok_or_else(|| invalid("manifest not found"))?;
-    if m.plain > 8 * 1024 * 1024 {
+    if m.plain > 8 * 1024 * 1024 || m.packed > 8 * 1024 * 1024 {
         return Err(invalid("manifest expansion limit"));
     }
     let mut bytes = Vec::new();
@@ -226,7 +235,9 @@ pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crat
     let mut manifest = crate::parse_binary_manifest(&bytes)?;
     if manifest.has_resource_metadata() {
         if let Some(table) = entries.iter().find(|entry| entry.name == "resources.arsc") {
-            if table.plain <= crate::MAX_RESOURCE_TABLE as u64 {
+            if table.plain <= crate::MAX_RESOURCE_TABLE as u64
+                && table.packed <= crate::MAX_RESOURCE_TABLE as u64
+            {
                 let mut resource_bytes = Vec::new();
                 extract(&mut file, table, &mut resource_bytes)?;
                 if let Ok(resources) =
@@ -312,6 +323,33 @@ mod tests {
         let info = crate::inspect_native_inventory(&apk, true).unwrap();
         assert_eq!((info.additional_case_resource_names, info.entries), (2, 5));
         assert!(info.dex_only_candidate && info.modules.is_empty());
+        // The read-only manifest route actually reaches the requested root
+        // bytes; this fixture intentionally is not valid Android binary XML.
+        let expected = crate::parse_binary_manifest(b"fixture").unwrap_err();
+        let actual = manifest_from_apk(&apk, InspectionLimits::default()).unwrap_err();
+        assert_eq!(actual.kind, expected.kind);
+        assert_eq!(actual.message, expected.message);
+        // Unambiguous ARM64 libraries may also be CRC-inspected in memory.
+        files.push((
+            "lib/arm64-v8a/libexample.so",
+            b"not an ELF".as_slice(),
+            false,
+        ));
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
+        let mixed = crate::inspect_native_inventory(&apk, true).unwrap();
+        assert_eq!(
+            (mixed.native_count, mixed.additional_case_resource_names),
+            (1, 2)
+        );
+        assert!(!mixed.dex_only_candidate);
+        assert_eq!(mixed.modules.len(), 1);
+        assert!(mixed.modules[0]
+            .metadata
+            .as_ref()
+            .err()
+            .is_some_and(|reason| reason.starts_with("ELF load plan:")));
+        assert!(files.pop().is_some());
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
         assert!(stage_apk(&apk, &dir.join("staged"), InspectionLimits::default()).is_err());
         assert!(!dir.join("staged").exists());
         files.push(files[3]);

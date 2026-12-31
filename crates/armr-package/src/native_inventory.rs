@@ -1,13 +1,15 @@
 //! Bounded read-only inventory. No guest execution, staging, symbol resolution,
 //! remote lookup, file named by DT_NEEDED, or claim about a driver/provider.
-use crate::archive::{inventory_index, InventoryIndex};
+use crate::archive::{read_only_index, ReadOnlyIndex};
 use crate::stage::extract;
 use crate::{ArchiveKind, InspectionLimits};
 use armr_types::Result;
 use std::{collections::BTreeSet, path::Path};
 
-const MEMBER: u64 = 16 * 1024 * 1024;
-const TOTAL: u64 = 48 * 1024 * 1024;
+pub const NATIVE_INVENTORY_MEMBER_MIB: u64 = 64;
+pub const NATIVE_INVENTORY_TOTAL_MIB: u64 = 128;
+const MEMBER: u64 = NATIVE_INVENTORY_MEMBER_MIB * 1024 * 1024;
+const TOTAL: u64 = NATIVE_INVENTORY_TOTAL_MIB * 1024 * 1024;
 const MODULES: usize = 24;
 const LABELS: usize = 64;
 
@@ -51,33 +53,17 @@ fn label(raw: &[u8]) -> String {
 }
 pub fn inspect_native_inventory(path: &Path, list_imports: bool) -> Result<NativeInventory> {
     let (mut file, size_bytes) = armr_platform::host_files::open_regular(path, u64::MAX)?;
-    let (archive, entries) = match inventory_index(&mut file, InspectionLimits::default())? {
-        InventoryIndex::Portable(info, entries) => (info, entries),
-        InventoryIndex::MetadataOnly {
-            info,
-            additional_resource_spellings,
-            arm64_count,
-        } => {
-            return Ok(NativeInventory {
-                kind: info.kind,
-                entries: info.entries,
-                size_bytes,
-                dex_present: info.has_dex,
-                additional_case_resource_names: additional_resource_spellings,
-                dex_only_candidate: info.kind == ArchiveKind::Apk
-                    && info.has_dex
-                    && info.abis.is_empty(),
-                native_count: arm64_count,
-                modules: Vec::new(),
-            })
-        }
-    };
+    let ReadOnlyIndex {
+        info: archive,
+        entries,
+        additional_resource_spellings,
+    } = read_only_index(&mut file, InspectionLimits::default())?;
     let mut out = NativeInventory {
         kind: archive.kind,
         entries: archive.entries,
         size_bytes,
         dex_present: archive.has_dex,
-        additional_case_resource_names: 0,
+        additional_case_resource_names: additional_resource_spellings,
         dex_only_candidate: archive.kind == ArchiveKind::Apk
             && archive.has_dex
             && archive.abis.is_empty(),

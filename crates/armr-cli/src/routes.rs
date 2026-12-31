@@ -6,23 +6,21 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
     let inv = armr_package::inspect_native_inventory(path, list_imports)?;
     println!("ARMR_ROUTE_REPORT version=1 archive={:?} execution=not_attempted upload=none signature=unverified",inv.kind);
     if inv.additional_case_resource_names != 0 {
-        println!("scope=archive_metadata_only entries={} apk_bytes={} dex_present={} arm64_modules={} examined=0",inv.entries,inv.size_bytes,inv.dex_present,inv.native_count);
+        println!(
+            "scope=archive_read_only entries={} apk_bytes={} dex_present={}",
+            inv.entries, inv.size_bytes, inv.dex_present
+        );
         println!(
             "host_staging=not_portable reason=case_distinct_resource_names additional_spellings={}",
             inv.additional_case_resource_names
         );
-        if inv.dex_only_candidate {
-            println!("managed_file_cap_bytes={} managed_entry_cap={} exceeds_file_cap={} exceeds_entry_cap={}",
-                armr_package::MANAGED_APK_BYTES,armr_package::MANAGED_APK_ENTRIES,
-                inv.size_bytes as u64 > armr_package::MANAGED_APK_BYTES,inv.entries > armr_package::MANAGED_APK_ENTRIES);
-        }
-        println!("No members were extracted or executed; signature, framework support, and gameplay are unverified.");
-        return Ok(());
     }
     println!(
-        "arm64_modules={} examined={} max_per_module_mib=16 max_total_mib=48",
+        "arm64_modules={} examined={} max_per_module_mib={} max_total_mib={}",
         inv.native_count,
-        inv.modules.len()
+        inv.modules.len(),
+        armr_package::NATIVE_INVENTORY_MEMBER_MIB,
+        armr_package::NATIVE_INVENTORY_TOTAL_MIB
     );
     if inv.kind != armr_package::ArchiveKind::Apk {
         println!(
@@ -54,7 +52,18 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
             ),
         }
     }
-    if inv.dex_only_candidate {
+    if inv.additional_case_resource_names != 0 {
+        println!("resource_backend=case_sensitive_archive_required host_staging=refused");
+    }
+    if inv.dex_present && inv.native_count != 0 {
+        println!("managed_native=unsupported reason=shared_managed_native_runtime_required");
+    }
+    if inv.dex_only_candidate && inv.additional_case_resource_names != 0 {
+        println!("managed_pilot=not_admitted reason=not_portable_for_staging");
+        println!("managed_file_cap_bytes={} managed_entry_cap={} exceeds_file_cap={} exceeds_entry_cap={}",
+            armr_package::MANAGED_APK_BYTES,armr_package::MANAGED_APK_ENTRIES,
+            inv.size_bytes as u64 > armr_package::MANAGED_APK_BYTES,inv.entries > armr_package::MANAGED_APK_ENTRIES);
+    } else if inv.dex_only_candidate {
         match armr_dex::inspect_owned_layout(path) {
             Ok((class,methods))=>println!("managed_pilot=layout_candidate activity={class:?} checked_method_bodies={methods} runtime_types=unverified display=none"),
             Err(e)=>println!("managed_pilot=not_admitted reason={:?}",e.message),

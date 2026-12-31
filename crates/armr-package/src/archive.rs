@@ -111,35 +111,30 @@ pub(crate) fn parse_archive(
     Ok((info, entries))
 }
 
-/// The inventory's case-sensitive fallback is metadata-only and cannot pass
-/// offsets or extraction handles to import, staging or execution.
+/// A read-only projection of a checked archive index. Only the canonical
+/// manifest, resource table and ARM64 library entries leave this function.
+/// Case-distinct flat res/ entries may be cataloged but their paths are
+/// never returned for host extraction. Staging still uses parse_archive,
+/// whose strict collision policy and all other structural checks are intact.
 #[cfg(feature = "import-apk")]
-pub(crate) enum InventoryIndex {
-    Portable(ArchiveInfo, Vec<ArchiveEntry>),
-    MetadataOnly {
-        info: ArchiveInfo,
-        additional_resource_spellings: usize,
-        arm64_count: usize,
-    },
+pub(crate) struct ReadOnlyIndex {
+    pub(crate) info: ArchiveInfo,
+    pub(crate) entries: Vec<ArchiveEntry>,
+    pub(crate) additional_resource_spellings: usize,
 }
 #[cfg(feature = "import-apk")]
-pub(crate) fn inventory_index(f: &mut File, limits: InspectionLimits) -> Result<InventoryIndex> {
-    let (info, entries, additional_resource_spellings) = parse_index(f, limits, true)?;
-    if additional_resource_spellings == 0 {
-        return Ok(InventoryIndex::Portable(info, entries));
-    }
-    let arm64_count = entries
-        .iter()
-        .filter(|e| {
-            e.name
-                .strip_prefix("lib/arm64-v8a/")
-                .is_some_and(|n| !n.contains('/') && n.ends_with(".so"))
-        })
-        .count();
-    Ok(InventoryIndex::MetadataOnly {
+pub(crate) fn read_only_index(f: &mut File, limits: InspectionLimits) -> Result<ReadOnlyIndex> {
+    let (info, mut entries, additional_resource_spellings) = parse_index(f, limits, true)?;
+    entries.retain(|e| {
+        matches!(e.name.as_str(), "AndroidManifest.xml" | "resources.arsc")
+            || e.name.strip_prefix("lib/arm64-v8a/").is_some_and(|name| {
+                !name.is_empty() && !name.contains('/') && name.ends_with(".so")
+            })
+    });
+    Ok(ReadOnlyIndex {
         info,
+        entries,
         additional_resource_spellings,
-        arm64_count,
     })
 }
 fn parse_index(

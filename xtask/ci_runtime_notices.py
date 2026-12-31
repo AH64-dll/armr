@@ -35,17 +35,23 @@ def collect(bundle, dynarmic, vcpkg=None, webp=None):
         for name in ("COPYING", "PATENTS"):
             copy(webp / name, lic / "libwebp" / name)
 
-    # Cargo tree is for the actual host and default features used by the build,
+    collect_crate_notices(lic)
+
+
+def collect_crate_notices(lic, target=None):
+    # Cargo tree is for the actual host and features used by the build,
     # not all targets; all package source is already in the build cache.
     cmd = ["cargo", "tree", "--locked", "--offline", "-e", "normal",
            "--prefix", "none", "--format", "{p}", "--features", "armr-cli/import-apk"]
+    if target is not None:
+        cmd.extend(("--target", target))
     for package in ("armr-runtime", "armr-audio-host", "armr-cli"):
         cmd.extend(("-p", package))
     rows = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
     cache = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))) / "registry" / "src"
     versions = set()
     for row in rows:
-        if str(ROOT) in row:
+        if not row.strip() or str(ROOT) in row:
             continue
         m = re.fullmatch(r"([\w.-]+) v([\w.+-]+)(?: .*)?", row.strip())
         if not m:

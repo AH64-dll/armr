@@ -1,0 +1,110 @@
+# General APK and version-update acceptance
+
+Goal: a shared Android runtime, not version-specific profiles. Every stage is
+separate. A successful static inventory is not launch, playback, input, save,
+upgrade, commercial-game, Google services or physical-device compatibility.
+
+## Authentic input pairs
+
+All four APKs were downloaded directly from the official F-Droid repository
+on 31 December 2026 into a disposable private workspace. Android apksigner
+verified signature schemes v1, v2 and v3; within each pair the single signer
+certificate SHA-256 matches exactly. AndroidManifest and ZIP/ELF observations
+below are from the unchanged APK bytes. No APK or extracted code is committed
+or included in a runtime package.
+
+| Title / package | Version code | APK SHA-256 |
+| --- | ---: | --- |
+| [Mindustry](https://f-droid.org/en/packages/io.anuke.mindustry/) 8-fdroid-160.7 / io.anuke.mindustry | 1115 | 64bf33842d8f5495656c44868ea3d11ca5998bf6e36bbb428064dcc58c2e9f44 |
+| Mindustry 8-fdroid-160.8 | 1116 | fca4c9d9d2218eb6f9d0a810abb0f8bf66863abcc5362319882e5a7c3cee0290 |
+| [Luanti](https://f-droid.org/en/packages/net.minetest.minetest/) 5.18.0 / net.minetest.minetest | 5180000 | 56789725333bed954dae3cc5e8d0ac281a821d962856ce2ade2fe5a12b9f8090 |
+| Luanti 5.18.1 | 5180001 | 6244e68e0d40caec7864b852aea1a15b8b43d650a6ea21d2e76b925b4d89dfac |
+
+Mindustry signer: fbd07935ef2e2ada5d918aea62ec25dd7dda7407492c6c3d1582b59b6cb84bed.
+Luanti signer: e7d6047c1d75719811b317964a4ab1c0ad3b003bc3b8b3d72925b4d605ca45ee.
+Both titles are published for ARM64, ARMv7, x86 and x86-64. Use the ARM64
+slice; never substitute desktop binaries or a rebuilt APK to claim gameplay.
+
+## Baseline actual CLI failures
+
+EH Linux source ac578d0ae2870a65c9908d08b2e83edc3afd1d33; the retained
+runtime archive and the actual bin/armr checksum were verified before running.
+For each unchanged APK, run manifest-apk, inspect-routes, and prepare-native
+--trusted-local-apk APK FRESH_LIBRARY. The last command is only preparation,
+not launch; there was no successful preparation or new data directory.
+
+* Mindustry: manifest succeeds for 1115 and 1116; launcher
+  mindustry.android.AndroidLauncher, Java DEX required. Both libarc.so and
+  libarc-freetype.so initially failed ELF load-plan inspection with Program.
+  Native preparation refused root DEX. The two ARM64 libraries are each
+  byte-identical across these two builds. The DEX method-reference count
+  shifted from 57,153 to 57,224 and class definitions from 6,220 to 6,224.
+* Luanti: both contain eight additional case-distinct flat resource names,
+  for example res/9N.9.png and res/9n.9.png. The archive is validly
+  case-sensitive on Android; treating them as the same host filename is
+  unsafe. EH reports metadata only, manifest/native preparation refuse the
+  archive. Its MainActivity/GameActivity requires Java plus a JNI native
+  libluanti.so, including SDL JNI glue. libluanti.so changed between these
+  versions; both also ship libc++_shared.so.
+
+## EI.14 source and scoped verification
+
+1. Linker-rounded GNU_RELRO end padding is recognized only when it is
+   file-free, terminal, within the last actually covered readable page,
+   and no other LOAD is skipped. This follows the [Bionic GNU RELRO
+   protection model](https://android.googlesource.com/platform/bionic/+/b648a8a/linker/linker_phdr.cpp):
+   the protection envelope is not a new range of accessible image bytes.
+   The isolated Rust ELF/memory tests passed 26/26, including exact retained
+   RELRO write rejection, no fabricated byte reads and three malformed
+   controls. Actual old/new Rust parser runs on all eight native-library
+   entries showed the previous four Mindustry failures changed to four
+   successful load-plan/dynamic/relocation inventories; Luanti's four
+   remained successful. No guest instruction or constructors executed.
+2. The read-only package index retains only the canonical manifest,
+   resource-table and ARM64 module offsets, checks original bounds and
+   CRCs, and never hands case-distinct resource names to host staging.
+   The same inspection API accepts the real Luanti manifest and inspects
+   its 19.5 MB native module within the new explicit 64 MiB per-module /
+   128 MiB total budget. All 16 focused Rust package tests passed.
+   A real rebuilt package-library probe read all four exact package IDs and
+   versions and inspected all eight native entries. Mindustry reports 30
+   and 78 imported symbols; Luanti 164 and 757. Unhandled relocation-type
+   lists are empty; symbol resolution and actual loading are not established.
+   Host extraction still rejects case aliases, as it must until a safe
+   archive-backed resource namespace exists.
+
+## Remaining execution acceptance
+
+The actual shared import/Activity/JNI backend is the gate, not a manual
+per-game root library or an assumption that JNI methods are safe to fake.
+The current DEX-only pilot was explicitly bounded to a few small classes;
+none of these mixed APKs has an admitted execution backend.
+
+1. Introduce a package-owned, exact-case resource index over the immutable
+   original APK, with checked bounds, CRC/content identity and no ambiguous
+   host-path materialization. Make ordinary manifest, resource/asset and
+   managed/native admission use the same version-independent package
+   identity. Preserve the existing strict host extraction route where
+   required; never accept traversal, duplicates, symlinks or unsafe
+   overwrites for the sake of compatibility.
+2. Extend or reuse a real managed execution backend for Activity startup,
+   class loading, System.loadLibrary/JNI_OnLoad and native method dispatch.
+   Use the same Android API contracts for both titles. First verify an owned
+   mixed Java+ARM64 APK using the normal installed-package route; then try
+   the unmodified Mindustry and Luanti publisher APKs and record the next
+   actual missing API. Do not invoke arbitrary exports as a shortcut.
+3. On each supported platform, launch the older signed APK without a
+   handwritten profile, capture actual rendered gameplay, exercise real
+   input and save in a disposable offline library. Upgrade in that same
+   library using the newer APK with verified matching package and signer,
+   atomically replace the payload while preserving data, and confirm
+   working launch, input and save retention. Failed/rejected upgrades
+   must leave the previous install and data intact. Preserve rollback
+   receipts; do not silently report an update as installed.
+4. Repeat on Linux and Windows. Hosted/virtual rendering or audio is not
+   physical-device, commercial-game or Google services evidence. Use no
+   account, proprietary Google service redistribution, certification or
+   integrity circumvention; unsupported services must be reported truthfully.
+
+Current outcome: static identity/native metadata verified, both title pairs
+still blocked before ordinary runtime startup. No gameplay or update pass.

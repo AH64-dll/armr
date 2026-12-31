@@ -239,10 +239,13 @@ impl<'a> LoadPlan<'a> {
             let end = add(start, len)?;
             let file_end = add(start, file_len)?;
             let mut cursor = start;
-            // A RELRO extent can be backed by contiguous LOAD segments. Every
-            // byte must have a readable, non-executable origin, and actual
-            // initialized bytes must refer to the same original file bytes.
-            for segment in &plan.segments {
+            // A RELRO extent can be backed by contiguous LOAD segments. Its
+            // initialized bytes must refer to the original readable,
+            // non-executable LOAD bytes. Linkers may round the memory end up
+            // to the end of the final guest page even if the LOAD's exact
+            // p_memsz stops within that page. That tail is protection-only,
+            // not additional readable or writable image bytes.
+            for (index, segment) in plan.segments.iter().enumerate() {
                 let segment_end = add(segment.guest_start, segment.memory_size)?;
                 if segment_end <= cursor {
                     continue;
@@ -265,6 +268,19 @@ impl<'a> LoadPlan<'a> {
                 }
                 cursor = next;
                 if cursor == end {
+                    break;
+                }
+                // Accept only terminal, file-free padding within the last
+                // covered 4KiB page; never skip an intervening LOAD or hole
+                // into another page, synthesize bytes or weaken RELRO.
+                if cursor >= file_end
+                    && end <= (add(cursor, 4095)? & !4095)
+                    && plan
+                        .segments
+                        .get(index + 1)
+                        .is_none_or(|next| next.guest_start >= end)
+                {
+                    cursor = end;
                     break;
                 }
             }
