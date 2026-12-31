@@ -1,0 +1,16 @@
+[package]
+name = "armr-dex"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+armr-android = { path = "../armr-android" }
+armr-package = { path = "../armr-package", features = ["import-apk"] }
+armr-types = { path = "../armr-types" }
+
+# Portable text shaping and CPU glyph rasterization; no OS font service required.
+rustybuzz = "=0.20.1"
+fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }
+unicode-bidi = "=0.3.18"

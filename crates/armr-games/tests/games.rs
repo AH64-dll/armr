@@ -122,6 +122,15 @@ fn run_stop_and_remove() {
     let package = write(&library, "g.apk", &zip(&[("lib/arm64-v8a/libt.so", b"e")]));
     import(&library, "t", &package, false).unwrap();
     assert_eq!(state(&library), Status::Stopped);
+    let command = armr_platform::game_lease::GameLease::command(
+        &library.root().join(".runtime/game_t.control.lock"),
+    )
+    .unwrap();
+    assert!(run(&library, "t", false, &[])
+        .unwrap_err()
+        .contains("Another command"));
+    assert!(!library.root().join(".runtime/game_t.pid").exists());
+    drop(command);
     // `sleep --game t ...` fails at once, which must be reported.
     let error = run(&library, "t", false, &[]).unwrap_err();
     assert!(error.contains("ended at once"), "{error}");
@@ -151,4 +160,318 @@ fn never_deletes_the_armr_folder() {
     fs::write(&profile, text.replace("apps/t/payload", "{repo}")).unwrap();
     assert!(remove(&library, "t", false).is_err());
     assert!(Path::new(&profile).exists());
+}
+
+#[test]
+fn failed_reimport_preserves_extracted_files_and_game_saves() {
+    let (_folder, library) = library(
+        "save rollback",
+        "import_extract = bundle.obb|a.raw|a.out\nimport_extract = bundle.obb|b.raw|nested/b.out\n",
+    );
+    let data = library.root().join("apps/t/data");
+    let file = write(
+        &library,
+        "good.apk",
+        &package_with_data(b"old", b"A1", Some(b"B1")),
+    );
+    import(&library, "t", &file, false).unwrap();
+    fs::write(data.join("progress.sav"), b"owned progress").unwrap();
+    let file = write(
+        &library,
+        "incomplete.apk",
+        &package_with_data(b"new", b"A2", None),
+    );
+    let failure = import(&library, "t", &file, true).unwrap_err();
+    assert!(failure.contains("b.raw"), "{failure}");
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"old"
+    );
+    assert_eq!(fs::read(data.join("a.out")).unwrap(), b"A1");
+    assert_eq!(fs::read(data.join("nested/b.out")).unwrap(), b"B1");
+    assert_eq!(
+        fs::read(data.join("progress.sav")).unwrap(),
+        b"owned progress"
+    );
+    let file = write(
+        &library,
+        "replacement.apk",
+        &package_with_data(b"new", b"A2", Some(b"B2")),
+    );
+    import(&library, "t", &file, true).unwrap();
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"new"
+    );
+    assert_eq!(fs::read(data.join("a.out")).unwrap(), b"A2");
+    assert_eq!(fs::read(data.join("nested/b.out")).unwrap(), b"B2");
+    assert_eq!(
+        fs::read(data.join("progress.sav")).unwrap(),
+        b"owned progress"
+    );
+}
+
+fn package_with_data(lib: &[u8], a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
+    let mut records = vec![("a.raw", a)];
+    if let Some(b) = b {
+        records.push(("b.raw", b));
+    }
+    zip(&[
+        ("lib/arm64-v8a/libt.so", lib),
+        ("bundle.obb", &zip(&records)),
+    ])
+}
+
+#[test]
+fn failed_publication_restores_both_payload_and_live_data() {
+    let (_folder, library) = library(
+        "publish rollback",
+        "import_extract = bundle.obb|a.raw|a.out\nimport_extract = bundle.obb|b.raw|b.out\n",
+    );
+    let prev = write(
+        &library,
+        "prev.apk",
+        &package_with_data(b"old", b"A1", Some(b"B1")),
+    );
+    let good = write(
+        &library,
+        "next.apk",
+        &package_with_data(b"new", b"A2", Some(b"B2")),
+    );
+    import(&library, "t", &prev, false).unwrap();
+    let data = library.root().join("apps/t/data");
+    // A user-owned directory isn't a replaceable derived file. Its existence
+    // forces rollback *after* the first derived file has been installed.
+    fs::rename(data.join("b.out"), data.join("manual-save")).unwrap();
+    fs::create_dir(data.join("b.out")).unwrap();
+    fs::write(data.join("b.out/progress.sav"), b"untouched").unwrap();
+    let e = import(&library, "t", &good, true).unwrap_err();
+    assert!(
+        e.contains("Refusing to replace") && e.contains("b.out"),
+        "{e}"
+    );
+    assert_eq!(fs::read(data.join("a.out")).unwrap(), b"A1");
+    assert_eq!(fs::read(data.join("manual-save")).unwrap(), b"B1");
+    assert_eq!(
+        fs::read(data.join("b.out/progress.sav")).unwrap(),
+        b"untouched"
+    );
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"old"
+    );
+    assert!(!data.join(".armr-data-import").exists());
+    assert!(!library.root().join("apps/t/.payload.armr-import").exists());
+}
+
+#[test]
+fn interrupted_or_concurrent_import_preserves_the_recovery_directory() {
+    let (_folder, library) = library("interrupted", "");
+    let good = write(
+        &library,
+        "old.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"installed")]),
+    );
+    import(&library, "t", &good, false).unwrap();
+    let saved = library.root().join("apps/t/.payload.armr-import");
+    fs::create_dir(&saved).unwrap();
+    fs::write(saved.join("previous-payload"), b"only copy").unwrap();
+    let err = import(&library, "t", &good, true).unwrap_err();
+    assert!(err.contains("active or interrupted"), "{err}");
+    assert_eq!(
+        fs::read(saved.join("previous-payload")).unwrap(),
+        b"only copy"
+    );
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"installed"
+    );
+}
+
+#[test]
+fn import_never_replaces_the_library_root() {
+    let (_folder, library) = library("protected root", "");
+    let profile = library.root().join("games/t.profile");
+    let text = fs::read_to_string(&profile)
+        .unwrap()
+        .replace("apps/t/payload", "{repo}");
+    fs::write(&profile, &text).unwrap();
+    let good = write(
+        &library,
+        "good.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"ok")]),
+    );
+    let err = import(&library, "t", &good, true).unwrap_err();
+    assert!(err.contains("Refusing"), "{err}");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), text);
+    assert!(good.is_file());
+    let mut sibling = std::ffi::OsString::from(".");
+    sibling.push(library.root().file_name().unwrap());
+    sibling.push(".armr-import");
+    assert!(!library.root().with_file_name(sibling).exists());
+}
+
+#[test]
+fn import_rejects_nested_save_root_before_creating_it() {
+    let (_folder, library) = library("nested root", "");
+    let good = write(
+        &library,
+        "good.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"original")]),
+    );
+    import(&library, "t", &good, false).unwrap();
+    let profile = library.root().join("games/t.profile");
+    let text = fs::read_to_string(&profile)
+        .unwrap()
+        .replace("apps/t/data", "apps/t/payload/new-directory/child");
+    fs::write(&profile, text).unwrap();
+    let err = import(&library, "t", &good, true).unwrap_err();
+    assert!(err.contains("must be separate"), "{err}");
+    assert!(!payload(&library, "new-directory").exists());
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+#[ignore = "started as a separate process by direct_host_guards_game_and_saves"]
+fn owned_external_lease_fixture() {
+    let home = PathBuf::from(std::env::var_os("ARMR_OWNED_LEASE_TEST_HOME").unwrap());
+    let payload = PathBuf::from(std::env::var_os("ARMR_OWNED_LEASE_PAYLOAD").unwrap());
+    let _session =
+        armr_platform::game_lease::GameLease::acquire(&payload, &home.join("apps/t/data")).unwrap();
+    fs::write(home.join("lease-ready"), b"ok").unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < end && !home.join("lease-close").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(25))
+    }
+}
+
+#[test]
+fn direct_host_guards_game_and_saves() {
+    use armr_games::{status, stop, Status};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let (_folder, library) = library("external owner", "");
+    let old = write(
+        &library,
+        "owned.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"old")]),
+    );
+    let new = write(
+        &library,
+        "update.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"new")]),
+    );
+    import(&library, "t", &old, false).unwrap();
+    let root = library.root();
+    let profile = library.profile("t").unwrap();
+    fs::write(profile.data.join("slot.sav"), b"do not delete").unwrap();
+    let alias = root.join("apps/t/./payload");
+    #[cfg(unix)]
+    let alias = {
+        let link = root.join("owned-payload-alias");
+        std::os::unix::fs::symlink(alias, &link).unwrap();
+        link
+    };
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "owned_external_lease_fixture"])
+        .env("ARMR_OWNED_LEASE_TEST_HOME", root)
+        .env("ARMR_OWNED_LEASE_PAYLOAD", alias)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !root.join("lease-ready").is_file() && Instant::now() < deadline {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "fixture host exited before acquiring lock"
+        );
+        std::thread::sleep(Duration::from_millis(25))
+    }
+    assert!(root.join("lease-ready").is_file());
+    assert_eq!(status(&library, &profile).unwrap(), Status::InUse);
+    assert!(stop(&library, "t")
+        .unwrap_err()
+        .contains("another launcher"));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "stop affected an externally owned host"
+    );
+    assert!(import(&library, "t", &new, true).is_err());
+    assert!(remove(&library, "t", true).is_err());
+    // A different profile shares these saves but has a separate payload.
+    let other = fs::read_to_string(root.join("games/t.profile"))
+        .unwrap()
+        .replace("apps/t/payload", "apps/u/payload");
+    fs::write(root.join("games/u.profile"), other).unwrap();
+    assert_eq!(
+        status(&library, &library.profile("u").unwrap()).unwrap(),
+        Status::InUse
+    );
+    assert!(remove(&library, "u", true).is_err());
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        fs::read(profile.data.join("slot.sav")).unwrap(),
+        b"do not delete"
+    );
+    fs::write(root.join("lease-close"), b"close normally").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(status(&library, &profile).unwrap(), Status::Stopped);
+    assert!(root.join("apps/t/.payload.armr-session.lock").is_file());
+    import(&library, "t", &new, true).unwrap();
+    assert_eq!(
+        fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+        b"new"
+    );
+    assert_eq!(
+        fs::read(profile.data.join("slot.sav")).unwrap(),
+        b"do not delete"
+    );
+}
+
+#[test]
+fn unknown_owner_records_remain_untouched() {
+    use armr_games::{status, stop};
+    let (_folder, library) = library("old owner", "");
+    let old = write(
+        &library,
+        "owned.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"old")]),
+    );
+    import(&library, "t", &old, false).unwrap();
+    let runtime = library.root().join(".runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    let record = runtime.join("game_t.pid");
+    for bad in ["0\nlegacy-host", "unknown version"] {
+        fs::write(&record, bad).unwrap();
+        assert!(status(&library, &library.profile("t").unwrap()).is_err());
+        assert!(stop(&library, "t").is_err());
+        assert!(remove(&library, "t", true).is_err());
+        assert!(import(&library, "t", &old, true).is_err());
+        assert_eq!(fs::read_to_string(&record).unwrap(), bad);
+        assert_eq!(
+            fs::read(payload(&library, "lib/arm64-v8a/libt.so")).unwrap(),
+            b"old"
+        );
+    }
+}
+
+#[test]
+fn incompatible_lock_marker_is_not_claimed_or_removed() {
+    let (_folder, library) = library("foreign lock", "");
+    let old = write(
+        &library,
+        "owned.apk",
+        &zip(&[("lib/arm64-v8a/libt.so", b"old")]),
+    );
+    import(&library, "t", &old, false).unwrap();
+    let marker = library.root().join("apps/t/.payload.armr-session.lock");
+    fs::write(&marker, b"owner annotation").unwrap();
+    assert!(remove(&library, "t", true).is_err());
+    assert_eq!(fs::read(marker).unwrap(), b"owner annotation");
 }

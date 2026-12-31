@@ -20,8 +20,20 @@ typedef struct ArmrJniVaList {
 int armr_jni_va_valid(const ArmrJniVaList*);
 uint64_t armr_jni_general(const ArmrJniVaList*, size_t);
 struct ArmrHeap;
+struct ArmrRegistry;
+typedef struct ArmrJniVm ArmrJniVm;
+// The host serializes the VM and its TLS-keyed attachments across calls.
+ArmrJniVm* armr_jni_vm_create(const struct ArmrHeap*, const struct ArmrRegistry*);
+void armr_jni_vm_destroy(ArmrJniVm*, const struct ArmrHeap*);
+uint64_t armr_jni_env_get(const ArmrJniVm*, uint64_t thread); // zero selects the VM
+size_t armr_jni_env_count(const ArmrJniVm*);
+uint64_t armr_jni_env_attach(ArmrJniVm*, const struct ArmrHeap*, uint64_t);
+int armr_jni_env_detach(ArmrJniVm*, const struct ArmrHeap*, uint64_t);
+int armr_jni_vm_stop(ArmrJniVm*, const struct ArmrHeap*);
 uint64_t armr_jni_allocate(const struct ArmrHeap*, uint32_t, ArmrJniText, ArmrJniText);
 int armr_jni_recover(const struct ArmrHeap*, uint64_t, void*, ArmrJniReceive);
+int armr_jni_parent(ArmrJniText,void*,ArmrJniReceive);
+int armr_jni_assignability(ArmrJniText,ArmrJniText);
 int armr_jni_matches(ArmrJniText, ArmrJniText, int);
 int armr_jni_descriptor(ArmrJniText, int);
 int armr_jni_decode(ArmrJniText, size_t*);

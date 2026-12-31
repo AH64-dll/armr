@@ -1,0 +1,43 @@
+# Deliberately no network or use of host Linux libraries. The caller supplies real
+# Windows DLLs, their public C ABI headers, and the same-commit Rust staticlib.
+foreach(dir ARMR_WINDOWS_INCLUDE ARMR_WINDOWS_DLL_DIR ISOMR_DYNARMIC_SOURCE)
+  if(NOT IS_DIRECTORY "${${dir}}")
+    message(FATAL_ERROR "Missing local ${dir}")
+  endif()
+endforeach()
+if(NOT EXISTS "${ARMR_WINDOWS_RUST_LIB}")
+  message(FATAL_ERROR "Build the current armr-runtime crate for x86_64-pc-windows-gnu first")
+endif()
+foreach(header EGL/egl.h EGL/eglext_angle.h GLES2/gl2.h vorbis/vorbisfile.h rapidjson/document.h)
+  if(NOT EXISTS "${ARMR_WINDOWS_INCLUDE}/${header}")
+    message(FATAL_ERROR "Missing required public SDK header: ${header}")
+  endif()
+endforeach()
+foreach(lib libEGL libGLESv2 vorbisfile lua51)
+  if(NOT EXISTS "${ARMR_WINDOWS_DLL_DIR}/${lib}.dll")
+    message(FATAL_ERROR "Missing real Windows runtime DLL: ${lib}")
+  endif()
+  list(APPEND armr_cross_dlls "${ARMR_WINDOWS_DLL_DIR}/${lib}.dll")
+endforeach()
+set(DYNARMIC_FRONTENDS A64 CACHE STRING "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
+set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
+set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${ISOMR_DYNARMIC_SOURCE}" dynarmic-build)
+include("${CMAKE_CURRENT_LIST_DIR}/windows-core-sources.cmake")
+add_library(ArmrWindowsCrossCore STATIC ${armr_windows_core_sources}
+  native_gles.cpp native_opensles.cpp ../ui/game_window.cpp ../ui/chat_head_overlay.cpp ctr_entry_bridge.cpp)
+target_compile_features(ArmrWindowsCrossCore PUBLIC cxx_std_20)
+target_include_directories(ArmrWindowsCrossCore PUBLIC
+  "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/.." "${CMAKE_CURRENT_LIST_DIR}/../../../crates/armr-runtime/include")
+# Public headers (not just the core .cpps) include EGL/GLES. Propagate the
+# native SDK include root to the launcher, but keep optional Lua headers private.
+target_include_directories(ArmrWindowsCrossCore SYSTEM PUBLIC "${ARMR_WINDOWS_INCLUDE}")
+target_include_directories(ArmrWindowsCrossCore SYSTEM PRIVATE "${ARMR_WINDOWS_LUA_INCLUDE}")
+target_link_libraries(ArmrWindowsCrossCore PUBLIC "${ARMR_WINDOWS_RUST_LIB}" dynarmic ${armr_cross_dlls}
+  bcrypt gdi32 gdiplus mincore ole32 user32 dwmapi ntdll userenv ws2_32 dbghelp advapi32 cfgmgr32)
+add_executable(ArmrCtrEntryProbe ctr_entry_probe.cpp)
+target_link_libraries(ArmrCtrEntryProbe PRIVATE ArmrWindowsCrossCore)
+target_compile_features(ArmrCtrEntryProbe PRIVATE cxx_std_20)
+target_link_options(ArmrCtrEntryProbe PRIVATE -municode -static-libgcc -static-libstdc++ "-Wl,--stack,134217728")

@@ -1,0 +1,28 @@
+# Shared native Windows game host source list.
+set(armr_windows_core_sources
+    dynarmic_adapter.cpp
+    native_profile.cpp
+    ../../../games/ctr.diagnostics.cpp
+    rust_dl.cpp
+    bionic_jumps.cpp
+    bionic_runtime.cpp
+    rust_sync.cpp
+    native_workers.cpp
+    native_timer.cpp
+    candy_webp_host.cpp
+    candy_vorbis_host.cpp
+    candy_rapidjson_host.cpp
+    pvz_inflate_host.cpp
+    rust_modules.cpp
+    candy_entry_bridge.cpp
+    rust_elf.cpp
+    game_profile.cpp
+    game_script.cpp
+    guest_function_table.cpp
+    rust_memory.cpp
+    guest_jni.cpp
+    host_audio.cpp
+    native_aaudio.cpp
+    host_platform.cpp
+    worker_execution_telemetry.h
+    rust_registry.cpp)

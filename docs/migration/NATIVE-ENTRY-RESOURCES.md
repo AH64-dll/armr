@@ -1,0 +1,11 @@
+# CZ: NativeActivity packages without a literal library name
+
+The cross-platform Rust package layer now distinguishes an absent android.app.lib_name from an explicit value it cannot resolve. For a single qualified NativeActivity with no lib_name declaration, Android chooses main (lib/arm64-v8a/libmain.so); an absent func_name chooses ANativeActivity_onCreate. A different .so is never selected just because it is the only one present.
+
+For explicit android:value references, ARMR can resolve the library and function through the matching, bounded base resources.arsc. Only a plain configuration-invariant static string or local alias chain is accepted. Dynamic references, aliases with a configuration-dependent target, resource-ID metadata passed as android:resource, invalid library/symbol identifiers, missing exact ARM64 libraries, and managed or split admission remain unsupported. This does not add a general Android resource system. The staged payload is independently reopened and matched to its selected profile before launch.
+
+**Observed on Linux:** built Android's unmodified Apache-2.0 native-activity C++ sample in two different APK wrappers with Android NDK r27d: omitted entry metadata, and an invariant resource/alias library and function. CY rejected both; CZ prepared and ran each via Try-Local-APK.sh in a new Unicode-path library. Both rendered their real 1280×720 red CPU-window frame and completed normal Android destruction. Four invalid or unsupported wrapper variations were refused without creating the destination. Changing the staged resource table after preparation was caught before native launch. Windows CLI and native host were cross-built; no Windows runtime result is claimed.
+
+**Try it:** In the Linux bundle run ./Try-Local-APK.sh prepare ./examples/ndk_color/routes/invariant.apk ./my-new-color-library and then ./Try-Local-APK.sh run --trusted-local-app ./my-new-color-library --headless. The same APK is shipped for the Windows Try-Local-APK.ps1 frontend. These examples are source-built without music, accounts or game files.
+
+**Provenance:** [Android NativeActivity's library and entry selection](https://android.googlesource.com/platform/frameworks/base/+/HEAD/core/java/android/app/NativeActivity.java); upstream source identity, license and build recipe are in examples/ndk_color. The C++ application itself was not altered.

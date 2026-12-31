@@ -1,0 +1,80 @@
+{
+  "scope": "Local owned ARM64 APK; 65536 sinf and 65536 fmodf calls; not commercial FPS",
+  "apk_sha256": "febf6bcfab4daeff4c1013b5aa331d405524be51f42882aaa7b849e245571af0",
+  "rows": [
+    {
+      "pair": 0,
+      "label": "old",
+      "result": "459f4dfe",
+      "ms": 31.21331,
+      "checks": 416
+    },
+    {
+      "pair": 0,
+      "label": "new",
+      "result": "459f4dfe",
+      "ms": 14.885756,
+      "checks": 416
+    },
+    {
+      "pair": 1,
+      "label": "old",
+      "result": "459f4dfe",
+      "ms": 36.820485,
+      "checks": 416
+    },
+    {
+      "pair": 1,
+      "label": "new",
+      "result": "459f4dfe",
+      "ms": 17.580857,
+      "checks": 416
+    },
+    {
+      "pair": 2,
+      "label": "new",
+      "result": "459f4dfe",
+      "ms": 24.921756,
+      "checks": 416
+    },
+    {
+      "pair": 2,
+      "label": "old",
+      "result": "459f4dfe",
+      "ms": 32.999601,
+      "checks": 416
+    },
+    {
+      "pair": 3,
+      "label": "new",
+      "result": "459f4dfe",
+      "ms": 18.948764,
+      "checks": 416
+    },
+    {
+      "pair": 3,
+      "label": "old",
+      "result": "459f4dfe",
+      "ms": 43.238303,
+      "checks": 416
+    },
+    {
+      "pair": 4,
+      "label": "old",
+      "result": "459f4dfe",
+      "ms": 31.262492,
+      "checks": 416
+    },
+    {
+      "pair": 4,
+      "label": "new",
+      "result": "459f4dfe",
+      "ms": 16.214118,
+      "checks": 416
+    }
+  ],
+  "median_ms": {
+    "old": 34.910043,
+    "new": 18.264810500000003
+  }
+}

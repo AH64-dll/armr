@@ -1,0 +1,21 @@
+--- a/tests/game/src/game.cpp
++++ b/tests/game/src/game.cpp
+@@ -108,6 +108,18 @@
+ // ---- libc and the C++ runtime ---------------------------------------------
+ 
+ void CheckLibc() {
++    // Call the actual registered libm symbols, keeping the same instruction stream and input sequence.
++    auto sf=reinterpret_cast<float(*)(float)>(dlsym(RTLD_DEFAULT,"sinf"));
++    auto mf=reinterpret_cast<float(*)(float,float)>(dlsym(RTLD_DEFAULT,"fmodf"));
++    Check("scalar-fp-functions",sf && mf);
++    if(sf && mf) {
++        Check("scalar-fp-signed-zero",std::signbit(sf(-0.0f)) && std::signbit(mf(-0.0f,3.0f)));
++        Check("scalar-fp-values",mf(5.75f,2.0f)==1.75f && mf(-5.75f,2.0f)==-1.75f && sf(0.0f)==0.0f && std::fabs(sf(0.5f)-0.47942555f)<0.000001f);
++        timespec a{},b{}; clock_gettime(CLOCK_MONOTONIC,&a);float acc=0.0f;
++        for(int i=0;i<65536;++i){const float x=float((i%257)-123)*0.0625f;acc+=sf(x)+mf(x,1.75f);}
++        clock_gettime(CLOCK_MONOTONIC,&b);std::uint32_t bits=0;std::memcpy(&bits,&acc,sizeof(bits));
++        __android_log_print(ANDROID_LOG_INFO,"armrtest","SCALAR-FP-WORKLOAD calls=131072 checksum=%08x nanoseconds=%lld",bits,static_cast<long long>(b.tv_sec-a.tv_sec)*1000000000LL+b.tv_nsec-a.tv_nsec);
++    }
+     char text[128];
+     snprintf(text, sizeof(text), "%05d|%-6s|%.3f|%#llx|%g|%zu", 42, "ab",
+              3.14159, 0xabcdefULL, 1e-7, sizeof(void*));

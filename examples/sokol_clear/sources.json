@@ -1,0 +1,22 @@
+{
+  "sokol": {
+    "repo": "https://github.com/floooh/sokol",
+    "revision": "3cfdd911c21bec5cdbc7d404bb46df07415c0605",
+    "files": {
+      "sokol_app.h": "8f51f1d41ed152fe94b5e9766c56ec1ac951145aad50086d39ccaf45d69cbce9",
+      "sokol_gfx.h": "0425fbd4b1bebfbd99d1d35b9fa2ace51dcfde47c68a512bbb0bceb7d3574329",
+      "sokol_log.h": "a8d55de21694410740e752ea8e57c4103d5951d20339ba9712e24232adef9a42",
+      "sokol_glue.h": "6207d08f7ea5da43154f980c7fe314429eafb75922c6b41108ce2936f8240753",
+      "LICENSE": "72f9367756dba68918b8955092c14503934681862eee33cc16495a02f40025ef"
+    }
+  },
+  "sokol-samples": {
+    "repo": "https://github.com/floooh/sokol-samples",
+    "revision": "b10e4c64b962e26f73043b01fb15ecd8397c8387",
+    "files": {
+      "sapp/clear-sapp.c": "0282b91139e6cf9148b0fa971c7ee1c0ec390d223e33972f2d0cbea0bcb354c7",
+      "LICENSE": "51490332d416ce2bb3a84557c7da7a1a9854c9419b6dbef251bc77d6c995e736",
+      "libs/dbgui/dbgui.h": "46f2b5a59329032a3ff500bffb0995e8db747c8a0d597e025ded666309837e6f"
+    }
+  }
+}

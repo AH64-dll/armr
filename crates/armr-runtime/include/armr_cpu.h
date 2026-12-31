@@ -18,6 +18,7 @@ typedef struct ArmrImportStats {
     uint64_t nanosleep_requested_max_ns;
     uint8_t nanosleep_requested_accumulation_valid;
 } ArmrImportStats;
+uint64_t armr_cpu_host_counter_ns_v1(void);
 void armr_cpu_elapsed(ArmrImportStats*, uint64_t);
 void armr_cpu_sleep(ArmrImportStats*, uint64_t, uint64_t, uint64_t);
 
@@ -29,6 +30,13 @@ void armr_processors_release(const ArmrProcessors*, size_t, void*, void (*)(void
 
 typedef struct ArmrProfile ArmrProfile;
 enum ArmrProfileQuery { ARMR_PROFILE_LOADED, ARMR_PROFILE_OWNER, ARMR_PROFILE_READY, ARMR_PROFILE_INITIALIZER_COUNT, ARMR_PROFILE_CLOSED };
+// advance=0 queries the current committed stage. UINT32_MAX refuses;
+// positive stages may only be committed in order by the profile owner.
+enum ArmrProfileShutdownStage {
+    ARMR_PROFILE_ACTIVE = 0, ARMR_PROFILE_FINALIZED, ARMR_PROFILE_QUIESCED,
+    ARMR_PROFILE_DETACHED, ARMR_PROFILE_FINISHED
+};
+uint32_t armr_profile_shutdown_stage(const ArmrProfile*, uint32_t process_exit, uint32_t advance);
 enum ArmrProfileStep { ARMR_PROFILE_LOADING, ARMR_PROFILE_ATTACH, ARMR_PROFILE_INITIALIZE, ARMR_PROFILE_MAIN, ARMR_PROFILE_FINALIZE, ARMR_PROFILE_EXIT };
 typedef int (*ArmrProfileCall)(void*, uint32_t, size_t, uint64_t, uint64_t,
                                uint64_t, ArmrRtText, void*);
@@ -66,6 +74,11 @@ void armr_cpu_charge(ArmrBudget*, uint64_t);
 void armr_cpu_sample(void*, size_t, const uint64_t*, const uint64_t*);
 int armr_cpu_stage(const ArmrHeap*, const ArmrArgument*, size_t, uint64_t,
                    size_t, ArmrFrame*, char*, size_t);
+typedef struct ArmrSessionMapping ArmrSessionMapping;
+ArmrSessionMapping* armr_cpu_mapping_create(void);
+void armr_cpu_mapping_destroy(ArmrSessionMapping*);
+uint32_t armr_cpu_mapping_read(ArmrSessionMapping*,const ArmrGraph*,const ArmrHeap*,uint64_t,void*,size_t);
+uint32_t armr_cpu_mapping_write(ArmrSessionMapping*,const ArmrGraph*,const ArmrHeap*,uint64_t,const void*,size_t);
 uint32_t armr_cpu_read(const ArmrHeap*, const ArmrGraph*, uint64_t, void*, size_t, ArmrHeapCache*, uint64_t*);
 uint32_t armr_cpu_write(const ArmrHeap*, const ArmrGraph*, uint64_t, const void*, size_t, ArmrHeapCache*);
 int armr_cpu_clear(const ArmrHeap*, uint64_t, uint64_t);

@@ -1,0 +1,5 @@
+# DY: Android LP64 process data symbols
+
+Source candidate. Rust now owns the process data-symbol catalog, layout, initialization, guest environment view and release. The existing C++ RustModules symbol visitor registers borrowed guest addresses. Android ARM64 pointers and long remain 64-bit on both hosts. The global stack canary and TLS share the nonzero per-process Rust value; static guest data is pinned in production. Supported guest profile/environment calls publish a real guest-owned NUL-terminated pointer vector and strings. No host environment is copied. IPv6 any/loopback are network-byte-order objects; optind and opterr start at one.
+
+Scope: putenv retains its prior copying behavior; manual foreign replacement of environ and concurrent direct reads across environment mutation are not implemented. Complete getopt/tzset/program-invocation semantics remain outside this milestone. Unknown executable/timezone names are empty, not host metadata or fabricated names. Calendar behavior otherwise remains unchanged. Native Windows and Google service acceptance remain open.

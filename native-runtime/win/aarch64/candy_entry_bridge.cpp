@@ -1226,19 +1226,6 @@ bool ShowSystemPopupDialog(
     SetError(error, "popup dialog returned an invalid dismissal result");
     return false;
 }
-#else
-// Linux has no system task dialog yet. The game window port (P5 in
-// docs/migration/LINUX-PORT.md) adds one; until then the request fails
-// with a clear error rather than pressing a button for the player.
-bool ShowSystemPopupDialog(
-    void* owner, const GuestJni::PopupDialogRequest& request,
-    bool* requested_button_pressed, std::string* error) {
-    (void)owner;
-    (void)request;
-    (void)requested_button_pressed;
-    SetError(error, "popup dialogs are not available on Linux yet");
-    return false;
-}
 #endif
 
 void PrefixError(std::string* error, std::string_view prefix) {
@@ -1720,15 +1707,15 @@ bool DrainPopupDialogRequests(Aarch64ProfileRuntime* runtime,
         bool requested_button_pressed = true;
         if (options.popup_dialog_mode ==
             CandyPopupDialogMode::kSystemTaskDialog) {
-            ok = ShowSystemPopupDialog(
 #ifdef _WIN32
-                reinterpret_cast<HWND>(
-                    runtime->bionic()->gles().window_handle()),
-#else
-                reinterpret_cast<void*>(
-                    runtime->bionic()->gles().window_handle()),
-#endif
+            ok = ShowSystemPopupDialog(
+                reinterpret_cast<HWND>(runtime->bionic()->gles().window_handle()),
                 *request, &requested_button_pressed, &callback_error);
+#else
+            ok = runtime->bionic()->gles().ShowGameDialog(
+                request->title, request->message, request->button,
+                !request->noncancelable, &requested_button_pressed, &callback_error);
+#endif
         }
         if (ok)
             ok = Call(runtime, stage, kPopupDialogDismissed,
@@ -1940,6 +1927,7 @@ bool CandyEntryBridge::Run(Aarch64ProfileRuntime* runtime,
         return false;
     }
     NativeGles& gles = runtime->bionic()->gles();
+    gles.SetPeriodicPixelDiagnostics(options.step_boundary_telemetry);
     if (options.show_window && !gles.Show(error)) {
         PrefixError(error, "CandyEntryBridge show-window");
         return false;

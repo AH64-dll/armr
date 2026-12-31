@@ -30,7 +30,8 @@ enum Change : uint32_t {
     Check,
     Inject,
     Flush,
-    Build
+    Build,
+    SelectJitTable
 };
 enum Query : uint32_t {
     Committed,
@@ -169,6 +170,9 @@ void GuestHeap::SetDeviceAllocatorFidelityForTesting(bool on) {
 }
 bool GuestHeap::BuildDirectPageTable(S bits) {
     return change(state_, Build, bits).value_or(0) != 0;
+}
+S GuestHeap::SelectJitPageTable() {
+    return static_cast<S>(change(state_, SelectJitTable).value_or(0));
 }
 void** GuestHeap::direct_page_table_entries() const noexcept {
     return reinterpret_cast<void**>(armr_heap_query(state_, Table, 0, 0));
@@ -324,6 +328,16 @@ bool GuestAddressSpace::Write(U a, const void* p, S n) {
 }
 bool GuestAddressSpace::IsWritableRange(U a, S n) const {
     return armr_space_access(&space_, 2, a, nullptr, n) != 0;
+}
+bool GuestAddressSpace::IsElfCodeAddress(U a) const noexcept {
+    try {
+        if (!a || (a & 3) || (heap_ && heap_->ContainsAddress(a))) return false;
+        auto* modules = static_cast<const Elf64ModuleSet*>(space_.context);
+        std::uint32_t instruction = 0;
+        return modules && modules->ReadCode(a, &instruction, sizeof(instruction));
+    } catch (...) {
+        return false;
+    }
 }
 std::string GuestAddressSpace::DescribeRange(U a, S n) const {
     return heap_ && heap_->ContainsAddress(a) ? heap_->DescribeRange(a, n)

@@ -465,16 +465,6 @@ local function install_lifecycle_repairs()
                     next_pc = SETCTX_TAKEN
                 end
                 st.pc = next_pc
-            elseif name == "consent-getter" then
-                -- GetConsentFlowCompleted returns the consent-flag bit. The
-                -- CMP flow resolved "no consent applies" but the flag is
-                -- never set; set it on the live singleton so the title
-                -- 1->2 transition fires.
-                guest.set_flag(st:x(0), F.consent_flag, 1)
-                dump_limited("consent", 4,
-                    "ISOMR_CONSENT_GETTER this=%s flag=%d",
-                    armr.hex(st:x(0)),
-                    armr.r8(st:x(0) + F.consent_flag) or 0)
             elseif name == "nimble-startup-finish" then
                 -- GetNimbleStartupFinish returns the finish-flag bit; Nimble
                 -- is loaded and its stubs serve every call, so "startup
@@ -577,26 +567,6 @@ local function drain_guest_callbacks()
             {android_platform_class, ev[2], ev[1]})
         io.write(string.format("ISOMR_TIMER_CALLBACK fired a0=%d a1=%d\n",
                                ev[1], ev[2]))
-        io.flush()
-    end
-    for _, ev in ipairs(armr.take_consent()) do
-        if android_platform_class == 0 then
-            local ok, ref = pcall(armr.new_class,
-                "csdk/glucentralservices/util/AndroidPlatform")
-            if not ok then break end
-            android_platform_class = ref
-        end
-        -- Completion exports read trailing jstring args (x4..x7); pass
-        -- explicit nulls for deterministic empty consent data.
-        armr.call_export_entry(
-            ev.form and
-            "Java_csdk_glucentralservices_util_AndroidPlatform_" ..
-            "onShowCMPConsentFormComplete" or
-            "Java_csdk_glucentralservices_util_AndroidPlatform_" ..
-            "onRequestCMPConsentInfoComplete",
-            {android_platform_class, ev.handle, 1, 0, 0, 0, 0})
-        io.write(string.format("ISOMR_CMP_COMPLETE fired form=%d handle=%s\n",
-                               ev.form and 1 or 0, armr.hex(ev.handle)))
         io.flush()
     end
     for _, ctx in ipairs(armr.take_networker()) do

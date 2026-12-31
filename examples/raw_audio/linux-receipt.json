@@ -1,0 +1,19 @@
+{
+  "exit": 0,
+  "format": "IEEE float stereo 44100",
+  "stereo_identical": true,
+  "max_left": 0.67138671875,
+  "median_frequency_hz": 440.26254198060843,
+  "windows_within_8Hz_of_440": 38,
+  "signal_windows": 57,
+  "window": [
+    1280,
+    720
+  ],
+  "presented_frames": 211,
+  "shutdown": "pass",
+  "audio_backend": "miniaudio | AAudio",
+  "previous_cg_rc": 8,
+  "scheduler_only_rc": 10,
+  "notes": "Single diagnostic sine, default pitch 440 Hz. Bounded subset of high-energy 1024-frame windows. Virtual null backend does not certify continuity, latency or physical output."
+}

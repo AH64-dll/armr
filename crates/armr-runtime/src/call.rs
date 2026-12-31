@@ -15,6 +15,8 @@ pub struct Call<'a> {
     pub registers: &'a mut Registers,
     pub host: &'a Host,
     pub runtime: &'a Runtime,
+    /// Set only by native execution of the real AArch64 svc instruction.
+    pub(crate) raw_kernel: bool,
 }
 
 impl Call<'_> {
@@ -28,6 +30,17 @@ impl Call<'_> {
     /// A C `int` result.
     pub fn ret_int(&mut self, value: i32) -> Outcome {
         self.ret(i64::from(value) as u64)
+    }
+    /// A kernel syscall returns the negative errno; a libc wrapper returns
+    /// -1 and writes the actual guest thread's errno. Raw kernel calls never
+    /// update userspace errno storage.
+    pub(crate) fn errno_failure(&mut self, errno: i32) -> Outcome {
+        if self.raw_kernel {
+            self.ret_int(-errno)
+        } else {
+            self.host.set_errno(errno);
+            self.ret_int(-1)
+        }
     }
     pub fn d(&self, index: usize) -> f64 {
         f64::from_bits(self.registers.v[index][0])

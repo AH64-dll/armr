@@ -11,6 +11,13 @@ pub(super) struct Space {
     string_limit: usize,
 }
 impl Space {
+    /// The native address-space owner keeps its optional heap alive for the
+    /// duration of this synchronized JNI call.
+    pub(super) fn guest_heap(&self) -> Option<&Heap> {
+        // SAFETY: creation borrows the heap from the live native owner.
+        unsafe { self.heap.as_ref() }
+    }
+
     fn access(&self, op: u32, a: u64, p: *mut u8, n: usize) -> bool {
         if n > isize::MAX as usize
             || (op < 2 && n != 0 && p.is_null())

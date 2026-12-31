@@ -8,7 +8,8 @@ typedef struct ArmrLocals ArmrLocals;
 typedef int (*ArmrLocalRefs)(void*, const uint64_t*, size_t);
 enum ArmrLocalOp {
     ARMR_LOCAL_OWNER, ARMR_LOCAL_TRACK, ARMR_LOCAL_FORGET, ARMR_LOCAL_PUSH,
-    ARMR_LOCAL_DETACH, ARMR_LOCAL_PENDING, ARMR_LOCAL_CLEAR, ARMR_LOCAL_BIND
+    ARMR_LOCAL_DETACH, ARMR_LOCAL_PENDING, ARMR_LOCAL_CLEAR, ARMR_LOCAL_BIND,
+    ARMR_LOCAL_ENSURE
 };
 ArmrLocals* armr_locals_create(void);
 void armr_locals_destroy(ArmrLocals*);

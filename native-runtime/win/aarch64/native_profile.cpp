@@ -1,4 +1,5 @@
 #include "aarch64_profile_runtime.h"
+#include "armr_jvm.h"
 
 #include "aarch64_guest_session.h"
 #include "bionic_runtime.h"
@@ -32,6 +33,21 @@ namespace {
 
 void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
+}
+
+// Normalize x0 to JNI's 32-bit return type. Upper register bits are
+// unspecified for a guest jint and must not affect library acceptance.
+bool AcceptLibraryVersion(std::uint64_t raw, std::string_view module,
+                          std::string* error) {
+    const auto result = static_cast<std::uint32_t>(raw);
+    if (armr_jni_library_version_supported_v1(result)) return true;
+    std::ostringstream message;
+    message << "JNI_OnLoad returned ";
+    if (result == UINT32_MAX) message << "JNI_ERR";
+    else message << "unsupported Android JNI version 0x" << std::hex << result;
+    message << " in " << module;
+    SetError(error, message.str());
+    return false;
 }
 
 std::string FormatFinalizerContext(const Elf64ModuleSet* modules,
@@ -118,6 +134,8 @@ Aarch64ProfileRuntime::Aarch64ProfileRuntime(
     : profile_(armr_profile_create(), armr_profile_destroy),
       config_(std::move(config)) {
     if (!profile_) throw std::bad_alloc();
+    config_.host_dependencies.insert("libbinder_ndk.so"); // registered data-only subset, not an IPC provider
+    if (NativeAAudio::Available()) config_.host_dependencies.insert("libaaudio.so");
 }
 
 bool Aarch64ProfileRuntime::Step(ArmrProfileStep op, std::string* error,
@@ -211,8 +229,12 @@ bool Aarch64ProfileRuntime::Load(const std::wstring& root_library,
                                 preflight_root.error);
             return false;
         }
-        for (const std::string& sibling :
-             config_.dlopen_sibling_libraries) {
+        // Match deterministic Rust discovery order when preflighting optional
+        // siblings; callers may supply an unordered set directly.
+        const std::set<std::string> ordered_siblings(
+            config_.dlopen_sibling_libraries.begin(),
+            config_.dlopen_sibling_libraries.end());
+        for (const std::string& sibling : ordered_siblings) {
             if (sibling.empty() || sibling == "." || sibling == ".." ||
                 sibling.find('/') != std::string::npos ||
                 sibling.find('\\') != std::string::npos ||
@@ -486,6 +508,10 @@ std::optional<std::uint64_t> Aarch64ProfileRuntime::FindExport(
                                           : std::nullopt;
 }
 
+std::optional<std::uint64_t> Aarch64ProfileRuntime::FindRootExport(std::string_view name) const {
+    return Loaded() && modules_ != nullptr ? modules_->FindRootExport(name) : std::nullopt;
+}
+
 bool Aarch64ProfileRuntime::Call(
     std::uint64_t function,
     const std::array<std::uint64_t, 8>& arguments, std::uint64_t* result,
@@ -711,13 +737,12 @@ bool Aarch64ProfileRuntime::CallDependencyJniOnLoads(std::string* error) {
         SetError(error, "profile JavaVM is unavailable");
         return false;
     }
-    // Dependency JNI_OnLoad runs BEFORE the root initializers by design
-    // (Android loadLibrary order), so the ready-state gate does not
-    // apply here; the main session is already live at this point.
+    // Explicit legacy compatibility profiles request eager JNI initialization
+    // before the root initializers. This is not Android's direct NativeActivity
+    // loading protocol or a general implementation of Java's class loader.
     std::array<std::uint64_t, 8> arguments{};
     arguments[0] = runtime_->jni().vm_address();
-    // Non-root module images: call JNI_OnLoad where exported, matching
-    // Android's System.loadLibrary behavior for engine dependency libs.
+    // For this explicit compatibility convention, honor each requested result.
     const auto images = modules_->LoadedModulesRootFirst();
     // The root has its own CallJniOnLoad, independent of its filename.
     for (std::size_t i = 1; i < images.size(); ++i) {
@@ -736,6 +761,7 @@ bool Aarch64ProfileRuntime::CallDependencyJniOnLoads(std::string* error) {
                                 loaded.name + ": " + call_error);
             return false;
         }
+        if (!AcceptLibraryVersion(version, loaded.name, error)) return false;
         std::fprintf(stdout,
             "ISOMR_CTR_ENTRY stage=dependency-jni-on-load result=pass module=%s version=0x%08llx\n",
             loaded.name.c_str(), (unsigned long long)version);
@@ -762,7 +788,11 @@ bool Aarch64ProfileRuntime::CallJniOnLoad(std::uint64_t* version,
     }
     std::array<std::uint64_t, 8> arguments{};
     arguments[0] = runtime_->jni().vm_address();
-    return Call(*function, arguments, version, error);
+    std::uint64_t raw = 0;
+    if (!Call(*function, arguments, &raw, error) ||
+        !AcceptLibraryVersion(raw, "root library", error)) return false;
+    if (version != nullptr) *version = static_cast<std::uint32_t>(raw);
+    return true;
 }
 
 bool Aarch64ProfileRuntime::SetMainInstructionBudgetForNextCall(
@@ -982,66 +1012,84 @@ std::optional<std::uint64_t> Aarch64ProfileRuntime::ScanModuleCode(
 
 bool Aarch64ProfileRuntime::Shutdown(std::string* error,
                                      Aarch64ProfileShutdownMode mode) {
-    if (!Loaded() || runtime_ == nullptr || !main_attached_) {
-        SetError(error, "profile runtime is not attached");
-        return false;
-    }
-    if (!Owner()) {
-        SetError(error, "profile runtime shutdown belongs to its load thread");
-        return false;
-    }
-    if ((runtime_->threads().thread_count() != 0 ||
-         runtime_->threads().active_count() != 0) &&
-        mode == Aarch64ProfileShutdownMode::kGuestProcessExit) {
-        // A guest _exit leaves workers halted at their cancellation
-        // boundaries but still registered; cancel and reap them here.
-        constexpr std::chrono::seconds kWorkerShutdownTimeout{10};
-        BionicThreads::ProcessExitWorkerCleanup worker_cleanup;
-        if (!runtime_->threads().CancelAndReapWorkersForProcessExit(
-                [this] {
-                    return runtime_->sync()
-                        .BeginProcessExit();
-                },
-                kWorkerShutdownTimeout, &worker_cleanup, error)) {
-            // A worker deep in one JIT run cannot observe its cancellation
-            // flag until the run returns. The process is exiting anyway, so
-            // report the residue and continue teardown rather than fail.
-            std::fprintf(stderr,
-                         "ISOMR_PROCESS_EXIT_WORKER_RESIDUE "
-                         "requested=%zu observed=%zu woken=%zu reaped=%zu\n",
-                         worker_cleanup.cancellation_requests,
-                         worker_cleanup.cancellation_observed,
-                         worker_cleanup.blocked_calls_woken,
-                         worker_cleanup.workers_reaped);
-            if (error != nullptr) error->clear();
-        }
-    }
-    if ((runtime_->threads().thread_count() != 0 ||
-         runtime_->threads().active_count() != 0) &&
-        mode != Aarch64ProfileShutdownMode::kGuestProcessExit) {
-        SetError(error, "profile runtime still has active guest threads");
-        return false;
-    }
     if (mode != Aarch64ProfileShutdownMode::kGuestProcessExit &&
         mode != Aarch64ProfileShutdownMode::kRunGuestFinalizers) {
         SetError(error, "profile runtime shutdown mode is invalid");
         return false;
     }
-    const auto op = mode == Aarch64ProfileShutdownMode::kGuestProcessExit
-                        ? ARMR_PROFILE_EXIT : ARMR_PROFILE_FINALIZE;
-    if (!Step(op, error)) return false;
-    if (mode == Aarch64ProfileShutdownMode::kGuestProcessExit) {
-        std::size_t discarded_handles = 0;
-        if (!runtime_->dynamic_loader().DiscardHandlesForProcessExit(
-                &discarded_handles, error))
-            return false;
-        (void)runtime_->tls().DiscardCurrentThreadDestructors();
+    if (runtime_ == nullptr || !Owner()) {
+        SetError(error, "profile runtime shutdown belongs to its load thread");
+        return false;
     }
-    main_session_.reset();
-    if (!runtime_->DetachCurrentThread(error)) return false;
-    main_attached_ = false;
-    if (!runtime_->Shutdown(error)) return false;
-    (void)armr_profile_query(profile_.get(), ARMR_PROFILE_CLOSED);
+    const bool process_exit = mode == Aarch64ProfileShutdownMode::kGuestProcessExit;
+    auto stage = armr_profile_shutdown_stage(profile_.get(), process_exit, 0);
+    auto commit = [&](ArmrProfileShutdownStage next) {
+        stage = armr_profile_shutdown_stage(profile_.get(), process_exit, next);
+        if (stage == static_cast<std::uint32_t>(next)) return true;
+        SetError(error, "profile shutdown stage could not be committed");
+        return false;
+    };
+    if (stage > ARMR_PROFILE_DETACHED ||
+        (stage != ARMR_PROFILE_DETACHED && !main_attached_)) {
+        SetError(error, "profile runtime is not available for this shutdown mode");
+        return false;
+    }
+    if (stage == ARMR_PROFILE_ACTIVE) {
+        if ((runtime_->threads().thread_count() != 0 ||
+             runtime_->threads().active_count() != 0) &&
+            mode == Aarch64ProfileShutdownMode::kGuestProcessExit) {
+            // A guest _exit leaves workers halted at their cancellation
+            // boundaries but still registered; cancel and reap them here.
+            constexpr std::chrono::seconds kWorkerShutdownTimeout{10};
+            BionicThreads::ProcessExitWorkerCleanup worker_cleanup;
+            if (!runtime_->threads().CancelAndReapWorkersForProcessExit(
+                    [this] {
+                        return runtime_->sync()
+                            .BeginProcessExit();
+                    },
+                    kWorkerShutdownTimeout, &worker_cleanup, error)) {
+                // A worker deep in one JIT run cannot observe its cancellation
+                // flag until the run returns. The process is exiting anyway, so
+                // report the residue and continue teardown rather than fail.
+                std::fprintf(stderr,
+                             "ISOMR_PROCESS_EXIT_WORKER_RESIDUE "
+                             "requested=%zu observed=%zu woken=%zu reaped=%zu\n",
+                             worker_cleanup.cancellation_requests,
+                             worker_cleanup.cancellation_observed,
+                             worker_cleanup.blocked_calls_woken,
+                             worker_cleanup.workers_reaped);
+                if (error != nullptr) error->clear();
+            }
+        }
+        if ((runtime_->threads().thread_count() != 0 ||
+             runtime_->threads().active_count() != 0) &&
+            mode != Aarch64ProfileShutdownMode::kGuestProcessExit) {
+            SetError(error, "profile runtime still has active guest threads");
+            return false;
+        }
+        if (!Step(process_exit ? ARMR_PROFILE_EXIT : ARMR_PROFILE_FINALIZE, error) ||
+            !commit(ARMR_PROFILE_FINALIZED)) return false;
+    }
+    if (stage == ARMR_PROFILE_FINALIZED) {
+        if (process_exit) {
+            std::size_t discarded_handles = 0;
+            if (!runtime_->dynamic_loader().DiscardHandlesForProcessExit(
+                    &discarded_handles, error)) return false;
+            (void)runtime_->tls().DiscardCurrentThreadDestructors();
+        }
+        // Finalizers retired. Join the shared callback worker before detaching.
+        runtime_->QuiesceAAudioForExit();
+        main_session_.reset();
+        if (!commit(ARMR_PROFILE_QUIESCED)) return false;
+    }
+    if (stage == ARMR_PROFILE_QUIESCED) {
+        if (!runtime_->DetachCurrentThread(error)) return false;
+        main_attached_ = false;
+        if (!commit(ARMR_PROFILE_DETACHED)) return false;
+    }
+    // Ordinary Bionic shutdown can refuse while another real thread owns
+    // guest storage. A later call retries only this stage, not guest code.
+    if (!runtime_->Shutdown(error) || !commit(ARMR_PROFILE_FINISHED)) return false;
     return true;
 }
 

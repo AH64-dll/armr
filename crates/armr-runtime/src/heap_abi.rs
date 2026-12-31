@@ -292,6 +292,7 @@ unsafe extern "C" fn armr_heap_change(
                     0
                 }
                 16 => s.build_table(a as usize).into(),
+                17 => s.select_jit_table(),
                 _ => return Err("unknown guest heap operation".into()),
             };
             Ok(())

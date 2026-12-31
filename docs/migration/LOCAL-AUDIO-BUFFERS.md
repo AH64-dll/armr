@@ -1,0 +1,9 @@
+# AU: an optional shorter output buffer, with honest fallback
+
+Leave ARMR_AUDIO_BUFFER_FRAMES unset for the previous system default. If controls and sound feel out of sync, start with a 512-frame request; for example: ARMR_AUDIO_BUFFER_FRAMES=512 ./Run-Demo.sh --headless. Lower values put more scheduling pressure on the output callback. If you hear skips, raise the value or unset it. This setting is read on device open, and changes neither a game's own source rate nor an app's format.
+
+ARMR accepts integer requests from 64 to 8192 frames only, respects reported device bounds, and retries the normal backend configuration if the fixed stream cannot be built or played. A failed attempt is discarded before the retry. A backend may round the request; Android's AudioManager reports what was observed, not what was asked for. A genuine missing output device stays missing. The default was not changed based on one virtual Linux device.
+
+In actual ARM64 app launches, the 44.1 kHz Linux ALSA default returned a 4,410-frame callback. Requests for 128, 512 and 2,048 yielded those measured callback sizes. A malformed value fell back to the original 4,410; the mixed native/declarations app also saw 512. The 512-frame test reduced the *software callback interval equivalent* from 100.0 to about 11.6 ms on this setup; that is not measured end-to-end or speaker latency. Independently observed virtual ALSA still received the exact 441-frame stereo marker after the seek, none of the first-half marker, and no truncated trailing frame. Scripts called the normal launcher; no physical speakers, microphone, Windows runtime, commercial performance or underrun-free hardware claim.
+
+The local plugin compiled with strict Clippy and Windows Rust target checking. The corresponding package retains the previous mode and all its source.

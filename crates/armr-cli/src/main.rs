@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 mod games;
+#[cfg(feature = "import-apk")]
+mod routes;
 #[cfg(feature = "native-fixture")]
 mod native_fixture;
-use armr_package::{inspect, load_profile, InspectionLimits};
+use armr_package::{inspect_apk_preflight, load_profile, InspectionLimits};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{ffi::OsStr, path::Path, process::ExitCode};
 
@@ -32,6 +34,56 @@ fn owned_route(
         (Egl, _) => return Err(ArmrError::new(ErrorKind::Unsupported, "exact EGL fixture requires the separate optional desktop or offscreen adapter; no CPU fallback")),
     })
 }
+#[cfg(feature="import-apk")]
+fn parse_launch_extras(tail: &[std::ffi::OsString]) -> Result<Vec<(String, i32)>> {
+    if tail.len() % 3 != 0 || tail.len() > 48 {
+        return Err(ArmrError::new(
+            ErrorKind::InvalidInput,
+            "Use --int-extra KEY SIGNED_I32, up to sixteen keys",
+        ));
+    }
+    let mut extras = Vec::new();
+    for part in tail.chunks_exact(3) {
+        if part[0] != "--int-extra" {
+            return Err(ArmrError::new(
+                ErrorKind::InvalidInput,
+                "expected --int-extra",
+            ));
+        }
+        let key = part[1]
+            .to_str()
+            .ok_or_else(|| ArmrError::new(ErrorKind::InvalidInput, "launch key must be UTF-8"))?;
+        let value = part[2]
+            .to_str()
+            .and_then(|v| v.parse::<i32>().ok())
+            .ok_or_else(|| {
+                ArmrError::new(
+                    ErrorKind::InvalidInput,
+                    "launch value must be a signed 32-bit integer",
+                )
+            })?;
+        extras.push((key.to_owned(), value));
+    }
+    Ok(extras)
+}
+#[cfg(feature = "import-apk")]
+fn print_managed(observed: &armr_dex::ManagedRun) {
+    for (tag, message) in &observed.logs {
+        println!("android_log_info tag={tag:?} message={message:?}");
+    }
+    println!(
+        "managed_class={:?} dex_instructions={} phase={} display={} backend=rust_bounded_pilot",
+        observed.class,
+        observed.steps,
+        if observed.finished {
+            "destroyed_after_finish"
+        } else {
+            "resumed"
+        },
+        if observed.surface.is_some() { "software_content_available" } else { "none" }
+    );
+}
+
 fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |i: usize| {
         args.get(i)
@@ -43,7 +95,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}\n\n{HELP}", games::HELP);
             #[cfg(feature = "import-apk")]
             println!(
-                "Optional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>"
+                "Offline compatibility triage (no launch): armr inspect-routes <local-apk> [--imports]\nOptional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>\nHeadless managed pilot: armr run-owned-dex --trusted-owned-apk <apk> [--int-extra KEY VALUE]"
             );
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>\nUnified exact owned headless selection: armr run-owned-stage --trusted-owned-fixture <fresh-staged-dir>");
@@ -67,6 +119,12 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         #[cfg(feature = "native-fixture")]
         (Some("fixture-run"), _) => return native_fixture::run(args),
         #[cfg(feature = "import-apk")]
+        (Some("run-owned-dex"), n) if n>=3 && args[1] == "--trusted-owned-apk" => {
+            let extras=parse_launch_extras(&args[3..])?;
+            print_managed(&armr_dex::run_owned_with_extras(path(2)?,&extras)?);
+
+        }
+        #[cfg(feature = "import-apk")]
         (Some("stage-apk"), 4) if args[1] == "--authorized-local-apk" => {
             let r = armr_package::stage_apk(path(2)?, path(3)?, InspectionLimits::default())?;
             println!("staged_crc_verified={} skipped_foreign={} signature=unverified execution=not_attempted",r.files_written,r.skipped_foreign);
@@ -74,7 +132,25 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         #[cfg(feature = "import-apk")]
         (Some("manifest-apk"), 2) => {
             let m = armr_package::manifest_from_apk(path(1)?, InspectionLimits::default())?;
-            println!("package={:?} version_code={:?} version_name={:?} min_sdk={:?} target_sdk={:?} has_code={} native_activities={:?} signature=unverified execution=not_attempted",m.package,m.version_code,m.version_name,m.min_sdk,m.target_sdk,m.has_code,m.native_activities);
+            for (field, reference, resolved) in [
+                ("version_name", m.version_name_resource, m.version_name.is_some()),
+                ("min_sdk", m.min_sdk_resource, m.min_sdk.is_some()),
+                ("target_sdk", m.target_sdk_resource, m.target_sdk.is_some()),
+                ("application_enabled", m.application_enabled_resource, m.application_enabled.is_some()),
+            ] {
+                if let Some(reference) = reference {
+                    let kind = match reference {
+                        armr_package::MetadataReference::Static(_) => "static",
+                        armr_package::MetadataReference::Dynamic(_) => "dynamic",
+                    };
+                    println!(
+                        "{field}_resource={:#010x} kind={kind} resolution={}",
+                        reference.id(),
+                        if resolved { "base-invariant" } else { "unavailable" }
+                    );
+                }
+            }
+            println!("package={:?} version_code={:?} version_name={:?} min_sdk={:?} target_sdk={:?} has_code={} application_enabled={:?} native_activities={:?} signature=unverified execution=not_attempted",m.package,m.version_code,m.version_name,m.min_sdk,m.target_sdk,m.has_code,m.application_enabled,m.native_activities);
         }
         #[cfg(feature = "native-activity-fixture")]
         (Some("classify-owned-stage"), 3) if args[1] == "--trusted-private-stage" => {
@@ -255,16 +331,16 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             );
         }
         (Some("doctor"), 1) => {
-            let stage = if cfg!(any(
+            let diagnostics = if cfg!(any(
                 feature = "native-fixture",
                 feature = "native-activity-fixture"
             )) {
                 "owned_fixture_diagnostics"
             } else {
-                "inspection_only"
+                "inspection"
             };
             println!(
-                "host.os={} host.arch={} stage={stage}",
+                "host.os={} host.arch={} diagnostics={diagnostics}",
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
@@ -278,12 +354,31 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("owned_worker_supervision=compiled");
             // This remains a diagnostic. It does not run any guest or assert
             // that installed devices/dependencies are operational.
-            println!("guest_execution=unavailable scope=general_apk\nrendering=unverified scope=physical_device\naudio=unavailable\ngoogle_services=unsupported");
+            games::describe_installation();
+            println!("guest_execution=unavailable scope=general_apk");
+            println!("rendering=unverified scope=physical_device");
+            println!("google_services=unsupported scope=online_provider offline_availability=SERVICE_MISSING");
         }
         (Some("inspect"), 2) => {
-            let i = inspect(path(1)?, InspectionLimits::default())?;
+            let p = inspect_apk_preflight(path(1)?, InspectionLimits::default())?;
+            let i = &p.archive;
             println!("archive={:?} entries={} advertised_unpacked_bytes={} manifest={} dex={} abis={:?} nested_apks={} signature=unverified execution=not_attempted",i.kind,i.entries,i.advertised_unpacked_bytes,i.has_manifest,i.has_dex,i.abis,i.nested_apks.len());
+            println!("code_kind={} prerequisite={} manifest_metadata={} manifest_has_code={:?} dex_header={} dex_checked={}/{} bytecode=not_verified activity_execution=not_attempted",
+                p.code.label(), p.code.prerequisite(), p.manifest_metadata.label(), p.manifest_has_code,
+                p.dex_header.label(), p.dex_checked, p.dex_entries);
+            if let Some(route) = &p.native_activity {
+                println!("native_activity=candidate package={:?} root_library={:?} entry={:?} native_loader_verification=pending", route.package, route.root_library, route.entry);
+            } else if let Some(reason) = &p.native_activity_refusal {
+                println!("native_activity=unavailable reason={reason}");
+            }
+            for note in &p.notes {
+                println!("Note: {note}");
+            }
         }
+        #[cfg(feature = "import-apk")]
+        (Some("inspect-routes"), 2) => routes::inspect(path(1)?,false)?,
+        #[cfg(feature = "import-apk")]
+        (Some("inspect-routes"), 3) if args[2] == "--imports" => routes::inspect(path(1)?,true)?,
         (Some("inspect-compat"), 2) => {
             let info = armr_package::inspect_compat(path(1)?)?;
             println!("legacy_compat_rules={} exact={} wildcard={} nontrailing_wildcard={} repeated_selectors={} activation=unsupported values=not_replayed runtime_api_coverage=unverified",info.rules,info.exact,info.wildcard,info.nontrailing_wildcard,info.repeated_selectors);

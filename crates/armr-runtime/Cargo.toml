@@ -10,6 +10,11 @@ description = "Rust modules of the live ARMR game runtime, linked into the C++ h
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+armr-gfx = { path = "../armr-gfx" }
+armr-android = { path = "../armr-android" }
+armr-games = { path = "../armr-games" }
+armr-package = { path = "../armr-package" }
+armr-audio = { path = "../armr-audio" }
 armr-bionic = { path = "../armr-bionic" }
 armr-elf = { path = "../armr-elf" }
 armr-jni = { path = "../armr-jni" }
@@ -18,10 +23,19 @@ libloading = "=0.8.9"
 armr-platform = { path = "../armr-platform" }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 cap-std = "=3.4.5"
+crc32fast = {version="=1.5.6",default-features=false}
+same-file = "=1.0.6"
 fs2 = "=0.4.3"
 getrandom = "=0.4.4"
 os_pipe = "=1.2.3"
+symphonia-bundle-mp3 = { version = "=0.6.1", default-features = false, features = ["mp3"] }
+symphonia-core = { version = "=0.6.1", default-features = false }
+png = "=0.18.1"
+jpeg-decoder = { version = "=0.3.2", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="=0.61.2", features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_IO","Win32_System_Memory","Win32_System_Threading","Win32_System_SystemInformation"]}
+# Already in the locked dependency graph through cap-std. Windows handle metadata
+# exposes file identity as Option; do not invent (0, 0) when it is unavailable.
+cap-primitives = "=3.4.6"
+windows-sys = {version="=0.61.2", features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_IO","Win32_System_Pipes","Win32_System_Memory","Win32_System_Threading","Win32_System_SystemInformation"]}

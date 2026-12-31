@@ -40,6 +40,27 @@ function main()
     call("checkFramework", armr.new_object("java/io/File"),
          armr.new_object("android/os/StatFs"), armr.new_object("android/content/Intent"))
     call("checkPreferences", armr.new_object("android/content/Context"))
+    call("checkFilePath", armr.new_object("android/content/Context"))
+    -- Only the optional mixed fixture declares these native methods. Inspect
+    -- actual registry metadata and original ELF addresses, never call DEX.
+    local dexclass = "dev/armr/testgame/OwnedActivity"
+    local bindings = armr.registered_natives(dexclass)
+    if #bindings > 0 then
+        assert(#bindings == 2, "unexpected DEX native registrations")
+        local observed = {}
+        for _, binding in ipairs(bindings) do
+            assert(binding.class == dexclass and binding.package == "dev.armr.testgame")
+            assert(binding.provenance == "dex-declaration")
+            observed[binding.name] = binding
+        end
+        assert(observed.nativePing and observed.nativePing.sig == "(I)I" and observed.nativePing.is_static == false)
+        assert(observed.nativeStaticPing and observed.nativeStaticPing.sig == "(J)J" and observed.nativeStaticPing.is_static == true)
+        assert(armr.native_addr(dexclass, "nativePing", "(I)I") == armr.find_export("armr_owned_native_ping"))
+        assert(armr.native_addr(dexclass, "nativeStaticPing", "(J)J") == armr.find_export("armr_owned_native_static_ping"))
+        assert(not armr.find_native(dexclass, "run", "()V"))
+        assert(not armr.find_native(dexclass, "nativePing", "(J)I"))
+        print("ARMR_DEX_NATIVE_PROOF package=dev.armr.testgame instance=(I)I static=(J)J original_elf_targets=pass rejected_batch=preserved managed_execution=not_attempted")
+    end
     call("checkMotion", armr.new_motion_event(2, 12.25, 36.5, 12345678901))
     call("checkBuilder", armr.new_object("java/lang/StringBuilder"))
     local mixed, err = armr.call_export_entry("armr_test_arguments", {
@@ -48,6 +69,28 @@ function main()
         {f64=17.5}, 18, {f32=19.5},
     })
     if mixed ~= 42 then error(err or "mixed register and stack call failed") end
+    local failures_seen, message_seen = 0, 0
+    for _, task in ipairs(armr.take_ui_tasks()) do
+        if task.handle == 7101 then error("offline consent must not signal success") end
+        if task.handle == 7103 then
+            assert(task.class == "android/os/Handler$Callback" and task.name == "handleMessage")
+            assert(task.sig == "(Landroid/os/Message;)Z" and task.arg ~= 0)
+            call("checkMessageArgument", task.arg, 1)
+            local ok, why = armr.invoke_peer(task.handle,task.class,task.name,task.sig,task.arg)
+            assert(ok,why)
+            call("checkMessageArgument", task.arg, 0)
+            message_seen = message_seen + 1
+        end
+        if task.handle == 7102 then
+            assert(task.class == "com/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener")
+            assert(task.name == "onConsentInfoUpdateFailure" and task.sig == "(Lcom/google/android/ump/FormError;)V")
+            assert(task.arg ~= 0)
+            call("checkOfflineFormError", task.arg)
+            failures_seen = failures_seen + 1
+        end
+    end
+    assert(failures_seen == 1, "expected exactly one offline consent failure")
+    assert(message_seen == 1, "expected exactly one retained Handler Message")
     call("resize", W, H)
     armr.show_window()
 

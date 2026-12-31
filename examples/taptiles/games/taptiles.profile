@@ -1,0 +1,11 @@
+id = taptiles
+name = Tap Tiles
+driver = unity
+payload_dir = build/payload
+data_dir = build/data
+root_lib = lib/arm64-v8a/libtaptiles.so
+package_name = dev.armr.taptiles
+package_version = 1.0
+render_timeout = 120
+heap_layout = compact
+heap_capacity_mib = 512

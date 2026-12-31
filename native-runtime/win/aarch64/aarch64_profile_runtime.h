@@ -84,6 +84,7 @@ public:
     bool Load(const std::wstring& root_library, std::string* error);
     bool RunInitializers(std::string* error);
     std::optional<std::uint64_t> FindExport(std::string_view name) const;
+    std::optional<std::uint64_t> FindRootExport(std::string_view name) const;
     bool Call(std::uint64_t function,
               const std::array<std::uint64_t, 8>& arguments,
               std::uint64_t* result, std::string* error);

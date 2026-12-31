@@ -75,21 +75,38 @@ bool Aarch64ImportRegistry::Add(std::uint32_t kind, std::string_view name,
 }
 
 bool Aarch64ImportRegistry::Register(std::string name, Handler handler,
-                                     std::string* error) {
-    if (!handler) {
+                                     std::string* error, unsigned pure_fp_inputs) {
+    if (!handler || pure_fp_inputs>2) {
         SetError(error, "AArch64 import name or handler is invalid");
         return false;
     }
     if (!Add(0, name, 0, 0, error)) return false;
     ordered_names_.push_back(std::move(name));
     handlers_.push_back(std::move(handler));
+    fp_inputs_.push_back(static_cast<std::uint8_t>(pure_fp_inputs));
     return true;
 }
+bool Aarch64ImportRegistry::DecorateCallable(std::string_view name,const Decorator& wrap,std::string* error) {
+    if (sealed_ || !wrap) { SetError(error,"cannot decorate sealed or invalid import"); return false; }
+    for (std::size_t i=0;i<ordered_names_.size();++i) {
+        if (ordered_names_[i]!=name) continue;
+        if (i>=handlers_.size() || !handlers_[i]) break;
+        auto replacement=wrap(handlers_[i]);
+        if (!replacement) break;
+        handlers_[i]=std::move(replacement);
+        fp_inputs_[i]=0; // A wrapper may need the complete ABI.
+        return true;
+    }
+    SetError(error,"missing callable to decorate: "+std::string(name));
+    return false;
+}
+
 bool Aarch64ImportRegistry::RegisterInlineStub(std::string name,
                                                std::uint32_t a, std::uint32_t b,
                                                std::string* error) {
     if (!Add(1, name, a, b, error)) return false;
     ordered_names_.push_back(std::move(name));
+    fp_inputs_.push_back(0);
     handlers_.push_back([](Registers*, std::string* message) {
         SetError(message, "inline-stub import cell dispatched via SVC");
         return false;

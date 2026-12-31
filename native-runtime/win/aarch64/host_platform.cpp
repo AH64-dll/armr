@@ -1,4 +1,5 @@
 #include "host_platform.h"
+#include "armr_host_file.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -628,74 +629,30 @@ bool PathExists(const std::string& path) {
 bool ReadWholeFile(const std::string& path, std::uint64_t max_size,
                    std::vector<std::uint8_t>* bytes, std::string* error) {
     if (bytes == nullptr) return false;
-    const auto fail = [&](const std::string& message) {
-        if (error != nullptr) *error = message + ": " + path;
-        return false;
+    std::vector<std::uint8_t> next;
+    const auto allocate = [](void* out, std::size_t size,
+                             std::uint8_t** data) noexcept -> int {
+        try {
+            auto& buffer = *static_cast<std::vector<std::uint8_t>*>(out);
+            buffer.resize(size);
+            *data = buffer.data();
+            return 1;
+        } catch (...) {
+            return 0;
+        }
     };
-#ifdef _WIN32
-    HANDLE file = CreateFileW(Widen(path).c_str(), GENERIC_READ,
-                              FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return fail("cannot open file (Windows error " +
-                    std::to_string(GetLastError()) + ")");
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
-        static_cast<std::uint64_t>(size.QuadPart) > max_size) {
-        CloseHandle(file);
-        return fail("file is too large or its size is unknown");
+    if (path.find('\0') != std::string::npos) {
+        if (error) *error = "embedded NUL in file path";
+        return false;
     }
-    try {
-        bytes->resize(static_cast<std::size_t>(size.QuadPart));
-    } catch (...) {
-        CloseHandle(file);
-        return fail("out of memory reading file");
+    char message[512]{};
+    if (!armr_host_read_whole_file_v1(path.c_str(), max_size, allocate,
+                                     &next, message, sizeof(message))) {
+        if (error) *error = std::string(message) + ": " + path;
+        return false;
     }
-    std::size_t offset = 0;
-    while (offset < bytes->size()) {
-        const DWORD chunk = static_cast<DWORD>(
-            bytes->size() - offset > 0x40000000U ? 0x40000000U
-                                                 : bytes->size() - offset);
-        DWORD read = 0;
-        if (!ReadFile(file, bytes->data() + offset, chunk, &read, nullptr) ||
-            read == 0) {
-            CloseHandle(file);
-            return fail("cannot read file");
-        }
-        offset += read;
-    }
-    CloseHandle(file);
+    bytes->swap(next);
     return true;
-#else
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return fail(std::string("cannot open file (") +
-                            std::strerror(errno) + ")");
-    struct stat info {};
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
-        static_cast<std::uint64_t>(info.st_size) > max_size) {
-        close(fd);
-        return fail("file is not a regular file or is too large");
-    }
-    try {
-        bytes->resize(static_cast<std::size_t>(info.st_size));
-    } catch (...) {
-        close(fd);
-        return fail("out of memory reading file");
-    }
-    std::size_t offset = 0;
-    while (offset < bytes->size()) {
-        const ssize_t got = read(fd, bytes->data() + offset,
-                                 bytes->size() - offset);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) {
-            close(fd);
-            return fail("cannot read file");
-        }
-        offset += static_cast<std::size_t>(got);
-    }
-    close(fd);
-    return true;
-#endif
 }
 
 // ---- Dynamic libraries -----------------------------------------------------------------

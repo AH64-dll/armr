@@ -50,12 +50,16 @@ bool NativeGles::Initialize(std::string* error) {
     const auto get_platform_display =
         reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
             eglGetProcAddress("eglGetPlatformDisplayEXT"));
-    display_ = get_platform_display != nullptr
-                   ? get_platform_display(
-                         static_cast<EGLenum>(window->egl_platform),
-                         window->egl_native_display, nullptr)
-                   : eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(
-                         window->egl_native_display));
+    if (get_platform_display != nullptr) {
+        display_ = get_platform_display(static_cast<EGLenum>(window->egl_platform),
+                                       window->egl_native_display, nullptr);
+    } else if (!window->offscreen) {
+        display_ = eglGetDisplay(
+            reinterpret_cast<EGLNativeDisplayType>(window->egl_native_display));
+    } else {
+        // Never fall back to an unrelated desktop display for a headless request.
+        display_ = EGL_NO_DISPLAY;
+    }
     EGLint major = 0;
     EGLint minor = 0;
     if (display_ == EGL_NO_DISPLAY ||
@@ -66,6 +70,8 @@ bool NativeGles::Initialize(std::string* error) {
         DestroyHostObjects();
         return false;
     }
+    guest_egl_major_ = std::min<EGLint>(major,1);
+    guest_egl_minor_ = major>1 ? 4 : std::min<EGLint>(minor,4);
     if (eglBindAPI(EGL_OPENGL_ES_API) != EGL_TRUE) {
         SetError(error, "native GLES could not bind the OpenGL ES API");
         DestroyHostObjects();
@@ -74,7 +80,7 @@ bool NativeGles::Initialize(std::string* error) {
     // The pbuffer bit lets the guest-surface imports make per-thread
     // pbuffers with the same config, as they do on ANGLE.
     const EGLint config_attributes[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_SURFACE_TYPE, window->offscreen ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE, 8,
         EGL_GREEN_SIZE, 8,
@@ -91,11 +97,22 @@ bool NativeGles::Initialize(std::string* error) {
         DestroyHostObjects();
         return false;
     }
-    surface_ = eglCreateWindowSurface(
-        display_, config_,
-        static_cast<EGLNativeWindowType>(window->egl_native_window), nullptr);
+    if (window->offscreen) {
+        if (logical_width > 4096 || logical_height > 4096) {
+            SetError(error, "offscreen EGL dimensions exceed the supported limit");
+            DestroyHostObjects();
+            return false;
+        }
+        const EGLint dimensions[] = {EGL_WIDTH, logical_width, EGL_HEIGHT, logical_height, EGL_NONE};
+        surface_ = eglCreatePbufferSurface(display_, config_, dimensions);
+    } else {
+        surface_ = eglCreateWindowSurface(
+            display_, config_,
+            static_cast<EGLNativeWindowType>(window->egl_native_window), nullptr);
+    }
     if (surface_ == EGL_NO_SURFACE) {
-        SetError(error, "native GLES could not create its EGL window surface");
+        SetError(error, window->offscreen ? "native GLES could not create its offscreen EGL pbuffer"
+                                          : "native GLES could not create its EGL window surface");
         DestroyHostObjects();
         return false;
     }
@@ -162,7 +179,14 @@ bool NativeGles::Initialize(std::string* error) {
                  renderer != nullptr ? renderer : "?",
                  hardware_accelerated_ ? 1 : 0);
     std::fflush(stderr);
-    SDL_StartTextInput();
+    if (window->offscreen) {
+        std::fprintf(stderr, "ARMR_RENDER_TARGET type=egl-pbuffer width=%d height=%d visible=0\n",
+                     surface_width_, surface_height_);
+        std::fflush(stderr);
+    } else {
+        SDL_StartTextInput();
+    }
+    if(!InitializeEglNamespace(error)){DestroyHostObjects();return false;}
     initialized_ = true;
     return true;
 }
@@ -176,12 +200,66 @@ bool NativeGles::Show(std::string* error) {
         SetError(error, "native GLES window belongs to a different thread");
         return false;
     }
+    // The game may request a visible window. In explicit offscreen mode its
+    // configured render target is already ready, but no desktop is shown.
+    if (static_cast<const host_window::NativeWindow*>(native_window_)->offscreen)
+        return true;
     SDL_ShowWindow(SdlWindow(window_));
     if ((SDL_GetWindowFlags(SdlWindow(window_)) & SDL_WINDOW_SHOWN) == 0) {
         SetError(error, "native GLES could not show its window");
         return false;
     }
     return true;
+}
+
+bool NativeGles::ShowGameDialog(const std::string& title, const std::string& message,
+                                const std::string& button, bool cancelable,
+                                bool* accepted, std::string* error) {
+    if (accepted == nullptr) {
+        SetError(error, "game dialog requires a result destination");
+        return false;
+    }
+    *accepted = false; // Never synthesize the requested button when no UI exists.
+    if (!initialized_ || shutdown_ || owner_thread_id_ != OwnerThreadId() ||
+        !window_visible()) {
+        SetError(error, "game dialog needs a visible desktop window on its owner thread; no response was supplied");
+        return false;
+    }
+    const auto valid_text = [](const std::string& text) {
+        // C-string truncation must not change the player's displayed choice.
+        return text.size() <= 64 * 1024 && text.find('\0') == std::string::npos &&
+               host::PathToUtf8(host::PathFromUtf8(text)) == text;
+    };
+    if (button.empty() || !valid_text(title) || !valid_text(message) || !valid_text(button)) {
+        SetError(error, "game dialog contains invalid text");
+        return false;
+    }
+    constexpr int kRequested = 1;
+    constexpr int kCancel = 2;
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, kRequested, button.c_str()},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCancel, "Cancel"},
+    };
+    std::string body = title.empty() ? message : title + "\n\n" + message;
+    SDL_MessageBoxData box{};
+    box.flags = SDL_MESSAGEBOX_INFORMATION;
+    box.window = SdlWindow(window_);
+    box.title = "ARMR: message from game";
+    box.message = body.c_str();
+    box.numbuttons = cancelable ? 2 : 1;
+    box.buttons = buttons;
+    int choice = -1;
+    if (SDL_ShowMessageBox(&box, &choice) != 0) {
+        SetError(error, std::string("could not show game dialog: ") + SDL_GetError());
+        return false;
+    }
+    if (choice == kRequested) {
+        *accepted = true;
+        return true;
+    }
+    if (cancelable && (choice == kCancel || choice == -1)) return true;
+    SetError(error, "game dialog was closed without a permitted choice");
+    return false;
 }
 
 bool NativeGles::RequestClose(std::string* error) {
@@ -236,7 +314,8 @@ bool NativeGles::PumpOwnerMessages(std::string* error) {
 }
 
 bool NativeGles::window_visible() const {
-    return initialized_ && !shutdown_ && window_ != nullptr &&
+    return initialized_ && !shutdown_ && window_ != nullptr && native_window_ != nullptr &&
+           !static_cast<const host_window::NativeWindow*>(native_window_)->offscreen &&
            (SDL_GetWindowFlags(SdlWindow(window_)) & SDL_WINDOW_SHOWN) != 0;
 }
 
@@ -260,6 +339,13 @@ bool NativeGles::DestroyHostObjects(std::string* error) {
             return false;
         }
     }
+    if(display_!=EGL_NO_DISPLAY && worker_window_context_!=EGL_NO_CONTEXT) {
+        // Failed or partial launches may skip the orderly Shutdown.
+        if(eglDestroyContext(display_,worker_window_context_)!=EGL_TRUE) {
+            SetError(error,"failed to destroy private worker window compositor");return false;
+        }
+        worker_window_context_=EGL_NO_CONTEXT;
+    }
     if (display_ != EGL_NO_DISPLAY && rendering_context_ != EGL_NO_CONTEXT) {
         if (eglDestroyContext(display_, rendering_context_) != EGL_TRUE) {
             SetError(error, "native GLES could not destroy its EGL context");
@@ -276,17 +362,18 @@ bool NativeGles::DestroyHostObjects(std::string* error) {
     }
     {
         std::scoped_lock lock(guest_egl_mutex_);
-        for (const auto& entry : guest_render_contexts_) {
-            if (entry.second != EGL_NO_CONTEXT &&
-                entry.second != rendering_context_)
-                (void)eglDestroyContext(display_, entry.second);
+        // Destroy every remaining native guest object. Deferred ones have
+        // already been submitted to EGL for destruction; never double-call.
+        for(const std::uint32_t kind:{ARMR_EGL_CONTEXT_OBJECT,ARMR_EGL_SURFACE_OBJECT}){
+            while(const auto token=armr_egl_first_v2(guest_egl_state_.get(),kind)){
+                const auto raw=armr_egl_resolve_v2(guest_egl_state_.get(),kind,token);
+                const bool ok=kind==ARMR_EGL_CONTEXT_OBJECT?
+                    eglDestroyContext(display_,reinterpret_cast<EGLContext>(raw)):
+                    eglDestroySurface(display_,reinterpret_cast<EGLSurface>(raw));
+                if(!ok)(void)eglGetError(); // Native display termination owns final retirement.
+                (void)armr_egl_retire_v2(guest_egl_state_.get(),kind,token);
+            }
         }
-        for (const auto& entry : guest_render_surfaces_) {
-            if (entry.second != EGL_NO_SURFACE && entry.second != surface_)
-                (void)eglDestroySurface(display_, entry.second);
-        }
-        guest_render_contexts_.clear();
-        guest_render_surfaces_.clear();
     }
     surface_width_ = 0;
     surface_height_ = 0;
@@ -297,9 +384,10 @@ bool NativeGles::DestroyHostObjects(std::string* error) {
         }
         display_ = EGL_NO_DISPLAY;
     }
+    armr_egl_reset_v2(guest_egl_state_.get());
     if (native_window_ != nullptr) {
-        SDL_StopTextInput();
         auto* window = static_cast<host_window::NativeWindow*>(native_window_);
+        if (!window->offscreen) SDL_StopTextInput();
         host_window::Destroy(window);
         delete window;
         native_window_ = nullptr;

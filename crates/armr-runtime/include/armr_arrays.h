@@ -11,6 +11,9 @@ typedef struct ArmrElement {
     int32_t is_class;
     ArmrJniText type, value;
 } ArmrElement;
+// 1 compatible, 0 known incompatible, -1 unknown hierarchy/invalid type.
+// id==0 uses the supplied array descriptor; otherwise the live array's type.
+int armr_objects_accepts(const ArmrArrays*,uint64_t,ArmrJniText,const ArmrElement*);
 int armr_objects_create(ArmrArrays*, uint64_t, ArmrJniText, size_t, const ArmrElement*);
 int armr_objects_get(const ArmrArrays*, uint64_t, size_t, ArmrElement*, void*, void*, ArmrJniReceive);
 int armr_objects_set(ArmrArrays*, uint64_t, size_t, const ArmrElement*);
@@ -19,6 +22,10 @@ size_t armr_objects_count(const ArmrArrays*);
 int armr_objects_retained(const ArmrArrays*, uint64_t);
 void armr_objects_remove(ArmrArrays*, uint64_t);
 uint64_t armr_objects_next(ArmrArrays*);
+// ABI-stable kind tags. 0 asks for an untyped length or critical loan only.
+enum ArmrArrayKind { ARMR_ARRAY_ANY=0, ARMR_ARRAY_BYTE=1, ARMR_ARRAY_INT=4, ARMR_ARRAY_LONG=8,
+                     ARMR_ARRAY_BOOLEAN='Z', ARMR_ARRAY_CHAR='C', ARMR_ARRAY_SHORT='S',
+                     ARMR_ARRAY_FLOAT='F', ARMR_ARRAY_DOUBLE='D' };
 enum ArmrArrayOp { ARMR_ARRAY_NEW, ARMR_ARRAY_GET, ARMR_ARRAY_RELEASE,
                    ARMR_ARRAY_READ, ARMR_ARRAY_WRITE };
 ArmrArrays* armr_arrays_create(void);

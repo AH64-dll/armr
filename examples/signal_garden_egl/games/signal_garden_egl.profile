@@ -1,0 +1,12 @@
+id = signal_garden_egl
+name = Signal Garden - owner EGL
+driver = native_activity
+native_activity_presentation = guest_owner
+payload_dir = build/payload
+data_dir = build/data
+root_lib = lib/arm64-v8a/libsignal_garden.so
+package_name = dev.armr.signalgarden
+package_version = 1.0
+render_timeout = 2
+heap_layout = compact
+heap_capacity_mib = 512

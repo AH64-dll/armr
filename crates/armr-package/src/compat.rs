@@ -129,9 +129,15 @@ mod tests {
     }
     #[test]
     fn baseline_files_are_only_counted() {
+        // This profile deliberately stopped simulating vendor consent.
+        let pvz = include_str!("../../../games/pvz1.compat");
+        assert!(!pvz
+            .lines()
+            .any(|row| row
+                .starts_with("void|csdk/glucentralservices/util/AndroidPlatform|showConsent|")));
         for (text, wanted, wild, nontrailing) in [
             (include_str!("../../../games/ctr.compat"), 9, 0, 0),
-            (include_str!("../../../games/pvz1.compat"), 59, 19, 1),
+            (pvz, 58, 19, 1),
         ] {
             let result = parse(text).unwrap();
             assert_eq!(result.rules, wanted);

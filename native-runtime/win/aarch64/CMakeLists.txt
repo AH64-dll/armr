@@ -16,6 +16,17 @@ if(NOT WIN32)
     return()
 endif()
 
+# Optional GCC/MinGW cross build makes the real profile-driven Windows host,
+# not the managed-only CLI. The normal MSVC path and its JDK tests are unchanged.
+option(ARMR_WINDOWS_CROSS_HOST "Build just the Win64 game host from local SDK inputs" OFF)
+if(ARMR_WINDOWS_CROSS_HOST)
+    if(NOT MINGW OR NOT CMAKE_CROSSCOMPILING OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "ARMR_WINDOWS_CROSS_HOST requires a Win64 MinGW cross toolchain")
+    endif()
+    include("${CMAKE_CURRENT_LIST_DIR}/windows-cross-host.cmake")
+    return()
+endif()
+
 if((ISOMR_WEBP103_INCLUDE_DIR AND NOT ISOMR_WEBP103_LIBRARY) OR
    (ISOMR_WEBP103_LIBRARY AND NOT ISOMR_WEBP103_INCLUDE_DIR))
     message(FATAL_ERROR
@@ -153,32 +164,9 @@ target_compile_features(ArmrAarch64Smoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
-add_library(ArmrElf64Loader STATIC
-    dynarmic_adapter.cpp
-    native_profile.cpp
-    ../../../games/ctr.diagnostics.cpp
-    rust_dl.cpp
-    bionic_jumps.cpp
-    bionic_runtime.cpp
-    rust_sync.cpp
-    native_workers.cpp
-    native_timer.cpp
-    candy_webp_host.cpp
-    candy_vorbis_host.cpp
-    candy_rapidjson_host.cpp
-    pvz_inflate_host.cpp
-    rust_modules.cpp
-    candy_entry_bridge.cpp
-    rust_elf.cpp
-    game_profile.cpp
-    game_script.cpp
-    guest_function_table.cpp
-    rust_memory.cpp
-    guest_jni.cpp
-    host_audio.cpp
-    host_platform.cpp
-    worker_execution_telemetry.h
-    rust_registry.cpp)
+include("${CMAKE_CURRENT_LIST_DIR}/windows-core-sources.cmake")
+add_library(ArmrElf64Loader STATIC ${armr_windows_core_sources})
+
 # host_audio.cpp loads the Rust audio library (crates/armr-audio-host) at run
 # time; nothing links against it.
 target_sources(ArmrElf64Loader PRIVATE native_gles.cpp native_opensles.cpp
@@ -305,11 +293,16 @@ target_compile_features(ArmrGuestJniDesktopSmoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrGuestJniDesktopSmoke PRIVATE ArmrElf64Loader)
 add_dependencies(ArmrGuestJniDesktopSmoke ArmrProbeClasses)
 
+enable_testing()
+include("${CMAKE_CURRENT_SOURCE_DIR}/jni_framework_smoke.cmake")
+armr_add_jni_framework_smoke(ArmrElf64Loader "${ISOMR_JAVA_HOME}/bin/server/jvm.dll"
+                             "${ISOMR_PROBE_CLASSES}")
+
 foreach(isomr_angle_target
         ArmrNativeGlesSmoke ArmrElf64Smoke ArmrElf64Probe
         ArmrBionicJumpsSmoke ArmrProfileProbe ArmrCandyEntrySmoke
         ArmrCandyEntryProbe ${ISOMR_EXPERIMENTAL_CTR_TARGETS}
-        ArmrGuestJniDesktopSmoke)
+        ArmrGuestJniDesktopSmoke ArmrJniFrameworkSmoke)
     isomr_stage_angle_runtime(${isomr_angle_target})
     isomr_stage_luajit_runtime(${isomr_angle_target})
 endforeach()
@@ -324,8 +317,9 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# ArmrLauncher: native Dear ImGui launcher. Host-side tool only — it does not
-# link the guest runtime; it enumerates games/*.profile and spawns the probe.
+# ArmrLauncher: native Dear ImGui launcher. Host-side tool only; it
+# starts no guest runtime and links the existing Rust static profile/planning
+# adapter and spawns a probe through its existing native Windows child handles.
 # Dear ImGui (with the Win32 + DX11 backends) comes from the same vcpkg root
 # as ANGLE.
 set(ISOMR_IMGUI_INCLUDE "${ISOMR_ANGLE_ROOT}/include")
@@ -336,5 +330,5 @@ if(EXISTS "${ISOMR_IMGUI_IMPLIB}" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../launcher/main.cpp")
     target_compile_features(ArmrLauncher PRIVATE cxx_std_20)
     target_include_directories(ArmrLauncher PRIVATE "${ISOMR_IMGUI_INCLUDE}")
-    target_link_libraries(ArmrLauncher PRIVATE "${ISOMR_IMGUI_IMPLIB}")
+    target_link_libraries(ArmrLauncher PRIVATE "${ISOMR_IMGUI_IMPLIB}" ArmrRustRuntime)
 endif()

@@ -11,13 +11,31 @@ pub struct Assets(Mutex<State>);
 struct State {
     manager: Option<u64>,
     owned: bool,
+    adopted: Option<u64>,
+    dirs: BTreeMap<u64, AssetDir>,
     open: BTreeMap<u64, Asset>,
     stopped: bool,
+}
+
+struct AssetDir {
+    names: Vec<String>,
+    next: usize,
+    name_buffer: u64,
+}
+
+fn dir_token() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0x4144_0000_0000_0001);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        (n < 0x4145_0000_0000_0000).then(|| n + 1)
+    })
+    .ok()
 }
 
 struct Asset {
     fd: i32,
     buffer: Option<(u64, u64)>,
+    origin: Option<(String, u64)>,
 }
 
 impl Asset {
@@ -92,12 +110,46 @@ impl Assets {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// AImageDecoder borrows only an already-open mounted AAsset. Hold
+    /// its owner lock through the copy so a racing close cannot free the
+    /// pinned bytes in between. No path or host descriptor is exposed.
+    pub(crate) fn copy_encoded_image(
+        &self,
+        host: &Host,
+        handle: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>, i32> {
+        let mut state = self.lock();
+        let asset = state.open.get_mut(&handle).ok_or(-5)?;
+        let (_, len) = asset.extent(host).ok_or(-7)?;
+        let n = usize::try_from(len).map_err(|_| -6)?;
+        if n > limit {
+            return Err(-9);
+        }
+        let (ptr, length) = asset.pin(host, limit as u64).ok_or(-7)?;
+        if length != len as u64 {
+            return Err(-7);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(n).map_err(|_| -8)?;
+        bytes.resize(n, 0);
+        if n != 0 && !host.read(ptr, &mut bytes) {
+            return Err(-8);
+        }
+        Ok(bytes)
+    }
+    // An AConfiguration snapshot is derived only from a live manager minted
+    // after the real JNI asset-manager check, never a legacy adopted token.
+    pub(crate) fn is_configuration_manager(&self, handle: u64) -> bool {
+        let state = self.lock();
+        !state.stopped && state.owned && handle != 0 && state.manager == Some(handle)
+    }
     pub fn count(&self, managers: bool) -> usize {
         let state = self.lock();
         if managers {
-            usize::from(state.manager.unwrap_or(0) != 0)
+            usize::from(state.manager.or(state.adopted).unwrap_or(0) != 0)
         } else {
-            state.open.len()
+            state.open.len() + state.dirs.len()
         }
     }
     pub fn shutdown(&self, host: &Host) -> Outcome {
@@ -107,8 +159,13 @@ impl Assets {
         for (handle, asset) in std::mem::take(&mut state.open) {
             result = result.and(asset.dispose(host, handle));
         }
+        for (_, dir) in std::mem::take(&mut state.dirs) {
+            if !host.release(dir.name_buffer) {
+                result = Err("asset directory cleanup failed".into());
+            }
+        }
+        state.adopted = None;
         if let Some(manager) = state.manager.take() {
-            // A manager adopted from guest code was never allocated by us.
             if state.owned && !host.release(manager) {
                 return Err("asset manager cleanup failed".into());
             }
@@ -210,7 +267,18 @@ pub fn open(c: &mut Call) -> Outcome {
     let manager = c.x(0);
     c.ret(0)?;
     let mut state = c.runtime.assets.lock();
-    if state.stopped || c.x(2) as u32 > 3 || *state.manager.get_or_insert(manager) != manager {
+    if state.stopped || c.x(2) as u32 > 3 {
+        return Err("AAssetManager_open arguments are invalid".into());
+    }
+    let valid = if state.manager == Some(manager) || state.adopted == Some(manager) {
+        true
+    } else if state.manager.is_none() && state.adopted.is_none() && manager != 0 {
+        state.adopted = Some(manager);
+        true
+    } else {
+        false
+    };
+    if !valid {
         return Err("AAssetManager_open arguments are invalid".into());
     }
     if c.x(1) == 0 {
@@ -254,9 +322,106 @@ pub fn open(c: &mut Call) -> Outcome {
         host.file_close(fd);
         return Err("AAssetManager_open guest handle allocation failed".into());
     };
-    state.open.insert(handle, Asset { fd, buffer: None });
+    let origin = if state.owned && state.manager == Some(manager) && !name.starts_with(b"/") {
+        std::str::from_utf8(&name).ok().and_then(|name| {
+            host.filesystem()?
+                .asset_origin(name, fd)
+                .map(|epoch| (name.to_owned(), epoch))
+        })
+    } else {
+        None
+    };
+    state.open.insert(
+        handle,
+        Asset {
+            fd,
+            buffer: None,
+            origin,
+        },
+    );
     c.trace = Some(trace(key, "hit"));
     c.ret(handle)
+}
+
+pub fn open_dir(c: &mut Call) -> Outcome {
+    let manager = c.x(0);
+    c.ret(0)?;
+    let mut state = c.runtime.assets.lock();
+    if state.stopped || !state.owned || state.manager != Some(manager) || state.dirs.len() >= 128 {
+        return Ok(());
+    }
+    let Some(name) = c
+        .host
+        .string(c.x(1), 4096)
+        .and_then(|n| String::from_utf8(n).ok())
+    else {
+        return Ok(());
+    };
+    let Some(names) = c
+        .host
+        .filesystem()
+        .and_then(|f| f.asset_catalog(&name, false).ok())
+    else {
+        return Ok(());
+    };
+    let Some(id) = dir_token() else {
+        return Ok(());
+    };
+    let Some(name_buffer) = c.host.allocate(256, true) else {
+        return Ok(());
+    };
+    state.dirs.insert(
+        id,
+        AssetDir {
+            names,
+            next: 0,
+            name_buffer,
+        },
+    );
+    c.ret(id)
+}
+
+pub fn dir_next(c: &mut Call) -> Outcome {
+    let handle = c.x(0);
+    c.ret(0)?;
+    let mut state = c.runtime.assets.lock();
+    let Some(dir) = state.dirs.get_mut(&handle) else {
+        return Ok(());
+    };
+    let Some(name) = dir.names.get(dir.next) else {
+        return Ok(());
+    };
+    let mut bytes = [0; 256];
+    bytes[..name.len()].copy_from_slice(name.as_bytes());
+    if !c.host.write(dir.name_buffer, &bytes[..name.len() + 1]) {
+        return Err("AAssetDir filename buffer is unavailable".into());
+    }
+    dir.next += 1;
+    c.ret(dir.name_buffer)
+}
+
+pub fn rewind_dir(c: &mut Call) -> Outcome {
+    let handle = c.x(0);
+    c.ret(0)?;
+    let mut state = c.runtime.assets.lock();
+    let Some(dir) = state.dirs.get_mut(&handle) else {
+        return Err("AAssetDir_rewind handle is invalid".into());
+    };
+    dir.next = 0;
+    Ok(())
+}
+
+pub fn close_dir(c: &mut Call) -> Outcome {
+    let handle = c.x(0);
+    c.ret(0)?;
+    let mut state = c.runtime.assets.lock();
+    let Some(dir) = state.dirs.remove(&handle) else {
+        return Err("AAssetDir_close handle is invalid".into());
+    };
+    if !c.host.release(dir.name_buffer) {
+        return Err("AAssetDir_close filename cleanup failed".into());
+    }
+    Ok(())
 }
 
 pub fn close(c: &mut Call) -> Outcome {
@@ -275,6 +440,45 @@ fn query(c: &mut Call, missing: u64, f: impl FnOnce(&mut Asset, &Call) -> Option
     let value = state.open.get_mut(&c.x(0)).and_then(|a| f(a, c));
     c.ret(value.unwrap_or(missing))
 }
+pub fn open_fd(c: &mut Call) -> Outcome {
+    let handle = c.x(0);
+    c.ret(u64::MAX)?;
+    let (start, len) = (c.x(1), c.x(2));
+    if start == 0
+        || len == 0
+        || start.checked_add(8).is_none()
+        || len.checked_add(8).is_none()
+        || (start < len + 8 && len < start + 8)
+        || !c.host.writable(start, 8)
+        || !c.host.writable(len, 8)
+    {
+        return Ok(());
+    }
+    let state = c.runtime.assets.lock();
+    let Some(asset) = state.open.get(&handle) else {
+        return Ok(());
+    };
+    let Some((name, epoch)) = &asset.origin else {
+        return Ok(());
+    };
+    let Some((fd, size)) = c
+        .host
+        .filesystem()
+        .and_then(|f| f.stored_asset_fd(name, asset.fd, *epoch).ok())
+    else {
+        return Ok(());
+    };
+    if !c.host.write(start, &0u64.to_le_bytes()) || !c.host.write(len, &size.to_le_bytes()) {
+        c.host.file_close(fd);
+        return Err("AAsset_openFileDescriptor output became unavailable".into());
+    }
+    c.ret(fd as u64)
+}
+
+pub fn is_allocated(c: &mut Call) -> Outcome {
+    query(c, 0, |a, _| Some(u64::from(a.buffer.is_some())))
+}
+
 pub fn length(c: &mut Call) -> Outcome {
     query(c, u64::MAX, |a, c| Some(a.extent(c.host)?.1 as u64))
 }
@@ -373,13 +577,19 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let host = &g.runtime.host;
         let handle = host.allocate(8, true).unwrap();
-        g.runtime
-            .assets
-            .lock()
-            .open
-            .insert(handle, Asset { fd, buffer: None });
+        g.runtime.assets.lock().open.insert(
+            handle,
+            Asset {
+                fd,
+                buffer: None,
+                origin: None,
+            },
+        );
+        assert_eq!(g.call("AAsset_getLength", &[handle]), 6);
+        assert_eq!(g.call("AAsset_getLength64", &[handle]), 6);
         assert_eq!(g.call("AAsset_read", &[handle, g.data, 2]), 2);
         assert_eq!(g.bytes(g.data, 2), b"ab");
+        assert_eq!(g.call("AAsset_getRemainingLength", &[handle]), 4);
         for delta in [i64::MIN, i64::MAX, 5, -3] {
             assert_eq!(
                 g.call("AAsset_seek64", &[handle, delta as u64, 1]),
@@ -400,7 +610,10 @@ mod tests {
             .copy(host, handle, 5, |_, _| panic!())
             .is_err());
         assert_eq!(g.call("AAsset_getRemainingLength64", &[handle]), 4);
-        assert_eq!(g.call("AAsset_seek64", &[handle, u64::MAX, 2]), 5);
+        assert_eq!(g.call("AAsset_seek", &[handle, u64::MAX, 2]), 5);
+        assert_eq!(g.call("AAsset_getRemainingLength64", &[handle]), 1);
+        assert_eq!(g.call("AAsset_seek64", &[handle, 0, 0]), 0);
+        assert_eq!(g.call("AAsset_getRemainingLength", &[handle]), 6);
         g.call("AAsset_close", &[handle]);
         assert!(g.try_call("AAsset_close", &[handle]).is_err());
         assert_eq!(g.live_allocations(), 0);

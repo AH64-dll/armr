@@ -40,8 +40,22 @@ impl Locals {
             }
         }
     }
+    /// Reserve guest local-reference bookkeeping. We support a bounded
+    /// request, not an unlimited JVM heap or arbitrary class allocation.
+    pub fn ensure(&mut self, thread: u64, count: u32) -> bool {
+        if thread == 0 || count > 65_536 {
+            return false;
+        }
+        if self.owners.try_reserve(count as usize).is_err() {
+            return false;
+        }
+        self.frames
+            .get_mut(&thread)
+            .and_then(|frames| frames.last_mut())
+            .is_none_or(|frame| frame.try_reserve(count as usize).is_ok())
+    }
     pub fn push(&mut self, thread: u64, count: u32) -> bool {
-        if thread == 0 || count > 65536 {
+        if !self.ensure(thread, count) {
             return false;
         }
         let frames = self.frames.entry(thread).or_default();

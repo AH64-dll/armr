@@ -1,0 +1,10 @@
+# AY: a managed Android program reacts to real launch inputs
+
+The bounded Rust DEX runner can now deliver local signed 32-bit integer extras to Activity.getIntent()/Intent.getIntExtra(), using either the supplied value or the fallback passed by the actual bytecode. Extras are per launch; duplicate names, invalid integers or oversized input are refused. move-result must immediately follow a matching result from an implemented method. No invented integer return from Android logging.
+
+The new register interpreter executes supported 32-bit constants/moves, wrapping add/subtract/multiply/bit operations, comparisons and forward/backward branches. It first identifies instruction boundaries for each method; branch displacements are relative to the instruction and cannot land in a multiword operand. A shared instruction budget ends excessively long computations instead of hanging the host. This is still a small headless VM, not ART or a general Java verifier.
+
+## Actual independent D8 app
+For the same original Paper Counter APK, compiled by javac + Google D8, AX stopped at the unresolved Activity.getIntent call. AY ran the identical APK: its Java for-loop computes a triangular score, then the program chooses its log and whether to finish. With the default three rounds it logged Six and stayed Created (36 executed instructions). Four rounds logged Ten and finished (39). Zero and minus two logged Other (23); five logged Other (43). A maximum signed integer hit the instruction budget and returned failure without publishing a successful execution. The earlier straight-line managed and native workflows remain available.
+- Try `./Run-Managed-Counter.sh` and `./Run-Managed-Counter.sh 4` after extracting the Linux package. Or `./armr.sh run-owned-dex --trusted-owned-apk examples/managed_lantern/paper-counter.apk --int-extra rounds 4`.
+- Rebuild the self-authored APK with `build_d8_app.py --variant counter` as in the AX guide. No real accounts, Google services, Android IPC, display, exceptions or commercial games were tested by this milestone.

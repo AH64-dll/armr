@@ -997,6 +997,8 @@ LRESULT GameWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wp,
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE:
+            if (surface_child_ != nullptr)
+                SendMessageW(surface_child_, kArmrMsgHostSizeState, wp, 0);
             RecalcLayout();
             return 0;
         case WM_MOVE:

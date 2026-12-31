@@ -5,6 +5,25 @@ use crate::jni::{
     payload::{Payload, Store},
 };
 #[no_mangle]
+extern "C" fn armr_jni_direct_buffer(
+    store: &mut Store,
+    locals: &std::sync::Mutex<crate::jni::locals::Locals>,
+    heap: &crate::heap::Heap,
+    thread: u64,
+    slot: u32,
+    source: u64,
+    capacity: u64,
+) -> u64 {
+    let invalid = if slot == 231 { u64::MAX } else { 0 };
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(mut locals) = locals.lock() else {
+            return invalid;
+        };
+        crate::jni::direct::invoke(store, &mut locals, heap, thread, slot, source, capacity)
+    }))
+    .unwrap_or(invalid)
+}
+#[no_mangle]
 extern "C" fn armr_refs_create() -> *mut Store {
     catch_unwind(|| Box::into_raw(Box::<Store>::default())).unwrap_or(std::ptr::null_mut())
 }
@@ -53,6 +72,47 @@ unsafe extern "C" fn armr_refs_put(p: &mut Store, kind: u32, address: u64, v: Vi
                 },
             },
             value,
+        )
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_jni_ref_type(
+    p: &Store,
+    locals: &std::sync::Mutex<crate::jni::locals::Locals>,
+    thread: u64,
+    source: u64,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if thread == 0 {
+            return 0;
+        }
+        p.handles
+            .ref_type(source, locals.lock().unwrap().owner(source) == thread)
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_jni_alias(
+    p: &mut Store,
+    locals: &std::sync::Mutex<crate::jni::locals::Locals>,
+    heap: &crate::heap::Heap,
+    thread: u64,
+    source: u64,
+    target: u32,
+    backend: u64,
+) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        crate::jni::alias::make(
+            p,
+            &mut locals.lock().unwrap(),
+            heap,
+            thread,
+            source,
+            target,
+            backend,
         )
     }))
     .ok()
@@ -146,6 +206,10 @@ extern "C" fn armr_refs_remove(p: &mut Store, kind: u32, address: u64, pin: i32)
         }) as i32
     }))
     .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_refs_next_retained(p: &mut Store) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| p.intent_data.next_release())).unwrap_or(0)
 }
 #[no_mangle]
 unsafe extern "C" fn armr_refs_append(

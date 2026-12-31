@@ -9,6 +9,9 @@
 #include "host_platform.h"
 #include "import_registry.h"
 #include "native_gles.h"
+#include "native_gles_pack_scope.h"
+#include "armr_gfx_uniform.h"
+#include "armr_gfx_unpack.h"
 #ifndef _WIN32
 #include <SDL2/SDL.h>
 #endif
@@ -27,6 +30,690 @@ int Fail(const char* stage, const std::string& error = {}) {
     std::fprintf(stderr, "ISOMR_NATIVE_GLES failure=%s error=%s\n", stage,
                  error.c_str());
     return 1;
+}
+
+// Test the Android import itself against a 1x2 driver framebuffer. The
+// caller provides the known expected colors for its two rows.
+bool CheckGuestPackedPixels(isomr::GuestHeap& heap, isomr::Aarch64ImportRegistry& imports,
+                            const std::uint8_t* colors, std::string& error) {
+    constexpr GLenum row = 0x0d02, sy = 0x0d03, sx = 0x0d04, pbo = 0x88eb;
+    std::array<std::uint8_t,48> initial{}, expected{}, actual{};
+    initial.fill(0xa5);
+    auto check = [&](const std::uint8_t* bytes, std::size_t offset) {
+        expected = initial;
+        std::memcpy(expected.data()+offset+20, colors, 4);
+        std::memcpy(expected.data()+offset+36, colors+4, 4);
+        return !std::memcmp(bytes, expected.data(), expected.size());
+    };
+    const auto store = [&](GLenum name, GLint value) {
+        // A complete owner context drives the guest import. The public
+        // deferred-only offscreen harness may set the same driver state.
+        if (imports.Resolve("glPixelStorei")) {
+            isomr::Aarch64ImportRegistry::Registers r{}; r[0] = name; r[1] = static_cast<std::uint32_t>(value);
+            return imports.Dispatch("glPixelStorei", &r, &error);
+        }
+        glPixelStorei(name, value); return glGetError() == GL_NO_ERROR;
+    };
+    const auto read = [&](std::uint64_t address) {
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[2] = 1; r[3] = 2; r[4] = GL_RGBA; r[5] = GL_UNSIGNED_BYTE; r[6] = address;
+        return imports.Dispatch("glReadPixels", &r, &error);
+    };
+    const auto guest = heap.Allocate(initial.size());
+    if (!guest || !heap.Write(guest, initial.data(), initial.size()) ||
+        !store(GL_PACK_ALIGNMENT, 8) || !store(row, 3) || !store(sy, 1) || !store(sx, 1) ||
+        !read(guest) || !heap.Read(guest, actual.data(), actual.size()) ||
+        !check(actual.data(), 0)) return false;
+    using Map = void* (GL_APIENTRY *)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+    using Unmap = GLboolean (GL_APIENTRY *)(GLenum);
+    auto map = reinterpret_cast<Map>(eglGetProcAddress("glMapBufferRange"));
+    auto unmap = reinterpret_cast<Unmap>(eglGetProcAddress("glUnmapBuffer"));
+    if (!map || !unmap) return false;
+    GLuint buffer = 0; glGenBuffers(1, &buffer); glBindBuffer(pbo, buffer);
+    for (const std::uint64_t offset : {0U, 4U}) {
+        glBufferData(pbo, initial.size(), initial.data(), GL_STREAM_DRAW);
+        if (!read(offset)) return false;
+        const auto ptr = static_cast<const std::uint8_t*>(map(pbo, 0, initial.size(), 1));
+        if (!ptr) return false;
+        const bool equal = check(ptr, static_cast<std::size_t>(offset));
+        if (!unmap(pbo) || !equal) return false;
+    }
+    glBindBuffer(pbo, 0); glDeleteBuffers(1, &buffer);
+    if (!store(GL_PACK_ALIGNMENT, 4) || !store(row, 0) || !store(sy, 0) || !store(sx, 0) ||
+        !heap.Release(guest, &error) || glGetError()) return false;
+    std::puts("ISOMR_NATIVE_GLES read-pixels=guest-rows-only pack-buffer-offsets=0,4");
+    return true;
+}
+
+// A two-layer RGBA8 texture exercises the actual registered Android imports.
+// Deliberately non-default strides, skips and alignment; each verified
+// color is independent from the Rust byte-size calculation.
+bool CheckTexture3dUnpack(isomr::GuestHeap& heap,
+                          isomr::Aarch64ImportRegistry& imports,
+                          std::string& error) {
+    const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    if (!version || std::strncmp(version, "OpenGL ES 3.", 12) != 0) {
+        std::puts("ISOMR_NATIVE_GLES unpack3d=not-tested context=not-es3");
+        return true;
+    }
+    using AttachLayer = void (GL_APIENTRY *)(GLenum, GLenum, GLuint, GLint, GLint);
+    const auto attach = reinterpret_cast<AttachLayer>(eglGetProcAddress("glFramebufferTextureLayer"));
+    if (!attach) return false;
+    constexpr GLenum array = 0x8c1a, unpack_buffer = 0x88ec;
+    constexpr GLenum row_length = 0x0cf2, image_height = 0x806e;
+    constexpr GLenum skip_px = 0x0cf4, skip_rows = 0x0cf3, skip_images = 0x806d;
+    constexpr std::array<std::uint8_t, 16> colors{
+        17,33,64,255, 11,22,44,88, 73,101,39,121, 19,15,247,189};
+    const std::array<std::size_t,4> texels{68,84,116,132};
+    std::array<std::uint8_t,136> input{};
+    for (std::size_t i = 0; i < texels.size(); ++i)
+        std::memcpy(input.data() + texels[i], colors.data() + 4 * i, 4);
+    const auto guest = heap.Allocate(input.size());
+    const auto stack = heap.Allocate(3 * sizeof(std::uint64_t));
+    if (!guest || !stack || !heap.Write(guest, input.data(), input.size())) return false;
+    GLuint texture = 0, fbo = 0, buffer = 0;
+    glGenTextures(1, &texture); glBindTexture(array, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8); glPixelStorei(row_length, 3);
+    glPixelStorei(image_height, 3); glPixelStorei(skip_px, 1);
+    glPixelStorei(skip_rows, 1); glPixelStorei(skip_images, 1);
+    isomr::Aarch64ImportRegistry::Registers r{};
+    const std::uint64_t args[]{GL_UNSIGNED_BYTE, guest};
+    r[0] = array; r[2] = 0x8058; // GL_RGBA8
+    r[3] = 1; r[4] = 2; r[5] = 2; r[7] = GL_RGBA; r.stack_pointer = stack;
+    if (glGetError() || !heap.Write(stack, args, sizeof(args)) ||
+        !imports.Dispatch("glTexImage3D", &r, &error)) return false;
+    glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    const auto matches = [&](int layer, const std::uint8_t* want) {
+        attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, layer);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+        std::array<std::uint8_t,8> actual{};
+        glReadPixels(0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+        return glGetError() == GL_NO_ERROR &&
+               !std::memcmp(actual.data(), want, actual.size());
+    };
+    if (!matches(0, colors.data()) || !matches(1, colors.data()+8) ||
+        !CheckGuestPackedPixels(heap, imports, colors.data()+8, error)) return false;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(row_length, 0);
+    glPixelStorei(image_height, 0); glPixelStorei(skip_px, 0);
+    glPixelStorei(skip_rows, 0); glPixelStorei(skip_images, 0);
+    // The same guest import must honor PBO offset zero and a nonzero offset,
+    // neither of which is a guest-memory address.
+    glGenBuffers(1, &buffer); glBindBuffer(unpack_buffer, buffer);
+    glBufferData(unpack_buffer, colors.size(), colors.data(), GL_STATIC_DRAW);
+    for (unsigned i = 0; i < 2; ++i) {
+        const std::uint64_t sub_args[]{GL_RGBA, GL_UNSIGNED_BYTE, i*8U};
+        r = {}; r[0] = array; r[4] = 1-i; r[5] = 1; r[6] = 2; r[7] = 1;
+        r.stack_pointer = stack;
+        if (!heap.Write(stack, sub_args, sizeof(sub_args)) ||
+            !imports.Dispatch("glTexSubImage3D", &r, &error) ||
+            !matches(1-i, colors.data()+8*i)) return false;
+    }
+    glBindBuffer(unpack_buffer, 0); glDeleteBuffers(1, &buffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &fbo);
+    glBindTexture(array, 0); glDeleteTextures(1, &texture);
+    if (glGetError() || !heap.Release(stack,&error) || !heap.Release(guest,&error)) return false;
+    std::puts("ISOMR_NATIVE_GLES unpack3d=verified guest-padded-array=two-layers pbo-subimage=zero,nonzero");
+    return true;
+}
+
+// Do not rely on stable backbuffer clear contents; compare to the same
+// pixel read with the original default layout. Run on ES2 as well as ES3.
+bool CheckHostPackScope() {
+    const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
+    constexpr GLenum row = 0x0d02, rows = 0x0d03, px = 0x0d04, pbo = 0x88eb;
+    std::array<std::uint8_t,4> expected{}, actual{};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, expected.data());
+    GLuint buffer = 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    if (es3) {
+        glGenBuffers(1, &buffer); glBindBuffer(pbo, buffer);
+        glBufferData(pbo, 128, nullptr, GL_STREAM_DRAW);
+        glPixelStorei(row, 6); glPixelStorei(rows, 2); glPixelStorei(px, 1);
+    }
+    if (glGetError()) return false;
+    const auto state = [](GLenum name) { GLint n = -1; glGetIntegerv(name, &n); return n; };
+    std::uint32_t pending = 0;
+    for (int i = 0; i < 2; ++i) {
+        {
+            isomr::gles_detail::TightReadback normalized;
+            if (!normalized.Begin(pending) || pending || state(GL_PACK_ALIGNMENT) != 4 ||
+                (es3 && (state(row) || state(rows) || state(px) || state(0x88ed)))) return false;
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+            if (glGetError() || actual != expected) return false;
+            if (i == 0 && !normalized.Restore()) return false;
+            // Other iteration exercises the early-exit/destructor path.
+        }
+        if (state(GL_PACK_ALIGNMENT) != 8 ||
+            (es3 && (state(row) != 6 || state(rows) != 2 || state(px) != 1 ||
+                     static_cast<GLuint>(state(0x88ed)) != buffer))) return false;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    if (es3) {
+        glPixelStorei(row, 0); glPixelStorei(rows, 0); glPixelStorei(px, 0);
+        glBindBuffer(pbo, 0); glDeleteBuffers(1, &buffer);
+    }
+    if (glGetError()) return false;
+    std::printf("ISOMR_NATIVE_GLES host-pack=restored pbo-and-skips=%s\n", es3 ? "checked" : "not-es3");
+    return true;
+}
+
+// Link one self-authored shader with live arrays of each GLES3 uniform
+// type; ES2 runs its complete scalar/vector/square-matrix subset. Read
+// driver state back independently after the real guest import calls.
+bool CheckUniformFamily(isomr::GuestHeap& heap,
+                        isomr::Aarch64ImportRegistry& imports,
+                        std::string& error) {
+    const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
+    struct Entry {
+        std::string type, stem, name;
+        unsigned kind, cols, rows;
+    };
+    std::vector<Entry> entries;
+    for (unsigned kind = 0; kind < (es3 ? 3U : 2U); ++kind) {
+        const char* scalar[] = {"float", "int", "uint"};
+        const char* prefix[] = {"vec", "ivec", "uvec"};
+        const char* suffix[] = {"f", "i", "ui"};
+        for (unsigned n = 1; n <= 4; ++n) {
+            entries.push_back({n == 1 ? scalar[kind] : prefix[kind]+std::to_string(n),
+                               "glUniform"+std::to_string(n)+suffix[kind],
+                               "v"+std::to_string(kind)+"_"+std::to_string(n), kind,n,1});
+        }
+    }
+    for (unsigned c=2; c<=4; ++c)
+        for (unsigned r=2; r<=4; ++r)
+            if (c==r || es3) {
+                const auto dims = std::to_string(c)+(c==r ? "" : "x"+std::to_string(r));
+                entries.push_back({"mat"+dims, "glUniformMatrix"+dims+"fv", "m"+dims, 3,c,r});
+            }
+    std::string vertex=(es3?"#version 300 es\n":"#version 100\n");
+    vertex+="precision highp float; precision highp int;\n";
+    for (const auto& e: entries)
+        vertex+="uniform "+e.type+" "+e.name+"[2];\n";
+    vertex+="struct Light{vec3 color;};uniform Light lights[2];\n";
+    vertex+="void main(){float t=lights[0].color.x+lights[1].color.z;\n";
+    for (const auto& e: entries)
+        for (unsigned j=0;j<2;++j) {
+            const auto value=e.name+"["+std::to_string(j)+"]";
+            const auto last=e.kind==3 ?
+                "["+std::to_string(e.cols-1)+"]["+std::to_string(e.rows-1)+"]" :
+                (e.cols==1?"":"["+std::to_string(e.cols-1)+"]");
+            vertex+="t+=float("+value+last+");\n";
+        }
+    vertex+="gl_Position=vec4(t*0.00000000001,0.0,0.0,1.0);}";
+    const char* fragment=es3 ?
+        "#version 300 es\nprecision mediump float;out vec4 color;void main(){color=vec4(1.0);}" :
+        "#version 100\nprecision mediump float;void main(){gl_FragColor=vec4(1.0);}";
+    const GLuint vs=glCreateShader(GL_VERTEX_SHADER), fs=glCreateShader(GL_FRAGMENT_SHADER);
+    const char* v=vertex.c_str();
+    glShaderSource(vs,1,&v,nullptr);glCompileShader(vs);
+    glShaderSource(fs,1,&fragment,nullptr);glCompileShader(fs);
+    GLint ok=0;glGetShaderiv(vs,GL_COMPILE_STATUS,&ok);
+    if (!ok) {
+        char log[4096]{};glGetShaderInfoLog(vs,sizeof(log),nullptr,log);
+        error=log;return false;
+    }
+    glGetShaderiv(fs,GL_COMPILE_STATUS,&ok);if (!ok)return false;
+    const GLuint program=glCreateProgram();
+    glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
+    glGetProgramiv(program,GL_LINK_STATUS,&ok);if (!ok)return false;
+    glUseProgram(program);
+    const auto guest=heap.Allocate(128);
+    if (!guest || glGetError())return false;
+    using GetUiv=void (GL_APIENTRY *)(GLuint,GLint,GLuint*);
+    const auto get_uint=reinterpret_cast<GetUiv>(eglGetProcAddress("glGetUniformuiv"));
+    if (es3 && !get_uint)return false;
+    const auto expect_error=[&](GLenum wanted) {
+        isomr::Aarch64ImportRegistry::Registers q{};
+        return imports.Dispatch("glGetError",&q,&error) && q[0]==wanted &&
+               imports.Dispatch("glGetError",&q,&error) && q[0]==GL_NO_ERROR;
+    };
+    // Compare every guest query's exactly sized destination with
+    // independent driver values. Sentinels after each scalar/vector/matrix
+    // prove the bridge didn't copy an entire scratch buffer to the guest.
+    const auto query_slot=heap.Allocate(80);
+    if(!query_slot)return false;
+    const auto guest_query=[&](const char* api, GLint loc, unsigned width,
+                               const std::uint32_t* known) {
+        std::array<std::uint8_t,80> dst{};dst.fill(0x5a);
+        auto wanted=dst;std::memcpy(wanted.data(),known,width*4);
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0]=program;r[1]=static_cast<std::uint32_t>(loc);r[2]=query_slot;
+        return heap.Write(query_slot,dst.data(),dst.size()) &&
+               imports.Dispatch(api,&r,&error)&&expect_error(GL_NO_ERROR)&&
+               heap.Read(query_slot,dst.data(),dst.size())&&dst==wanted;
+    };
+    unsigned checked=0;
+    for (const auto& e: entries) {
+        const GLint loc=glGetUniformLocation(program,(e.name+"[0]").c_str());
+        const GLint loc1=glGetUniformLocation(program,(e.name+"[1]").c_str());
+        if (loc<0 || loc1<0)return false;
+        const auto width=e.cols*e.rows;
+        std::array<std::uint32_t,32> data{};
+        for (unsigned i=0;i<width*2;++i) {
+            if (e.kind==0 || e.kind==3) {
+                const float f=static_cast<float>(i+1)*0.125F;
+                std::memcpy(&data[i],&f,4);
+            } else if(e.kind==1) data[i]=static_cast<std::uint32_t>(-static_cast<int>(i)-7);
+            else data[i]=0x90000000U+i;
+        }
+        const auto equals=[&](GLint location, const std::uint32_t* wanted) {
+            std::array<std::uint32_t,16> got{};
+            if(e.kind==0 || e.kind==3){
+                std::array<GLfloat,16> out{};glGetUniformfv(program,location,out.data());
+                std::memcpy(got.data(),out.data(),width*4);
+            }else if(e.kind==1){
+                std::array<GLint,16> out{};glGetUniformiv(program,location,out.data());
+                std::memcpy(got.data(),out.data(),width*4);
+            }else get_uint(program,location,got.data());
+            return glGetError()==GL_NO_ERROR && !std::memcmp(got.data(),wanted,width*4);
+        };
+        isomr::Aarch64ImportRegistry::Registers r{};
+        if(e.kind!=3) {
+            r[0]=static_cast<std::uint32_t>(loc);
+            for(unsigned i=0;i<width;++i) {
+                if(e.kind==0) {
+                    r.vector[i].fill(0xdeadcafe00000000ULL);
+                    r.vector[i][0]|=data[i];
+                } else r[i+1]=0xdeadbeef00000000ULL|data[i];
+            }
+            if(!imports.Dispatch(e.stem,&r,&error)||!expect_error(GL_NO_ERROR)||
+               !equals(loc,data.data())) {error+=" scalar "+e.stem;return false;}
+            ++checked;
+        }
+        const auto setter=e.kind==3?e.stem:e.stem+"v";
+        const auto set_array=[&](GLint location, unsigned count, unsigned transpose, std::uint64_t address) {
+            isomr::Aarch64ImportRegistry::Registers a{};
+            a[0]=static_cast<std::uint32_t>(location);a[1]=count;
+            if(e.kind==3){a[2]=transpose;a[3]=address;}else a[2]=address;
+            return imports.Dispatch(setter,&a,&error);
+        };
+        if(!heap.Write(guest,data.data(),width*8)||!set_array(loc,2,0,guest)||
+           !expect_error(GL_NO_ERROR)||!equals(loc,data.data())||
+           !equals(loc1,data.data()+width)||
+           !set_array(-1,2,0,0)||!expect_error(GL_NO_ERROR)||
+           !set_array(loc,0,0,0)||!expect_error(GL_NO_ERROR)||
+           !set_array(loc,UINT32_MAX,0,guest)||!expect_error(GL_INVALID_VALUE)||
+           !equals(loc1,data.data()+width)){error+=" array "+setter;return false;}
+        const char* getter=e.kind==1?"glGetUniformiv":e.kind==2?"glGetUniformuiv":"glGetUniformfv";
+        if(!guest_query(getter,loc,width,data.data())||
+           !guest_query(getter,loc1,width,data.data()+width)) {
+            error+=" uniform query "+e.name;return false;
+        }
+        if(e.kind==3) {
+            if(!set_array(loc,2,1,guest)||!expect_error(es3 ? GL_NO_ERROR : GL_INVALID_VALUE))
+                return false;
+            if(es3) {
+                std::array<std::uint32_t,32> reordered{};
+                for(unsigned j=0;j<2;++j)
+                    for(unsigned c=0;c<e.cols;++c)
+                        for(unsigned r=0;r<e.rows;++r)
+                            reordered[j*width+c*e.rows+r]=data[j*width+r*e.cols+c];
+                if(!equals(loc,reordered.data())||!equals(loc1,reordered.data()+width))return false;
+            } else if(!equals(loc,data.data())||!equals(loc1,data.data()+width))return false;
+        }
+        ++checked;
+    }
+    {
+        constexpr unsigned cap=5;
+        std::array<std::uint8_t,80> dst{};dst.fill(0x5a);
+        auto expected=dst;
+        GLsizei actual_len=0;GLint count=0;GLenum type=0;
+        char name[cap]{};
+        glGetActiveUniform(program,0,cap,&actual_len,&count,&type,name);
+        if(glGetError())return false;
+        std::memcpy(expected.data(),name,static_cast<unsigned>(actual_len)+1);
+        std::memcpy(expected.data()+16,&actual_len,4);
+        std::memcpy(expected.data()+24,&count,4);
+        std::memcpy(expected.data()+32,&type,4);
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0]=program;r[2]=cap;r[3]=query_slot+16;r[4]=query_slot+24;
+        r[5]=query_slot+32;r[6]=query_slot;
+        if(!heap.Write(query_slot,dst.data(),dst.size())||
+           !imports.Dispatch("glGetActiveUniform",&r,&error)||!expect_error(GL_NO_ERROR)||
+           !heap.Read(query_slot,dst.data(),dst.size())||dst!=expected)return false;
+        r={};r[0]=program;r[1]=UINT32_MAX;r[2]=query_slot;
+        if(!imports.Dispatch("glGetUniformfv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    }
+    {
+        const std::array<float,3> rgb{0.125F,0.25F,0.5F};
+        const GLint loc=glGetUniformLocation(program,"lights[1].color");
+        if(loc<0)return false;
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0]=static_cast<std::uint32_t>(loc);r[1]=1;r[2]=guest;
+        std::array<std::uint32_t,3> expected{};
+        std::memcpy(expected.data(),rgb.data(),sizeof(rgb));
+        if(!heap.Write(guest,rgb.data(),sizeof(rgb))||
+           !imports.Dispatch("glUniform3fv",&r,&error)||!expect_error(GL_NO_ERROR)||
+           !guest_query("glGetUniformfv",loc,3,expected.data()))return false;
+    }
+    // Incorrect type and missing program are ordinary guest GLES errors.
+    isomr::Aarch64ImportRegistry::Registers r{};
+    r[0]=static_cast<std::uint32_t>(glGetUniformLocation(program,"v1_1[0]"));
+    if(!imports.Dispatch("glUniform1f",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    glUseProgram(0); r={};
+    if(!imports.Dispatch("glUniform1i",&r,&error)||!expect_error(GL_INVALID_OPERATION)||
+       !imports.Dispatch("glUniform2fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    r[1]=1; // invalid guest pointer is not accessed without a current program.
+    if(!imports.Dispatch("glUniform1fv",&r,&error)||!expect_error(GL_INVALID_OPERATION))return false;
+    glDeleteProgram(program);glDeleteShader(vs);glDeleteShader(fs);
+    if(glGetError()||!heap.Release(guest,&error)||!heap.Release(query_slot,&error))return false;
+    std::printf("ISOMR_NATIVE_GLES uniform-query=typed-array-elements exact-guest-spans=verified\n");
+    std::printf("ISOMR_NATIVE_GLES uniform-setters=%u linked-arrays=verified transpose=driver\n",checked);
+    return checked==(es3?33U:19U);
+}
+
+bool CheckUniformBlocks(isomr::GuestHeap& heap,
+                        isomr::Aarch64ImportRegistry& imports,
+                        std::string& error) {
+    const auto* version=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    if(!version||std::strncmp(version,"OpenGL ES 3.",12)!=0)return true;
+    const char* vs_src="#version 300 es\nprecision highp float;layout(std140) uniform ExampleBlock{vec4 color;mat4 m;};void main(){gl_Position=m*color;}";
+    const char* fs_src="#version 300 es\nprecision mediump float;out vec4 c;void main(){c=vec4(1.0);}";
+    GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(vs,1,&vs_src,nullptr);glCompileShader(vs);
+    glShaderSource(fs,1,&fs_src,nullptr);glCompileShader(fs);
+    GLuint p=glCreateProgram();glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);
+    GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok)return false;
+    using BlockIndex=GLuint (GL_APIENTRY *)(GLuint,const GLchar*);
+    using BlockIv=void (GL_APIENTRY *)(GLuint,GLuint,GLenum,GLint*);
+    using BlockName=void (GL_APIENTRY *)(GLuint,GLuint,GLsizei,GLsizei*,GLchar*);
+    auto index=reinterpret_cast<BlockIndex>(eglGetProcAddress("glGetUniformBlockIndex"));
+    auto iv=reinterpret_cast<BlockIv>(eglGetProcAddress("glGetActiveUniformBlockiv"));
+    auto name=reinterpret_cast<BlockName>(eglGetProcAddress("glGetActiveUniformBlockName"));
+    if(!index||!iv||!name)return false;
+    const GLuint block=index(p,"ExampleBlock");
+    if(block==UINT32_MAX)return false;
+    GLint count=0;iv(p,block,0x8a42,&count);if(count!=2||glGetError())return false;
+    std::array<std::uint8_t,64> initial{},actual{},expected{};
+    initial.fill(0x7b);const auto guest=heap.Allocate(initial.size());
+    if(!guest)return false;
+    for (const GLenum pname:{0x8a40U,0x8a42U,0x8a43U}) {
+        std::array<GLint,2> native{};
+        iv(p,block,pname,native.data());
+        expected=initial;
+        std::memcpy(expected.data(),native.data(),pname==0x8a43?8U:4U);
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0]=p;r[1]=block;r[2]=pname;r[3]=guest;
+        if(glGetError()||!heap.Write(guest,initial.data(),initial.size())||
+           !imports.Dispatch("glGetActiveUniformBlockiv",&r,&error)||
+           !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return false;
+    }
+    char short_name[6]{};GLsizei len=0;name(p,block,sizeof(short_name),&len,short_name);
+    expected=initial;std::memcpy(expected.data(),short_name,static_cast<unsigned>(len)+1);
+    std::memcpy(expected.data()+16,&len,4);
+    isomr::Aarch64ImportRegistry::Registers r{};
+    r[0]=p;r[1]=block;r[2]=sizeof(short_name);r[3]=guest+16;r[4]=guest;
+    if(glGetError()||!heap.Write(guest,initial.data(),initial.size())||
+       !imports.Dispatch("glGetActiveUniformBlockName",&r,&error)||
+       !heap.Read(guest,actual.data(),actual.size())||actual!=expected)return false;
+    glDeleteProgram(p);glDeleteShader(vs);glDeleteShader(fs);
+    if(glGetError()||!heap.Release(guest,&error))return false;
+    std::puts("ISOMR_NATIVE_GLES uniform-block=scalar,index-list,truncated-name checked");
+    return true;
+}
+
+// Verify the live state query family's exact output sizes across bool,
+// float, integer, 64-bit and indexed variants using independent GLES
+// calls. Guest allocations carry untouched prefix and suffix sentinels.
+bool CheckStateQueries(isomr::GuestHeap& heap,
+                       isomr::Aarch64ImportRegistry& imports,
+                       std::string& error) {
+    const auto* version=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const bool es3=version&&std::strncmp(version,"OpenGL ES 3.",12)==0;
+    const auto expect_error=[&](GLenum wanted) {
+        isomr::Aarch64ImportRegistry::Registers q{};
+        return imports.Dispatch("glGetError",&q,&error)&&q[0]==wanted&&
+               imports.Dispatch("glGetError",&q,&error)&&q[0]==GL_NO_ERROR;
+    };
+    const auto check=[&]<class T>(const char* name,GLenum pname,int index,
+                                  std::size_t count,auto native) {
+        std::vector<T> direct(count+16);
+        native(direct.data());
+        const GLenum native_error=glGetError();
+        std::vector<std::uint8_t> original(count*sizeof(T)+16,0x9d),
+                                  actual(original.size()),wanted=original;
+        if(native_error==GL_NO_ERROR&&count!=0)
+            std::memcpy(wanted.data()+8,direct.data(),count*sizeof(T));
+        const auto address=heap.Allocate(original.size());
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0]=pname;
+        if(index>=0){r[1]=static_cast<unsigned>(index);r[2]=address+8;}
+        else r[1]=address+8;
+        if(!address||!heap.Write(address,original.data(),original.size())||
+           !imports.Dispatch(name,&r,&error)||!expect_error(native_error)||
+           !heap.Read(address,actual.data(),actual.size())||actual!=wanted||
+           !heap.Release(address,&error)){error+=" state "+std::string(name)+
+             " pname="+std::to_string(pname);return false;}
+        return true;
+    };
+    GLint viewport[4]{},scissor[4]{};
+    GLfloat clear[4]{},depth[2]{};GLboolean mask[4]{};
+    glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SCISSOR_BOX,scissor);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE,clear);glGetFloatv(GL_DEPTH_RANGE,depth);
+    glGetBooleanv(GL_COLOR_WRITEMASK,mask);
+    glViewport(1,2,17,31);glScissor(3,4,11,19);
+    glClearColor(.125F,.25F,.5F,.75F);glColorMask(GL_TRUE,GL_FALSE,GL_TRUE,GL_FALSE);
+    glDepthRangef(.25F,.875F);
+    if(glGetError())return false;
+    for (const auto& [pname,n]:std::array<std::pair<GLenum,unsigned>,7>{{
+         {GL_VIEWPORT,4},{GL_SCISSOR_BOX,4},{GL_COLOR_CLEAR_VALUE,4},
+         {GL_COLOR_WRITEMASK,4},{GL_MAX_VIEWPORT_DIMS,2},{GL_DEPTH_RANGE,2},
+         {GL_MAX_TEXTURE_SIZE,1}}}) {
+        if(!check.template operator()<GLint>("glGetIntegerv",pname,-1,n,
+                [&](GLint* d){glGetIntegerv(pname,d);})||
+           !check.template operator()<GLfloat>("glGetFloatv",pname,-1,n,
+                [&](GLfloat* d){glGetFloatv(pname,d);})||
+           !check.template operator()<GLboolean>("glGetBooleanv",pname,-1,n,
+                [&](GLboolean* d){glGetBooleanv(pname,d);}))return false;
+    }
+    glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+    glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
+    glClearColor(clear[0],clear[1],clear[2],clear[3]);
+    glColorMask(mask[0],mask[1],mask[2],mask[3]);glDepthRangef(depth[0],depth[1]);
+    // Count every variable-length state list with the driver, including
+    // the commonly empty shader-binary list.
+    for(const auto& [count_token,pname]:std::array<std::pair<GLenum,GLenum>,3>{{
+        {0x86a2,0x86a3},{0x8df9,0x8df8},{0x87fe,0x87ff}}}){
+        GLint n=0;glGetIntegerv(count_token,&n);
+        const GLenum state_error=glGetError();
+        if(state_error==GL_INVALID_ENUM)continue; // unavailable on this API
+        if(state_error||n<0||n>1024)return false;
+        const auto count=static_cast<std::size_t>(n);
+        if(!check.template operator()<GLint>("glGetIntegerv",pname,-1,count,
+                 [&](GLint* d){glGetIntegerv(pname,d);})||
+           !check.template operator()<GLfloat>("glGetFloatv",pname,-1,count,
+                 [&](GLfloat* d){glGetFloatv(pname,d);})||
+           !check.template operator()<GLboolean>("glGetBooleanv",pname,-1,count,
+                 [&](GLboolean* d){glGetBooleanv(pname,d);}))return false;
+    }
+    // An unknown query must produce the same error and no data mutation.
+    constexpr GLenum invalid=0xdeadbeef;
+    if(!check.template operator()<GLint>("glGetIntegerv",invalid,-1,1,
+               [](GLint* d){glGetIntegerv(invalid,d);})||
+       !check.template operator()<GLfloat>("glGetFloatv",invalid,-1,1,
+               [](GLfloat* d){glGetFloatv(invalid,d);})||
+       !check.template operator()<GLboolean>("glGetBooleanv",invalid,-1,1,
+               [](GLboolean* d){glGetBooleanv(invalid,d);}))return false;
+    if(es3){
+        using Get64=void (GL_APIENTRY *)(GLenum,GLint64*);
+        using GetI=void (GL_APIENTRY *)(GLenum,GLuint,GLint*);
+        using Get64I=void (GL_APIENTRY *)(GLenum,GLuint,GLint64*);
+        auto get64=reinterpret_cast<Get64>(eglGetProcAddress("glGetInteger64v"));
+        auto geti=reinterpret_cast<GetI>(eglGetProcAddress("glGetIntegeri_v"));
+        auto get64i=reinterpret_cast<Get64I>(eglGetProcAddress("glGetInteger64i_v"));
+        if(!get64||!geti||!get64i)return false;
+        if(!check.template operator()<GLint64>("glGetInteger64v",0x9111,-1,1,
+                   [&](GLint64* d){get64(0x9111,d);})||
+           !check.template operator()<GLint64>("glGetInteger64v",GL_VIEWPORT,-1,4,
+                   [&](GLint64* d){get64(GL_VIEWPORT,d);})||
+           !check.template operator()<GLint>("glGetIntegeri_v",0x8a28,0,1,
+                   [&](GLint* d){geti(0x8a28,0,d);})||
+           !check.template operator()<GLint64>("glGetInteger64i_v",0x8a2a,0,1,
+                   [&](GLint64* d){get64i(0x8a2a,0,d);})||
+           !check.template operator()<GLint>("glGetIntegeri_v",0x8a28,999999,1,
+                   [&](GLint* d){geti(0x8a28,999999,d);}))return false;
+        if(std::strncmp(version,"OpenGL ES 3.2",13)==0){
+            using GetB=void (GL_APIENTRY *)(GLenum,GLuint,GLboolean*);
+            auto getb=reinterpret_cast<GetB>(eglGetProcAddress("glGetBooleani_v"));
+            if(!getb||!check.template operator()<GLboolean>("glGetBooleani_v",GL_COLOR_WRITEMASK,0,4,
+                          [&](GLboolean* d){getb(GL_COLOR_WRITEMASK,0,d);})||
+               !check.template operator()<GLfloat>("glGetFloatv",0x92be,-1,8,
+                          [](GLfloat* d){glGetFloatv(0x92be,d);}))return false;
+        }
+    }
+    std::printf("ISOMR_NATIVE_GLES state-queries=exact typed-vectors=verified lists=driver-counted errors=reference indexed=%s\n",es3?"checked":"not-es3");
+    return true;
+}
+
+// Compare a real sampled textured draw through the migrated staging path
+// with the same draw using direct driver uploads. On the normal owner
+// smoke this exercises the actual guest texture setters; on an offscreen
+// context with no window it exercises their identical Rust staging ABI.
+bool CheckTexture2dDraw(isomr::GuestHeap& heap,isomr::Aarch64ImportRegistry& imports,
+                        std::string& error) {
+    const auto* version=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const bool es3=version&&std::strncmp(version,"OpenGL ES 3.",12)==0;
+    const bool native=imports.Resolve("glTexImage2D").has_value();
+    GLint saved_viewport[4]{},saved_fbo=0;
+    glGetIntegerv(GL_VIEWPORT,saved_viewport);glGetIntegerv(GL_FRAMEBUFFER_BINDING,&saved_fbo);
+    const bool dither=glIsEnabled(GL_DITHER)!=GL_FALSE;
+    glDisable(GL_DITHER);
+    const char* vs_src="attribute vec4 vertex;varying vec2 uv;void main(){gl_Position=vec4(vertex.xy,0.,1.);uv=vertex.zw;}";
+    const char* fs_src="precision mediump float;varying vec2 uv;uniform sampler2D image;void main(){gl_FragColor=texture2D(image,uv);}";
+    GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(vs,1,&vs_src,nullptr);glCompileShader(vs);
+    glShaderSource(fs,1,&fs_src,nullptr);glCompileShader(fs);
+    GLuint program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);
+    glBindAttribLocation(program,0,"vertex");glLinkProgram(program);
+    GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);if(!linked)return false;
+    glUseProgram(program);glUniform1i(glGetUniformLocation(program,"image"),0);
+    GLuint target=0,fbo=0,vbo=0,texture=0;
+    glGenTextures(1,&target);glBindTexture(GL_TEXTURE_2D,target);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)return false;
+    constexpr float vertices[]{-1,-1,0,0,3,-1,2,0,-1,3,0,2};
+    glGenBuffers(1,&vbo);glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(vertices),vertices,GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,0,nullptr);
+    glViewport(0,0,2,2);glActiveTexture(GL_TEXTURE0);
+    const auto guest=heap.Allocate(128),stack=heap.Allocate(8),name=heap.Allocate(4);
+    if(!guest||!stack||!name)return false;
+    if(native){
+        isomr::Aarch64ImportRegistry::Registers r{};r[0]=1;r[1]=name;
+        if(!imports.Dispatch("glGenTextures",&r,&error)||!heap.Read(name,&texture,4))return false;
+        r={};r[0]=GL_TEXTURE_2D;r[1]=texture;
+        if(!imports.Dispatch("glBindTexture",&r,&error))return false;
+    }else{glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);}
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    auto draw=[](std::array<std::uint8_t,16>& pixels){
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glReadPixels(0,0,2,2,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        return glGetError()==GL_NO_ERROR;
+    };
+    auto upload=[&](ArmrUnpack3dV1 shape,GLint internal,bool sub,bool pbo,std::uint64_t ptr){
+        if(native){
+            if(!heap.Write(stack,&ptr,sizeof(ptr)))return false;
+            isomr::Aarch64ImportRegistry::Registers r{};r[0]=GL_TEXTURE_2D;
+            if(sub){r[4]=static_cast<unsigned>(shape.width);r[5]=static_cast<unsigned>(shape.height);}
+            else{r[2]=static_cast<unsigned>(internal);r[3]=static_cast<unsigned>(shape.width);r[4]=static_cast<unsigned>(shape.height);}
+            r[6]=shape.format;r[7]=shape.type;r.stack_pointer=stack;
+            if(!imports.Dispatch(sub?"glTexSubImage2D":"glTexImage2D",&r,&error))return false;
+            r={};return imports.Dispatch("glGetError",&r,&error)&&r[0]==GL_NO_ERROR;
+        }
+        struct C{isomr::GuestHeap* heap;ArmrUnpack3dV1 shape;GLint internal;bool sub;};
+        C ctx{&heap,shape,internal,sub};
+        const auto read=[](void* c,std::uint64_t a,void* out,std::size_t n) noexcept -> std::int32_t {
+            try{return static_cast<C*>(c)->heap->Read(a,out,n);}catch(...){return 0;}
+        };
+        const auto driver=[](void* c,const std::uint8_t* bytes,std::size_t,std::uint64_t off,std::uint32_t buffer) noexcept -> std::uint32_t {
+            const auto& arg=*static_cast<C*>(c);const auto& t=arg.shape;
+            const void* data=buffer?reinterpret_cast<const void*>(static_cast<std::uintptr_t>(off)):bytes;
+            if(arg.sub)glTexSubImage2D(GL_TEXTURE_2D,0,0,0,t.width,t.height,t.format,t.type,data);
+            else glTexImage2D(GL_TEXTURE_2D,0,armr_gles_internal_format_v1(arg.internal),t.width,t.height,0,t.format,t.type,data);
+            return glGetError();
+        };
+        return armr_gles_upload_pixels_v1(shape,ptr,pbo,!sub,&ctx,driver,read)==GL_NO_ERROR;
+    };
+    // Exact normalized color comparison for common/legacy Android formats,
+    // including byte alpha/luminance masks and packed RGB565. The direct
+    // reference uses the actual GLES enums, not the bridge's numeric aliases.
+    struct Fixture{GLenum format,type;GLint reference,guest_internal;};
+    const std::array<Fixture,6> cases{{
+        {GL_RGBA,GL_UNSIGNED_BYTE,GL_RGBA,4},
+        {GL_RGB,GL_UNSIGNED_BYTE,GL_RGB,3},
+        {GL_RGB,GL_UNSIGNED_SHORT_5_6_5,GL_RGB,GL_RGB},
+        {GL_ALPHA,GL_UNSIGNED_BYTE,GL_ALPHA,GL_ALPHA},
+        {GL_LUMINANCE,GL_UNSIGNED_BYTE,GL_LUMINANCE,1},
+        {GL_LUMINANCE_ALPHA,GL_UNSIGNED_BYTE,GL_LUMINANCE_ALPHA,2}}};
+    unsigned compared=0;
+    for(const auto& c:cases){
+        std::array<std::uint8_t,64> input{};for(unsigned i=0;i<input.size();++i)input[i]=static_cast<std::uint8_t>(i*37+11);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+        glTexImage2D(GL_TEXTURE_2D,0,c.reference,2,2,0,c.format,c.type,input.data());
+        if(glGetError()!=GL_NO_ERROR){
+            // Legacy formats can be absent in a strict ES3 driver; do not
+            // count unsupported direct reference cases as passing uploads.
+            if(c.format==GL_ALPHA||c.format==GL_LUMINANCE||c.format==GL_LUMINANCE_ALPHA)continue;
+            return false;
+        }
+        std::array<std::uint8_t,16> direct{},actual{};
+        if(!draw(direct)||!heap.Write(guest,input.data(),input.size()))return false;
+        // Poison previous texture contents so a skipped upload cannot pass.
+        std::array<std::uint8_t,64> zero{};
+        glTexImage2D(GL_TEXTURE_2D,0,c.reference,2,2,0,c.format,c.type,zero.data());
+        if(glGetError()||!draw(actual)||actual==direct||
+           !upload({2,2,1,c.format,c.type,4,0,0,0,0,0},c.guest_internal,false,false,guest)||
+           !draw(actual)||actual!=direct){error+=" texture format "+std::to_string(c.format);return false;}
+        ++compared;
+    }
+    if(es3){
+        std::array<std::uint8_t,64> input{};
+        for(unsigned i=0;i<input.size();++i)input[i]=static_cast<std::uint8_t>(i*11+9);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,8);glPixelStorei(0x0cf2,3);
+        glPixelStorei(0x0cf3,1);glPixelStorei(0x0cf4,1);
+        const ArmrUnpack3dV1 shape{2,2,1,GL_RGBA,GL_UNSIGNED_BYTE,8,3,0,1,1,0};
+        glTexImage2D(GL_TEXTURE_2D,0,0x8058,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,input.data());
+        std::array<std::uint8_t,16> direct{},actual{};
+        if(glGetError()||!draw(direct)||!heap.Write(guest,input.data(),input.size()))return false;
+        const std::array<std::uint8_t,64> zeros{};
+        const auto poison=[&](){
+            glTexImage2D(GL_TEXTURE_2D,0,0x8058,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,zeros.data());
+            return glGetError()==GL_NO_ERROR&&draw(actual)&&actual!=direct;
+        };
+        if(!poison()||!upload(shape,0x8058,false,false,guest)||!draw(actual)||actual!=direct||!poison())return false;
+        // Keep the same padded layout but read from PBO offset 0 / 4.
+        GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(0x88ec,buffer);
+        glBufferData(0x88ec,input.size(),input.data(),GL_STATIC_DRAW);
+        if(!upload(shape,0x8058,false,true,0)||!draw(actual)||actual!=direct)return false;
+        glBindBuffer(0x88ec,0);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2,2,GL_RGBA,GL_UNSIGNED_BYTE,input.data()+4);
+        if(glGetError()||!draw(direct)||!poison())return false;
+        glBindBuffer(0x88ec,buffer);
+        if(!upload(shape,0x8058,true,true,4)||!draw(actual)||actual!=direct)return false;
+        glBindBuffer(0x88ec,0);glDeleteBuffers(1,&buffer);
+        glPixelStorei(0x0cf2,0);glPixelStorei(0x0cf3,0);glPixelStorei(0x0cf4,0);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    glDisableVertexAttribArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);glDeleteBuffers(1,&vbo);
+    glUseProgram(0);glDeleteProgram(program);glDeleteShader(vs);glDeleteShader(fs);
+    if(native){
+        isomr::Aarch64ImportRegistry::Registers r{};r[0]=1;r[1]=name;
+        if(!imports.Dispatch("glDeleteTextures",&r,&error))return false;
+    }else glDeleteTextures(1,&texture);
+    glBindFramebuffer(GL_FRAMEBUFFER,static_cast<GLuint>(saved_fbo));glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&target);
+    glViewport(saved_viewport[0],saved_viewport[1],saved_viewport[2],saved_viewport[3]);
+    if(dither)glEnable(GL_DITHER);
+    if(glGetError()||!heap.Release(name,&error)||!heap.Release(stack,&error)||!heap.Release(guest,&error))return false;
+    std::printf("ISOMR_NATIVE_GLES texture2d-draw=byte-identical formats=%u padded-pbo=%s route=%s\n",
+                compared,es3?"checked":"not-es3",native?"guest-import":"same-rust-staging");
+    return compared>=3;
 }
 
 // Capture output goes nowhere; the test only needs the write to succeed.
@@ -164,8 +851,56 @@ int main() {
         !imports.Resolve("glUniform4fv") ||
         !imports.Resolve("glUniformMatrix4fv") ||
         !imports.Resolve("glDrawElements") ||
+        !imports.Resolve("glDispatchCompute") ||
+        !imports.Resolve("glDispatchComputeIndirect") ||
+        !imports.Resolve("glBindImageTexture") ||
+        !imports.Resolve("glMemoryBarrier") ||
+        !imports.Resolve("glMemoryBarrierByRegion") ||
+        !imports.Resolve("glGetProgramInterfaceiv") ||
+        !imports.Resolve("glGetProgramResourceIndex") ||
+        !imports.Resolve("glGetProgramResourceLocation") ||
+        !imports.Resolve("glGetProgramResourceName") ||
+        !imports.Resolve("glGetProgramResourceiv") ||
+        !imports.Resolve("glGenSamplers") ||
+        !imports.Resolve("glDeleteSamplers") ||
+        !imports.Resolve("glBindSampler") ||
+        !imports.Resolve("glIsSampler") ||
+        !imports.Resolve("glSamplerParameteri") ||
+        !imports.Resolve("glSamplerParameterf") ||
+        !imports.Resolve("glSamplerParameteriv") ||
+        !imports.Resolve("glSamplerParameterfv") ||
+        !imports.Resolve("glGetSamplerParameteriv") ||
+        !imports.Resolve("glGetSamplerParameterfv") ||
+        !imports.Resolve("glSamplerParameterIiv") ||
+        !imports.Resolve("glSamplerParameterIuiv") ||
+        !imports.Resolve("glGetSamplerParameterIiv") ||
+        !imports.Resolve("glGetSamplerParameterIuiv") ||
         !imports.Resolve("glDeleteProgram"))
         return Fail("initialize", error);
+
+    if (!CheckUniformFamily(heap, imports, error) || !CheckUniformBlocks(heap, imports, error)) return Fail("uniform-family", error);
+    if (!CheckStateQueries(heap, imports, error)) return Fail("state-query-family", error);
+    if (!CheckTexture2dDraw(heap, imports, error)) return Fail("texture2d-draw-comparison", error);
+    if (!CheckHostPackScope()) return Fail("host-presentation-pack-state");
+    if (!CheckTexture3dUnpack(heap, imports, error))
+        return Fail("texture-3d-unpack", error);
+
+    // Unsupported target is a recoverable GLES error. Observe it via
+    // the actual guest glGetError and check it is consumed exactly once.
+    if (const auto* v = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        v && std::strncmp(v, "OpenGL ES 3.", 12) == 0) {
+        const auto slot = heap.Allocate(2 * sizeof(std::uint64_t));
+        const std::uint64_t args[]{GL_UNSIGNED_BYTE, 0};
+        isomr::Aarch64ImportRegistry::Registers r{};
+        r[0] = GL_TEXTURE_2D; // valid 2D enum, not a TexImage3D target
+        r[2] = 0x8058; r[3] = 1; r[4] = 1; r[5] = 1; r[7] = GL_RGBA;
+        r.stack_pointer = slot;
+        if (!slot || !heap.Write(slot, args, sizeof(args)) ||
+            !imports.Dispatch("glTexImage3D", &r, &error) ||
+            !imports.Dispatch("glGetError", &r, &error) || r[0] != GL_INVALID_ENUM ||
+            !imports.Dispatch("glGetError", &r, &error) || r[0] != GL_NO_ERROR ||
+            !heap.Release(slot, &error)) return Fail("unpack-driver-error", error);
+    }
 
     constexpr char kKnownProcName[] = "glUniform2fv";
     constexpr char kKnown1ProcName[] = "glUniform1fv";
@@ -329,9 +1064,11 @@ int main() {
         return Fail("disable-capability", error);
     capability_registers[0] = 0xffffffffU;
     error.clear();
-    if (imports.Dispatch("glDisable", &capability_registers, &error) ||
-        error.find("host glDisable failed with GL error") ==
-            std::string::npos)
+    if (!imports.Dispatch("glDisable", &capability_registers, &error) ||
+        !imports.Dispatch("glGetError", &capability_registers, &error) ||
+        capability_registers[0] != GL_INVALID_ENUM ||
+        !imports.Dispatch("glGetError", &capability_registers, &error) ||
+        capability_registers[0] != GL_NO_ERROR)
         return Fail("disable-capability-enum", error);
 
     isomr::Aarch64ImportRegistry::Registers mask_registers{};
@@ -544,26 +1281,61 @@ int main() {
         error.find("size is out of range") == std::string::npos ||
         gles.vertex_attribute_pointer_count() != 1)
         return Fail("vertex-attribute-pointer-size", error);
+    // GL_INT is a valid converting client format on ES3. An actual ES2
+    // backend may reject it, so compare against the same context's native
+    // driver, not a stale list of ES2-only formats in the smoke fixture.
+    glVertexAttribPointer(0,4,GL_INT,GL_FALSE,0,nullptr);
+    const GLenum native_int_error = glGetError();
+    if (native_int_error != GL_NO_ERROR && native_int_error != GL_INVALID_ENUM)
+        return Fail("vertex-attribute-pointer-native-int");
+    glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,0,nullptr);
+    if (glGetError() != GL_NO_ERROR)
+        return Fail("vertex-attribute-pointer-native-restore");
     vertex_pointer_registers[1] = 4;
     vertex_pointer_registers[2] = GL_INT;
-    error.clear();
-    if (imports.Dispatch("glVertexAttribPointer",
-                         &vertex_pointer_registers, &error) ||
-        error.find("type is not implemented") == std::string::npos)
-        return Fail("vertex-attribute-pointer-type", error);
+    auto expect_guest_gl_error = [&](GLenum expected) {
+        error.clear();
+        isomr::Aarch64ImportRegistry::Registers get{};
+        return imports.Dispatch("glGetError",&get,&error) && get[0] == expected &&
+               imports.Dispatch("glGetError",&get,&error) && get[0] == GL_NO_ERROR;
+    };
+    if (!imports.Dispatch("glVertexAttribPointer",&vertex_pointer_registers,&error) ||
+        !expect_guest_gl_error(native_int_error))
+        return Fail("vertex-attribute-pointer-int-driver-parity",error);
+    const GLenum accepted_type = native_int_error == GL_NO_ERROR ? GL_INT : GL_FLOAT;
+    const auto pointer_result = heap.Allocate(sizeof(std::uint64_t));
+    auto verify_unchanged = [&] {
+        GLint driver_type = 0, driver_stride = -1;
+        glGetVertexAttribiv(0,GL_VERTEX_ATTRIB_ARRAY_TYPE,&driver_type);
+        glGetVertexAttribiv(0,GL_VERTEX_ATTRIB_ARRAY_STRIDE,&driver_stride);
+        isomr::Aarch64ImportRegistry::Registers get{};
+        get[0]=0; get[1]=GL_VERTEX_ATTRIB_ARRAY_POINTER; get[2]=pointer_result;
+        std::uint64_t actual_pointer=0;
+        return glGetError() == GL_NO_ERROR && static_cast<GLenum>(driver_type)==accepted_type &&
+               driver_stride==0 && gles.vertex_attribute_pointer_count()==1 && pointer_result &&
+               imports.Dispatch("glGetVertexAttribPointerv",&get,&error) &&
+               heap.Read(pointer_result,&actual_pointer,sizeof(actual_pointer)) &&
+               actual_pointer==vertex_data_address;
+    };
+    if (!verify_unchanged()) return Fail("vertex-attribute-pointer-int-state",error);
+    // An actual invalid enum and a negative stride must still be rejected.
+    // They are ordinary GL errors, not permission/guest-memory failures.
+    vertex_pointer_registers[2] = 0xffffffffU;
+    if (!imports.Dispatch("glVertexAttribPointer",&vertex_pointer_registers,&error) ||
+        !expect_guest_gl_error(GL_INVALID_ENUM) || !verify_unchanged())
+        return Fail("vertex-attribute-pointer-type",error);
     vertex_pointer_registers[2] = GL_FLOAT;
     vertex_pointer_registers[4] = static_cast<std::uint32_t>(-1);
-    error.clear();
-    if (imports.Dispatch("glVertexAttribPointer",
-                         &vertex_pointer_registers, &error) ||
-        error.find("stride is invalid") == std::string::npos)
-        return Fail("vertex-attribute-pointer-stride", error);
+    if (!imports.Dispatch("glVertexAttribPointer",&vertex_pointer_registers,&error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE) || !verify_unchanged())
+        return Fail("vertex-attribute-pointer-stride",error);
     vertex_pointer_registers[4] = 0;
     vertex_pointer_registers[5] = 1;
     error.clear();
     if (imports.Dispatch("glVertexAttribPointer",
                          &vertex_pointer_registers, &error) ||
         error.find("guest pointer is invalid") == std::string::npos ||
+        !verify_unchanged() || !heap.Release(pointer_result,&error) ||
         !heap.Release(vertex_data_address, &error))
         return Fail("vertex-attribute-pointer-address", error);
 
@@ -1122,6 +1894,15 @@ int main() {
     uniform_registers[2] = 1;
     if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error))
         return Fail("uniform-1fv-location-minus-one", error);
+    // GLES validation is recoverable. Check the guest error rather than
+    // treating a driver-visible INVALID_VALUE as a dispatch failure.
+    const auto guest_error_equals = [&](GLenum expected) {
+        isomr::Aarch64ImportRegistry::Registers queried{};
+        return imports.Dispatch("glGetError", &queried, &error) &&
+               queried[0] == expected &&
+               imports.Dispatch("glGetError", &queried, &error) &&
+               queried[0] == GL_NO_ERROR;
+    };
     constexpr std::uint32_t kMaximumUniform1Count = 16U * 1024U * 1024U;
     uniform_registers[0] = static_cast<std::uint32_t>(-1);
     uniform_registers[1] = kMaximumUniform1Count;
@@ -1130,8 +1911,8 @@ int main() {
         return Fail("uniform-1fv-count-boundary", error);
     uniform_registers[1] = kMaximumUniform1Count + 1U;
     error.clear();
-    if (imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-1fv-count-overflow", error);
     uniform_registers[0] = static_cast<std::uint32_t>(uniform1_location);
     uniform_registers[1] = 0;
@@ -1141,14 +1922,14 @@ int main() {
     uniform_registers[1] = static_cast<std::uint32_t>(-1);
     uniform_registers[2] = uniform1_values_address;
     error.clear();
-    if (imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-1fv-negative-count", error);
     uniform_registers[1] =
         static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
     error.clear();
-    if (imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-1fv-large-count", error);
     uniform_registers[1] = 1;
     uniform_registers[2] = 0;
@@ -1237,8 +2018,8 @@ int main() {
         return Fail("uniform-2fv-count-boundary", error);
     uniform_registers[1] = kMaximumUniform2Count + 1U;
     error.clear();
-    if (imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-2fv-count-overflow", error);
     uniform_registers[0] = static_cast<std::uint32_t>(uniform2_location);
     uniform_registers[1] = 0;
@@ -1248,14 +2029,14 @@ int main() {
     uniform_registers[1] = static_cast<std::uint32_t>(-1);
     uniform_registers[2] = uniform2_values_address;
     error.clear();
-    if (imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-2fv-negative-count", error);
     uniform_registers[1] =
         static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
     error.clear();
-    if (imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        error.find("count is out of range") == std::string::npos)
+    if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_VALUE))
         return Fail("uniform-2fv-large-count", error);
     uniform_registers[1] = 1;
     uniform_registers[2] = 0;
@@ -1326,10 +2107,13 @@ int main() {
                     sizeof(kUniformMatrix)) ||
         !imports.Dispatch("glUniformMatrix4fv", &uniform_registers, &error))
         return Fail("uniform-matrix-4fv", error);
+    uniform_registers[0] = static_cast<std::uint32_t>(-1);
     uniform_registers[2] = 1;
     error.clear();
-    if (imports.Dispatch("glUniformMatrix4fv", &uniform_registers, &error) ||
-        error.find("transpose must be false") == std::string::npos ||
+    glUniformMatrix4fv(-1, 1, GL_TRUE, kUniformMatrix.data());
+    const GLenum native_transpose_error = glGetError();
+    if (!imports.Dispatch("glUniformMatrix4fv", &uniform_registers, &error) ||
+        !guest_error_equals(native_transpose_error) ||
         !heap.Release(uniform_matrix_address, &error) ||
         !heap.Release(uniform_values_address, &error) ||
         !heap.Release(uniform1_values_address, &error) ||
@@ -1515,15 +2299,15 @@ int main() {
     uniform_registers = {};
     uniform_registers[0] = static_cast<std::uint32_t>(uniform2_location);
     error.clear();
-    if (imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        error.find("owned current program and context") == std::string::npos)
+    if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_OPERATION))
         return Fail("uniform-2fv-no-program", error);
     uniform_registers = {};
     uniform_registers[0] = static_cast<std::uint32_t>(uniform1_location);
     uniform_registers[1] = 1;
     error.clear();
-    if (imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        error.find("owned current program and context") == std::string::npos)
+    if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
+        !guest_error_equals(GL_INVALID_OPERATION))
         return Fail("uniform-1fv-no-program", error);
     program_registers[0] = program_name;
     error.clear();
@@ -1817,9 +2601,12 @@ int main() {
         return Fail("active-texture-driver-state");
     registers[0] = 0xffffffffU;
     error.clear();
-    if (imports.Dispatch("glActiveTexture", &registers, &error) ||
-        error.find("unit is out of range") == std::string::npos)
+    if (!imports.Dispatch("glActiveTexture", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_ENUM))
         return Fail("active-texture-unit", error);
+    glGetIntegerv(GL_ACTIVE_TEXTURE,&active_texture);
+    if (glGetError()!=GL_NO_ERROR || active_texture!=GL_TEXTURE1)
+        return Fail("active-texture-unit-preserves-binding",error);
     registers[0] = GL_TEXTURE0;
     if (!imports.Dispatch("glActiveTexture", &registers, &error))
         return Fail("active-texture-restore", error);
@@ -1849,8 +2636,8 @@ int main() {
     registers[0] = 4097;
     registers[1] = texture_address;
     error.clear();
-    if (imports.Dispatch("glGenTextures", &registers, &error) ||
-        error.find("count is out of range") == std::string::npos ||
+    if (!imports.Dispatch("glGenTextures", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE) ||
         gles.texture_count() != 2)
         return Fail("generate-textures-count", error);
     registers = {};
@@ -1877,40 +2664,41 @@ int main() {
                         &texture_min_filter);
     if (glGetError() != GL_NO_ERROR || texture_min_filter != GL_NEAREST)
         return Fail("texture-parameter-driver-state");
-    // Unsupported targets/GLES1-only parameters are translation no-ops:
-    // dispatch succeeds and the host INVALID_ENUM is swallowed.
+    // Invalid texture target is an ordinary recoverable driver error.
     registers[0] = 0xffffffffU;
     error.clear();
-    if (!imports.Dispatch("glTexParameteri", &registers, &error))
+    if (!imports.Dispatch("glTexParameteri", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_ENUM))
         return Fail("texture-parameter-target", error);
     registers = {};
     registers[0] = GL_TEXTURE_2D;
     registers[1] = 0xffffffffU;
     error.clear();
-    if (imports.Dispatch("glBindTexture", &registers, &error) ||
-        error.find("texture is not owned") == std::string::npos)
+    if (!imports.Dispatch("glBindTexture", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_OPERATION))
         return Fail("bind-texture-ownership", error);
-    // GL_TEXTURE_CUBE_MAP is a supported ES2 binding target; cube-face
-    // upload targets share the same binding point in the runtime.
+    // A valid cube-map target cannot retype a texture previously bound as
+    // 2D. Record its INVALID_OPERATION separately from the invalid target's
+    // INVALID_ENUM; both distinct flags now survive until consumed.
     registers = {};
-    registers[0] = 0x8513;
+    registers[0] = GL_TEXTURE_CUBE_MAP;
     registers[1] = texture_names[0];
     error.clear();
     if (!imports.Dispatch("glBindTexture", &registers, &error))
         return Fail("bind-texture-target", error);
-    // A genuinely invalid target raises a recoverable guest GL error
-    // instead of aborting the dispatch.
     registers = {};
     registers[0] = 0xdead;
     registers[1] = texture_names[0];
     error.clear();
     isomr::Aarch64ImportRegistry::Registers bind_error_registers{};
-    std::string bind_error_error;
     if (!imports.Dispatch("glBindTexture", &registers, &error) ||
-        !imports.Dispatch("glGetError", &bind_error_registers,
-                          &bind_error_error) ||
-        bind_error_registers[0] == 0)
+        !imports.Dispatch("glGetError",&bind_error_registers,&error) ||
+        bind_error_registers[0]!=GL_INVALID_OPERATION ||
+        !expect_guest_gl_error(GL_INVALID_ENUM))
         return Fail("bind-texture-target-invalid", error);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&bound_texture);
+    if (glGetError()!=GL_NO_ERROR || bound_texture!=static_cast<GLint>(texture_names[0]))
+        return Fail("bind-texture-target-preserved",error);
     registers = {};
     registers[0] = GL_PACK_ALIGNMENT;
     registers[1] = 1;
@@ -1923,9 +2711,14 @@ int main() {
     registers[0] = GL_PACK_ALIGNMENT;
     registers[1] = 3;
     error.clear();
-    if (imports.Dispatch("glPixelStorei", &registers, &error) ||
-        error.find("alignment is invalid") == std::string::npos)
+    if (!imports.Dispatch("glPixelStorei", &registers, &error) ||
+        !imports.Dispatch("glGetError", &registers, &error) ||
+        registers[0] != GL_INVALID_VALUE ||
+        !imports.Dispatch("glGetError", &registers, &error) ||
+        registers[0] != GL_NO_ERROR)
         return Fail("pixel-store-value", error);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack_alignment);
+    if (pack_alignment != 1) return Fail("pixel-store-invalid-preserved");
     registers = {};
     registers[0] = GL_UNPACK_ALIGNMENT;
     registers[1] = 1;
@@ -2382,8 +3175,8 @@ int main() {
     registers[0] = GL_TEXTURE_2D;
     registers[1] = texture_names[0];
     error.clear();
-    if (imports.Dispatch("glBindTexture", &registers, &error) ||
-        error.find("texture is not owned") == std::string::npos ||
+    if (!imports.Dispatch("glBindTexture", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_OPERATION) ||
         gles.texture_count() != 1)
         return Fail("delete-textures-rebind", error);
     // With nothing bound the host raises an error that the runtime treats
@@ -2405,8 +3198,8 @@ int main() {
     registers[0] = 4097;
     registers[1] = texture_address;
     error.clear();
-    if (imports.Dispatch("glDeleteTextures", &registers, &error) ||
-        error.find("count is out of range") == std::string::npos ||
+    if (!imports.Dispatch("glDeleteTextures", &registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE) ||
         gles.texture_count() != 1)
         return Fail("delete-textures-count", error);
     registers = {};
@@ -2432,9 +3225,13 @@ int main() {
     glViewport(0, 0, 1280, 720);
     glClearColor(0.25F, 0.5F, 0.75F, 1.0F);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (glGetError() != GL_NO_ERROR || !gles.Show(&error) ||
-        !gles.window_visible())
-        return Fail("show", error);
+    const GLenum before_show_error=glGetError();
+    if (before_show_error!=GL_NO_ERROR)
+        return Fail("show-driver-error",std::to_string(before_show_error));
+    if (!gles.Show(&error))
+        return Fail("show",error);
+    if (!gles.window_visible())
+        return Fail("show-not-visible","render target is not a visible desktop window");
 #ifdef _WIN32
     HWND pointer_window = FindWindowW(L"ArmrNativeGlesWindow", L"ARMR");
     DWORD pointer_process = 0;
@@ -2651,7 +3448,7 @@ int main() {
 #endif
     if (!gles.Present("zero-payload-smoke", &error) ||
         gles.present_count() != 1 || gles.lit_present_count() != 1 ||
-        gles.present_readback_count() != 1 ||
+        gles.present_readback_count() != 1 || gles.present_transfer_count() != 1 ||
         !gles.lit_pixel_observed() ||
         gles.last_sampled_pixel_count() != 1280U * 720U ||
         gles.last_lit_pixel_count() == 0)
@@ -2663,7 +3460,7 @@ int main() {
     if (glGetError() != GL_NO_ERROR ||
         !gles.Present("zero-payload-smoke", &error) ||
         gles.present_count() != 2 || gles.lit_present_count() != 2 ||
-        gles.present_readback_count() != 2)
+        gles.present_readback_count() != 2 || gles.present_transfer_count() != 2)
         return Fail("second-present", error);
     if (!isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_INDEX", "3") ||
         !isomr::host::SetEnv("ISOMR_PRESENT_CAPTURE_BMP", kNullDevice))
@@ -2678,7 +3475,7 @@ int main() {
     if (!present_capture_ok || !present_index_unset ||
         !present_path_unset || gles.present_count() != 3 ||
         gles.lit_present_count() != 3 ||
-        gles.present_readback_count() != 3)
+        gles.present_readback_count() != 3 || gles.present_transfer_count() != 3)
         return Fail("present-explicit-capture", error);
 
     bool foreign_close_result = true;
@@ -2722,7 +3519,7 @@ int main() {
     registers = {};
     error.clear();
     if (imports.Dispatch("glDeleteTextures", &registers, &error) ||
-        error.find("current native GPU context") == std::string::npos ||
+        error.find("requires a context current on the calling thread") == std::string::npos ||
         gles.texture_count() != 1)
         return Fail("delete-textures-no-current", error);
     if (!gles.MakeCurrent(&error) || !gles.is_current() ||

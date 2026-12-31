@@ -87,6 +87,7 @@ add_library(ArmrRuntimeCore STATIC
     rust_memory.cpp
     guest_jni.cpp
     host_audio.cpp
+    native_aaudio.cpp
     host_platform.cpp
     rust_registry.cpp
     host_window_sdl.cpp
@@ -136,6 +137,13 @@ target_link_libraries(ArmrHostPlatformSmoke PRIVATE ArmrRuntimeCore)
 add_executable(ArmrNativeGlesSmoke native_gles_smoke.cpp)
 target_link_libraries(ArmrNativeGlesSmoke PRIVATE ArmrRuntimeCore)
 
+# Independent headless-capable fixture for actual ES3.1 compute/resource
+# behavior (or explicit unsupported-profile refusal). No visible UI needed.
+add_executable(ArmrNativeGlesComputeSmoke EXCLUDE_FROM_ALL native_gles_compute_smoke.cpp)
+target_link_libraries(ArmrNativeGlesComputeSmoke PRIVATE ArmrRuntimeCore)
+add_executable(ArmrNativeGlesSamplerSmoke EXCLUDE_FROM_ALL native_gles_sampler_smoke.cpp)
+target_link_libraries(ArmrNativeGlesSamplerSmoke PRIVATE ArmrRuntimeCore)
+
 # The same large test Windows runs: ELF loading, guest memory, libc, threads,
 # JNI and the import registry against hand-made AArch64 fixtures.
 add_executable(ArmrElf64Smoke elf64_smoke.cpp elf64_fixture.cpp)
@@ -144,14 +152,30 @@ target_link_libraries(ArmrElf64Smoke PRIVATE ArmrRuntimeCore)
 # The profile-driven game host: ArmrCtrEntryProbe --game <id>.
 add_executable(ArmrCtrEntryProbe ctr_entry_probe.cpp ctr_entry_bridge.cpp)
 target_link_libraries(ArmrCtrEntryProbe PRIVATE ArmrRuntimeCore)
+# Optional scoped SDL replay runner. It links exactly the production ARM64 host
+# and feeds only its own explicitly offscreen SDL queue; no injection into other processes.
+add_executable(ArmrTouchRehearsal EXCLUDE_FROM_ALL
+    "${isomr_repo_root}/fixtures/migration/native-input/rehearse_sdl.cpp" ctr_entry_bridge.cpp)
+target_link_libraries(ArmrTouchRehearsal PRIVATE ArmrRuntimeCore)
+set_target_properties(ArmrTouchRehearsal PROPERTIES OUTPUT_NAME ArmrCtrEntryProbe
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/touch-rehearsal")
+
+# Optional local virtual-controller test; separate program, not a user launch path.
+add_executable(ArmrPadRehearsal EXCLUDE_FROM_ALL
+    "${isomr_repo_root}/fixtures/migration/native-input/rehearse_controller.cpp" ctr_entry_bridge.cpp)
+target_link_libraries(ArmrPadRehearsal PRIVATE ArmrRuntimeCore)
+set_target_properties(ArmrPadRehearsal PROPERTIES OUTPUT_NAME ArmrCtrEntryProbe
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/pad-rehearsal")
 
 foreach(isomr_target ArmrRuntimeCore ArmrBionicFilesSmoke
         ArmrBionicWaitableTimerSmoke ArmrHostPlatformSmoke
-        ArmrNativeGlesSmoke)
+        ArmrNativeGlesSmoke ArmrNativeGlesComputeSmoke ArmrNativeGlesSamplerSmoke)
     target_compile_options(${isomr_target} PRIVATE -Wall)
 endforeach()
 
 enable_testing()
+include("${CMAKE_CURRENT_SOURCE_DIR}/jni_framework_smoke.cmake")
+armr_add_jni_framework_smoke(ArmrRuntimeCore "${JAVA_JVM_LIBRARY}" "${armr_probe_classes}")
 # Starting the guest runtime also initializes SDL, even for a JVM probe.
 add_test(NAME desktop-jni COMMAND sh -c
     "if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]; then exec \"$@\"; else exec xvfb-run -a \"$@\"; fi"

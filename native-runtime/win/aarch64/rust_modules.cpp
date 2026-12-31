@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -71,8 +72,19 @@ bool DispatchRust(const ArmrRtRuntime* runtime, std::size_t index,
                   Registers* registers, std::string* error) {
     ErrorBuffer message;
     std::uint64_t duration = UINT64_MAX;
-    const bool ok = message.Finish(armr_rt_call(runtime, index, Raw(registers),
-        &duration, message.data(), message.size()), error);
+    int result = 0;
+    if (registers->raw_kernel_syscall) {
+        std::size_t length=0;
+        const char* name=armr_rt_import_name(index,&length);
+        if (!name || std::string_view(name,length)!="syscall") {
+            if (error) *error="raw kernel syscall reached a non-syscall Rust import";
+            return false;
+        }
+        result=armr_rt_raw_syscall(runtime,Raw(registers),&duration,message.data(),message.size());
+    } else {
+        result=armr_rt_call(runtime,index,Raw(registers),&duration,message.data(),message.size());
+    }
+    const bool ok = message.Finish(result,error);
     if (ok && duration != UINT64_MAX)
         registers->nanosleep_requested_duration_diagnostic.Publish(duration);
     return ok;
@@ -115,7 +127,7 @@ struct RustHost::Access {
                                  std::uint64_t object) {
         GuestJni* const jni = Self(context).jni_;
         return jni != nullptr && jni->IsCurrentEnvironmentReference(env) &&
-               jni->IsObjectReferenceOfType(object, "Landroid/content/res/AssetManager;");
+               jni->IsModeledAssetManager(object);
     }
     static int Read(void* context, std::uint64_t address, std::uint8_t* to,
                     std::size_t size) {
@@ -332,13 +344,32 @@ bool RustModules::RegisterImports(Aarch64ImportRegistry* registry,
         const char* const name = armr_rt_import_name(index, &size);
         if (!registry->Register(
                 std::string(name, size),
-                [runtime, index](Registers* registers,
+                [runtime, index, is_poll=std::string_view(name,size)=="ALooper_pollOnce", registry](Registers* registers,
                                  std::string* dispatch_error) {
-                    return DispatchRust(runtime, index, registers, dispatch_error);
+                    if (!DispatchRust(runtime,index,registers,dispatch_error)) return false;
+                    if (is_poll && static_cast<std::int32_t>((*registers)[0])==-2) {
+                        const auto cell=registry->ResolveCallable("__armr_private_android_frame_completed");
+                        if (!cell) { if (dispatch_error) *dispatch_error="missing Android callback return cell"; return false; }
+                        std::array<std::uint64_t,3> frame{};
+                        std::array<std::uint64_t,5> fd{};
+                        if (armr_rt_take_choreographer_frame(runtime,frame.data())) {
+                            registers->frame_call={true,false,frame[0],frame[1],frame[2],*cell};
+                        } else if (armr_rt_take_looper_fd_callback(runtime,fd.data())) {
+                            registers->frame_call={true,false,fd[0],fd[1],fd[2],*cell,runtime,fd[3],fd[4]};
+                        } else {
+                            if (dispatch_error) *dispatch_error="poll callback missing owned guest record";
+                            return false;
+                        }
+                    }
+                    return true;
                 },
-                error))
+                error,armr_rt_scalar_fp_inputs_v1(index)))
             return false;
     }
+    // Resolve only during actual dispatch, after the registry is sealed.
+    if (!registry->Register("__armr_private_android_frame_completed",
+            [](Registers* r,std::string*) {r->frame_call.completed=true; return true;},
+            error)) return false;
     for (std::size_t index = 0;; ++index) {
         const char* name = nullptr;
         std::size_t size = 0;
@@ -394,6 +425,24 @@ bool RustModules::CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_s
     return message.Finish(
         armr_rt_copy_asset(runtime_.get(), asset, maximum_size, receive,
                            &destination, message.data(), message.size()), error);
+}
+
+bool RustModules::RegisterProcessSymbols(Aarch64ImportRegistry* registry, std::string* error) {
+    for (std::size_t index = 0;; ++index) {
+        const char* name = nullptr;
+        std::size_t size = 0;
+        std::uint64_t address = 0;
+        ErrorBuffer message;
+        if (!message.Finish(armr_rt_process_data_symbol_v1(runtime_.get(),
+                index, &name, &size, &address, message.data(), message.size()), error))
+            return false;
+        if (!name) return true;
+        if (!registry->RegisterDataAddress(std::string(name,size),address,error)) return false;
+    }
+}
+bool RustModules::ReleaseProcessSymbols(std::string* error) {
+    ErrorBuffer message;
+    return message.Finish(armr_rt_release_process_symbols_v1(runtime_.get(), message.data(), message.size()),error);
 }
 
 bool RustModules::Shutdown(std::string* error) {

@@ -166,6 +166,17 @@ extern "C" fn armr_profile_query(p: &Profile, op: u32) -> usize {
     }))
     .unwrap_or(0)
 }
+#[no_mangle]
+extern "C" fn armr_profile_shutdown_stage(p: &Profile, mode: u32, advance: u32) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if mode > 1 {
+            return u32::MAX;
+        }
+        p.shutdown_stage(mode == 1, advance).unwrap_or(u32::MAX)
+    }))
+    .unwrap_or(u32::MAX)
+}
+
 type ProfileCall =
     unsafe extern "C" fn(*mut c_void, u32, usize, u64, u64, u64, Text, *mut c_void) -> i32;
 
@@ -395,4 +406,59 @@ extern "C" fn armr_cpu_elapsed(stats: &mut cpu::ImportStats, ns: u64) {
 #[no_mangle]
 extern "C" fn armr_cpu_sleep(stats: &mut cpu::ImportStats, count: u64, total: u64, maximum: u64) {
     let _ = catch_unwind(AssertUnwindSafe(|| stats.sleep(count, total, maximum)));
+}
+
+use crate::elf::{Graph as ImageGraph, SessionMapping};
+use std::sync::RwLock as GraphLock;
+#[no_mangle]
+extern "C" fn armr_cpu_mapping_create()->*mut SessionMapping {
+    catch_unwind(||Box::into_raw(Box::new(SessionMapping::default()))).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_mapping_destroy(p:*mut SessionMapping){
+    if !p.is_null(){
+        // SAFETY: owned by one native CPU session, released after its last operation.
+        drop(unsafe{Box::from_raw(p)});
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_mapping_read(m:&mut SessionMapping, g:&GraphLock<ImageGraph>, h:&Heap,a:u64,out:*mut u8,n:usize)->u32{
+    if out.is_null() || !(1..=16).contains(&n) || h.contains(a) || a<65536 || a>=0x7fff_ffff_f000{return 0}
+    catch_unwind(AssertUnwindSafe(||{
+        // SAFETY: native owner supplied one writable register of n bytes.
+        m.read(g,a,unsafe{std::slice::from_raw_parts_mut(out,n)}) as u32
+    })).unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_mapping_write(m:&mut SessionMapping,g:&GraphLock<ImageGraph>,h:&Heap,a:u64,input:*const u8,n:usize)->u32{
+    if input.is_null() || !(1..=16).contains(&n) || h.contains(a) || a<65536 || a>=0x7fff_ffff_f000{return 0}
+    catch_unwind(AssertUnwindSafe(||{
+        // SAFETY: native owner supplied one readable register of n bytes.
+        m.write(g,a,unsafe{std::slice::from_raw_parts(input,n)}) as u32
+    })).unwrap_or(0)
+}
+
+/// The native Android CPU counter is monotonic and shared by every guest thread.
+/// Anchor once to OS monotonic time when available, then advance with Instant;
+/// a clock read failure cannot switch epochs halfway through a process.
+#[no_mangle]
+pub extern "C" fn armr_cpu_host_counter_ns_v1() -> u64 {
+    use armr_platform::{Clock, ClockSource, SystemClocks};
+    use std::{sync::OnceLock, time::Instant};
+    static EPOCH: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (start, base) = EPOCH.get_or_init(|| {
+        let start = Instant::now();
+        let base = SystemClocks
+            .now(Clock::Monotonic)
+            .ok()
+            .and_then(|stamp| {
+                u64::try_from(stamp.seconds)
+                    .ok()?
+                    .checked_mul(1_000_000_000)?
+                    .checked_add(u64::from(stamp.nanoseconds))
+            })
+            .unwrap_or(0);
+        (start, base)
+    });
+    base.saturating_add(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX))
 }

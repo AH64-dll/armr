@@ -58,7 +58,7 @@ int armr_fixture_input(AInputQueue *q,unsigned phase){
         ALooper_acquire(l);ALooper_release(l);
         AInputQueue_attachLooper(q,l,77,0,(void*)0x76543210);
         int fd=99,events=88;void *data=(void*)0x1122;
-        if(ALooper_pollOnce(0,&fd,&events,&data)!=-3||fd!=99||events!=88||data!=(void*)0x1122)return 0;
+        if(ALooper_pollOnce(0,&fd,&events,&data)!=-3||fd!=0||events!=0||data!=0)return 0;
         ALooper_wake(l);if(ALooper_pollOnce(0,0,0,0)!=-1||ALooper_pollOnce(0,0,0,0)!=-3)return 0;
         ASensorManager *manager=ASensorManager_getInstance();
         const ASensor* const *list=(const ASensor* const*)0xdead;

@@ -1,5 +1,8 @@
 #include "rust_modules.h"
 #include "smoke_host.h"
+#include "aaudio_smoke.h"
+#include "fd_wave_smoke.h"
+#include "host_audio.h"
 
 #include "aarch64_guest_session.h"
 #include "aarch64_profile_runtime.h"
@@ -24,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <future>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
@@ -539,6 +543,10 @@ int TestAarch64ProfileWorkerLifetimeSlices() {
 }  // namespace
 
 int main() {
+    const auto aaudio_fixture = isomr::host::Env("ARMR_SMOKE_OWNED_AAUDIO_FIXTURE");
+    if (!aaudio_fixture.empty())
+        return isomr::test::RunLinkedAAudioFixture<Callbacks>(
+            isomr::host::PathFromUtf8(aaudio_fixture));
     // These fixtures verify the core allocator algorithm (first-fit,
     // coalescing, free indexing, access control, OOM) with deterministic
     // tight-packing. Disable the device-allocator fidelity layer (overflow
@@ -1235,9 +1243,16 @@ int main() {
     isomr::BionicThreadState opensl_thread_state(&opensl_heap);
     isomr::BionicTls opensl_tls(&opensl_thread_state,
                                 &opensl_address_space);
+    std::atomic<std::uint64_t> wave_callback_count{0}, wave_callback_caller{0},
+        wave_callback_context{0}, wave_callback_event{0}, wave_marker_count{0}, wave_position_count{0};
     std::atomic<std::uint64_t> opensl_callback_count{0};
     std::atomic<std::uint64_t> opensl_callback_caller{0};
     std::atomic<std::uint64_t> opensl_callback_context{0};
+    std::function<bool()> destroy_in_callback;
+    std::promise<void> callback_destroyed, allow_return;
+    auto destroy_ready = callback_destroyed.get_future();
+    const auto return_allowed = allow_return.get_future().share();
+    std::atomic<bool> self_destroy_returned{false};
     isomr::BionicThreads opensl_threads(
         &opensl_heap, &opensl_address_space, &opensl_thread_state,
         &opensl_tls,
@@ -1246,6 +1261,21 @@ int main() {
             return [&](std::uint64_t function,
                        const std::array<std::uint64_t, 8>& call_arguments,
                        std::uint64_t* result, std::string*) {
+                if (function == kOpenSlCallback+8 && result) {
+                    wave_callback_caller.store(call_arguments[0]);
+                    wave_callback_context.store(call_arguments[1]);
+                    wave_callback_event.store(call_arguments[2]);
+                    switch(call_arguments[2]) {
+                    case 1: wave_callback_count.fetch_add(1); break;
+                    case 2: wave_marker_count.fetch_add(1); break;
+                    case 4: wave_position_count.fetch_add(1); break;
+                    default: return false;
+                    }
+                    *result=0; return true;
+                }
+                if (function == kOpenSlCallback+4 && result && destroy_in_callback) {
+                    *result=0; return destroy_in_callback();
+                }
                 if (function != kOpenSlCallback || result == nullptr)
                     return false;
                 opensl_callback_caller.store(call_arguments[0]);
@@ -1255,11 +1285,20 @@ int main() {
                 return true;
             };
         });
-    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 32);
+    isomr::Aarch64ImportRegistry opensl_imports(kImportBase + 0x20000, 96);
+    const auto wave_root = isomr::host::Env("ARMR_SMOKE_OWNED_WAVE_ROOT");
+    std::unique_ptr<isomr::BionicFileSystem> wave_files;
+    if (!wave_root.empty()) {
+        wave_files = std::make_unique<isomr::BionicFileSystem>(
+            &opensl_heap, &opensl_address_space, &opensl_thread_state,
+            std::vector<isomr::BionicFileMount>{{"/armr-wave", isomr::host::PathFromUtf8(wave_root), false}});
+    }
     isomr::NativeOpenSl opensl(
         &opensl_heap, &opensl_address_space,
-        isomr::NativeOpenSlMode::kTimedDiscard, &opensl_threads);
-    if (!opensl.RegisterImports(&opensl_imports, &import_error) ||
+        isomr::NativeOpenSlMode::kTimedDiscard, &opensl_threads, wave_files.get());
+    isomr::NativeAAudio aaudio(&opensl_address_space);
+    if (!aaudio.RegisterImports(&opensl_imports, &import_error) ||
+        !opensl.RegisterImports(&opensl_imports, &import_error) ||
         !opensl_imports.Register(
             "isomr_host_double",
             [](isomr::Aarch64ImportRegistry::Registers* registers,
@@ -1286,6 +1325,7 @@ int main() {
     std::uint64_t play_iid = 0;
     std::uint64_t buffer_iid = 0;
     std::uint64_t android_queue_iid = 0;
+    std::uint64_t volume_iid = 0;
     std::uint64_t configuration_iid = 0;
     if (!engine_iid_symbol || !volume_iid_symbol || !play_iid_symbol ||
         !buffer_iid_symbol || !android_queue_iid_symbol ||
@@ -1294,6 +1334,8 @@ int main() {
         opensl_imports.ResolveCallable("SL_IID_VOLUME") ||
         !opensl_heap.Read(*engine_iid_symbol, &engine_iid,
                           sizeof(engine_iid)) ||
+        !opensl_heap.Read(*volume_iid_symbol, &volume_iid, sizeof(volume_iid)) ||
+        volume_iid == 0 ||
         !opensl_heap.Read(*play_iid_symbol, &play_iid, sizeof(play_iid)) ||
         !opensl_heap.Read(*buffer_iid_symbol, &buffer_iid,
                           sizeof(buffer_iid)) ||
@@ -1357,6 +1399,9 @@ int main() {
             return std::pair<bool, std::uint64_t>{callbacks.valid(),
                                                   jit.GetRegister(0)};
         };
+    if (const char* failure = isomr::test::RunAAudioGuestSmoke(
+            opensl_heap, opensl_imports, guest_call)) return Fail(failure);
+    aaudio.Shutdown();
     const std::uint64_t output = opensl_heap.Allocate(8);
     const std::uint64_t interface_output = opensl_heap.Allocate(8);
     const std::uint64_t mix_output = opensl_heap.Allocate(8);
@@ -1409,6 +1454,13 @@ int main() {
         isomr::kSlResultSuccess)
         return Fail("opensl-output-mix-realize");
 
+    if (wave_files) {
+        if (const char* failure = isomr::test::RunFdWaveSmoke(
+                opensl_heap, *wave_files, opensl_imports, guest_call, engine_interface, output_mix,
+                kOpenSlCallback+8, wave_callback_count, wave_callback_caller,
+                wave_callback_context, wave_callback_event, wave_marker_count, wave_position_count))
+            return Fail(failure);
+    }
     struct OpenSlPointerPair {
         std::uint64_t locator;
         std::uint64_t format;
@@ -1423,17 +1475,17 @@ int main() {
     const std::uint64_t source_address = opensl_heap.Allocate(16);
     const std::uint64_t sink_locator_address = opensl_heap.Allocate(16);
     const std::uint64_t sink_address = opensl_heap.Allocate(16);
-    const std::uint64_t requested_iids_address = opensl_heap.Allocate(16);
-    const std::uint64_t required_iids_address = opensl_heap.Allocate(8);
-    const std::array<std::uint32_t, 2> queue_locator{0x800007bdU, 2};
+    const std::uint64_t requested_iids_address = opensl_heap.Allocate(24);
+    const std::uint64_t required_iids_address = opensl_heap.Allocate(12);
+    const std::array<std::uint32_t, 2> queue_locator{wave_files ? 6U : 0x800007bdU, 2};
     const std::array<std::uint32_t, 8> format{
         4, 2, 48000000, 32, 32, 3, 2, 3};
     const OpenSlPointerPair source{queue_locator_address, format_address};
     const OpenSlOutputMixLocator sink_locator{4, 0, output_mix};
     const OpenSlPointerPair sink{sink_locator_address, 0};
-    const std::array<std::uint64_t, 2> requested_iids{
-        buffer_iid, configuration_iid};
-    const std::array<std::uint32_t, 2> required_iids{1, 1};
+    const std::array<std::uint64_t, 3> requested_iids{
+        buffer_iid, configuration_iid, volume_iid};
+    const std::array<std::uint32_t, 3> required_iids{1, 1, 1};
     if (queue_locator_address == 0 || format_address == 0 ||
         source_address == 0 || sink_locator_address == 0 ||
         sink_address == 0 || requested_iids_address == 0 ||
@@ -1501,6 +1553,58 @@ int main() {
     if (guest_call(0x1020, arguments).second != isomr::kSlResultSuccess)
         return Fail("opensl-player-realize");
 
+    // Enter all volume slots through guest code. An SLmillibel getter writes
+    // exactly two bytes; an SLboolean getter writes four.
+    arguments = {};
+    arguments[0] = player;
+    arguments[1] = volume_iid;
+    arguments[2] = interface_output;
+    std::uint64_t volume_itf = 0, volume_table = 0;
+    if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(interface_output, &volume_itf, sizeof(volume_itf)) ||
+        !opensl_heap.Read(volume_itf, &volume_table, sizeof(volume_table)))
+        return Fail("opensl-get-volume-interface");
+    const auto volume_call = [&](std::size_t slot, std::uint64_t arg,
+                                 std::uint32_t expected) {
+        std::uint64_t target = 0;
+        if (!opensl_heap.Read(volume_table + slot * sizeof(target), &target,
+                              sizeof(target)) || target == 0) return false;
+        const auto result = guest_call(0x1000, {volume_itf, arg}, target);
+        return result.first && result.second == expected;
+    };
+    const auto volume_get = [&](std::size_t slot, std::uint32_t value) {
+        const std::uint64_t sentinel = 0xfefefefefefefefeULL;
+        std::uint64_t actual = 0;
+        const auto mask = slot == 4 || slot == 6 ? 0xffffffffULL : 0xffffULL;
+        return opensl_heap.Write(interface_output, &sentinel, sizeof(sentinel)) &&
+               volume_call(slot, interface_output, isomr::kSlResultSuccess) &&
+               opensl_heap.Read(interface_output, &actual, sizeof(actual)) &&
+               actual == ((sentinel & ~mask) | (value & mask));
+    };
+    if (!volume_get(1, 0) || !volume_get(2, 0) || !volume_get(4, 0) ||
+        !volume_call(0, static_cast<std::uint16_t>(-600), isomr::kSlResultSuccess) ||
+        !volume_call(0, 1, isomr::kSlResultParameterInvalid) ||
+        !volume_call(3, 1, isomr::kSlResultSuccess) ||
+        !volume_get(1, static_cast<std::uint16_t>(-600)) || !volume_get(4, 1) ||
+        !volume_call(0, 0, isomr::kSlResultSuccess) || !volume_get(4, 1) ||
+        !volume_call(3, 0, isomr::kSlResultSuccess) || !volume_get(4, 0) ||
+        !volume_call(1, 0, isomr::kSlResultParameterInvalid))
+        return Fail("opensl-volume-state-and-guest-widths");
+    // An older v1 plugin (or timed silent fallback) may legitimately lack
+    // stereo placement. A current plugin validates NULL and writes the
+    // exact SLboolean/SLpermille widths without overwriting adjacent bytes.
+    if (volume_call(8, 0, isomr::kSlResultParameterInvalid)) {
+        if (!volume_get(6, 0) || !volume_get(8, 0) ||
+            !volume_call(7, static_cast<std::uint16_t>(-1000), isomr::kSlResultSuccess) ||
+            !volume_get(8, static_cast<std::uint16_t>(-1000)) ||
+            !volume_call(5, 1, isomr::kSlResultSuccess) || !volume_get(6, 1) ||
+            !volume_call(5, 0, isomr::kSlResultSuccess) || !volume_get(6, 0) ||
+            !volume_call(7, 0, isomr::kSlResultSuccess) || !volume_get(8, 0))
+            return Fail("opensl-stereo-position-state-and-guest-widths");
+    } else if (!volume_call(8, 0, isomr::kSlResultFeatureUnsupported)) {
+        return Fail("opensl-stereo-position-backend-capability");
+    }
+
     const std::uint64_t play_output = opensl_heap.Allocate(8);
     const std::uint64_t queue_output = opensl_heap.Allocate(8);
     if (play_output == 0 || queue_output == 0)
@@ -1533,12 +1637,25 @@ int main() {
         return Fail("opensl-queue-register-callback");
     const std::uint64_t audio_buffer = opensl_heap.Allocate(3840);
     if (audio_buffer == 0) return Fail("opensl-audio-buffer-storage");
+    std::array<float,960> queue_marker{};
+    if (wave_files) {
+        for (std::size_t i=0; i<queue_marker.size(); i+=2) {
+            queue_marker[i]=0.3125f; queue_marker[i+1]=-0.625f;
+        }
+        if (!opensl_heap.Write(audio_buffer,queue_marker.data(),sizeof(queue_marker)))
+            return Fail("opensl-queue-marker-storage");
+    }
     arguments = {};
     arguments[0] = queue_interface;
     arguments[1] = audio_buffer;
     arguments[2] = 3840;
     if (guest_call(0x1020, arguments).second != isomr::kSlResultSuccess)
         return Fail("opensl-queue-enqueue");
+    if (wave_files) {
+        queue_marker.fill(0);
+        if (!opensl_heap.Write(audio_buffer,queue_marker.data(),sizeof(queue_marker)))
+            return Fail("opensl-queue-source-reuse");
+    }
     arguments = {};
     arguments[0] = play_interface;
     arguments[1] = 3;
@@ -1569,10 +1686,34 @@ int main() {
         return Fail("opensl-queue-state");
     arguments[0] = play_interface;
     arguments[1] = position_address;
-    if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
-        !opensl_heap.Read(position_address, &position, sizeof(position)) ||
-        position != 10)
-        return Fail("opensl-play-position");
+    // A queue callback releases guest buffer ownership; it need not mean
+    // the host output callback has rendered its final source frame yet.
+    const auto position_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        if (guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+            !opensl_heap.Read(position_address, &position, sizeof(position)) ||
+            position > 10)
+            return Fail("opensl-play-position");
+        if (position == 10) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < position_deadline);
+    if (position != 10) return Fail("opensl-play-position-timeout");
+    // OpenSL Clear resets the cumulative position and the queue state/index.
+    std::uint64_t queue_table = 0, clear_method = 0;
+    if (!opensl_heap.Read(queue_interface,&queue_table,sizeof(queue_table)) ||
+        !opensl_heap.Read(queue_table+8,&clear_method,sizeof(clear_method)) || clear_method == 0 ||
+        guest_call(0x1000, {queue_interface},clear_method).second != isomr::kSlResultSuccess ||
+        guest_call(0x1080, {queue_interface,queue_state_address}).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(queue_state_address,queue_state.data(),sizeof(queue_state)) ||
+        queue_state[0] != 0 || queue_state[1] != 0 ||
+        guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(position_address,&position,sizeof(position)) || position != 0)
+        return Fail("opensl-queue-clear-position-and-index");
+    if (guest_call(0x1020, {play_interface, 1}).second != isomr::kSlResultSuccess ||
+        guest_call(0x1040, arguments).second != isomr::kSlResultSuccess ||
+        !opensl_heap.Read(position_address, &position, sizeof(position)) || position != 0)
+        return Fail("opensl-play-stop-resets-position");
     isomr::Aarch64ImportRegistry::Registers invalid_player{};
     invalid_player[0] = 1;
     invalid_player[1] = player_output;
@@ -1597,8 +1738,25 @@ int main() {
         return Fail("opensl-object-method-rejects-interface-handle");
     arguments = {};
     arguments[0] = player;
-    if (!guest_call(0x1060, arguments).first)
+    if (wave_files) {
+        destroy_in_callback = [&] {
+            // Execute the actual ARM64 Destroy vtable thunk from inside the
+            // managed guest callback. Keep the stack live across host shutdown.
+            if (!guest_call(0x1060, {player}).first) return false;
+            callback_destroyed.set_value();
+            const bool ok = return_allowed.wait_for(std::chrono::seconds(4)) == std::future_status::ready;
+            self_destroy_returned.store(ok);
+            return ok;
+        };
+        if (guest_call(0x1040,{queue_interface,kOpenSlCallback+4,kCallbackContext}).second != isomr::kSlResultSuccess ||
+            guest_call(0x1020,{queue_interface,audio_buffer,3840}).second != isomr::kSlResultSuccess ||
+            guest_call(0x1020,{play_interface,3}).second != isomr::kSlResultSuccess ||
+            destroy_ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            return Fail("opensl-player-destroy-from-active-callback");
+    } else if (!guest_call(0x1060, arguments).first)
         return Fail("opensl-player-destroy-joins-callback");
+    if (!volume_call(3, 1, isomr::kSlResultParameterInvalid))
+        return Fail("opensl-volume-rejects-destroyed-player");
     arguments[0] = output_mix;
     if (!guest_call(0x1060, arguments).first)
         return Fail("opensl-output-mix-destroy");
@@ -1612,7 +1770,22 @@ int main() {
                                 &repeated_destroy, &import_error) ||
         import_error.find("invalid") == std::string::npos)
         return Fail("opensl-repeated-destroy");
-    if (!opensl.Shutdown(&import_error) ||
+    bool shutdown_ok = false;
+    if (wave_files) {
+        std::promise<void> shutdown_entered;
+        auto started = shutdown_entered.get_future();
+        auto closing = std::async(std::launch::async,[&] {
+            shutdown_entered.set_value();
+            return opensl.Shutdown(&import_error);
+        });
+        started.wait();
+        const bool stayed_open = closing.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout;
+        allow_return.set_value();
+        shutdown_ok = closing.get() && stayed_open && self_destroy_returned.load();
+        if (!shutdown_ok) return Fail("opensl-runtime-outlives-callback-destroy");
+        std::printf("ARMR_OPENSL_CALLBACK_DESTROY=pass\n");
+    } else { shutdown_ok = opensl.Shutdown(&import_error); }
+    if (!shutdown_ok ||
         !opensl_heap.Release(position_address, &import_error) ||
         !opensl_heap.Release(queue_state_address, &import_error) ||
         !opensl_heap.Release(audio_buffer, &import_error) ||
@@ -7710,7 +7883,7 @@ int main() {
     const bool profile_loaded =
         profile_runtime.Load(file.path(), &profile_error);
     if (!profile_loaded || profile_runtime.module_count() != 1 ||
-        profile_runtime.import_count() != isomr::test::kRuntimeImports ||
+        profile_runtime.import_count() != isomr::test::ExpectedRuntimeImports() ||
         profile_runtime.initializer_count() != 0 ||
         profile_runtime.entry_point() == 0) {
         std::fprintf(stderr,
@@ -7957,7 +8130,7 @@ int main() {
                 &substitution_profile_result, &substitution_profile_error);
         const bool sub_shutdown =
             substitution_profile_runtime.Shutdown(&substitution_profile_error);
-        if (!sub_load || sub_imports != isomr::test::kRuntimeImports + 1 || !sub_init || !sub_call ||
+        if (!sub_load || sub_imports != isomr::test::ExpectedRuntimeImports() + 1 || !sub_init || !sub_call ||
             substitution_profile_result != 141 || !sub_shutdown)
             return Fail("aarch64-profile-code-substitution-call");
     }
@@ -8227,7 +8400,7 @@ int main() {
     trap_profile_arguments[1] =
         0x4700000000ULL + isomr::test::kFixtureImportSlot;
     if (!trap_profile_runtime.Load(file.path(), &trap_profile_error) ||
-        trap_profile_runtime.import_count() != isomr::test::kRuntimeImports + 1 ||
+        trap_profile_runtime.import_count() != isomr::test::ExpectedRuntimeImports() + 1 ||
         !trap_profile_runtime.RunInitializers(&trap_profile_error) ||
         trap_profile_runtime.Call(trap_profile_runtime.entry_point(),
                                   trap_profile_arguments,
@@ -8506,11 +8679,21 @@ int main() {
             std::move(integrated_compatibility), &integrated_error) ||
         !integrated_runtime.Initialize(&integrated_error))
         return Fail("bionic-runtime-initialize");
+    {
+        // This native fixture has no verified Android manifest. The official
+        // NDK fallback is API FUTURE, not the emulated device SDK.
+        isomr::Aarch64ImportRegistry::Registers sdk{};
+        if (!integrated_runtime.imports().Dispatch(
+                "android_get_application_target_sdk_version", &sdk, &integrated_error) ||
+            sdk[0] != 10000)
+            return Fail("android-target-sdk-no-manifest");
+    }
     std::fprintf(stderr, "ISOMR_IMPORT_DIAG size=%zu symbols=%zu\n",
                  integrated_runtime.imports().size(),
                  integrated_runtime.imports().symbol_count());
-    if (integrated_runtime.imports().size() != isomr::test::kRuntimeImports ||
-        integrated_runtime.imports().symbol_count() != isomr::test::kRuntimeImports + 22 ||
+    if (!isomr::test::ImportNamesMatch(integrated_runtime.imports()) ||
+        integrated_runtime.imports().size() != isomr::test::ExpectedRuntimeImports() ||
+        integrated_runtime.imports().symbol_count() != isomr::test::ExpectedRuntimeImports() + 22 ||
         !integrated_runtime.imports().sealed() ||
         integrated_runtime.imports().Resolve("isomr_test_data") !=
             integrated_data_symbol ||
@@ -8558,6 +8741,7 @@ int main() {
                      integrated_error.c_str());
         return Fail("bionic-runtime-initialize");
     }
+    std::printf("ISOMR_NATIVE_IMPORT_MANIFEST=pass\n");
     const auto integrated_call =
         [&](std::string_view name, std::uint64_t first = 0,
             std::uint64_t second = 0,
@@ -10808,8 +10992,7 @@ int main() {
         return Fail("guest-jni-audio-buffer-property");
     constexpr char kBuildClass[] = "android/os/Build";
     constexpr char kBuildModelField[] = "MODEL";
-    constexpr std::array<std::uint16_t, 7> kBuildModelValue{
-        'P', 'i', 'x', 'e', 'l', ' ', '6'};
+    constexpr std::array<std::uint16_t, 4> kBuildModelValue{'A','R','M','R'};
     if (!integrated_runtime.heap().Write(*integrated_path, kBuildClass,
                                          sizeof(kBuildClass)) ||
         !integrated_runtime.heap().Write(*integrated_format + 64,
@@ -10877,27 +11060,26 @@ int main() {
         std::string_view value;
     };
     constexpr std::array<BuildStringFixture, 20> kBuildStringFields{{
-        {"android/os/Build", "MANUFACTURER", "Google"},
-        {"android/os/Build", "BRAND", "google"},
-        {"android/os/Build", "MODEL", "Pixel 6"},
-        {"android/os/Build", "DEVICE", "oriole"},
-        {"android/os/Build", "PRODUCT", "oriole"},
-        {"android/os/Build", "HARDWARE", "oriole"},
-        {"android/os/Build", "BOARD", "oriole"},
-        {"android/os/Build", "BOOTLOADER", "slider"},
+        {"android/os/Build", "MANUFACTURER", "ARMR"},
+        {"android/os/Build", "BRAND", "ARMR"},
+        {"android/os/Build", "MODEL", "ARMR"},
+        {"android/os/Build", "DEVICE", "ARMR"},
+        {"android/os/Build", "PRODUCT", "ARMR"},
+        {"android/os/Build", "HARDWARE", "ARMR"},
+        {"android/os/Build", "BOARD", "ARMR"},
+        {"android/os/Build", "BOOTLOADER", "unknown"},
         {"android/os/Build", "RADIO", "unknown"},
         {"android/os/Build", "SERIAL", "unknown"},
-        {"android/os/Build", "HOST", "android-build"},
-        {"android/os/Build", "USER", "android-build"},
-        {"android/os/Build", "ID", "AP3A.240805.005"},
-        {"android/os/Build", "DISPLAY", "AP3A.240805.005"},
-        {"android/os/Build", "TYPE", "user"},
-        {"android/os/Build", "TAGS", "release-keys"},
+        {"android/os/Build", "HOST", "unknown"},
+        {"android/os/Build", "USER", "unknown"},
+        {"android/os/Build", "ID", "ARMR"},
+        {"android/os/Build", "DISPLAY", "ARMR"},
+        {"android/os/Build", "TYPE", "unknown"},
+        {"android/os/Build", "TAGS", "unknown"},
         {"android/os/Build", "FINGERPRINT",
-         "google/oriole/oriole:15/AP3A.240805.005/12345678:user/"
-         "release-keys"},
+         "unknown"},
         {"android/os/Build$VERSION", "RELEASE", "15"},
-        {"android/os/Build$VERSION", "INCREMENTAL", "AP3A.240805.005"},
+        {"android/os/Build$VERSION", "INCREMENTAL", "ARMR"},
         {"android/os/Build$VERSION", "CODENAME", "REL"},
     }};
     for (const BuildStringFixture& build_string : kBuildStringFields) {
@@ -11710,18 +11892,47 @@ int main() {
         integrated_call("__isomr_jni_get_array_length",
                         *integrated_main_environment,
                         *integrated_byte_array_global) !=
-            kByteArrayInput.size() ||
-        integrated_call("__isomr_jni_new_byte_array",
+            kByteArrayInput.size())
+        return Fail("guest-jni-byte-array-alias");
+    // A Java-language error is a completed JNI dispatch plus a pending
+    // Throwable, not a native-emulation transport failure. Inspect and
+    // clear each exception before calling any unrelated JNI operation.
+    const auto expect_array_exception = [&](std::string_view name) {
+        if (integrated_call("__isomr_jni_exception_check",
+                            *integrated_main_environment) != 1)
+            return false;
+        const auto throwable = integrated_call("__isomr_jni_exception_occurred",
+                                                *integrated_main_environment);
+        if (!throwable || !*throwable ||
+            !integrated_call("__isomr_jni_exception_clear", *integrated_main_environment) ||
+            integrated_call("__isomr_jni_exception_check",
+                            *integrated_main_environment) != 0)
+            return false;
+        std::uint64_t clazz = 0;
+        std::string error;
+        return integrated_runtime.jni().CreateCompatibilityClassReference(
+                   name, &clazz, &error) && clazz &&
+               integrated_call("__isomr_jni_is_instance_of",
+                               *integrated_main_environment, *throwable, clazz) == 1 &&
+               integrated_call("__isomr_jni_delete_local_ref", *integrated_main_environment, *throwable) &&
+               integrated_call("__isomr_jni_delete_local_ref", *integrated_main_environment, clazz);
+    };
+    if (integrated_call("__isomr_jni_new_byte_array",
                         *integrated_main_environment,
-                        std::numeric_limits<std::uint32_t>::max()) ||
-        integrated_call("__isomr_jni_get_array_length",
+                        std::numeric_limits<std::uint32_t>::max()) != 0 ||
+        !expect_array_exception("java/lang/NegativeArraySizeException"))
+        return Fail("guest-jni-byte-array-negative-size");
+    if (integrated_call("__isomr_jni_get_array_length",
                         *integrated_main_environment,
-                        integrated_class.value_or(0)) ||
-        integrated_call("__isomr_jni_get_byte_array_region",
+                        integrated_class.value_or(0)))
+        return Fail("guest-jni-byte-array-invalid-class");
+    if (integrated_call("__isomr_jni_get_byte_array_region",
                         *integrated_main_environment,
                         *integrated_byte_array_global, 3, 2,
-                        *integrated_format + 248) ||
-        integrated_call("__isomr_jni_set_byte_array_region",
+                        *integrated_format + 248) != 0 ||
+        !expect_array_exception("java/lang/ArrayIndexOutOfBoundsException"))
+        return Fail("guest-jni-byte-array-region-bounds");
+    if (integrated_call("__isomr_jni_set_byte_array_region",
                         *integrated_main_environment,
                         *integrated_byte_array_global, 0, 1, 1) ||
         !integrated_call("__isomr_jni_delete_global_ref",
@@ -11795,10 +12006,12 @@ int main() {
         integrated_call("__isomr_jni_set_object_array_element",
                         *integrated_main_environment,
                         *integrated_object_array, 0,
-                        *object_array_class) ||
+                        *object_array_class) != 0 ||
+        !expect_array_exception("java/lang/ArrayStoreException") ||
         integrated_call("__isomr_jni_get_object_array_element",
                         *integrated_main_environment,
-                        *integrated_object_array, 3) ||
+                        *integrated_object_array, 3) != 0 ||
+        !expect_array_exception("java/lang/ArrayIndexOutOfBoundsException") ||
         integrated_runtime.jni().object_array_count() != 1)
         return Fail("guest-jni-object-array-create-elements");
     if (!integrated_call("__isomr_jni_delete_local_ref",
@@ -11858,7 +12071,7 @@ int main() {
         return Fail("guest-jni-object-array-retention-cleanup");
 
     constexpr char kJavaClassClass[] = "java/lang/Class";
-    constexpr char kProxyInterfaceClass[] = "com/example/Listener";
+    constexpr char kProxyInterfaceClass[] = "java/lang/Runnable";
     constexpr char kJniBridgeClass[] = "bitter/jnibridge/JNIBridge";
     constexpr char kNewInterfaceProxyMethod[] = "newInterfaceProxy";
     constexpr char kNewInterfaceProxySignature[] =
@@ -11932,7 +12145,7 @@ int main() {
         *new_interface_proxy_method == 0 ||
         !interface_proxy || *interface_proxy == 0 ||
         !integrated_runtime.jni().IsObjectReferenceOfType(
-            *interface_proxy, "Lcom/example/Listener;") ||
+            *interface_proxy, "Ljava/lang/Runnable;") ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment,
                          *interface_proxy) ||
@@ -12096,7 +12309,7 @@ int main() {
     constexpr char kLoadClassName[] = "loadClass";
     constexpr char kLoadClassSignature[] =
         "(Ljava/lang/String;)Ljava/lang/Class;";
-    constexpr char kLoadedClassName[] = "com/example/Loaded";
+    constexpr char kLoadedClassName[] = "java/lang/String";
     if (!integrated_runtime.heap().Write(*integrated_path,
                                          kClassLoaderName,
                                          sizeof(kClassLoaderName)) ||
@@ -12246,8 +12459,8 @@ int main() {
         integrated_runtime.jni().global_reference_count() != 0)
         return Fail("guest-jni-load-class-cleanup");
 
-    constexpr char kActivityClassName[] = "isomr/Activity";
-    constexpr char kIntentMethodName[] = "getIntentStringArrayExtra";
+    constexpr char kActivityClassName[] = "android/content/Intent";
+    constexpr char kIntentMethodName[] = "getStringArrayExtra";
     constexpr char kIntentMethodSignature[] =
         "(Ljava/lang/String;)[Ljava/lang/String;";
     constexpr char kIntentKey[] = "launch";
@@ -12282,7 +12495,7 @@ int main() {
             : std::nullopt;
     if (!integrated_activity_class || *integrated_activity_class == 0 ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/Activity;", &integrated_activity,
+            "Landroid/content/Intent;", &integrated_activity,
             &integrated_error) ||
         integrated_activity == 0 || !integrated_intent_key ||
         *integrated_intent_key == 0 || !integrated_intent_method ||
@@ -12329,7 +12542,7 @@ int main() {
         integrated_runtime.jni().class_reference_count() != 1)
         return Fail("guest-jni-intent-array-cleanup");
 
-    constexpr char kProfileActivityClassName[] = "isomr/ProfileActivity";
+    constexpr char kProfileActivityClassName[] = "android/app/Activity";
     constexpr char kGetSystemServiceName[] = "getSystemService";
     constexpr char kGetSystemServiceSignature[] =
         "(Ljava/lang/String;)Ljava/lang/Object;";
@@ -12367,7 +12580,7 @@ int main() {
     if (!integrated_profile_activity_class ||
         *integrated_profile_activity_class == 0 ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/ProfileActivity;", &integrated_profile_activity,
+            "Landroid/app/Activity;", &integrated_profile_activity,
             &integrated_error) ||
         integrated_profile_activity == 0 || !integrated_audio_service_name ||
         *integrated_audio_service_name == 0 ||
@@ -12443,11 +12656,22 @@ int main() {
                         *integrated_audio_manager,
                         *integrated_get_audio_property,
                         *integrated_format + 352);
-    if (!integrated_sample_rate_value ||
-        *integrated_sample_rate_value == 0 ||
-        integrated_call("__isomr_jni_get_string_length",
-                        *integrated_main_environment,
-                        *integrated_sample_rate_value) != 5)
+    // Compare decimal bytes to the actual device. A missing optional plugin,
+    // inactive callback period or disabled output has no invented default.
+    const auto property_matches = [&](std::optional<std::uint64_t> result, std::uint32_t selector) {
+        if (!result) return false;
+        const auto measured=isomr::HostAudioOutputProperty(selector);
+        if (!measured) return *result == 0;
+        if (!*result) return false;
+        const auto expected=std::to_string(measured);
+        const auto ptr=integrated_call("__isomr_jni_get_string_utf_chars",*integrated_main_environment,*result,0);
+        std::array<char,16> contents{};
+        if (!ptr || !*ptr || expected.size()+1>contents.size()) return false;
+        const bool ok=integrated_runtime.heap().Read(*ptr,contents.data(),expected.size()+1)
+                      && std::memcmp(contents.data(),expected.c_str(),expected.size()+1)==0;
+        return integrated_call("__isomr_jni_release_string_utf_chars",*integrated_main_environment,*result,*ptr).has_value() && ok;
+    };
+    if (!property_matches(integrated_sample_rate_value,0))
         return Fail("guest-jni-audio-property-value");
     if (!integrated_runtime.heap().Write(*integrated_format + 160,
                                          kFramesPerBufferPropertyValue,
@@ -12470,10 +12694,7 @@ int main() {
                         *integrated_audio_manager,
                         *integrated_get_audio_property,
                         *integrated_format + 352);
-    if (!integrated_frames_value || *integrated_frames_value == 0 ||
-        integrated_call("__isomr_jni_get_string_length",
-                        *integrated_main_environment,
-                        *integrated_frames_value) != 3)
+    if (!property_matches(integrated_frames_value,1))
         return Fail("guest-jni-audio-buffer-value");
     audio_service_argument = integrated_profile_activity;
     if (!integrated_runtime.heap().Write(*integrated_format + 320,
@@ -12535,29 +12756,29 @@ int main() {
     if (!integrated_method || *integrated_method == 0 ||
         integrated_runtime.jni().method_reference_count() != 11)
         return Fail("guest-jni-get-static-method-id");
-    const std::optional<std::uint64_t> integrated_object =
-        integrated_call("__isomr_jni_call_static_object_method_v",
+    if (integrated_call("__isomr_jni_call_static_object_method_v",
                         *integrated_main_environment, *integrated_class,
-                        *integrated_method, *integrated_format + 112);
-    if (!integrated_object || *integrated_object == 0 ||
-        integrated_runtime.jni().object_reference_count() != 1)
-        return Fail("guest-jni-call-static-object-method-v");
+                        *integrated_method, *integrated_format + 112) ||
+        integrated_runtime.jni().object_reference_count()!=0)
+        return Fail("guest-jni-unknown-static-object-refusal");
+    // This ordinary fixture Object is only a negative receiver for later
+    // validation. It is not a claimed result of the nonexistent Probe method.
+    std::uint64_t ordinary_wrong_receiver=0;
+    if (!integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
+            "Ljava/lang/Object;",&ordinary_wrong_receiver,&integrated_error)||
+        !ordinary_wrong_receiver||integrated_runtime.jni().object_reference_count()!=1)
+        return Fail("guest-jni-static-object-negative-receiver");
+    const std::optional<std::uint64_t> integrated_object=ordinary_wrong_receiver;
     isomr::Aarch64ImportRegistry::Registers static_void_registers{};
     static_void_registers[0] = *integrated_main_environment;
     static_void_registers[1] = *integrated_class;
     static_void_registers[2] = *integrated_method;
     static_void_registers[3] = *integrated_format + 112;
     std::string static_void_error;
-    // With no Java backend, an unimplemented static void method is a benign
-    // acknowledged stub (trace note, success) rather than a fatal
-    // not-supported diagnostic.
-    // With no Java backend, an unimplemented static void method is a benign
-    // acknowledged stub (success, result cleared) rather than a fatal
-    // not-supported diagnostic.
-    if (!integrated_runtime.imports().Dispatch(
+    // A reference-returning jmethodID cannot be invoked as void.
+    if (integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_void_method_v",
-            &static_void_registers, &static_void_error) ||
-        static_void_registers[0] != 0)
+            &static_void_registers, &static_void_error))
         return Fail("guest-jni-call-static-void-method-v-diagnostic");
     constexpr char kExceptionWriterClass[] =
         "com/king/core/UncaughtExceptionWriter";
@@ -12588,11 +12809,13 @@ int main() {
         !integrated_enable_method || *integrated_enable_method == 0 ||
         integrated_runtime.jni().class_reference_count() != 2 ||
         integrated_runtime.jni().method_reference_count() != 12 ||
-        integrated_call("__isomr_jni_call_static_void_method_v",
+        integrated_call("__isomr_jni_call_static_void_method_a",
                         *integrated_main_environment,
                         *integrated_exception_writer,
-                        *integrated_enable_method,
-                        *integrated_format + 112) != 0)
+                        *integrated_enable_method, 0) != 0 ||
+        integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=1 ||
+        !integrated_call("__isomr_jni_exception_clear",*integrated_main_environment) ||
+        integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=0)
         return Fail("guest-jni-call-static-void-method-v-enable");
     constexpr char kSetBuildIdMethod[] = "setBuildId";
     constexpr char kSetBuildIdSignature[] = "(Ljava/lang/String;)V";
@@ -12755,18 +12978,18 @@ int main() {
                         *integrated_haptic_class,
                         *integrated_format + 64,
                         *integrated_format + 112);
-    const std::uint64_t vibrate_overflow = 0x100000000ULL;
+    const std::uint64_t vibrate_negative = 0xffffffffULL;
     if (!integrated_vibrate_method || *integrated_vibrate_method == 0 ||
         !integrated_runtime.heap().Write(*integrated_format + 320,
-                                         &vibrate_overflow,
-                                         sizeof(vibrate_overflow)) ||
+                                         &vibrate_negative,
+                                         sizeof(vibrate_negative)) ||
         integrated_call("__isomr_jni_call_void_method_v",
                         *integrated_main_environment,
                         integrated_haptic_object,
                         *integrated_vibrate_method,
                         *integrated_format + 352) == 0)
         return Fail("guest-jni-haptics-vibrate-reject");
-    std::uint64_t vibrate_duration = 30;
+    std::uint64_t vibrate_duration = 0xa5a5a5a50000001eULL;
     if (!integrated_runtime.heap().Write(*integrated_format + 320,
                                          &vibrate_duration,
                                          sizeof(vibrate_duration)) ||
@@ -12917,11 +13140,11 @@ int main() {
             object_reference_count_before_bundle)
         return Fail("guest-jni-bundle-contains-key-cleanup");
 
-    constexpr char kActivityClass[] = "Landroid/app/Activity;";
+    constexpr char kViewClass[] = "Landroid/view/View;";
     constexpr char kKeepScreenOnMethod[] = "setKeepScreenOn";
     if (!integrated_runtime.heap().Write(*integrated_path,
-                                         kActivityClass,
-                                         sizeof(kActivityClass)) ||
+                                         kViewClass,
+                                         sizeof(kViewClass)) ||
         !integrated_runtime.heap().Write(*integrated_format + 64,
                                          kKeepScreenOnMethod,
                                          sizeof(kKeepScreenOnMethod)) ||
@@ -12932,7 +13155,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_keep_screen_class =
         integrated_call("__isomr_jni_find_class",
                         *integrated_main_environment, *integrated_path);
-    std::uint64_t integrated_activity_object = 0;
+    std::uint64_t integrated_view_object = 0;
     const std::optional<std::uint64_t> integrated_keep_screen_on_method =
         integrated_keep_screen_class &&
                 *integrated_keep_screen_class != 0
@@ -12946,9 +13169,9 @@ int main() {
     if (!integrated_keep_screen_class ||
         *integrated_keep_screen_class == 0 ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;",
-            &integrated_activity_object, &integrated_error) ||
-        integrated_activity_object == 0 ||
+            "Landroid/view/View;",
+            &integrated_view_object, &integrated_error) ||
+        integrated_view_object == 0 ||
         !integrated_keep_screen_on_method ||
         *integrated_keep_screen_on_method == 0 ||
         !integrated_runtime.heap().Write(*integrated_format + 320,
@@ -12956,7 +13179,7 @@ int main() {
                                          sizeof(keep_screen_on_argument)) ||
         integrated_call("__isomr_jni_call_void_method_v",
                         *integrated_main_environment,
-                        integrated_activity_object,
+                        integrated_view_object,
                         *integrated_keep_screen_on_method,
                         *integrated_format + 352) != 0 ||
         integrated_runtime.jni().keep_screen_on() != true)
@@ -12967,7 +13190,7 @@ int main() {
                                          sizeof(keep_screen_on_argument)) ||
         integrated_call("__isomr_jni_call_void_method_v",
                         *integrated_main_environment,
-                        integrated_activity_object,
+                        integrated_view_object,
                         *integrated_keep_screen_on_method,
                         *integrated_format + 352) != 0 ||
         integrated_runtime.jni().keep_screen_on() != false)
@@ -12988,7 +13211,7 @@ int main() {
     keep_screen_on_argument = 2;
     isomr::Aarch64ImportRegistry::Registers keep_screen_on_registers{};
     keep_screen_on_registers[0] = *integrated_main_environment;
-    keep_screen_on_registers[1] = integrated_activity_object;
+    keep_screen_on_registers[1] = integrated_view_object;
     keep_screen_on_registers[2] = *integrated_keep_screen_on_method;
     keep_screen_on_registers[3] = *integrated_format + 352;
     std::string keep_screen_on_error;
@@ -13003,6 +13226,27 @@ int main() {
             std::string::npos ||
         integrated_runtime.jni().keep_screen_on() != false)
         return Fail("guest-jni-keep-screen-on-rejection");
+    // The preceding screen-on contract is Android View's actual API.
+    // Later startup/input-map and popup profile operations take an explicit
+    // Activity; an unregistered TestActivity is not a proven subclass.
+    constexpr char kActivityClass[] = "Landroid/app/Activity;";
+    if (!integrated_call("__isomr_jni_delete_local_ref",
+                         *integrated_main_environment, integrated_view_object) ||
+        !integrated_call("__isomr_jni_delete_local_ref",
+                         *integrated_main_environment, *integrated_keep_screen_class) ||
+        !integrated_runtime.heap().Write(*integrated_path,
+                                         kActivityClass,
+                                         sizeof(kActivityClass)))
+        return Fail("guest-jni-keep-screen-on-cleanup");
+    const std::optional<std::uint64_t> integrated_void_state_activity_class =
+        integrated_call("__isomr_jni_find_class",
+                        *integrated_main_environment, *integrated_path);
+    std::uint64_t integrated_activity_object = 0;
+    if (!integrated_void_state_activity_class || *integrated_void_state_activity_class == 0 ||
+        !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
+            kActivityClass, &integrated_activity_object, &integrated_error) ||
+        integrated_activity_object == 0)
+        return Fail("guest-jni-typed-activity-setup");
     constexpr char kPopupFactoryClass[] =
         "com/king/usdk/popupwebview/internal/PopupFactory";
     constexpr char kPopupFactoryInitMethod[] = "initFactory";
@@ -13044,6 +13288,22 @@ int main() {
                               *integrated_popup_factory_method,
                               *integrated_format + 352)
             : std::nullopt;
+    // A local popup dialog path exists, but no external WebView factory.
+    if (!integrated_popup_factory || *integrated_popup_factory!=0 ||
+        integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=1)
+        return Fail("guest-jni-popup-factory-unavailable");
+    const auto popup_unavailable=integrated_call("__isomr_jni_exception_occurred",*integrated_main_environment);
+    constexpr char kPopupUnavailableType[]="java/lang/UnsupportedOperationException";
+    if (!popup_unavailable || !*popup_unavailable ||
+        !integrated_call("__isomr_jni_exception_clear",*integrated_main_environment) ||
+        !integrated_runtime.heap().Write(*integrated_path,kPopupUnavailableType,sizeof(kPopupUnavailableType)))
+        return Fail("guest-jni-popup-factory-exception");
+    const auto popup_unavailable_class=integrated_call("__isomr_jni_find_class",*integrated_main_environment,*integrated_path);
+    if (!popup_unavailable_class || !*popup_unavailable_class ||
+        integrated_call("__isomr_jni_is_instance_of",*integrated_main_environment,*popup_unavailable,*popup_unavailable_class)!=1 ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*popup_unavailable) ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*popup_unavailable_class))
+        return Fail("guest-jni-popup-factory-typed-unavailable");
     popup_factory_argument = *integrated_object;
     isomr::Aarch64ImportRegistry::Registers popup_factory_registers{};
     popup_factory_registers[0] = *integrated_main_environment;
@@ -13057,7 +13317,6 @@ int main() {
         *integrated_popup_factory_class == 0 ||
         !integrated_popup_factory_method ||
         *integrated_popup_factory_method == 0 ||
-        !integrated_popup_factory || *integrated_popup_factory == 0 ||
         !integrated_runtime.heap().Write(
             *integrated_format + 320, &popup_factory_argument,
             sizeof(popup_factory_argument)) ||
@@ -13106,9 +13365,6 @@ int main() {
             &popup_factory_registers, &popup_factory_error) ||
         popup_factory_error.find("PopupFactory activity is invalid") ==
             std::string::npos ||
-        !integrated_call("__isomr_jni_delete_local_ref",
-                         *integrated_main_environment,
-                         *integrated_popup_factory) ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment,
                          *integrated_popup_factory_class) ||
@@ -13300,7 +13556,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_input_map_method =
         integrated_call("__isomr_jni_get_method_id",
                         *integrated_main_environment,
-                        *integrated_keep_screen_class,
+                        *integrated_void_state_activity_class,
                         *integrated_format + 64,
                         *integrated_format + 112);
     if (!integrated_input_map_method || *integrated_input_map_method == 0 ||
@@ -13324,7 +13580,7 @@ int main() {
     const std::optional<std::uint64_t> integrated_startup_finished_method =
         integrated_call("__isomr_jni_get_method_id",
                         *integrated_main_environment,
-                        *integrated_keep_screen_class,
+                        *integrated_void_state_activity_class,
                         *integrated_format + 64,
                         *integrated_format + 112);
     if (!integrated_startup_finished_method ||
@@ -13368,7 +13624,7 @@ int main() {
                          integrated_activity_object) ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment,
-                         *integrated_keep_screen_class) ||
+                         *integrated_void_state_activity_class) ||
         integrated_runtime.jni().class_reference_count() != 1 ||
         integrated_runtime.jni().object_reference_count() != 1)
         return Fail("guest-jni-input-map-rejection-cleanup");
@@ -13738,6 +13994,19 @@ int main() {
                          *integrated_main_environment,
                          *integrated_google_play_class))
         return Fail("guest-jni-google-play-services-unavailable");
+    const auto consume_static_unavailable = [&]() {
+        if(integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=1)return false;
+        const auto ex=integrated_call("__isomr_jni_exception_occurred",*integrated_main_environment);
+        constexpr char name[]="java/lang/UnsupportedOperationException";
+        if(!ex||!*ex||!integrated_call("__isomr_jni_exception_clear",*integrated_main_environment)||
+           !integrated_runtime.heap().Write(*integrated_path,name,sizeof name))return false;
+        const auto clazz=integrated_call("__isomr_jni_find_class",*integrated_main_environment,*integrated_path);
+        return clazz&&*clazz&&
+            integrated_call("__isomr_jni_is_instance_of",*integrated_main_environment,*ex,*clazz)==1&&
+            integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*ex).has_value()&&
+            integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*clazz).has_value()&&
+            integrated_call("__isomr_jni_exception_check",*integrated_main_environment)==0;
+    };
     constexpr char kAppInstallTimeClass[] =
         "com/king/usdk/adinfo/AppInstallTimeProvider";
     constexpr char kGetInstallTimeMethod[] = "getInstallTimeMsts";
@@ -13755,7 +14024,7 @@ int main() {
                                          kAppInstallTimeSignature,
                                          sizeof(kAppInstallTimeSignature)) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;", &integrated_install_time_activity,
+            "Landroid/app/Activity;", &integrated_install_time_activity,
             &install_time_error) ||
         !integrated_runtime.heap().Write(*integrated_format + 320,
                                          &integrated_install_time_activity,
@@ -13783,6 +14052,7 @@ int main() {
                         *integrated_install_time_class,
                         *integrated_install_time_method,
                         *integrated_format + 352) != 0 ||
+        !consume_static_unavailable() ||
         !integrated_runtime.jni().ReleaseCompatibilityLocalReference(
             integrated_install_time_activity, &install_time_error) ||
         !integrated_call("__isomr_jni_delete_local_ref",
@@ -13820,7 +14090,7 @@ int main() {
                         *integrated_main_environment,
                         *integrated_debug_class,
                         *integrated_get_pss_method,
-                        *integrated_format + 352) != 0)
+                        *integrated_format + 352) != 0 || !consume_static_unavailable())
         return Fail("guest-jni-debug-get-pss-result");
     constexpr char kGetPssWrongSignature[] = "(I)J";
     if (!integrated_runtime.heap().Write(*integrated_format + 112,
@@ -13844,13 +14114,11 @@ int main() {
         *integrated_get_pss_wrong_signature;
     get_pss_wrong_signature_registers[3] = *integrated_format + 352;
     std::string get_pss_wrong_signature_error;
-    // The Debug.getPss special case matches ()J only; a mismatched (I)J
-    // signature falls through to the no-backend acknowledged stub.
-    if (!integrated_runtime.imports().Dispatch(
+    // The exact ()J method does not authorize a different descriptor.
+    if (integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_long_method_v",
             &get_pss_wrong_signature_registers,
-            &get_pss_wrong_signature_error) ||
-        get_pss_wrong_signature_registers[0] != 0)
+            &get_pss_wrong_signature_error))
         return Fail("guest-jni-debug-get-pss-wrong-signature");
     constexpr char kGetNativeHeapSizeMethod[] = "getNativeHeapSize";
     if (!integrated_runtime.heap().Write(*integrated_format + 64,
@@ -13877,13 +14145,12 @@ int main() {
         *integrated_get_native_heap_size;
     get_native_heap_size_registers[3] = *integrated_format + 352;
     std::string get_native_heap_size_error;
-    // Unimplemented static long calls are acknowledged stubs under the
-    // no-backend contract; the class local ref still needs cleanup.
+    // Android memory accounting is explicitly unavailable.
     if (!integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_long_method_v",
             &get_native_heap_size_registers,
             &get_native_heap_size_error) ||
-        get_native_heap_size_registers[0] != 0 ||
+        get_native_heap_size_registers[0] != 0 || !consume_static_unavailable() ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment,
                          *integrated_debug_class))
@@ -13941,22 +14208,24 @@ int main() {
                               *integrated_package_version_method,
                               *integrated_format + 352)
             : std::nullopt;
-    if (!integrated_package_version_method ||
-        *integrated_package_version_method == 0 ||
-        !integrated_package_version || *integrated_package_version == 0 ||
-        integrated_call("__isomr_jni_get_string_length",
-                        *integrated_main_environment,
-                        *integrated_package_version) != 5 ||
-        !integrated_call("__isomr_jni_delete_local_ref",
-                         *integrated_main_environment,
-                         *integrated_package_version) ||
-        !integrated_call("__isomr_jni_delete_local_ref",
-                         *integrated_main_environment,
-                         integrated_context) ||
-        !integrated_call("__isomr_jni_delete_local_ref",
-                         *integrated_main_environment,
-                         *integrated_callstack_utils))
-        return Fail("guest-jni-package-version-state");
+    if (!integrated_package_version_method || !*integrated_package_version_method ||
+        !integrated_package_version || *integrated_package_version!=0 ||
+        integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=1)
+        return Fail("guest-jni-package-version-no-manifest");
+    const auto version_unavailable=integrated_call("__isomr_jni_exception_occurred",*integrated_main_environment);
+    constexpr char kVersionUnavailableType[]="java/lang/UnsupportedOperationException";
+    if (!version_unavailable||!*version_unavailable ||
+        !integrated_call("__isomr_jni_exception_clear",*integrated_main_environment) ||
+        !integrated_runtime.heap().Write(*integrated_path,kVersionUnavailableType,sizeof(kVersionUnavailableType)))
+        return Fail("guest-jni-package-version-exception");
+    const auto version_unavailable_class=integrated_call("__isomr_jni_find_class",*integrated_main_environment,*integrated_path);
+    if (!version_unavailable_class||!*version_unavailable_class ||
+        integrated_call("__isomr_jni_is_instance_of",*integrated_main_environment,*version_unavailable,*version_unavailable_class)!=1 ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*version_unavailable) ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*version_unavailable_class) ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,integrated_context) ||
+        !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*integrated_callstack_utils))
+        return Fail("guest-jni-package-version-typed-unavailable");
     constexpr char kThreadCallstacksMethod[] = "getThreadsCallstacks";
     constexpr char kThreadCallstacksSignature[] =
         "()[Ljava/lang/String;";
@@ -14061,7 +14330,7 @@ int main() {
     std::uint64_t integrated_default_directory_activity = 0;
     std::uint64_t integrated_default_directory_wrong_object = 0;
     if (!integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;",
+            "Landroid/app/Activity;",
             &integrated_default_directory_activity, &integrated_error) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
             "Ljava/lang/Object;",
@@ -15285,16 +15554,44 @@ int main() {
         !integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_float_method_v",
             &output_volume_registers, &output_volume_error) ||
-        output_volume_registers[0] != *integrated_main_environment ||
         output_volume_registers.vector[0][1] != 0)
         return Fail("guest-jni-hardware-output-volume-dispatch");
-    const float integrated_output_volume = std::bit_cast<float>(
-        static_cast<std::uint32_t>(
-            output_volume_registers.vector[0][0]));
-    if (!std::isfinite(integrated_output_volume) ||
-        integrated_output_volume < 0.0f ||
-        integrated_output_volume > 1.0f)
-        return Fail("guest-jni-hardware-output-volume-range");
+    // The native Windows endpoint can be queried only when present; Linux
+    // has no hardware-endpoint query here. Unavailability must be a typed
+    // exception, not a synthetic silent or unity-gain hardware result.
+    if (integrated_call("__isomr_jni_exception_check", *integrated_main_environment) == 1) {
+        const auto thrown = integrated_call("__isomr_jni_exception_occurred",
+            *integrated_main_environment);
+        if (!thrown || *thrown==0 || output_volume_registers.vector[0][0]!=0 ||
+            !integrated_call("__isomr_jni_exception_clear", *integrated_main_environment))
+            return Fail("guest-jni-hardware-output-volume-unavailable");
+        constexpr char kEndpointUnavailableException[]="java/lang/UnsupportedOperationException";
+        if (!integrated_runtime.heap().Write(*integrated_path,
+                kEndpointUnavailableException,sizeof(kEndpointUnavailableException)))
+            return Fail("guest-jni-hardware-output-volume-exception-input");
+        const auto endpoint_unavailable_class=integrated_call("__isomr_jni_find_class",
+            *integrated_main_environment,*integrated_path);
+        if (!endpoint_unavailable_class || !*endpoint_unavailable_class ||
+            integrated_call("__isomr_jni_is_instance_of",*integrated_main_environment,
+                *thrown,*endpoint_unavailable_class)!=1 ||
+            !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*thrown) ||
+            !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,
+                *endpoint_unavailable_class) ||
+            integrated_call("__isomr_jni_exception_check",*integrated_main_environment)!=0)
+            return Fail("guest-jni-hardware-output-volume-typed-unavailable");
+    } else {
+#ifndef _WIN32
+        return Fail("guest-jni-hardware-output-volume-unavailable-on-linux");
+#else
+        const float integrated_output_volume = std::bit_cast<float>(
+            static_cast<std::uint32_t>(output_volume_registers.vector[0][0]));
+        if (output_volume_registers[0] != *integrated_main_environment ||
+            !std::isfinite(integrated_output_volume) ||
+            integrated_output_volume < 0.0f ||
+            integrated_output_volume > 1.0f)
+            return Fail("guest-jni-hardware-output-volume-range");
+#endif
+    }
     constexpr char kAudioFloatMethod[] = "GetVolume";
     if (!integrated_runtime.heap().Write(
             *integrated_format + 64, kAudioFloatMethod,
@@ -15316,13 +15613,13 @@ int main() {
         integrated_audio_float_method.value_or(0);
     audio_float_registers[3] = *integrated_format + 352;
     std::string audio_float_error;
-    // With no Java backend an unimplemented float method returns the JNI
-    // zero default rather than aborting; the refs still need cleanup.
+    // An unimplemented scalar no longer returns a successful zero.
     if (!integrated_audio_float_method ||
         *integrated_audio_float_method == 0 ||
-        !integrated_runtime.imports().Dispatch(
+        integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_float_method_v", &audio_float_registers,
             &audio_float_error) ||
+        audio_float_error.find("unsupported native JNI wide method")==std::string::npos ||
         !integrated_runtime.jni().ReleaseCompatibilityLocalReference(
             integrated_audio_session_object, &integrated_error) ||
         !integrated_call("__isomr_jni_delete_local_ref",
@@ -15400,6 +15697,8 @@ int main() {
     if (!integrated_asset || *integrated_asset == 0 ||
         integrated_call("AAsset_getLength64", *integrated_asset) !=
             asset_bytes.size() ||
+        integrated_call("AAsset_getLength", *integrated_asset) !=
+            asset_bytes.size() ||
         integrated_call("AAsset_getRemainingLength64", *integrated_asset) !=
             asset_bytes.size() ||
         integrated_call("AAsset_read", *integrated_asset,
@@ -15410,9 +15709,11 @@ int main() {
         integrated_runtime.files().open_file_count() != 1)
         return Fail("bionic-assets-open-close");
     std::array<std::uint8_t, 3> integrated_asset_seek_bytes{};
-    if (integrated_call("AAsset_seek64", *integrated_asset,
+    if (integrated_call("AAsset_seek", *integrated_asset,
                         static_cast<std::uint64_t>(-2LL), 1) != 2 ||
         integrated_call("AAsset_getRemainingLength64", *integrated_asset) !=
+            asset_bytes.size() - 2 ||
+        integrated_call("AAsset_getRemainingLength", *integrated_asset) !=
             asset_bytes.size() - 2 ||
         integrated_call("AAsset_read", *integrated_asset,
                         *integrated_allocation + 8, 2) != 2 ||
@@ -15672,7 +15973,7 @@ int main() {
                         *integrated_main_environment,
                         *integrated_advertising_id,
                         *integrated_advertising_received,
-                        *integrated_format + 352) != 1 ||
+                        *integrated_format + 352) != 0 ||
         !integrated_runtime.jni().ReleaseCompatibilityLocalReference(
             integrated_advertising_activity, &advertising_error) ||
         !integrated_call("__isomr_jni_delete_local_ref",
@@ -15736,7 +16037,7 @@ int main() {
         !integrated_runtime.jni().CreateCompatibilityStringReference(
             kAnalyticsKey, &integrated_analytics_key, &analytics_error) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;", &integrated_analytics_activity,
+            "Landroid/app/Activity;", &integrated_analytics_activity,
             &analytics_error))
         return Fail("guest-jni-analytics-request-input");
     const std::optional<std::uint64_t> integrated_analytics_class =
@@ -15915,7 +16216,7 @@ int main() {
                                          kFirebaseInitSignature,
                                          sizeof(kFirebaseInitSignature)) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;", &integrated_firebase_activity,
+            "Landroid/app/Activity;", &integrated_firebase_activity,
             &firebase_error))
         return Fail("guest-jni-firebase-init-input");
     const std::optional<std::uint64_t> integrated_firebase_class =
@@ -16046,7 +16347,7 @@ int main() {
                                          kReferrerFetchSignature,
                                          sizeof(kReferrerFetchSignature)) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;", &integrated_referrer_activity,
+            "Landroid/app/Activity;", &integrated_referrer_activity,
             &referrer_error))
         return Fail("guest-jni-referrer-fetch-input");
     const std::optional<std::uint64_t> integrated_referrer_class =
@@ -16145,7 +16446,7 @@ int main() {
                                          kReferrerFetchSignature,
                                          sizeof(kReferrerFetchSignature)) ||
         !integrated_runtime.jni().CreateCompatibilityTypedObjectReference(
-            "Lisomr/TestActivity;", &integrated_web_view_activity,
+            "Landroid/app/Activity;", &integrated_web_view_activity,
             &web_view_error))
         return Fail("guest-jni-web-view-user-agent-input");
     const std::optional<std::uint64_t> integrated_web_view_class =
@@ -16309,12 +16610,10 @@ int main() {
     device_internet_registers[2] = *integrated_device_internet_reachable;
     device_internet_registers[3] = *integrated_format + 352;
     device_error.clear();
-    // A provenance-mismatched static boolean call is a benign stub (success,
-    // result zero) when no Java backend runs the target.
-    if (!integrated_runtime.imports().Dispatch(
+    // A mismatched class is never a successful static call.
+    if (integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_boolean_method_v",
-            &device_internet_registers, &device_error) ||
-        device_internet_registers[0] != 0)
+            &device_internet_registers, &device_error))
         return Fail("guest-jni-device-internet-reachable-provenance");
     constexpr char kDeviceNetworkTypeMethod[] = "getNetworkTypeCached";
     constexpr char kIntMethodSignature[] = "()I";
@@ -16337,19 +16636,17 @@ int main() {
                         *integrated_main_environment,
                         *integrated_device_class,
                         *integrated_device_network_type,
-                        *integrated_format + 352) != 1)
+                        *integrated_format + 352) != 0 || !consume_static_unavailable())
         return Fail("guest-jni-device-network-type-result");
     isomr::Aarch64ImportRegistry::Registers device_network_registers{};
     device_network_registers[0] = *integrated_main_environment;
     device_network_registers[1] = *integrated_class;
     device_network_registers[2] = *integrated_device_network_type;
     device_network_registers[3] = *integrated_format + 352;
-    // Provenance-mismatched static calls are benign stubs (success, zero
-    // result) when no Java backend runs the target.
-    if (!integrated_runtime.imports().Dispatch(
+    // A mismatched class must be refused.
+    if (integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_int_method_v",
-            &device_network_registers, &device_error) ||
-        device_network_registers[0] != 0)
+            &device_network_registers, &device_error))
         return Fail("guest-jni-device-network-type-provenance");
     constexpr char kNetworkClass[] = "com/king/network/Network";
     constexpr char kNetworkReachableMethod[] = "isInternetReachable";
@@ -16387,10 +16684,9 @@ int main() {
     network_reachable_registers[2] = *integrated_network_reachable;
     network_reachable_registers[3] = *integrated_format + 352;
     device_error.clear();
-    if (!integrated_runtime.imports().Dispatch(
+    if (integrated_runtime.imports().Dispatch(
             "__isomr_jni_call_static_boolean_method_v",
             &network_reachable_registers, &device_error) ||
-        network_reachable_registers[0] != 0 ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment,
                          *integrated_network_class))
@@ -16576,8 +16872,22 @@ int main() {
                         *integrated_main_environment,
                         integrated_cloud_storage_object,
                         *integrated_cloud_storage_clear_key,
-                        *integrated_format + 352) != 0)
-        return Fail("guest-jni-cloud-storage-clear-key-neutral");
+                        *integrated_format + 352) != 0 ||
+        integrated_call("__isomr_jni_exception_check", *integrated_main_environment) != 1)
+        return Fail("guest-jni-cloud-storage-clear-key-unavailable");
+    const auto clear_key_error=integrated_call("__isomr_jni_exception_occurred", *integrated_main_environment);
+    if(!clear_key_error || !*clear_key_error ||
+       !integrated_call("__isomr_jni_exception_clear", *integrated_main_environment))
+        return Fail("guest-jni-cloud-storage-clear-key-pending");
+    constexpr char kUnavailableCloudException[]="java/lang/UnsupportedOperationException";
+    if(!integrated_runtime.heap().Write(*integrated_path,kUnavailableCloudException,sizeof(kUnavailableCloudException)))
+        return Fail("guest-jni-cloud-storage-exception-input");
+    const auto unavailable_cloud_class=integrated_call("__isomr_jni_find_class",*integrated_main_environment,*integrated_path);
+    if(!unavailable_cloud_class || !*unavailable_cloud_class ||
+       integrated_call("__isomr_jni_is_instance_of",*integrated_main_environment,*clear_key_error,*unavailable_cloud_class)!=1 ||
+       !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*clear_key_error) ||
+       !integrated_call("__isomr_jni_delete_local_ref",*integrated_main_environment,*unavailable_cloud_class))
+        return Fail("guest-jni-cloud-storage-clear-key-typed-exception");
     isomr::Aarch64ImportRegistry::Registers clear_key_receiver_registers{};
     clear_key_receiver_registers[0] = *integrated_main_environment;
     clear_key_receiver_registers[1] = *integrated_object;
@@ -17131,12 +17441,45 @@ int main() {
     integrated_runtime.jni().ResetHttpObservationEvents();
     if (!integrated_runtime.jni().http_observation_events().empty())
         return Fail("guest-jni-http-observation-reset-final");
-    const std::optional<std::uint64_t> integrated_instance_object =
-        integrated_call("__isomr_jni_call_object_method_v",
+    // An arbitrary method ID still exists as compatibility metadata, but
+    // executing it cannot manufacture a return-type object. Preserve the
+    // positive reference lifetime check using an actual Java String method.
+    if (integrated_call("__isomr_jni_call_object_method_v",
                         *integrated_main_environment, *integrated_object,
-                        *integrated_instance_method,
-                        *integrated_format + 112);
-    if (!integrated_instance_object || *integrated_instance_object == 0 ||
+                        *integrated_instance_method, *integrated_format + 112) ||
+        integrated_runtime.jni().object_reference_count() != 1)
+        return Fail("guest-jni-unknown-object-method-refusal");
+    constexpr char kObjectStringClass[] = "java/lang/String";
+    constexpr char kObjectStringName[] = "toString";
+    constexpr char kObjectStringSig[] = "()Ljava/lang/String;";
+    if (!integrated_runtime.heap().Write(*integrated_path,
+            kObjectStringClass, sizeof(kObjectStringClass)) ||
+        !integrated_runtime.heap().Write(*integrated_format + 64,
+            kObjectStringName, sizeof(kObjectStringName)) ||
+        !integrated_runtime.heap().Write(*integrated_format + 80,
+            kObjectStringSig, sizeof(kObjectStringSig)) ||
+        !integrated_runtime.heap().Write(*integrated_format + 112,
+            kEmptyVaList.data(), kEmptyVaList.size()))
+        return Fail("guest-jni-object-method-input");
+    auto object_string_class = integrated_call("__isomr_jni_find_class",
+        *integrated_main_environment, *integrated_path);
+    auto object_string_method = object_string_class
+        ? integrated_call("__isomr_jni_get_method_id", *integrated_main_environment,
+              *object_string_class, *integrated_format + 64, *integrated_format + 80)
+        : std::nullopt;
+    std::uint64_t original_string = 0;
+    if (!object_string_method || !*object_string_method ||
+        !integrated_runtime.jni().CreateCompatibilityStringReference(
+            "JNI lifetime", &original_string, &integrated_error))
+        return Fail("guest-jni-object-method-setup");
+    const auto integrated_instance_object = integrated_call("__isomr_jni_call_object_method_v",
+        *integrated_main_environment, original_string, *object_string_method,
+        *integrated_format + 112);
+    if (!integrated_instance_object || !*integrated_instance_object ||
+        integrated_call("__isomr_jni_is_same_object", *integrated_main_environment,
+                        original_string, *integrated_instance_object) != 1 ||
+        !integrated_call("__isomr_jni_delete_local_ref", *integrated_main_environment, original_string) ||
+        !integrated_call("__isomr_jni_delete_local_ref", *integrated_main_environment, *object_string_class) ||
         integrated_runtime.jni().object_reference_count() != 2)
         return Fail("guest-jni-call-object-method-v");
     const std::optional<std::uint64_t> integrated_global_object =
@@ -17252,6 +17595,23 @@ int main() {
         integrated_call("__isomr_jni_from_reflected_method",
                         *integrated_main_environment, reflected_string))
         return Fail("guest-jni-reflected-method-behavior");
+
+    // Exercise the registered JNI wrappers, not just the Rust frame encoder.
+    // String.length creates no JNI references: a change in live guest heap
+    // count here means a temporary call frame escaped its dispatch.
+    const auto live_before_jni_calls = integrated_runtime.heap().allocation_count();
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        if (integrated_call("__isomr_jni_call_int_method",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method) != 5 ||
+            integrated_call("__isomr_jni_call_int_method_a",
+                            *integrated_main_environment, reflected_string,
+                            *reflected_length_method, 0) != 5)
+            return Fail("guest-jni-adapter-scalar-loop");
+    }
+    if (integrated_runtime.heap().allocation_count() != live_before_jni_calls)
+        return Fail("guest-jni-adapter-frame-lifetime");
+    std::puts("ISOMR_GUEST_JNI argument-frames=64 direct=32 array=32 live-allocation-delta=0");
 
     const std::size_t reflected_owner_object_count =
         integrated_runtime.jni().object_reference_count();
@@ -17409,9 +17769,7 @@ int main() {
         integrated_call("__isomr_jni_get_object_field",
                         *integrated_main_environment, package_info_object,
                         *version_name_field);
-    if (!version_name || *version_name == 0 ||
-        integrated_call("__isomr_jni_get_string_length",
-                        *integrated_main_environment, *version_name) != 5 ||
+    if (!version_name || *version_name != 0 ||
         integrated_call("__isomr_jni_get_int_field",
                         *integrated_main_environment, package_info_object,
                         *version_code_field) != 0 ||
@@ -17427,8 +17785,6 @@ int main() {
                         *integrated_format + 112))
         return Fail("guest-jni-instance-field-behavior");
     if (!integrated_call("__isomr_jni_delete_local_ref",
-                         *integrated_main_environment, *version_name) ||
-        !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment, package_info_object) ||
         !integrated_call("__isomr_jni_delete_local_ref",
                          *integrated_main_environment, *package_info_class) ||
@@ -19119,17 +19475,17 @@ int main() {
     std::puts("ISOMR_BIONIC_LOG print=aarch64-variadic bounded-format tag=guest-copy sink=stderr return=length provenance=checked");
     std::puts("ISOMR_GUEST_JNI tables=vm-8 env-233 reserved-null=pass per-thread=distinct");
     std::puts("ISOMR_GUEST_JNI methods=GetEnv-GetVersion-FindClass-NewGlobalRef-DeleteGlobalRef-DeleteLocalRef-IsSameObject-NewLocalRef-GetObjectClass-NewObjectV-NewString-GetStringLength-GetStringChars-ReleaseStringChars-NewStringUTF-GetStringUTFLength-GetStringUTFChars-ReleaseStringUTFChars-GetArrayLength-NewByteArray-GetByteArrayElements-ReleaseByteArrayElements-GetByteArrayRegion-SetByteArrayRegion-GetMethodID-CallObjectMethodV-CallBooleanMethodV-CallFloatMethodV-CallVoidMethodV-GetStaticMethodID-CallStaticObjectMethodV-CallStaticBooleanMethodV-CallStaticIntMethodV-CallStaticLongMethodV-CallStaticVoidMethodV-GetStaticFieldID-GetStaticObjectField-GetStaticIntField-RegisterNatives-UnregisterNatives-GetJavaVM-ExceptionOccurred-ExceptionCheck-ExceptionClear-FatalErrorDiagnostic");
-    std::puts("ISOMR_GUEST_JNI reflected=FromReflectedMethod-slot7-ToReflectedMethod-slot9 roundtrip=pass static-provenance=checked instance-fields=GetFieldID-slot94-GetObjectField-slot95-GetIntField-slot100 PackageInfo.versionName=1.2.3-versionCode=0 provenance=checked CallIntMethodV=slot50 String.length=5 provenance=checked cleanup=pass");
+    std::puts("ISOMR_GUEST_JNI reflected=FromReflectedMethod-slot7-ToReflectedMethod-slot9 roundtrip=pass static-provenance=checked instance-fields=GetFieldID-slot94-GetObjectField-slot95-GetIntField-slot100 empty-PackageInfo.versionName=null-versionCode=0 provenance=checked CallIntMethodV=slot50 String.length=5 provenance=checked cleanup=pass");
     std::puts("ISOMR_GUEST_JNI RegisterNatives=slot215 lp64-array=24-byte transactional=replace-generation duplicate-invalid-no-partial class-ref-independent opaque-handle UnregisterNatives=slot216 class-scoped-idempotent-stale-removed cleanup=pass");
-    std::puts("ISOMR_GUEST_JNI CallVoidMethodV=slot62 Thread.setName=current-win32-thread-utf8 HapticManager.external-display-haptics=boolean-state,vibrate=jint-reject-then-count Activity.keep-screen-on=boolean-state,startup-loading-finished=observed-lifecycle-state input-map-provider=initialized AppNotRespondingTaskProcessor.scheduleTaskOnUiThread=validated-local-request-no-android-looper,setActive=boolean-state AdsPlatformAbstraction=setActivity-identity-clear,initNetworkListener-local-pointer-state,uninit=local-state-cleared AdsHttp.resetHttpInstance=validated-local-request-no-transport GoogleBillingLibGlue.connect=requested-no-service,disconnect=cleared-no-service FacebookSdkWrapper.tearDown=validated-null-or-correlation-no-sdk Braze.configure=validated-local-state-no-transport,disconnect=local-state-cleared NotificationTokenProvider.disconnect=local-state-recorded-no-transport push-and-local-notifications.cancelAllNotifications=separate-local-requests-no-transport push-notifications.disconnect=local-state-cleared local-notifications.disconnect=local-state-cleared LocalNotification.schedule=validated-metadata-no-transport DeviceImpl=start-stop-screen-info-state PlatformBridge.removeSplashScreen=guest-ready-state CloudStorage.ClearKey=neutral-key-receiver-provenance HttpManager.addHeader=local-header-state HttpManager.executeTask=execution-requested-no-network HttpManager.cancelTask=local-cancellation-id-no-network HttpManager.shutDown=local-state-cleared-no-network observation=bounded-http-api-only-owner-thread-ring provenance=checked reject=nonboolean,activity,pointer");
+    std::puts("ISOMR_GUEST_JNI CallVoidMethodV=slot62 Thread.setName=current-win32-thread-utf8 HapticManager.external-display-haptics=boolean-state,vibrate=negative-jint-refused-then-count View.keep-screen-on=local-boolean-request,startup-loading-finished=observed-lifecycle-state input-map-provider=initialized AppNotRespondingTaskProcessor.scheduleTaskOnUiThread=validated-local-request-no-android-looper,setActive=boolean-state AdsPlatformAbstraction=setActivity-identity-clear,initNetworkListener-local-pointer-state,uninit=local-state-cleared AdsHttp.resetHttpInstance=validated-local-request-no-transport GoogleBillingLibGlue.connect=requested-no-service,disconnect=cleared-no-service FacebookSdkWrapper.tearDown=validated-null-or-correlation-no-sdk Braze.configure=validated-local-state-no-transport,disconnect=local-state-cleared NotificationTokenProvider.disconnect=local-state-recorded-no-transport push-and-local-notifications.cancelAllNotifications=separate-local-requests-no-transport push-notifications.disconnect=local-state-cleared local-notifications.disconnect=local-state-cleared LocalNotification.schedule=validated-metadata-no-transport DeviceImpl=start-stop-screen-info-state PlatformBridge.removeSplashScreen=guest-ready-state CloudStorage.ClearKey=unavailable-exception-key-receiver-provenance HttpManager.addHeader=local-header-state HttpManager.executeTask=execution-requested-no-network HttpManager.cancelTask=local-cancellation-id-no-network HttpManager.shutDown=local-state-cleared-no-network observation=bounded-http-api-only-owner-thread-ring provenance=checked reject=nonboolean,activity,pointer");
     std::puts("ISOMR_GUEST_JNI CallBooleanMethodV=slot38 HapticManager.hasVibrator=false AdsPlatformAbstraction=isClassAvailable-false-no-android-sdk,isInternetPermissionGranted-false-no-network AudioSessionHandler.IsUsingDeviceSpeaker=false-no-mobile-route AdvertisingInfo.valid-limit-tracking=false NotificationTokenProviderModule.push-supported=false-no-google-play-services,push-enabled=false-no-transport provenance=checked fail-closed=unknown");
-    std::puts("ISOMR_GUEST_JNI CallFloatMethodV=slot56 table=exact AudioSessionHandler.GetHardwareOutputVolume=win32-core-audio-range-s0-abi receiver-method-va-list-provenance=checked named-fail-closed");
+    std::puts("ISOMR_GUEST_JNI CallFloatMethodV=slot56 table=exact AudioSessionHandler.GetHardwareOutputVolume=actual-win32-endpoint-or-typed-unavailable receiver-method-va-list-provenance=checked named-fail-closed");
     std::puts("ISOMR_GUEST_JNI CallStaticBooleanMethodV=slot118 Device.isTablet=false DeviceImpl.isInternetReachableCached=false-no-network-backend Network.isInternetReachable=false-no-network-backend GameLib.isInMultiWindowMode=false GooglePlayServices.isAvailable=false AdvertisingId.received=true provenance=checked reject=backend");
     std::puts("ISOMR_GUEST_JNI CallStaticLongMethodV=slot133 AppInstallTimeProvider.install-update=unavailable-zero Activity-provenance=checked Debug.getPss=0-kb provenance=checked reject=backend fail-closed=unknown");
     std::puts("ISOMR_GUEST_JNI CallStaticIntMethodV=slot130 DeviceImpl.getNetworkTypeCached=category-1 class-provenance=checked fail-closed=unknown");
-    std::puts("ISOMR_GUEST_JNI CallStaticObjectMethodV=AndroidCallstackUtils.getPackageVersionName-context string=1.2.3 DefaultFileSystem.getDefaultAppDirectory-activity=/data-guest-path Braze.ForcedIGPOrientation.valueOf=validated-owned-enum provenance=checked reject=backend,context,activity");
+    std::puts("ISOMR_GUEST_JNI CallStaticObjectMethodV=AndroidCallstackUtils.getPackageVersionName-manifest-unavailable-typed-exception DefaultFileSystem.getDefaultAppDirectory-activity=/data-guest-path Braze.ForcedIGPOrientation.valueOf=validated-owned-enum provenance=checked reject=backend,context,activity");
     std::puts("ISOMR_GUEST_JNI local-reference-owner=per-attached-thread cross-thread=reject detach=release globals=cross-thread-preserved");
-    std::puts("ISOMR_GUEST_JNI CallStaticVoidMethodV=slot142 UncaughtExceptionWriter.enable-neutral-setBuildId-state=pass GameLib.orientation=update-init-4bool-state GameLib.setupPlatform=5int-state FFBaseSdk.init=neutral-state AdvertisingId=opaque-register-neutral-request AnalyticsReceiver=validated-local-request FirebaseAnalytics=local-init-collection-disabled-disconnect-cleared ReferrerProvider=validated-local-request-clear-state WebViewHelper=validated-user-agent-request checked-diagnostic=pass reject=backend,nonbool");
+    std::puts("ISOMR_GUEST_JNI CallStaticVoidMethodV=slot142 UncaughtExceptionWriter.enable-unavailable-setBuildId-state=pass GameLib.orientation=update-init-4bool-state GameLib.setupPlatform=5int-state FFBaseSdk.init=neutral-state AdvertisingId=opaque-register-neutral-request AnalyticsReceiver=validated-local-request FirebaseAnalytics=local-init-collection-disabled-disconnect-cleared ReferrerProvider=validated-local-request-clear-state WebViewHelper=validated-user-agent-request checked-diagnostic=pass reject=backend,nonbool");
     std::puts("ISOMR_GUEST_JNI NewObjectV=slot29 identity=pass provenance=pass reject=8");
     std::puts("ISOMR_GUEST_JNI NewLocalRef=slot25 object-class-null identity=pass reject=2 cleanup=pass");
     std::puts("ISOMR_GUEST_JNI NewString=slot163 utf16=pass empty=pass reject=4 cleanup=pass");
@@ -19140,11 +19496,11 @@ int main() {
     std::puts("ISOMR_GUEST_JNI CallObjectMethodV=intent-string-array neutral-null=pass reject=2 cleanup=pass");
     std::puts("ISOMR_GUEST_JNI CallStaticObjectMethodV=AndroidCallstackUtils.getThreadsCallstacks-empty-owned-string-array identity=global-preserved unbacked=reject cleanup=pass");
     std::puts("ISOMR_GUEST_JNI CallObjectMethodV=getSystemService-audio AudioManager=pass reject=2 cleanup=pass");
-    std::puts("ISOMR_GUEST_JNI CallObjectMethodV=getProperty-output-audio rate=48000 frames=256 reject=1 cleanup=pass");
+    std::puts("ISOMR_GUEST_JNI CallObjectMethodV=getProperty-output-audio measured-or-unavailable reject=1 cleanup=pass");
     std::puts("ISOMR_GUEST_JNI CallObjectMethodV=CloudStorage.Load fresh-null key-receiver-provenance=checked cleanup=pass");
     std::puts("ISOMR_GUEST_JNI CallObjectMethodV=HttpManager.createTask local-task-state-no-network args=J,I,String,I,Z,HttpHeaders,byte-array provenance=checked reject=boolean,body cleanup=pass");
     std::puts("ISOMR_GUEST_JNI ExceptionOccurred=slot15 none=pass reject=1");
-    std::puts("ISOMR_GUEST_JNI static-field=slots144,145,150 SDK_INT=35 BUILD_STRINGS=20-stable AUDIO_SERVICE=audio OUTPUT_AUDIO_PROPERTIES=strings provenance=pass reject=10 cleanup=pass");
+    std::puts("ISOMR_GUEST_JNI static-field=slots144,145,150 SDK_INT=35 BUILD_STRINGS=20-compatibility-identity AUDIO_SERVICE=audio OUTPUT_AUDIO_PROPERTIES=strings provenance=pass reject=10 cleanup=pass");
     std::puts("ISOMR_GUEST_JNI reject=version-unimplemented cleanup=pass");
     std::puts("ISOMR_NATIVE_GUEST_JNI=pass");
     std::puts("ISOMR_BIONIC_PROCESS getpid=win32-process-id uid-euid-gid-egid=app10000 strerror-r=bounded-known-unknown-erange34 getpagesize=4096 getauxval=hwcap0-pagesize4096-clktck100 unknown=errno2 sysconf=pagesize4096-clktck100-physical-pages-win32 unknown=errno22 syscall178=gettid syscall270=self-process-vm-readv-bounded getenv=controlled-empty host-hidden");

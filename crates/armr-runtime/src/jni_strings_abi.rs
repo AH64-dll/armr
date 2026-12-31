@@ -59,6 +59,37 @@ extern "C" fn armr_string_call(
     .unwrap_or(0)
 }
 #[no_mangle]
+extern "C" fn armr_string_region(
+    refs: &Store,
+    mem: &Space,
+    locals: &Mutex<Locals>,
+    thread: u64,
+    slot: u32,
+    reference: u64,
+    start: i32,
+    len: i32,
+    destination: u64,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if !matches!(slot, 220 | 221) {
+            return 0;
+        }
+        let Ok(guard) = locals.lock() else {
+            return 0;
+        };
+        crate::jni::strings::region(
+            refs,
+            mem,
+            &guard,
+            thread,
+            reference,
+            slot == 221,
+            [start as u64, len as u64, destination],
+        )
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
 extern "C" fn armr_string_count(refs: &Store, utf: i32) -> usize {
     catch_unwind(|| refs.strings.count(utf != 0)).unwrap_or(0)
 }

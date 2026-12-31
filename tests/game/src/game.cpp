@@ -6,14 +6,40 @@
 // tests/game/run.sh reads that file; it also contains "DONE" when the game
 // got through its last frame.
 
-#include <GLES2/gl2.h>
+#include <GLES3/gl31.h>
+#include "configuration_probe.hpp"
+#include "gles_pipeline.hpp"
+#include "gles_draw_buffers.hpp"
+#include "raster_state_probe.hpp"
+#include "gles_textures.hpp"
+#include "ndk_image_probe.hpp"
+#include "gles_shader_source_probe.hpp"
+#include "gles_compressed.hpp"
+#include "gles_sync.hpp"
+#include "egl_fence.hpp"
+#include "audio_track_probe.hpp"
+#include "audio_track_builder_probe.hpp"
+#include "media_player_probe.hpp"
+#include "opensl_mount_probe.hpp"
+#include "gles_buffers.hpp"
+#include "egl_contract.hpp"
+#include "guest_eventfd.hpp"
+#include "guest_kernel_wait.hpp"
+#include "guest_syscall.hpp"
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
 #include <android/log.h>
+#include <android/api-level.h>
 #include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
+#include "play_services_probe.hpp"
+#include "bundle_probe.hpp"
+#include "broadcast_probe.hpp"
+#include "builder_fluent_probe.hpp"
+#include "uri_probe.hpp"
 #include <link.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -41,6 +67,22 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "context_dir_probe.hpp"
+#include "preferences_map_probe.hpp"
+#include "file_constructor_probe.hpp"
+#include "jni_reference_probe.hpp"
+#include "jni_asset_stream_probe.hpp"
+#include "jni_primitive_probe.hpp"
+#include "jni_buffer_view.hpp"
+#include "jni_static_float.hpp"
+#include "jni_system_arraycopy.hpp"
+#include "jni_static_scalar.hpp"
+#include "jni_static_fields.hpp"
+#include "jni_nonvirtual.hpp"
+#include "jni_monitor.hpp"
+#include "jni_geometry.hpp"
+#include "jni_string_methods.hpp"
 
 namespace {
 
@@ -309,7 +351,30 @@ void CheckFileMappings() {
     close(file);
 }
 
-void CheckFiles() {
+// Optional owned diagnostic workload: enabled only by a marker inside this
+// demo's own data directory. It does not run during ordinary gameplay.
+void CheckFragmentedMappings(){
+    FILE* marker=fopen("/data/armr-profile-mappings","rb");if(!marker)return;fclose(marker);
+    constexpr size_t page=4096,count=257;
+    auto* root=static_cast<unsigned char*>(mmap(nullptr,count*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
+    if(root==MAP_FAILED){Check("mmap-fragment-benchmark",false);return;}
+    bool ok=true; for(size_t i=0;i<count;++i)root[i*page]=static_cast<unsigned char>((i*17+3)%251);
+    for(size_t i=1;i<count;i+=2)ok=mprotect(root+i*page,page,PROT_READ)==0&&ok;
+    const auto begin=std::chrono::steady_clock::now();
+    for(unsigned j=0;j<768;++j) {
+       size_t i=1+2*(j%128);
+       ok=mprotect(root+i*page,page,PROT_READ|PROT_WRITE)==0&&ok;
+       ok=root[i*page]==static_cast<unsigned char>((i*17+3)%251)&&ok;
+       ok=mprotect(root+i*page,page,PROT_READ)==0&&ok;
+    }
+    auto usec=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
+    ok=mprotect(root,count*page,PROT_READ|PROT_WRITE)==0&&ok;
+    for(size_t i=0;i<count;++i)ok=root[i*page]==static_cast<unsigned char>((i*17+3)%251)&&ok;
+    ok=munmap(root,count*page)==0&&ok;
+    __android_log_print(ANDROID_LOG_INFO,"armrtest","ARMR_MAP_BENCH pages=257 switches=1536 wall_us=%lld",static_cast<long long>(usec));
+    Check("mmap-fragment-benchmark",ok);
+}
+void CheckFiles(JNIEnv* env) {
     mkdir("/data/save", 0700);
     FILE* file = fopen("/data/save/slot1.bin", "wb");
     bool ok = file != nullptr;
@@ -328,6 +393,7 @@ void CheckFiles() {
     if (descriptor >= 0) close(descriptor);
     Check("save-file", ok);
     CheckFileMappings();
+    CheckFragmentedMappings();
 
     char line[64] = {};
     file = fopen("/app/assets/hello.txt", "r");
@@ -351,25 +417,101 @@ void CheckFiles() {
     }
     Check("packaged-mapping", ok);
 
-    // Without a Java activity, ARMR adopts the first manager identity.
-    AAssetManager* manager = reinterpret_cast<AAssetManager*>(&line);
+    auto mc=env->FindClass("android/content/res/AssetManager");
+    auto ctor=mc?env->GetMethodID(mc,"<init>","()V"):nullptr;
+    auto object=ctor?env->NewObject(mc,ctor):nullptr;
+    AAssetManager* manager=object?AAssetManager_fromJava(env,object):nullptr;
+    Check("ndk-asset-manager-provenance",manager!=nullptr&&!env->ExceptionCheck());
+    armr_testgame::CheckNdkPngAsset(manager,Check);
     AAsset* asset = AAssetManager_open(manager, "hello.txt", AASSET_MODE_STREAMING);
     constexpr char expected[] = "hello from the package\n";
     constexpr off64_t length = sizeof(expected) - 1;
     const void* buffer = nullptr;
+    static_assert(sizeof(off_t) == 8 && sizeof(off_t) == sizeof(off64_t));
     ok = asset && AAsset_getLength64(asset) == length &&
+         AAsset_getLength(asset) == length &&
          AAsset_read(asset, line, 5) == 5 && memcmp(line, expected, 5) == 0 &&
          (buffer = AAsset_getBuffer(asset)) != nullptr &&
          memcmp(buffer, expected, length) == 0 &&
          AAsset_getRemainingLength64(asset) == length - 5 &&
+         AAsset_getRemainingLength(asset) == length - 5 &&
          AAsset_seek64(asset, 1, SEEK_END) == -1 &&
-         AAsset_seek64(asset, -1, SEEK_END) == length - 1 &&
-         AAsset_read(asset, line, 1) == 1 && line[0] == '\n';
+         AAsset_seek(asset, 1, SEEK_END) == -1 &&
+         AAsset_getRemainingLength(asset) == length - 5 &&
+         AAsset_seek(asset, -1, SEEK_END) == length - 1 &&
+         AAsset_getRemainingLength64(asset) == 1 &&
+         AAsset_read(asset, line, 1) == 1 && line[0] == '\n' &&
+         AAsset_seek64(asset, 0, SEEK_SET) == 0 &&
+         AAsset_getRemainingLength(asset) == length;
     if (asset) AAsset_close(asset);
     Check("ndk-asset", ok);
     asset = AAssetManager_open(manager, "../assets/hello.txt", AASSET_MODE_UNKNOWN);
     Check("ndk-asset-traversal", asset == nullptr);
     if (asset) AAsset_close(asset);
+
+    // Real extracted member names, not a synthetic asset array.
+    AAssetDir* dir=manager?AAssetManager_openDir(manager,"catalog"):nullptr;
+    const char* filenames[]={"alpha.txt","compressed.txt","zeta.txt","موج 🎮.txt"};
+    ok=dir!=nullptr;
+    if(dir) {
+        for(const char* expected_name:filenames) {
+            const char* item=AAssetDir_getNextFileName(dir);
+            ok=ok&&item&&!strcmp(item,expected_name);
+        }
+        ok=ok&&!AAssetDir_getNextFileName(dir)&&!AAssetDir_getNextFileName(dir);
+        AAssetDir_rewind(dir);
+        const char* first=AAssetDir_getNextFileName(dir);
+        ok=ok&&first&&!strcmp(first,filenames[0]);
+        AAssetDir_close(dir);
+    }
+    Check("ndk-asset-directory-sorted-files-rewind",ok);
+    dir=manager?AAssetManager_openDir(manager,""):nullptr;
+    const char* first=dir?AAssetDir_getNextFileName(dir):nullptr;
+    ok=first&&!strcmp(first,"hello.txt")&&!AAssetDir_getNextFileName(dir);
+    if(dir)AAssetDir_close(dir);
+    dir=manager?AAssetManager_openDir(manager,"catalog/missing"):nullptr;
+    ok=ok&&dir&&!AAssetDir_getNextFileName(dir);
+    if(dir)AAssetDir_close(dir);
+    Check("ndk-asset-root-and-missing-directory",ok &&
+        AAssetManager_openDir(manager,"../")==nullptr);
+
+    // STORED assets provide an independent read-only file descriptor. The
+    // original AAsset's nonzero cursor, and both fd cursors, remain separate.
+    asset=manager?AAssetManager_open(manager,"hello.txt",AASSET_MODE_STREAMING):nullptr;
+    off64_t start64=-7,len64=-8;
+    off_t start=-7,len=-8;
+    int fd64=-1, fd=-1;
+    ok=asset&&AAsset_isAllocated(asset)==0&&AAsset_seek64(asset,5,SEEK_SET)==5;
+    if(ok) {
+        fd64=AAsset_openFileDescriptor64(asset,&start64,&len64);
+        fd=AAsset_openFileDescriptor(asset,&start,&len);
+        ok=fd64>=0&&fd>=0&&fd!=fd64&&start==0&&start64==0&&len==length&&len64==length
+            && AAsset_getRemainingLength64(asset)==length-5;
+        off64_t canary=123;
+        ok=ok&&AAsset_openFileDescriptor64(asset,&canary,&canary)==-1&&canary==123;
+    }
+    if(asset) {
+        ok=ok&&AAsset_getBuffer(asset)&&AAsset_isAllocated(asset)!=0;
+        AAsset_close(asset);
+    }
+    char a[24]{}, b[24]{};
+    ok=ok&&read(fd64,a,2)==2&&lseek(fd64,0,SEEK_CUR)==2
+       &&read(fd,b,length)==length&&!memcmp(b,expected,length)
+       &&read(fd64,a+2,length-2)==length-2&&!memcmp(a,expected,length)
+       &&write(fd,b,1)==-1;
+    if(fd64>=0)close(fd64);
+    if(fd>=0)close(fd);
+    Check("ndk-asset-stored-fd-independent",ok);
+
+    asset=manager?AAssetManager_open(manager,"catalog/compressed.txt",AASSET_MODE_STREAMING):nullptr;
+    start64=123;len64=456;
+    memset(line,0,sizeof(line));
+    ok=asset&&AAsset_openFileDescriptor64(asset,&start64,&len64)==-1&&start64==123&&len64==456
+       &&AAsset_read(asset,line,11)==11&&!memcmp(line,"compressed!",11);
+    if(asset)AAsset_close(asset);
+    Check("ndk-asset-compressed-stream-not-fd",ok);
+    if(object)env->DeleteLocalRef(object);
+    if(mc)env->DeleteLocalRef(mc);
 }
 
 // ---- sound ----------------------------------------------------------------
@@ -385,22 +527,51 @@ void OnBufferDone(SLAndroidSimpleBufferQueueItf done, void*) {
     (*done)->Enqueue(done, tone[played % 2], sizeof(tone[0]));
 }
 
+bool HasSlObjectState(SLObjectItf obj, SLuint32 expected) {
+    struct { SLuint32 before, value, after; } row{0xaaaa5555,0xdeadbeef,0x5555aaaa};
+    return obj && (*obj)->GetState && (*obj)->GetState(obj,&row.value)==SL_RESULT_SUCCESS &&
+        row.before==0xaaaa5555 && row.value==expected && row.after==0x5555aaaa;
+}
 bool StartSound() {
     for (int index = 0; index < 1764; ++index)
         tone[index / 882][index % 882] = static_cast<int16_t>(
             6000 * sin(index * 2 * M_PI * 440 / 44100));
-    SLEngineItf engine;
-    if (slCreateEngine(&engine_object, 0, nullptr, 0, nullptr, nullptr) !=
-            SL_RESULT_SUCCESS ||
-        (*engine_object)->Realize(engine_object, SL_BOOLEAN_FALSE) !=
-            SL_RESULT_SUCCESS ||
-        (*engine_object)->GetInterface(engine_object, SL_IID_ENGINE,
-                                       &engine) != SL_RESULT_SUCCESS ||
-        (*engine)->CreateOutputMix(engine, &mix_object, 0, nullptr, nullptr) !=
-            SL_RESULT_SUCCESS ||
-        (*mix_object)->Realize(mix_object, SL_BOOLEAN_FALSE) !=
-            SL_RESULT_SUCCESS)
+    SLEngineItf engine = nullptr;
+    // Android apps may request an optional mixer effect and continue dry.
+    // An InterfaceID is a 16-byte value; callers need not retain its pointer.
+    const SLInterfaceID_ copied_engine = *SL_IID_ENGINE;
+    const SLInterfaceID_ expected_engine = {0x8d97c260, 0xddd4, 0x11db, 0x958f,
+        {0x00, 0x02, 0xa5, 0xd5, 0xc5, 0x1b}};
+    Check("opensl-engine-public-uuid", !memcmp(&copied_engine,&expected_engine,16));
+    if (slCreateEngine(&engine_object, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return false;
+    Check("opensl-engine-created-state", HasSlObjectState(engine_object,SL_OBJECT_STATE_UNREALIZED));
+    const auto async_status=(*engine_object)->Realize(engine_object,SL_BOOLEAN_TRUE);
+    Check("opensl-async-realize-not-simulated", async_status==SL_RESULT_FEATURE_UNSUPPORTED &&
+          HasSlObjectState(engine_object,SL_OBJECT_STATE_UNREALIZED));
+    if ((*engine_object)->Realize(engine_object, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS)
         return false;
+    Check("opensl-engine-realized-state", HasSlObjectState(engine_object,SL_OBJECT_STATE_REALIZED));
+    Check("opensl-object-no-output", (*engine_object)->GetState &&
+          (*engine_object)->GetState(engine_object,nullptr)==SL_RESULT_PARAMETER_INVALID);
+    const bool copied = (*engine_object)->GetInterface(engine_object, &copied_engine, &engine) ==
+        SL_RESULT_SUCCESS && engine;
+    Check("opensl-stack-copy-iid", copied);
+    if (!copied) return false;
+    const SLInterfaceID mix_ids[] = {SL_IID_ENVIRONMENTALREVERB, SL_IID_PRESETREVERB};
+    const SLboolean optional[] = {SL_BOOLEAN_FALSE, SL_BOOLEAN_FALSE};
+    const SLboolean required[] = {SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE};
+    SLObjectItf refused = engine_object;
+    const auto refused_status = (*engine)->CreateOutputMix(engine, &refused, 2, mix_ids, required);
+    Check("opensl-required-unimplemented-mix-fails", refused_status == SL_RESULT_FEATURE_UNSUPPORTED && !refused);
+    if (refused_status == SL_RESULT_SUCCESS && refused) (*refused)->Destroy(refused);
+    const bool dry = (*engine)->CreateOutputMix(engine, &mix_object, 2, mix_ids, optional) == SL_RESULT_SUCCESS &&
+        mix_object && (*mix_object)->Realize(mix_object, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS;
+    Check("opensl-optional-effects-dry-mix", dry);
+    if (!dry) return false;
+    Check("opensl-mix-realized-state",HasSlObjectState(mix_object,SL_OBJECT_STATE_REALIZED));
+    SLEnvironmentalReverbItf reverb = reinterpret_cast<SLEnvironmentalReverbItf>(engine);
+    Check("opensl-dry-mix-no-fake-effect", (*mix_object)->GetInterface(mix_object, mix_ids[0], &reverb) ==
+          SL_RESULT_FEATURE_UNSUPPORTED && !reverb);
     SLDataLocator_AndroidSimpleBufferQueue in_place = {
         SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
     SLDataFormat_PCM format = {SL_DATAFORMAT_PCM,
@@ -413,26 +584,89 @@ bool StartSound() {
     SLDataSource source = {&in_place, &format};
     SLDataLocator_OutputMix out_place = {SL_DATALOCATOR_OUTPUTMIX, mix_object};
     SLDataSink sink = {&out_place, nullptr};
-    const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE};
-    const SLboolean needed[] = {SL_BOOLEAN_TRUE};
-    return (*engine)->CreateAudioPlayer(engine, &player_object, &source, &sink,
-                                        1, ids, needed) == SL_RESULT_SUCCESS &&
-           (*player_object)->Realize(player_object, SL_BOOLEAN_FALSE) ==
-               SL_RESULT_SUCCESS &&
-           (*player_object)->GetInterface(player_object, SL_IID_PLAY, &play) ==
-               SL_RESULT_SUCCESS &&
-           (*player_object)
-                   ->GetInterface(player_object,
-                                  SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue) ==
-               SL_RESULT_SUCCESS &&
-           (*queue)->RegisterCallback(queue, OnBufferDone, nullptr) ==
-               SL_RESULT_SUCCESS &&
-           (*queue)->Enqueue(queue, tone[0], sizeof(tone[0])) ==
-               SL_RESULT_SUCCESS &&
-           (*queue)->Enqueue(queue, tone[1], sizeof(tone[1])) ==
-               SL_RESULT_SUCCESS &&
-           (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) ==
-               SL_RESULT_SUCCESS;
+    armr_testgame::CheckOpenSlMounted(engine,sink,Check);
+    const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION, SL_IID_VOLUME};
+    const SLboolean needed[] = {SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE};
+    SLObjectItf wrong_object = mix_object;
+    const SLInterfaceID wrong_ids[] = {&copied_engine};
+    const auto wrong_status = (*engine)->CreateAudioPlayer(engine, &wrong_object, &source, &sink, 1,
+                                                            wrong_ids, required);
+    Check("opensl-player-cannot-expose-engine", wrong_status == SL_RESULT_FEATURE_UNSUPPORTED && !wrong_object);
+    if (wrong_status == SL_RESULT_SUCCESS && wrong_object) (*wrong_object)->Destroy(wrong_object);
+    // An actual second engine cannot publish a player on the first engine's
+    // output mix. A retired engine interface stays mapped but is not live.
+    SLObjectItf other_object = nullptr;
+    SLEngineItf other_engine = nullptr;
+    const bool other = slCreateEngine(&other_object, 0, nullptr, 0, nullptr, nullptr) == SL_RESULT_SUCCESS &&
+        (*other_object)->Realize(other_object, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS &&
+        (*other_object)->GetInterface(other_object, SL_IID_ENGINE, &other_engine) == SL_RESULT_SUCCESS;
+    SLObjectItf cross = mix_object;
+    const auto foreign_status = other
+        ? (*other_engine)->CreateAudioPlayer(other_engine, &cross, &source, &sink, 3, ids, needed)
+        : SL_RESULT_INTERNAL_ERROR;
+    Check("opensl-cross-engine-mix-refused", other && foreign_status == SL_RESULT_PRECONDITIONS_VIOLATED &&
+        cross == nullptr);
+    if (other && foreign_status == SL_RESULT_SUCCESS && cross)
+        (*cross)->Destroy(cross);
+    if (other_object) (*other_object)->Destroy(other_object);
+    SLObjectItf stale_mix = mix_object;
+    const auto stale_status = other ? (*other_engine)->CreateOutputMix(other_engine, &stale_mix, 0, nullptr, nullptr)
+                                    : SL_RESULT_INTERNAL_ERROR;
+    Check("opensl-retired-engine-interface", other && stale_status == SL_RESULT_PARAMETER_INVALID &&
+        stale_mix == nullptr);
+
+    if ((*engine)->CreateAudioPlayer(engine, &player_object, &source, &sink,
+                                    3, ids, needed) != SL_RESULT_SUCCESS)
+        return false;
+    Check("opensl-player-created-state",HasSlObjectState(player_object,SL_OBJECT_STATE_UNREALIZED));
+    SLPlayItf early_play = nullptr;
+    const bool implicit = (*player_object)->GetInterface(player_object, SL_IID_PLAY, &early_play) ==
+        SL_RESULT_SUCCESS && early_play &&
+        (*early_play)->SetPlayState(early_play, SL_PLAYSTATE_PLAYING) == SL_RESULT_PRECONDITIONS_VIOLATED;
+    Check("opensl-pre-realize-ownership", implicit);
+    SLAndroidConfigurationItf configuration = nullptr;
+    const SLuint32 chosen_mode = SL_ANDROID_PERFORMANCE_POWER_SAVING;
+    const SLuint32 invalid_mode = 99;
+    SLuint32 config_size = sizeof(SLuint32), stored_mode = 0;
+    const bool configured = (*player_object)->GetInterface(player_object, SL_IID_ANDROIDCONFIGURATION, &configuration) ==
+        SL_RESULT_SUCCESS && configuration &&
+        (*configuration)->SetConfiguration(configuration, SL_ANDROID_KEY_PERFORMANCE_MODE, &chosen_mode, sizeof(chosen_mode)) ==
+        SL_RESULT_SUCCESS &&
+        (*configuration)->SetConfiguration(configuration, SL_ANDROID_KEY_PERFORMANCE_MODE, &invalid_mode, sizeof(invalid_mode)) ==
+        SL_RESULT_PARAMETER_INVALID &&
+        (*configuration)->GetConfiguration(configuration, SL_ANDROID_KEY_PERFORMANCE_MODE, &config_size, &stored_mode) ==
+        SL_RESULT_SUCCESS && stored_mode == chosen_mode && config_size == sizeof(stored_mode);
+    if ((*player_object)->Realize(player_object, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS ||
+        (*player_object)->GetInterface(player_object, SL_IID_PLAY, &play) != SL_RESULT_SUCCESS ||
+        (*player_object)->GetInterface(player_object, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue) != SL_RESULT_SUCCESS)
+        return false;
+    Check("opensl-player-realized-state",HasSlObjectState(player_object,SL_OBJECT_STATE_REALIZED));
+    stored_mode = 0; config_size = sizeof(stored_mode);
+    Check("opensl-configuration-owned", configured &&
+        (*configuration)->SetConfiguration(configuration, SL_ANDROID_KEY_PERFORMANCE_MODE, &chosen_mode, sizeof(chosen_mode)) ==
+        SL_RESULT_PRECONDITIONS_VIOLATED &&
+        (*configuration)->GetConfiguration(configuration, SL_ANDROID_KEY_PERFORMANCE_MODE, &config_size, &stored_mode) ==
+        SL_RESULT_SUCCESS && stored_mode == chosen_mode && config_size == sizeof(stored_mode));
+    SLVolumeItf volume = nullptr;
+    SLmillibel level = 0;
+    SLboolean muted = SL_BOOLEAN_FALSE;
+    const bool local_volume = (*player_object)->GetInterface(player_object, SL_IID_VOLUME, &volume) == SL_RESULT_SUCCESS &&
+        volume && (*volume)->SetVolumeLevel(volume, -600) == SL_RESULT_SUCCESS &&
+        (*volume)->GetVolumeLevel(volume, &level) == SL_RESULT_SUCCESS && level == -600 &&
+        (*volume)->SetMute(volume, SL_BOOLEAN_TRUE) == SL_RESULT_SUCCESS &&
+        (*volume)->SetMute(volume, static_cast<SLboolean>(2)) == SL_RESULT_PARAMETER_INVALID &&
+        (*volume)->GetMute(volume, &muted) == SL_RESULT_SUCCESS && muted == SL_BOOLEAN_TRUE &&
+        (*volume)->SetVolumeLevel(volume, 0) == SL_RESULT_SUCCESS &&
+        (*volume)->SetMute(volume, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS;
+    Check("opensl-volume-owned", local_volume);
+    SLuint32 wrong_kind_state = 0x5a5a5a5a;
+    const auto wrong_kind = (*play)->GetPlayState(reinterpret_cast<SLPlayItf>(queue), &wrong_kind_state);
+    Check("opensl-interface-kind", early_play == play && wrong_kind == SL_RESULT_PARAMETER_INVALID &&
+        wrong_kind_state == 0x5a5a5a5a);
+    return (*queue)->RegisterCallback(queue, OnBufferDone, nullptr) == SL_RESULT_SUCCESS &&
+           (*queue)->Enqueue(queue, tone[0], sizeof(tone[0])) == SL_RESULT_SUCCESS &&
+           (*queue)->Enqueue(queue, tone[1], sizeof(tone[1])) == SL_RESULT_SUCCESS &&
+           (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS;
 }
 
 // ---- drawing --------------------------------------------------------------
@@ -621,10 +855,64 @@ void CheckJniLocals(JNIEnv* env) {
     Check("jni-exception-alias", thrown && pending && first && second &&
           first != second && retained && cleared && env->IsInstanceOf(second, type));
     if (second) env->DeleteLocalRef(second);
+    const bool reserved = env->EnsureLocalCapacity(8) == JNI_OK && !env->ExceptionCheck();
+    const bool describable = type && env->ThrowNew(type, "armr-describe") == JNI_OK && env->ExceptionCheck();
+    if (describable) env->ExceptionDescribe();
+    Check("jni-capacity-and-describe", reserved && describable && !env->ExceptionCheck());
     if (type) env->DeleteLocalRef(type);
 }
 
 void CheckJniArrays(JNIEnv* env) {
+    armr_testgame::UseSystemArraycopy(env,Check);
+    armr_testgame::CheckFileConstructors(env, Check);
+    armr_testgame::CheckMountedFiles(env, Check);
+    armr_testgame::CheckReferenceKinds(env, Check);
+    armr_testgame::CheckJavaAssetStreams(env, Check);
+    armr_testgame::CheckAllPrimitiveArrays(env, Check);
+    Check("jni-direct-buffer-views", armr_testgame::UseDirectBufferViews(env));
+    Check("jni-static-floating", armr_testgame::UseStaticFloat(env));
+    Check("jni-static-primitive-forms", armr_testgame::UseStaticScalars(env));
+    Check("jni-static-os-clocks", armr_testgame::UseStaticClocks(env));
+    Check("jni-static-void-local-effects-absence", armr_testgame::UseStaticVoid(env));
+    armr_testgame::UseMonitors(env, Check);
+    Check("jni-geometry-values", armr_testgame::UseGeometryValues(env));
+    Check("jni-utf16-string-methods", armr_testgame::UseStringMethods(env));
+    // Native JNI errors must become catchable Java exceptions; a refused
+    // write must leave the array's existing strong reference intact.
+    if (env->PushLocalFrame(12) == JNI_OK) {
+        auto strings = env->FindClass("java/lang/String");
+        auto storeError = env->FindClass("java/lang/ArrayStoreException");
+        auto boundsError = env->FindClass("java/lang/ArrayIndexOutOfBoundsException");
+        auto sizeError = env->FindClass("java/lang/NegativeArraySizeException");
+        const auto take = [&](jclass expected) {
+            auto thrown = env->ExceptionOccurred();
+            env->ExceptionClear();
+            return thrown && expected && env->IsInstanceOf(thrown, expected);
+        };
+        const bool ok = [&]() {
+            if (!strings || !storeError || !boundsError || !sizeError || env->ExceptionCheck())
+                return false;
+            auto value = env->NewStringUTF("keep");
+            if (!value || env->ExceptionCheck()) return false;
+            auto row = env->NewObjectArray(1, strings, value);
+            if (!strings || !storeError || !boundsError || !sizeError ||
+                !row || !value || env->ExceptionCheck()) return false;
+            env->SetObjectArrayElement(row, 0, strings);
+            if (!take(storeError)) return false;
+            auto retained = env->GetObjectArrayElement(row, 0);
+            if (!retained || env->ExceptionCheck() || !env->IsSameObject(retained, value)) return false;
+            if (env->GetObjectArrayElement(row, 1) || !take(boundsError)) return false;
+            if (env->NewObjectArray(-1, strings, nullptr) || !take(sizeError)) return false;
+            return !env->ExceptionCheck();
+        }();
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->PopLocalFrame(nullptr);
+        Check("jni-object-array-exceptions", ok);
+    } else {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        Check("jni-object-array-exceptions", false);
+    }
+
     // One element beyond the old fixed 1 MiB critical scratch buffer.
     constexpr jsize length = 131073;
     jlongArray numbers = env->NewLongArray(length);
@@ -780,6 +1068,18 @@ void CheckJniFields(JNIEnv* env) {
 
 extern "C" {
 
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkOfflineFormError(
+    JNIEnv* env, jclass, jobject error) {
+    Check("jni-offline-consent-error-details", CheckOfflineFormError(env, error));
+}
+
+
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMessageArgument(
+    JNIEnv* env,jclass,jobject value,jint held) {
+    Check(held?"jni-handler-message-strong-reference":"jni-handler-message-released",
+          env->GetObjectRefType(value)==(held?JNIGlobalRefType:JNIInvalidRefType));
+}
+
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK)
@@ -793,6 +1093,11 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     report = fopen((std::string(path) + "/report.txt").c_str(), "w");
     env->ReleaseStringUTFChars(data_dir, path);
     Check("jni-string", report != nullptr);
+    const auto target = android_get_application_target_sdk_version();
+    const auto target_symbol = reinterpret_cast<int (*)()>(
+        dlsym(RTLD_DEFAULT, "android_get_application_target_sdk_version"));
+    Check("ndk-target-sdk", target == 31 && target_symbol && target_symbol() == target);
+
     CheckJniFields(env);
     CheckJniText(env);
     CheckInputDevice(env);
@@ -800,13 +1105,24 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_create(JNIEnv* env, jclass,
     CheckJniLocals(env);
     CheckJniHandles(env);
     CheckJniMembers(env);
+    armr_testgame::CheckStaticFields(env, Check);
+    armr_testgame::CheckNonvirtual(env, Check);
     CheckJniNatives(env);
     CheckJniObjects(env);
+    ProbeConfigurationEdits(Check);
     CheckLibc();
     CheckProcess();
     CheckCpp();
     CheckThreads();
-    CheckFiles();
+    CheckFiles(env);
+    CheckGuestEventFd(Check);
+    CheckGuestKernelWait(Check);
+    CheckGuestSyscall(Check);
+    CheckEglContract(Check);
+    CheckEglVirtualNames(Check);
+    armr_testgame::CheckJavaAudioTrack(env,Check);
+    armr_testgame::CheckJavaAudioBuilders(env,Check);
+    armr_testgame::CheckJavaMediaPlayer(env,Check);
     Check("sound-start", StartSound());
 }
 
@@ -826,6 +1142,13 @@ JNIEXPORT jlong JNICALL armr_test_arguments(
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     JNIEnv* env, jclass, jobject context) {
+    CheckUri(env, Check);
+    CheckBroadcastQuery(env, context, Check);
+    CheckOfflineAvailability(env, context, Check);
+    armr_testgame::CheckOutputProperties(env,context,Check);
+    CheckQueuedMessage(env, Check);
+    CheckBundleScalars(env, Check);
+    CheckIntentExtras(env, Check);
     if (env->PushLocalFrame(32) != JNI_OK) {
         Check("jni-preferences-frame", false);
         return;
@@ -879,6 +1202,130 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkPreferences(
     env->CallObjectMethod(a, putString, other, nullptr);
     env->CallVoidMethod(a, apply);
     Check("jni-preferences-remove", !env->CallBooleanMethod(first, contains, other));
+    // Preserve a separate harmless fixture-only value across process launches.
+    // An actual second launch must report previous=42; first launch defaults 0.
+    auto session = env->NewStringUTF("armr-owned-session");
+    auto durable = env->CallObjectMethod(context, open, session, 0);
+    const auto previous = env->CallIntMethod(durable, getInt, key, 0);
+    auto durable_edit = env->CallObjectMethod(durable, edit);
+    env->CallObjectMethod(durable_edit, putInt, key, 42);
+    Check("jni-preferences-reopen", env->CallBooleanMethod(durable_edit, commit) &&
+        (previous == 0 || previous == 42) &&
+        env->CallIntMethod(durable, getInt, key, 0) == 42);
+    __android_log_print(ANDROID_LOG_INFO, "armrtest", "PREFERENCES previous=%d", previous);
+    if (report) { fprintf(report, "PREFERENCES previous=%d\n", previous); fflush(report); }
+    // The two typed JNI forms must not confuse promoted C double with raw
+    // jvalue float bits. Use a genuine setting and verify both call paths.
+    if (env->PushLocalFrame(16) == JNI_OK) {
+        auto getFloat = env->GetMethodID(prefs, "getFloat", "(Ljava/lang/String;F)F");
+        auto putFloat = env->GetMethodID(editor, "putFloat",
+            "(Ljava/lang/String;F)Landroid/content/SharedPreferences$Editor;");
+        const jchar label[] = {0x0076, 0xd83d, 0xde00, 0x0000, 0x0078};
+        const jchar text_units[] = {0x0041, 0x0000, 0xd83d, 0xde03, 0xd800};
+        auto volume = env->NewStringUTF("volume");
+        auto unicode_key = env->NewString(label, std::size(label));
+        auto unicode_text = env->NewString(text_units, std::size(text_units));
+        jvalue fargs[2]{}; fargs[0].l = volume;
+        fargs[1].f = -0.0f;
+        const float before_float = env->CallFloatMethodA(durable, getFloat, fargs);
+        const auto before_text = static_cast<jstring>(env->CallObjectMethod(durable,
+            getString, unicode_key, nullptr));
+        jchar saved_units[std::size(text_units)]{};
+        if (before_text) env->GetStringRegion(before_text, 0, std::size(text_units), saved_units);
+        const bool has_float_checkpoint = before_float == 0.875f;
+        const bool previous_text_ok = !has_float_checkpoint ? before_text == nullptr :
+            (before_text && !env->ExceptionCheck() && env->GetStringLength(before_text) == std::size(text_units) &&
+             std::equal(std::begin(saved_units), std::end(saved_units), std::begin(text_units)));
+        Check("jni-preferences-unicode-reopen", previous_text_ok);
+        Check("jni-preferences-float-default-or-reopen",
+            (before_float == 0.0f && std::signbit(before_float)) || has_float_checkpoint);
+        // Explicit JNI table direct variadic call, not the C++ V convenience wrapper.
+        auto direct = env->functions->CallObjectMethod(env, durable_edit, putFloat, volume, 0.625);
+        const float intermediate = env->functions->CallFloatMethod(env, durable, getFloat, volume, -0.125);
+        const bool pending_unchanged = !has_float_checkpoint ? intermediate == -0.125f : intermediate == 0.875f;
+        env->CallVoidMethod(durable_edit, apply);
+        const float v_read = env->CallFloatMethod(durable, getFloat, volume, 0.125);
+        fargs[1].f = 0.875f;
+        auto array = env->CallObjectMethodA(durable_edit, putFloat, fargs);
+        auto text_edit = env->CallObjectMethod(durable_edit, putString, unicode_key, unicode_text);
+        fargs[1].f = -0.75f; // distinguish a real persisted read from caller default
+        Check("jni-preferences-float-forms", direct && array && text_edit &&
+            env->IsSameObject(durable_edit,direct) && env->IsSameObject(durable_edit,array) &&
+            pending_unchanged && v_read == 0.625f &&
+            env->CallBooleanMethod(durable_edit, commit) &&
+            env->CallFloatMethodA(durable, getFloat, fargs) == 0.875f);
+        __android_log_print(ANDROID_LOG_INFO,"armrtest","PREFERENCES previous_float=%f", static_cast<double>(before_float));
+        if (report) { fprintf(report, "PREFERENCES previous_float=%f\n",static_cast<double>(before_float)); fflush(report); }
+        env->PopLocalFrame(nullptr);
+    } else {
+        Check("jni-preferences-float-frame", false);
+    }
+    env->PopLocalFrame(nullptr);
+    CheckPreferencesMap(env, context, Check);
+    armr_testgame::CheckContextDirs(env, context, Check);
+}
+
+// Exercise File values that originate in an actual guest Context rather than
+// synthetic host paths. Walk every component and require null above '/'.
+JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFilePath(
+    JNIEnv* env, jclass, jobject context) {
+    if (env->PushLocalFrame(64) != JNI_OK) {
+        Check("jni-file-frame", false);
+        return;
+    }
+    auto cls = env->FindClass("android/content/Context");
+    auto f = env->FindClass("java/io/File");
+    if (!cls || !f) {
+        Check("jni-file-classes", false);
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    auto files = env->GetMethodID(cls, "getFilesDir", "()Ljava/io/File;");
+    auto name = env->GetMethodID(f, "getName", "()Ljava/lang/String;");
+    auto path = env->GetMethodID(f, "getPath", "()Ljava/lang/String;");
+    auto absolute = env->GetMethodID(f, "isAbsolute", "()Z");
+    auto parent = env->GetMethodID(f, "getParentFile", "()Ljava/io/File;");
+    if (!files || !name || !path || !absolute || !parent) {
+        Check("jni-file-members", false);
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    auto file = env->CallObjectMethod(context, files);
+    const auto text = [env](jobject obj, jmethodID id, std::string& out) {
+        if (!obj) return false;
+        auto str = static_cast<jstring>(env->CallObjectMethod(obj, id));
+        if (!str) return false;
+        auto bytes = env->GetStringUTFChars(str, nullptr);
+        if (!bytes) return false;
+        out.assign(bytes);
+        env->ReleaseStringUTFChars(str, bytes);
+        env->DeleteLocalRef(str);
+        return true;
+    };
+    std::string expected, last;
+    bool ok = text(file, path, expected) && text(file, name, last) &&
+              last == "files" && !expected.empty() && expected.front() == '/' &&
+              env->CallBooleanMethod(file, absolute) == JNI_TRUE;
+    Check("jni-file-context-directory", ok);
+    // Count down from the input path rather than trusting a possibly cycling
+    // guest reference. No host directory is opened or inspected in this test.
+    const auto bound = expected.size() + 1;
+    bool root = false;
+    for (std::size_t i = 0; ok && i < bound; ++i) {
+        auto next = env->CallObjectMethod(file, parent);
+        if (expected == "/") {
+            root = next == nullptr;
+            break;
+        }
+        const auto slash = expected.rfind('/');
+        if (slash == std::string::npos) { ok = false; break; }
+        expected.resize(slash == 0 ? 1 : slash);
+        std::string actual;
+        ok = text(next, path, actual) && actual == expected;
+        env->DeleteLocalRef(file);
+        file = next;
+    }
+    Check("jni-file-parents-through-root", ok && root);
     env->PopLocalFrame(nullptr);
 }
 
@@ -893,7 +1340,10 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMotion(
     auto time = env->GetMethodID(cls, "getEventTime", "()J");
     auto source = env->GetMethodID(cls, "isFromSource", "(I)Z");
     auto copy = obtain ? env->CallStaticObjectMethod(cls, obtain, event) : nullptr;
-    Check("jni-motion-copy", copy && !env->IsSameObject(event, copy));
+    jvalue motion_arg{};motion_arg.l=event;
+    auto copy_a=obtain?env->CallStaticObjectMethodA(cls,obtain,&motion_arg):nullptr;
+    Check("jni-motion-copy", copy && copy_a && !env->IsSameObject(event,copy) &&
+          !env->IsSameObject(copy,copy_a));
     env->DeleteLocalRef(event);
     Check("jni-motion-data", copy && x && y && action && time && source &&
           env->CallFloatMethod(copy, x) == 12.25f &&
@@ -901,13 +1351,33 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkMotion(
           env->CallIntMethod(copy, action) == 2 &&
           env->CallLongMethod(copy, time) == 12345678901LL &&
           env->CallBooleanMethod(copy, source, 0x1002) &&
-          !env->CallBooleanMethod(copy, source, 0x2002));
+          !env->CallBooleanMethod(copy, source, 0x2002) &&
+          env->CallLongMethod(copy_a,time)==12345678901LL);
+    if(copy_a)env->DeleteLocalRef(copy_a);
     if (copy) env->DeleteLocalRef(copy);
     env->DeleteLocalRef(cls);
 }
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(
     JNIEnv* env, jclass, jobject file, jobject volume, jobject intent) {
+    // Current Java thread identity is tied to the actual attachment, not a
+    // freshly fabricated object every call. A/V/direct and fresh class token
+    // preserve the underlying identity while local references stay distinct.
+    const auto thread=env->FindClass("java/lang/Thread");
+    const auto current=thread?env->GetStaticMethodID(thread,"currentThread","()Ljava/lang/Thread;"):nullptr;
+    auto first=current?env->CallStaticObjectMethodA(thread,current,nullptr):nullptr;
+    auto retained=first?env->NewGlobalRef(first):nullptr;
+    if(first)env->DeleteLocalRef(first);
+    const auto fresh_thread_class=env->FindClass("java/lang/Thread");
+    auto again=current?env->CallStaticObjectMethod(fresh_thread_class,current):nullptr;
+    auto direct=current?env->functions->CallStaticObjectMethod(env,thread,current):nullptr;
+    Check("jni-static-thread-identity",retained&&again&&direct&&again!=direct&&
+          env->IsSameObject(retained,again)&&env->IsSameObject(again,direct)&&!env->ExceptionCheck());
+    if(again)env->DeleteLocalRef(again);
+    if(direct)env->DeleteLocalRef(direct);
+    if(retained)env->DeleteGlobalRef(retained);
+    if(thread)env->DeleteLocalRef(thread);
+    if(fresh_thread_class)env->DeleteLocalRef(fresh_thread_class);
     auto longs = env->FindClass("java/lang/Long");
     auto box = env->GetStaticMethodID(longs, "valueOf", "(J)Ljava/lang/Long;");
     auto unbox = env->GetMethodID(longs, "longValue", "()J");
@@ -916,6 +1386,16 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(
     auto value = env->CallStaticObjectMethod(longs, box, n);
     Check("jni-boxed-long", value && env->CallLongMethod(value, unbox) == n &&
           env->CallIntMethod(value, narrow) == -3);
+    const auto numberClass=env->FindClass("java/lang/Number");
+    const auto asFloat=env->GetMethodID(numberClass,"floatValue","()F");
+    const auto asDouble=env->GetMethodID(numberClass,"doubleValue","()D");
+    Check("jni-wide-boxed-number",numberClass&&asFloat&&asDouble&&
+          env->CallFloatMethodA(value,asFloat,nullptr)==static_cast<jfloat>(n)&&
+          env->CallDoubleMethodA(value,asDouble,nullptr)==static_cast<jdouble>(n)&&
+          env->CallDoubleMethod(value,asDouble)==static_cast<jdouble>(n)&&
+          env->functions->CallDoubleMethod(env,value,asDouble)==static_cast<jdouble>(n)&&
+          !env->ExceptionCheck());
+    env->DeleteLocalRef(numberClass);
 
     auto ints = env->FindClass("java/lang/Integer");
     auto integer = env->CallStaticObjectMethod(
@@ -961,6 +1441,7 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkFramework(
 
 JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_checkBuilder(
     JNIEnv* env, jclass, jobject builder) {
+    CheckBuilderFluent(env, Check);
     auto cls = env->GetObjectClass(builder);
     auto append = env->GetMethodID(cls, "append", "(C)Ljava/lang/StringBuilder;");
     auto append_text = env->GetMethodID(
@@ -1015,6 +1496,16 @@ JNIEXPORT void JNICALL Java_dev_armr_testgame_Game_resize(JNIEnv*, jclass,
                                                           jint w, jint h) {
     width = w;
     height = h;
+    armr_testgame::CheckProgramPipeline(width,height,Check);
+    armr_testgame::CheckDrawBuffers(width,height,Check);
+    armr_testgame::CheckBuffers(Check);
+    armr_testgame::CheckTextures(width,height,Check);
+    armr_testgame::CheckRasterState(Check);
+    armr_testgame::CheckNdkPng(Check);
+    armr_testgame::CheckShaderPieces(Check);
+    armr_testgame::CheckCompressedTextures(width,height,Check);
+    armr_testgame::CheckSyncObjects(Check);
+    armr_testgame::CheckEglFences(Check);
     Check("shaders", SetUpDrawing());
 }
 
@@ -1057,6 +1548,10 @@ JNIEXPORT jint JNICALL Java_dev_armr_testgame_Game_finish(JNIEnv*, jclass) {
     Check("sound-plays", buffers_played > 10);
     if (play != nullptr) (*play)->SetPlayState(play, SL_PLAYSTATE_STOPPED);
     if (player_object != nullptr) (*player_object)->Destroy(player_object);
+    SLuint32 retired_state = 0x6b6b6b6b;
+    Check("opensl-retired-player-interface", play &&
+          (*play)->GetPlayState(play, &retired_state) == SL_RESULT_PARAMETER_INVALID &&
+          retired_state == 0x6b6b6b6b);
     if (mix_object != nullptr) (*mix_object)->Destroy(mix_object);
     if (engine_object != nullptr) (*engine_object)->Destroy(engine_object);
     fprintf(report, "FRAMES %d TOUCHES %d KEYS %d SOUND %d\nDONE\n", frame,

@@ -1,4 +1,6 @@
-# ARMR migration branch — first use
+# ARMR migration — first use
+
+**Local combined source:** see [the current handoff and manual game launch](LOCAL-HANDOFF.md). The following historical fixture instructions are useful for comparison, not a description of current product support.
 
 > **Plan revision 2.0 (2026-12-25).** Read [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
 > first: it reviews the earlier plan, sets the milestones, and explains the

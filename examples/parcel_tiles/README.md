@@ -1,0 +1,9 @@
+# Parcel Tiles
+A first-party Android API-31 application using the Pulse Tiles source. Before painting it performs a real local libbinder_ndk AParcel scalar round trip, independent copy, EOF, seek and overwrite; only the app logs the outcome. Build with build.py; it requires NDK r27d, aapt2 and Android platform resources. A --require-remote-binder negative build adds a strong public AIBinder_ping reference. It does not call a service or access accounts. ARMR must refuse that negative control before guest execution. Run the enabled case with ./Run-Parcel-Tiles.sh --headless in the package; see docs/migration/NDK-DATA-PARCELS.md. The file named native-activity.apk is the package's positive owned example. No Google Play or Binder provider is bundled.
+
+Build with --with-wire for the API-33 Arabic/emoji save-and-reopen version now launched by default in BF. Run twice to see the saved counter change. --require-remote-binder remains an explicit negative test; don't install it over another application with user saves.
+
+CY adds Android API 29 result objects and status headers, including typed failures and exact serialized bytes without any remote service. The same ARM64 app invokes them before it displays the tiles. Run-Parcel-Tiles.cmd --quick is also included in the cross-built Windows package; a native Windows pass remains outstanding.
+
+## Standard Android C++ records
+The app reads its own named palette and numeric vectors with the original NDK's AIDL helpers. The decoded settings choose the visible corner colors. The API 33 variant can restore its Unicode label and byte payload from an existing saved record across processes; both Android API levels exercise app-owned guest allocators. See [NDK-AIDL-VALUES](../../docs/migration/NDK-AIDL-VALUES.md). This example does not claim that a remote service exists.

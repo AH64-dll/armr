@@ -1,0 +1,11 @@
+id=raysnake
+name=raylib Classics Snake
+driver=native_activity
+package_name=dev.armr.compatibility.raysnake
+root_lib=lib/arm64-v8a/libraysnake.so
+payload_dir=payload
+data_dir=saves
+render_timeout=4
+heap_layout=compact
+heap_capacity_mib=512
+native_activity_presentation=worker

@@ -1,0 +1,71 @@
+{
+  "workload": "original raylib Waving Cubes, 3375 cubes per frame",
+  "mode": "Linux SDL offscreen, llvmpipe, 8 second timeout, no timing/alloc diagnostics in paired runs",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "binary_sha256": {
+    "baseline": "ffeea7962d4c25bc61301cfffdd99d030ff4c379f67955f0fb059fa82ec16012",
+    "candidate": "a00207179558f4013f0e3c66ae06515e94ef2ca9fe11ed3eb5487a3f56b2fad5"
+  },
+  "rows": [
+    {
+      "pair": 1,
+      "version": "baseline",
+      "frames": 21,
+      "process_seconds": 8.788
+    },
+    {
+      "pair": 1,
+      "version": "candidate",
+      "frames": 28,
+      "process_seconds": 8.83
+    },
+    {
+      "pair": 2,
+      "version": "candidate",
+      "frames": 29,
+      "process_seconds": 9.052
+    },
+    {
+      "pair": 2,
+      "version": "baseline",
+      "frames": 22,
+      "process_seconds": 9.513
+    },
+    {
+      "pair": 3,
+      "version": "candidate",
+      "frames": 22,
+      "process_seconds": 9.166
+    },
+    {
+      "pair": 3,
+      "version": "baseline",
+      "frames": 28,
+      "process_seconds": 8.868
+    },
+    {
+      "pair": 4,
+      "version": "baseline",
+      "frames": 26,
+      "process_seconds": 8.739
+    },
+    {
+      "pair": 4,
+      "version": "candidate",
+      "frames": 19,
+      "process_seconds": 8.993
+    }
+  ],
+  "medians": {
+    "baseline": 24.0,
+    "candidate": 25.0
+  },
+  "instrumented_independent_run": {
+    "small_valid_uploads": 1354,
+    "retained_vector_growth_requests": 1,
+    "oversized_oneshot_uploads": 0,
+    "retained_capacity_bytes": 98304,
+    "frames": 21,
+    "separate_from_paired_comparison": true
+  }
+}

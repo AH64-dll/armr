@@ -30,6 +30,7 @@ extern "C" fn armr_local_op(p: &Store, op: u32, thread: u64, value: u64) -> u64 
             5 => return state.exception(thread).is_some().into(),
             6 => state.clear(thread),
             7 => state.bind(thread, value),
+            8 => return state.ensure(thread, value as u32).into(),
             _ => return 0,
         }
         1

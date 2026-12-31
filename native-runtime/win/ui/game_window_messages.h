@@ -1,6 +1,6 @@
 // Shared message contract between the NativeGles guest surface (child HWND)
-// and the ARMR game-window shell (top-level host). The surface only ever
-// posts these to the shell; the shell never calls back into the runtime.
+// and the ARMR game-window shell (top-level host). The shell forwards
+// actual size state to the child queue without invoking guest code.
 // Keeping them in a dedicated header avoids a heavier include dependency in
 // either direction.
 #pragma once
@@ -23,3 +23,5 @@ constexpr UINT kArmrMsgClosing = WM_APP + 0x702;
 // forwards the intent so the floating toolbar can still reveal over the game.
 // wparam: client x, lparam: client y (display-child client coordinates).
 constexpr UINT kArmrMsgEdgeHover = WM_APP + 0x703;
+// Owner-thread notification of actual shell WM_SIZE; wparam SIZE_*.
+constexpr UINT kArmrMsgHostSizeState = WM_APP + 0x704;

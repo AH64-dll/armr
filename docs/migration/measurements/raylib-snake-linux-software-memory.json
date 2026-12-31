@@ -1,0 +1,285 @@
+{
+  "version": 1,
+  "checkpoint": "f8aa406ad60fa72ec53354c0c672707bb467fae2",
+  "apk_sha256": "0fcf0fce27f36498e44ce0c3aff733bfe2d70f301d5b4a9905a23073ba946426",
+  "cli_sha256": "30518878c4e9a9ab3d0b9a4ab034f3075475ad30532ac57bc7eb14a1b973e63b",
+  "host_sha256": "c13c9ddf1083c05d5aa88028dcf1268836b67875406cde259105a33279b979a3",
+  "os": "linux",
+  "software_offscreen_requested": true,
+  "seconds_per_run": 6,
+  "input": "no input; unchanged Android Snake",
+  "pairs": 4,
+  "rows": [
+    {
+      "mode": "direct",
+      "index": 0,
+      "warmup": true,
+      "path_counts": {
+        "direct-eligible": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 329,
+      "wall_seconds_including_start_stop": 7.0552,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.996,
+          "p95_ms": 23.266,
+          "p99_ms": 39.593
+        },
+        {
+          "samples": 120,
+          "p50_ms": 16.964,
+          "p95_ms": 22.665,
+          "p99_ms": 38.491
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "index": 1,
+      "warmup": true,
+      "path_counts": {
+        "checked-requested": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 330,
+      "wall_seconds_including_start_stop": 6.6954,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.668,
+          "p95_ms": 31.196,
+          "p99_ms": 56.435
+        },
+        {
+          "samples": 120,
+          "p50_ms": 17.224,
+          "p95_ms": 28.926,
+          "p99_ms": 31.765
+        }
+      ]
+    },
+    {
+      "mode": "direct",
+      "index": 0,
+      "warmup": false,
+      "path_counts": {
+        "direct-eligible": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 303,
+      "wall_seconds_including_start_stop": 6.7205,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.805,
+          "p95_ms": 22.679,
+          "p99_ms": 26.467
+        },
+        {
+          "samples": 120,
+          "p50_ms": 16.892,
+          "p95_ms": 23.404,
+          "p99_ms": 36.849
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "index": 1,
+      "warmup": false,
+      "path_counts": {
+        "checked-requested": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 305,
+      "wall_seconds_including_start_stop": 6.9723,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 17.01,
+          "p95_ms": 57.797,
+          "p99_ms": 99.584
+        },
+        {
+          "samples": 120,
+          "p50_ms": 17.172,
+          "p95_ms": 34.68,
+          "p99_ms": 57.986
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "index": 2,
+      "warmup": false,
+      "path_counts": {
+        "checked-requested": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 332,
+      "wall_seconds_including_start_stop": 6.7317,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.579,
+          "p95_ms": 31.017,
+          "p99_ms": 43.993
+        },
+        {
+          "samples": 120,
+          "p50_ms": 17.056,
+          "p95_ms": 23.661,
+          "p99_ms": 33.738
+        }
+      ]
+    },
+    {
+      "mode": "direct",
+      "index": 3,
+      "warmup": false,
+      "path_counts": {
+        "direct-eligible": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 291,
+      "wall_seconds_including_start_stop": 6.8012,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.985,
+          "p95_ms": 28.742,
+          "p99_ms": 59.765
+        },
+        {
+          "samples": 120,
+          "p50_ms": 17.16,
+          "p95_ms": 37.955,
+          "p99_ms": 82.55
+        }
+      ]
+    },
+    {
+      "mode": "direct",
+      "index": 4,
+      "warmup": false,
+      "path_counts": {
+        "direct-eligible": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 335,
+      "wall_seconds_including_start_stop": 6.8168,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 17.001,
+          "p95_ms": 22.244,
+          "p99_ms": 31.849
+        },
+        {
+          "samples": 120,
+          "p50_ms": 16.916,
+          "p95_ms": 20.443,
+          "p99_ms": 32.703
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "index": 5,
+      "warmup": false,
+      "path_counts": {
+        "checked-requested": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 322,
+      "wall_seconds_including_start_stop": 6.7695,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 16.849,
+          "p95_ms": 34.711,
+          "p99_ms": 52.241
+        },
+        {
+          "samples": 120,
+          "p50_ms": 17.087,
+          "p95_ms": 26.665,
+          "p99_ms": 97.875
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "index": 6,
+      "warmup": false,
+      "path_counts": {
+        "checked-requested": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 332,
+      "wall_seconds_including_start_stop": 6.715,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 17.004,
+          "p95_ms": 25.292,
+          "p99_ms": 54.021
+        },
+        {
+          "samples": 120,
+          "p50_ms": 16.854,
+          "p95_ms": 20.334,
+          "p99_ms": 24.318
+        }
+      ]
+    },
+    {
+      "mode": "direct",
+      "index": 7,
+      "warmup": false,
+      "path_counts": {
+        "direct-eligible": 2
+      },
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "reported_hardware": 0,
+      "game_frames": 335,
+      "wall_seconds_including_start_stop": 6.7172,
+      "host_interval_windows": [
+        {
+          "samples": 119,
+          "p50_ms": 17.016,
+          "p95_ms": 23.922,
+          "p99_ms": 37.278
+        },
+        {
+          "samples": 120,
+          "p50_ms": 16.806,
+          "p95_ms": 21.763,
+          "p99_ms": 40.2
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "direct": {
+      "median_game_frames": 319.0,
+      "median_first_window_p95_ms": 23.3005
+    },
+    "checked": {
+      "median_game_frames": 327.0,
+      "median_first_window_p95_ms": 32.864
+    }
+  },
+  "scope": "No arbitrary APKs; no gameplay FPS conclusion across hosts or titles. Intervals are host-paced, not GPU timing."
+}

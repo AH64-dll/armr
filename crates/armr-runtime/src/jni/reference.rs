@@ -17,18 +17,7 @@ pub fn matches(a: &str, b: &str) -> bool {
         .eq(normalize(b).bytes().map(slash))
 }
 pub fn assignable(source: &str, target: &str) -> bool {
-    let (s, t) = (normalize(source), normalize(target));
-    s == t
-        || t == "java/lang/Object"
-        || matches!(
-            (s, t),
-            ("android/app/Activity", "android/content/Context")
-                | (
-                    "android/view/MotionEvent" | "android/view/KeyEvent",
-                    "android/view/InputEvent"
-                )
-        )
-        || (s.starts_with('[') && matches!(t, "java/lang/Cloneable" | "java/io/Serializable"))
+    super::hierarchy::assignable(source, target).unwrap_or(false)
 }
 pub fn allocate(heap: &Heap, kind: u32, ty: &str, value: &[u8]) -> Option<u64> {
     let ty = normalize(ty).as_bytes();
@@ -64,6 +53,37 @@ pub fn allocate(heap: &Heap, kind: u32, ty: &str, value: &[u8]) -> Option<u64> {
         return None;
     }
     Some(addr)
+}
+/// Publish a freshly allocated compatibility object to the current local frame.
+pub(super) fn local_object(
+    store: &mut super::payload::Store,
+    locals: &mut super::locals::Locals,
+    heap: &Heap,
+    thread: u64,
+    method: u64,
+    ty: &str,
+) -> Option<u64> {
+    if thread == 0 {
+        return None;
+    }
+    let h = allocate(heap, 1, ty, &[])?;
+    let entry = super::handles::Entry {
+        identity: h,
+        backend: 0,
+        payload: super::payload::Payload {
+            method,
+            name: ty.as_bytes().into(),
+        },
+    };
+    if store
+        .put(super::handles::LOCAL_OBJECT, h, entry, &[])
+        .is_none()
+    {
+        let _ = heap.write().release(h, false);
+        return None;
+    }
+    locals.track(thread, h);
+    Some(h)
 }
 pub fn recover(heap: &Heap, addr: u64) -> Option<String> {
     let state = heap.read();

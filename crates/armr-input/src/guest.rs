@@ -379,9 +379,20 @@ impl GuestInput {
                 if self.looper == 0 {
                     return Ok(X0((-4i32) as u32 as u64));
                 }
+                let empty_result = |io: &mut dyn GuestIo, ident: i32| {
+                    if !io.poll_outputs(
+                        (x[1] != 0).then_some((x[1], 0)),
+                        (x[2] != 0).then_some((x[2], 0)),
+                        (x[3] != 0).then_some((x[3], 0)),
+                    ) {
+                        return Err(Error::Memory);
+                    }
+                    Ok(X0(ident as u32 as u64))
+                };
                 if self.wake {
+                    let result = empty_result(io, -1)?;
                     self.wake = false;
-                    return Ok(X0((-1i32) as u32 as u64));
+                    return Ok(result);
                 }
                 if let Some(a) = self
                     .attach
@@ -390,7 +401,7 @@ impl GuestInput {
                     if a.code != 0 {
                         // Actual guest callbacks execute only from the outer
                         // owner pump. A recursive poll cannot secretly run one.
-                        return Ok(X0((-4i32) as u32 as u64));
+                        return empty_result(io, -4);
                     }
                     if !io.poll_outputs(
                         (x[1] != 0).then_some((x[1], -1)),
@@ -408,7 +419,7 @@ impl GuestInput {
                 if wait > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(wait as u64));
                 }
-                Ok(X0((-3i32) as u32 as u64))
+                empty_result(io, -3)
             }
             "ASensorManager_getInstance" => Ok(X0(self.sensor_manager)),
             "ASensorManager_getSensorList" => {
@@ -934,6 +945,20 @@ mod looper_controls {
             Ok(Value::X0(7))
         );
         assert_eq!(sink.seen, Some((-1, 1, 0x1234)));
+        q.dispatch("ALooper_wake", [l, 0, 0, 0, 0], &mut sink)
+            .unwrap();
+        sink.ok = false;
+        assert_eq!(
+            q.dispatch("ALooper_pollOnce", [0, 4, 8, 16, 0], &mut sink),
+            Err(Error::Memory)
+        );
+        sink.ok = true;
+        assert_eq!(
+            q.dispatch("ALooper_pollOnce", [0, 4, 8, 16, 0], &mut sink),
+            Ok(Value::X0((-1i32) as u32 as u64))
+        );
+        assert_eq!(sink.seen, Some((0, 0, 0)));
+
         q.shutdown();
         assert_eq!(
             q.dispatch("ALooper_wake", [l, 0, 0, 0, 0], &mut sink),

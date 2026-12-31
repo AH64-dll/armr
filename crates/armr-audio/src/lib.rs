@@ -3,6 +3,7 @@
 //! the UI thread does not sleep and guest code is not called during a mutation.
 #![forbid(unsafe_code)]
 use std::collections::VecDeque;
+pub mod iid;
 pub mod opensl;
 pub mod worker;
 
@@ -17,40 +18,101 @@ pub enum AudioError {
     Overflow,
 }
 
+/// Ordinary and Android-simple queues have identical locator payloads.
+pub fn queue_capacity(locator: u32, slots: u32) -> Option<u32> {
+    (matches!(locator, 6 | 0x800007bd) && (1..=64).contains(&slots)).then_some(slots)
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PcmKind {
+    Signed = 0,
+    Unsigned = 1,
+    Float = 2,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcmFormat {
     rate_hz: u32,
     bytes_per_frame: u32,
+    pub channels: u32,
+    pub container_bits: u32,
+    pub valid_bits: u32,
+    pub big_endian: bool,
+    pub kind: PcmKind,
 }
 impl PcmFormat {
-    /// OpenSL sample rate in millihertz. Mirrors NativeOpenSl's compatibility
-    /// default for an unset/invalid rate, not a conversion of audio samples.
+    /// Bounded little-endian guest wire read. The plain descriptor has seven
+    /// 32-bit fields; only Android PCM_EX owns an eighth representation word.
+    pub fn read_opensl(
+        address: u64,
+        mut read: impl FnMut(u64, &mut [u8]) -> bool,
+    ) -> Result<Self, AudioError> {
+        let mut bytes = [0u8; 32];
+        if address == 0 || address.checked_add(27).is_none() || !read(address, &mut bytes[..28]) {
+            return Err(AudioError::InvalidFormat);
+        }
+        let mut words = [0u32; 8];
+        for (word, part) in words.iter_mut().zip(bytes[..28].chunks_exact(4)) {
+            *word = u32::from_le_bytes([part[0], part[1], part[2], part[3]]);
+        }
+        if words[0] == 4 {
+            if address.checked_add(31).is_none() || !read(address + 28, &mut bytes[28..]) {
+                return Err(AudioError::InvalidFormat);
+            }
+            words[7] = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
+            Self::from_opensl(&words)
+        } else {
+            Self::from_opensl(&words[..7])
+        }
+    }
+    /// OpenSL rates are millihertz. Retain the legacy 44.1-kHz fallback and
+    /// compact descriptor variant used by ARMR's existing game profiles.
     pub fn from_opensl(words: &[u32]) -> Result<Self, AudioError> {
         if words.len() < 7 {
             return Err(AudioError::InvalidFormat);
         }
         let channels = if (1..=30).contains(&words[1]) {
+            if !matches!(words[0], 2 | 4) {
+                return Err(AudioError::InvalidFormat);
+            }
             words[1]
         } else {
             words[0]
         };
+        let container = words[4];
+        let valid = words[3];
         if !(1..=30).contains(&channels)
-            || words[3] == 0
-            || words[3] > words[4]
-            || !matches!(words[4], 8 | 16 | 24 | 32)
+            || valid == 0
+            || valid > container
+            || !matches!(container, 8 | 16 | 24 | 32)
             || !matches!(words[6], 1 | 2)
-            || (words[0] == 4 && !matches!(words.get(7), Some(1..=3)))
         {
             return Err(AudioError::InvalidFormat);
         }
+        let kind = if words[0] == 4 {
+            match words.get(7) {
+                Some(1) => PcmKind::Signed,
+                Some(2) => PcmKind::Unsigned,
+                Some(3) if valid == 32 && container == 32 => PcmKind::Float,
+                _ => return Err(AudioError::InvalidFormat),
+            }
+        } else if container == 8 {
+            PcmKind::Unsigned
+        } else {
+            PcmKind::Signed
+        };
         let rate = words[2];
         Ok(Self {
             rate_hz: if (8_000_000..=384_000_000).contains(&rate) && rate % 1000 == 0 {
                 rate / 1000
             } else {
-                44_100
+                44100
             },
-            bytes_per_frame: channels * (words[4] / 8),
+            bytes_per_frame: channels * (container / 8),
+            channels,
+            container_bits: container,
+            valid_bits: valid,
+            big_endian: words[6] == 1,
+            kind,
         })
     }
     pub fn rate_hz(self) -> u32 {
@@ -295,5 +357,88 @@ mod tests {
         s.close();
         assert_eq!(s.poll(1_000_000), Err(AudioError::Closed));
         assert_eq!(s.deadline_ns(), None);
+    }
+}
+
+#[cfg(test)]
+mod pcm_wire {
+    use super::*;
+    fn wire(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+    #[test]
+    fn matches_wire_width_endian_kind_and_bounded_reads() {
+        for (words, kind, big, bpf) in [
+            (vec![2, 2, 48000000, 24, 32, 3, 1], PcmKind::Signed, true, 8),
+            (
+                vec![2, 1, 22050000, 8, 8, 4, 2],
+                PcmKind::Unsigned,
+                false,
+                1,
+            ),
+            (
+                vec![4, 2, 96000000, 32, 32, 3, 2, 3],
+                PcmKind::Float,
+                false,
+                8,
+            ),
+            (
+                vec![4, 1, 8000000, 16, 16, 4, 1, 2],
+                PcmKind::Unsigned,
+                true,
+                2,
+            ),
+            (vec![1, 99, 0, 16, 16, 0, 2], PcmKind::Signed, false, 2),
+        ] {
+            let bytes = wire(&words);
+            let mut reads = Vec::new();
+            let f = PcmFormat::read_opensl(128, |a, b| {
+                let i = (a - 128) as usize;
+                reads.push((i, b.len()));
+                b.copy_from_slice(&bytes[i..i + b.len()]);
+                true
+            })
+            .unwrap();
+            assert_eq!(
+                (f.kind, f.big_endian, f.bytes_per_frame()),
+                (kind, big, bpf)
+            );
+            let mut expected = vec![(0, 28)];
+            if words[0] == 4 {
+                expected.push((28, 4));
+            }
+            assert_eq!(reads, expected);
+        }
+    }
+    #[test]
+    fn invalid_descriptors_do_not_turn_into_silent_success() {
+        for w in [
+            vec![4, 2, 44100000, 16, 16, 3, 2, 3],
+            vec![4, 2, 44100000, 24, 32, 3, 2, 3],
+            vec![4, 2, 44100000, 32, 32, 3, 2],
+            vec![99, 2, 44100000, 16, 16, 3, 2],
+        ] {
+            assert_eq!(PcmFormat::from_opensl(&w), Err(AudioError::InvalidFormat));
+        }
+        let ext = wire(&[4, 1, 48000000, 16, 16, 4, 2]);
+        assert_eq!(
+            PcmFormat::read_opensl(8, |a, b| {
+                if a != 8 {
+                    return false;
+                }
+                b.copy_from_slice(&ext);
+                true
+            }),
+            Err(AudioError::InvalidFormat)
+        );
+        assert_eq!(
+            PcmFormat::read_opensl(u64::MAX - 26, |_, _| panic!("invalid read")),
+            Err(AudioError::InvalidFormat)
+        );
+        for l in [6, 0x800007bd] {
+            assert_eq!(queue_capacity(l, 64), Some(64));
+            assert_eq!(queue_capacity(l, 65), None);
+        }
+        assert_eq!(queue_capacity(7, 1), None);
     }
 }

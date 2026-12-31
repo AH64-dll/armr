@@ -1,6 +1,10 @@
 //! Borrowed class and member names from the JNI host.
 use super::*;
 use crate::jni;
+#[no_mangle]
+extern "C" fn armr_jni_library_version_supported_v1(jint: u32) -> i32 {
+    i32::from(armr_jni::vm::supported_library_version(jint))
+}
 #[repr(C)]
 pub(super) struct Name {
     pub(super) data: *const c_char,
@@ -245,6 +249,18 @@ extern "C" fn armr_policy_create() -> *mut Policy {
     catch_unwind(|| Box::into_raw(Box::<Policy>::default())).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
+extern "C" fn armr_policy_create_offline() -> *mut Policy {
+    catch_unwind(|| {
+        Policy::for_offline_host()
+            .ok()
+            .map(Box::new)
+            .map(Box::into_raw)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
 unsafe extern "C" fn armr_policy_destroy(p: *mut Policy) {
     if !p.is_null() {
         // SAFETY: unique native owner, after the last dispatch.
@@ -334,4 +350,80 @@ unsafe extern "C" fn armr_jni_file_size(
         1
     }))
     .unwrap_or(0)
+}
+
+/// 1 parent delivered, 0 root/interface, -1 unknown (no class metadata).
+#[no_mangle]
+unsafe extern "C" fn armr_jni_parent(class: Name, ctx: *mut c_void, receive: Receive) -> i32 {
+    catch_unwind(|| {
+        // SAFETY: native layer provides a live span and synchronously copies output.
+        match unsafe { class.text() }.and_then(crate::jni::hierarchy::parent) {
+            Some(Some(name)) => {
+                if unsafe { receive(ctx, name.as_ptr().cast(), name.len()) } != 0 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Some(None) => 0,
+            None => -1,
+        }
+    })
+    .unwrap_or(-1)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_assignability(source: Name, target: Name) -> i32 {
+    catch_unwind(|| {
+        // SAFETY: native class metadata is held through dispatch.
+        unsafe { source.text().zip(target.text()) }
+            .and_then(|(a, b)| crate::jni::hierarchy::assignable(a, b))
+            .map(i32::from)
+            .unwrap_or(-1)
+    })
+    .unwrap_or(-1)
+}
+
+// Package-aware class token relations. The legacy framework-only ABI remains
+// available; class declarations never issue a managed object or run methods.
+#[no_mangle]
+unsafe extern "C" fn armr_jni_package_parent(
+    store: &crate::jni::payload::Store,
+    files: *const crate::files::Files,
+    class: Name,
+    ctx: *mut c_void,
+    receive: Receive,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let parent = unsafe { class.text() }
+            .and_then(|name| crate::jni::dex_types::parent(store, unsafe { files.as_ref() }, name));
+        match parent {
+            Some(Some(name)) => {
+                if unsafe { receive(ctx, name.as_ptr().cast(), name.len()) } != 0 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Some(None) => 0,
+            None => -1,
+        }
+    }))
+    .unwrap_or(-1)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_jni_package_assignability(
+    store: &crate::jni::payload::Store,
+    files: *const crate::files::Files,
+    source: Name,
+    target: Name,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { source.text().zip(target.text()) }
+            .and_then(|(a, b)| {
+                crate::jni::dex_types::assignability(store, unsafe { files.as_ref() }, a, b)
+            })
+            .map(i32::from)
+            .unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
 }

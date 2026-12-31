@@ -22,6 +22,8 @@ public:
     bool Read(std::uint64_t address, void* destination, std::size_t size) const;
     bool Write(std::uint64_t address, const void* source, std::size_t size);
     bool IsWritableRange(std::uint64_t address, std::size_t size) const;
+    // Real attached ELF executable instruction, not heap/import/native host code.
+    bool IsElfCodeAddress(std::uint64_t address) const noexcept;
     std::string DescribeRange(std::uint64_t address,
                               std::size_t size) const;
 

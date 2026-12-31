@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARMR_RT_VERSION 22u
+#define ARMR_RT_VERSION 25u
 
 #ifdef __cplusplus
 extern "C" {
@@ -168,7 +168,7 @@ typedef struct ArmrWorkerHooks {
     int (*execute)(void*, uint64_t, uint64_t*);
     void (*mark)(void*, uint64_t, uint32_t);
     void* (*open)(void*);
-    int (*invoke)(void*, uint64_t, uint64_t, uint64_t, uint64_t*, char*, size_t);
+    int (*invoke)(void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t*, char*, size_t);
     void (*close)(void*);
 } ArmrWorkerHooks;
 typedef struct ArmrSortSnapshot {
@@ -182,6 +182,10 @@ enum ArmrWorkerOp {
 ArmrWorkers* armr_workers_create(ArmrWorkerHooks);
 void armr_workers_destroy(ArmrWorkers*);
 uint64_t armr_workers_call(const ArmrWorkers*, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* Sticky first terminal status (including zero); pure cleanup has no status. */
+void armr_workers_request_exit_v1(const ArmrWorkers*, int);
+int armr_workers_cancellation_requested_v1(const ArmrWorkers*);
+int armr_workers_exit_status_v1(const ArmrWorkers*, int*);
 int armr_workers_reap(const ArmrWorkers*, uint64_t, size_t*, size_t*);
 int armr_workers_finalize(const ArmrWorkers*, void*, char*, size_t);
 int armr_workers_snapshot(const ArmrWorkers*, ArmrSortSnapshot*);
@@ -262,12 +266,19 @@ uint32_t armr_rt_version(void);
 
 /* The guest imports the modules implement. Names are not terminated. */
 size_t armr_rt_import_count(void);
+uint32_t armr_rt_scalar_fp_inputs_v1(size_t index);
 const char* armr_rt_import_name(size_t index, size_t* size);
 
 ArmrRtRuntime* armr_rt_create(const ArmrRtHost* host);
 void armr_rt_destroy(ArmrRtRuntime* runtime);
+int armr_rt_take_choreographer_frame(const ArmrRtRuntime* runtime, uint64_t* three_words);
+int armr_rt_take_looper_fd_callback(const ArmrRtRuntime* runtime, uint64_t* five_words);
+int armr_rt_finish_looper_fd_callback(const ArmrRtRuntime* runtime, int32_t fd, uint64_t generation, int32_t keep);
 int armr_rt_call(const ArmrRtRuntime* runtime, size_t index,
                  ArmrRtRegisters* registers, uint64_t* sleep_ns, char* error, size_t capacity);
+/* The native executor observed a real AArch64 svc #0. Not a guest import. */
+int armr_rt_raw_syscall(const ArmrRtRuntime* runtime,
+                       ArmrRtRegisters* registers, uint64_t* sleep_ns, char* error, size_t capacity);
 /* Closes open streams and releases the guest memory the modules hold. */
 int armr_rt_shutdown(const ArmrRtRuntime* runtime, char* error,
                      size_t capacity);
@@ -277,6 +288,20 @@ size_t armr_rt_stream_count(const ArmrRtRuntime* runtime);
 int armr_rt_data_symbol(const ArmrRtRuntime* runtime, size_t index,
                         const char** name, size_t* size, uint64_t* address,
                         char* error, size_t capacity);
+int armr_rt_process_data_symbol_v1(const ArmrRtRuntime*, size_t, const char**, size_t*, uint64_t*, char*, size_t);
+int armr_rt_release_process_symbols_v1(const ArmrRtRuntime*, char*, size_t);
+/* Runtime lifecycle callbacks are synchronous native resource operations. */
+typedef int (*ArmrBionicOperation)(void*, char*, size_t);
+typedef int (*ArmrBionicStage)(void*, uint32_t, char*, size_t);
+enum ArmrBionicShutdownStage {
+    ARMR_BIONIC_AUDIO, ARMR_BIONIC_JUMPS, ARMR_BIONIC_TIME,
+    ARMR_BIONIC_SYNC, ARMR_BIONIC_MODULES, ARMR_BIONIC_JNI,
+    ARMR_BIONIC_GLES, ARMR_BIONIC_DYNAMIC_LOADER, ARMR_BIONIC_PROCESS_SYMBOLS
+};
+int armr_rt_bionic_initialize_v1(const ArmrRtRuntime*, void*, ArmrBionicOperation, char*, size_t);
+int armr_rt_bionic_live_v1(const ArmrRtRuntime*, void*, ArmrBionicOperation, char*, size_t);
+int armr_rt_bionic_shutdown_v1(const ArmrRtRuntime*, void*, ArmrBionicStage, char*, size_t);
+
 
 /* Destructors registered with __cxa_atexit, in the order they must run. The
  * next one stays registered until it is completed. */

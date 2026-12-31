@@ -223,6 +223,7 @@ public:
     // so direct entries never reference decommitted host pages; guest content
     // semantics are identical and arena memory stays bounded by capacity.
     bool BuildDirectPageTable(std::size_t address_space_bits);
+    std::size_t SelectJitPageTable();
     void** direct_page_table_entries() const noexcept;
     std::size_t direct_page_table_address_space_bits() const noexcept;
 

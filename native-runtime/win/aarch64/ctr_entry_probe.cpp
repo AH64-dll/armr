@@ -5,10 +5,15 @@
 #endif
 
 #include "host_platform.h"
+#include "armr_heap_layout.h"
+#include "armr_frame_timing.h"
+#include "armr_profile_file.h"
 #include "aarch64_profile_runtime.h"
+#include "game_session_lease.h"
 #include "bionic_runtime.h"
 #include "ctr_entry_bridge.h"
 #include "game_profile.h"
+#include "live_activity_host.h"
 #include "game_script.h"
 #include "native_gles.h"
 #include "pvz_inflate_host.h"
@@ -23,8 +28,6 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cwchar>
-#include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -35,12 +38,12 @@
 
 namespace {
 
-const std::unordered_set<std::string> kAndroidHostDependencies{
-    "libandroid.so", "libc.so",         "libdl.so",
-    "libEGL.so",     "libGLESv2.so",   "libGLESv1_CM.so",
-    "liblog.so",     "libm.so",        "libmediandk.so",
-    "libOpenSLES.so", "libstdc++.so", "libz.so",
-    "libjnigraphics.so"};
+int InsertGuestSoname(void* out, ArmrProfileTextV1 name) noexcept {
+    try {
+        static_cast<std::unordered_set<std::string>*>(out)->emplace(name.data, name.len);
+        return 1;
+    } catch (...) { return 0; }
+}
 
 void ReportFailure(const char* stage, const std::string& error) {
     const std::size_t recent = error.find(" recent=");
@@ -83,6 +86,7 @@ bool HostPathExists(const std::wstring& path) {
 // The probe works on wide strings on both hosts: wmain hands them over on
 // Windows, and main below converts the UTF-8 arguments on Linux.
 static int ProbeMain(int argc, wchar_t** argv) {
+    armr_startup_begin_v1();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     // Surface what threw when a worker's uncaught exception reaches
     // std::terminate; without this the process dies via fastfail with no
@@ -122,7 +126,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
         std::wcscmp(argv[1], L"--game") == 0) {
         if (argc < 3 || argv[2] == nullptr) {
             std::fputs("usage: ArmrCtrEntryProbe --game <id> "
-                       "[native-render-timeout=N] "
+                       "[native-render-timeout=N] [present-pacing=10..360] "
                        "[native-instruction-budget=N] "
                        "[breakpoint=<address>] "
                        "[sync-trace] [lane-probe]\n",
@@ -135,37 +139,30 @@ static int ProbeMain(int argc, wchar_t** argv) {
         if (profile_path.empty() ||
             !isomr::LoadGameProfile(profile_path, &game_profile,
                                     &profile_error)) {
-            std::fprintf(stderr, "game '%ls': %s\n", argv[2],
+            std::fprintf(stderr, "game '%s': %s\n",
+                         isomr::host::PathToUtf8(argv[2]).c_str(),
                          profile_error.c_str());
             return 2;
         }
         has_game_profile = true;
         const std::wstring games_dir = isomr::FindGamesDirectory();
-        // games/ sits at the repository root; payload/data dirs are relative
-        // to it.
-        const std::wstring repo_root = games_dir.substr(
-            0, games_dir.size() - std::wstring_view(L"/games").size());
-        const auto to_wide = [](const std::string& s) {
-            std::wstring w;
-            w.reserve(s.size());
-            for (const char c : s) w.push_back(static_cast<wchar_t>(c));
-            return w;
-        };
-        resolved_payload = JoinPath(repo_root, to_wide(game_profile.payload_dir));
-        resolved_data = JoinPath(repo_root, to_wide(game_profile.data_dir));
-        resolved_lib = JoinPath(resolved_payload, to_wide(game_profile.root_lib));
+        // The typed Rust profile loader resolved the same paths used by
+        // "armr import". Do not join that absolute path to the root twice.
+        resolved_payload = isomr::host::PathFromUtf8(game_profile.payload_dir);
+        resolved_data = isomr::host::PathFromUtf8(game_profile.data_dir);
+        resolved_lib = JoinPath(resolved_payload, isomr::host::PathFromUtf8(game_profile.root_lib));
         // Lifecycle script: profile `script=` names a file under games/;
         // absent it, games/<id>.lua is tried so a script alone opts a game
         // into the scripted path. Missing file = legacy C++ driver path.
-        const std::wstring script_name = to_wide(
+        const std::wstring script_name = isomr::host::PathFromUtf8(
             game_profile.script.empty() ? game_profile.id + ".lua"
                                         : game_profile.script);
         const std::wstring script_path = JoinPath(games_dir, script_name);
         const bool script_disabled = isomr::host::EnvFlag("ARMR_NO_SCRIPT");
-        if (!script_disabled && HostPathExists(script_path))
+        if (game_profile.driver != isomr::GameDriver::kNativeActivity && !script_disabled && HostPathExists(script_path))
             resolved_script = script_path;
         const std::wstring compat_path =
-            JoinPath(games_dir, to_wide(game_profile.id) + L".compat");
+            JoinPath(games_dir, isomr::host::PathFromUtf8(game_profile.id) + L".compat");
         if (HostPathExists(compat_path)) game_compat_path = compat_path;
         const std::wstring play_services_path = JoinPath(
             JoinPath(games_dir, L"lib"), L"play-services-absent.compat");
@@ -181,8 +178,8 @@ static int ProbeMain(int argc, wchar_t** argv) {
         argv = arg_storage.data();
         std::printf("ISOMR_GAME id=%s name=%s driver=%s lib=%s\n",
                     game_profile.id.c_str(), game_profile.display_name.c_str(),
-                    game_profile.driver == isomr::GameDriver::kPvz ? "pvz"
-                                                                   : "unity",
+                    game_profile.driver == isomr::GameDriver::kNativeActivity ? "native_activity" :
+                        game_profile.driver == isomr::GameDriver::kPvz ? "pvz" : "unity",
                     game_profile.root_lib.c_str());
     }
     if (argc < 4 || argv == nullptr || argv[1] == nullptr ||
@@ -213,23 +210,34 @@ static int ProbeMain(int argc, wchar_t** argv) {
     // exhausted an 8 GiB arena during CTR's bundle load (run219 ENOMEM).
     // Keep generous sparse virtual address capacity; this is not an eager
     // host allocation.
-    config.heap_capacity =
-        std::size_t{32} * 1024U * 1024U * 1024U;
-    // Optional direct guest-memory mapping. The default heap arena sits at
-    // 0x710000000000, far above the range the Dynarmic direct page table can
-    // cover, so JIT loads/stores fall back to the checked (locked) memory
-    // callbacks for every access. ARMR_GUEST_HEAP_BASE relocates the arena
-    // into the low window the table covers (e.g. 0x40000000), letting the
-    // JIT hit host memory directly for heap + stack accesses.
+    // Profile capacity was range-checked by the shared Rust parser.
+    // Preserve the unprofiled launcher's historical 32 GiB address window.
+    const std::size_t heap_mib = has_game_profile ? game_profile.heap_capacity_mib : 32768U;
+    config.heap_capacity = heap_mib * 1024U * 1024U;
+    // A profile must opt into relocation. Existing commercial profiles keep
+    // their legacy address assumptions. Users can explicitly select a named
+    // layout or the older numeric base, but not an ambiguous mix of both.
     {
-        const std::string heap_base_text =
-            isomr::host::Env("ARMR_GUEST_HEAP_BASE");
-        if (!heap_base_text.empty()) {
-            config.heap_base =
-                std::strtoull(heap_base_text.c_str(), nullptr, 0);
-            std::printf("ISOMR_DIRECT_HEAP base=0x%llx\n",
-                        static_cast<unsigned long long>(config.heap_base));
+        const auto override_base = isomr::host::Env("ARMR_GUEST_HEAP_BASE");
+        const auto override_layout = isomr::host::Env("ARMR_HEAP_LAYOUT");
+        if ((!override_base.empty() && !override_layout.empty()) ||
+            (!override_layout.empty() && override_layout != "compact" && override_layout != "legacy")) {
+            std::fputs("Choose ARMR_HEAP_LAYOUT=compact or legacy, or set only ARMR_GUEST_HEAP_BASE.\n", stderr);
+            return 2;
         }
+        const std::string choice = !override_base.empty() ? override_base :
+            !override_layout.empty() ? override_layout :
+            (has_game_profile && game_profile.compact_heap ? "compact" : "legacy");
+        const auto chosen = armr_profile_heap_base_v1(
+            reinterpret_cast<const uint8_t*>(choice.data()), choice.size(), config.heap_base,
+            config.heap_capacity, config.first_module_base, config.import_base);
+        if (!chosen) {
+            std::fputs("Invalid or overlapping guest heap placement; no guest was launched.\n", stderr);
+            return 2;
+        }
+        config.heap_base = chosen;
+        if (choice != "legacy")
+            std::printf("ISOMR_DIRECT_HEAP base=0x%llx\n", static_cast<unsigned long long>(chosen));
     }
     // PvZ1's OBB central-directory parse, EA service init, and the guest
     // zlib inflate of main.rsb (30 MB compressed -> 35 MB raw) are all
@@ -241,6 +249,11 @@ static int ProbeMain(int argc, wchar_t** argv) {
     // native-instruction-budget=N below.
     config.instruction_budget =
         std::size_t{4096} * 1000U * 1000U * 1000U * 16U;
+    // The bounded owner-thread NativeActivity route does not use the legacy
+    // enormous Unity loading call budget. One blocked guest redraw or start
+    // must return a diagnostic rather than trapping the owner indefinitely.
+    if (has_game_profile && game_profile.driver == isomr::GameDriver::kNativeActivity)
+        config.instruction_budget = 100000000;
     // PvZ's EAAudioCore drives the OpenSL ES engine entry points; the
     // timed-discard shim answers them without an audio device.
     config.opensl_mode = isomr::NativeOpenSlMode::kTimedDiscard;
@@ -250,6 +263,36 @@ static int ProbeMain(int argc, wchar_t** argv) {
     // a sync-heavy title like CTR.
     config.nanosleep_backend =
         isomr::BionicNanosleepBackend::kHighResolutionWaitable;
+    const GameSessionLease lease(argv[2], argv[3]);
+    if (!lease) {
+        std::fputs("Could not reserve game payload and save directories; close the other launcher and retry.\n", stderr);
+        return 2;
+    }
+    if (has_game_profile) {
+        std::string admission_error;
+        std::uint32_t fixed_orientation=0;
+        if (!isomr::ValidateNativeActivityEntry(game_profile, &fixed_orientation, &admission_error)) {
+            ReportFailure("native-activity-admission", admission_error);
+            return 2;
+        }
+        if(game_profile.driver==isomr::GameDriver::kNativeActivity) {
+            std::uint32_t width=0,height=0;
+            const int override_mode=armr_live_activity_initial_viewport_v1(&width,&height);
+            if(override_mode<0) {
+                std::fputs("Invalid ARMR_NATIVE_VIEWPORT: use WIDTHxHEIGHT, 64..4096 per axis, max 8388608 pixels.\n",stderr);
+                return 2;
+            }
+            if(override_mode>0) {
+                isomr::NativeGles::SetProcessInitialSurfaceSize(static_cast<std::int32_t>(width),static_cast<std::int32_t>(height));
+            } else if(fixed_orientation==1 || fixed_orientation==2) {
+                std::int32_t w=0,h=0;
+                isomr::NativeGles::ProcessLogicalSurfaceSize(&w,&h);
+                if ((fixed_orientation==1 && w>h) || (fixed_orientation==2 && h>w)) std::swap(w,h);
+                isomr::NativeGles::SetProcessInitialSurfaceSize(w,h);
+                std::fprintf(stderr,"ARMR_ACTIVITY_DISPLAY manifest=%s logical=%dx%d\n",fixed_orientation==1?"portrait":"landscape",w,h);
+            }
+        }
+    }
     config.file_mounts = {{"/app", argv[2]}, {"/data", argv[3], true}};
     // Unity resolves jar:file://!/assets/... Addressables URLs to the bare
     // in-archive path (/assets/...) rather than sourceDir!entry, so expose
@@ -261,44 +304,19 @@ static int ProbeMain(int argc, wchar_t** argv) {
         config.file_mounts.push_back({"/assets", std::move(assets_root)});
     }
     config.guest_current_directory = "/data";
-    config.host_dependencies = kAndroidHostDependencies;
-    // Discover sibling libraries from the payload's own lib directory so
-    // any game's dependency set loads without per-game probe changes.
+    if (!armr_profile_visit_android_sonames_v1(InsertGuestSoname, &config.host_dependencies)) {
+        ReportFailure("android-namespace", "cannot establish host-backed Android library names");
+        return 2;
+    }
+    // Discover eligible native sibling names using the same mounted,
+    // descriptor-validated Rust platform services as the guest files layer.
     {
-        // Discover sibling libraries from the payload's own lib directory
-        // so any game's dependency set loads without per-game probe changes.
-        const std::filesystem::path lib_directory =
-            std::filesystem::path(argv[2]) / "lib" / "arm64-v8a";
-        std::error_code list_error;
-        for (const std::filesystem::directory_entry& entry :
-             std::filesystem::directory_iterator(lib_directory, list_error)) {
-            std::error_code type_error;
-            if (entry.is_directory(type_error) ||
-                entry.path().extension() != ".so")
-                continue;
-            const std::string narrow = isomr::host::PathToUtf8(
-                entry.path().filename().wstring());
-            // Skip analytics/crash-reporter plugins: they are not in the
-            // root library's dependency chain and several ship segment
-            // layouts the loader need not support.
-            if (narrow.find("crashlytics") != std::string::npos ||
-                narrow.find("applovin") != std::string::npos ||
-                narrow.find("tapjoy") != std::string::npos ||
-                narrow.find("gluads") != std::string::npos)
-                continue;
-            // Skip packed/encrypted payloads (a ".so" that is not a valid
-            // little-endian ELF64). Protected games ship the real code as an
-            // encrypted blob that their own loader reads+decrypts through the
-            // file layer; it is never a dlopen-able sibling, so registering
-            // it just trips the ELF preflight.
-            unsigned char magic[4] = {};
-            std::ifstream library(entry.path(), std::ios::binary);
-            const bool is_elf =
-                library.read(reinterpret_cast<char*>(magic), sizeof(magic)) &&
-                magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' &&
-                magic[3] == 'F';
-            if (!is_elf) continue;
-            config.dlopen_sibling_libraries.insert(narrow);
+        const auto payload = isomr::host::PathToUtf8(argv[2]);
+        char catalog_error[512]{};
+        if (!armr_profile_native_siblings_v1(payload.c_str(),
+            InsertGuestSoname, &config.dlopen_sibling_libraries, catalog_error, sizeof catalog_error)) {
+            ReportFailure("native-sibling-catalog", catalog_error);
+            return 2;
         }
     }
     config.fail_closed_unimplemented_imports = true;
@@ -330,15 +348,39 @@ static int ProbeMain(int argc, wchar_t** argv) {
         constexpr std::wstring_view kInstructionBudgetPrefix =
             L"native-instruction-budget=";
         const std::wstring_view option(argv[argi]);
-        if (option.starts_with(kRenderTimeoutPrefix)) {
-            std::uint64_t timeout = 0;
-            try {
-                timeout = std::stoull(std::wstring(
-                    option.substr(kRenderTimeoutPrefix.size())));
-            } catch (const std::exception&) {
-                timeout = 0;
+        constexpr std::wstring_view kPresentPacingPrefix = L"present-pacing=";
+        if (option.starts_with(kPresentPacingPrefix)) {
+            const std::wstring fps_text(
+                option.substr(kPresentPacingPrefix.size()));
+            const wchar_t* fps_begin = fps_text.c_str();
+            wchar_t* fps_end = nullptr;
+            const double fps = std::wcstod(fps_begin, &fps_end);
+            if (fps_end == fps_begin || *fps_end != L'\0' ||
+                !(fps >= 10.0 && fps <= 360.0)) {
+                std::fputs("invalid present pacing\n", stderr);
+                return 2;
             }
-            if (timeout < 10 || timeout > 86400) {
+            isomr::NativeGles::SetProcessPresentPacingFps(fps);
+            std::printf("ISOMR_PRESENT_PACING config=%.3f\n", fps);
+            continue;
+        }
+        if (option.starts_with(kRenderTimeoutPrefix)) {
+            const auto arg = option.substr(kRenderTimeoutPrefix.size());
+            // Numeric settings are ASCII on both hosts; the Rust profile parser
+            // validates the entire string, not just a leading digit prefix.
+            std::string text;
+            if (arg.size() <= 256 * 1024) {
+                text.reserve(arg.size());
+                for (const auto c : arg) {
+                    if (static_cast<unsigned long>(c) > 127) {
+                        text.clear();
+                        break;
+                    }
+                    text.push_back(static_cast<char>(c));
+                }
+            }
+            const auto timeout = armr_profile_parse_timeout_v1({text.data(), text.size()});
+            if (!timeout) {
                 std::fputs("invalid native render timeout\n", stderr);
                 return 2;
             }
@@ -423,10 +465,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
         isomr::GameWindow::IsEnabledByEnvironment()) {
         std::int32_t logical_w = 1280, logical_h = 720;
         isomr::NativeGles::ProcessLogicalSurfaceSize(&logical_w, &logical_h);
-        std::wstring title;
-        title.reserve(game_profile.display_name.size());
-        for (const char c : game_profile.display_name)
-            title.push_back(static_cast<wchar_t>(c));
+        const std::wstring title = isomr::host::PathFromUtf8(game_profile.display_name);
         std::string window_error;
         if (game_window.Create(title, logical_w, logical_h, &window_error)) {
             isomr::NativeGles::SetProcessHostWindow(game_window.hwnd());
@@ -457,6 +496,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
         ReportFailure("load", error);
         return 3;
     }
+    armr_startup_mark_v1(ARMR_STARTUP_MODULES_LOADED);
     std::printf(
         "ISOMR_CTR_ENTRY stage=load result=pass modules=%zu imports=%zu initializers=%zu\n",
         runtime.module_count(), runtime.import_count(),
@@ -476,9 +516,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
         // Per-game compat policy: data-root/compat-overrides.txt turns
         // unsupported JNI methods into configured results without a
         // rebuild. Absence keeps the fail-closed behavior.
-        std::string narrow_data;
-        for (const wchar_t* wc = argv[3]; *wc; ++wc)
-            narrow_data.push_back(static_cast<char>(*wc));
+        const std::string narrow_data = isomr::host::PathToUtf8(argv[3]);
         // Live activity stream for the ArmrCallView debugger window:
         // one short ISOMR_EV line per guest JNI call, file open/stat,
         // network socket touch, and texture upload. Opt-in via
@@ -494,18 +532,12 @@ static int ProbeMain(int argc, wchar_t** argv) {
             runtime.bionic()->jni().LoadCompatOverrides(
                 narrow_data + "/compat-overrides.txt", &compat_error);
         if (compat_error.empty() && !game_compat_path.empty()) {
-            std::string narrow_compat;
-            for (const wchar_t wc : game_compat_path)
-                narrow_compat.push_back(static_cast<char>(wc));
             loaded = runtime.bionic()->jni().LoadCompatOverrides(
-                narrow_compat, &compat_error);
+                isomr::host::PathToUtf8(game_compat_path), &compat_error);
         }
         if (compat_error.empty() && !shared_compat_path.empty()) {
-            std::string narrow_shared;
-            for (const wchar_t wc : shared_compat_path)
-                narrow_shared.push_back(static_cast<char>(wc));
             loaded = runtime.bionic()->jni().LoadCompatOverrides(
-                narrow_shared, &compat_error);
+                isomr::host::PathToUtf8(shared_compat_path), &compat_error, /*offline_only=*/true);
         }
         if (!compat_error.empty()) {
             std::fprintf(stderr, "ISOMR_COMPAT_OVERRIDES error=%s\n",
@@ -516,10 +548,7 @@ static int ProbeMain(int argc, wchar_t** argv) {
         }
     isomr::GameScript game_script;
     if (!resolved_script.empty()) {
-        std::string script_path_narrow;
-        script_path_narrow.reserve(resolved_script.size());
-        for (const wchar_t wc : resolved_script)
-            script_path_narrow.push_back(static_cast<char>(wc));
+        const std::string script_path_narrow = isomr::host::PathToUtf8(resolved_script);
         std::string script_load_error;
         if (!game_script.Load(resolved_script, &script_load_error)) {
             ReportFailure("game-script", script_load_error);
@@ -535,8 +564,12 @@ static int ProbeMain(int argc, wchar_t** argv) {
                 return game_script.TryJniOverride(ctx);
             });
     }
+    // Platform NativeActivity loads the named native entry directly. There
+    // is no Java System.loadLibrary call in an admitted DEX-free manifest.
+    const bool direct_activity = has_game_profile &&
+        game_profile.driver == isomr::GameDriver::kNativeActivity;
     std::string jni_on_load_error;
-    if (!runtime.CallDependencyJniOnLoads(&jni_on_load_error)) {
+    if (!direct_activity && !runtime.CallDependencyJniOnLoads(&jni_on_load_error)) {
         ReportFailure("dependency-jni-on-load", jni_on_load_error);
         return 7;
     }
@@ -551,7 +584,31 @@ static int ProbeMain(int argc, wchar_t** argv) {
         ReportFailure("initializers", error);
         return 4;
     }
+    armr_startup_mark_v1(ARMR_STARTUP_INITIALIZERS_DONE);
     std::puts("ISOMR_CTR_ENTRY stage=initializers result=pass");
+
+    if (direct_activity) {
+        if (!isomr::activity_host::Run(&runtime,game_profile,native_render_timeout,&error)) {
+            ReportFailure("native-activity",error);
+            // Failed native Activity ownership is terminal in this isolated
+            // game child. Do not run guest finalizers or release guest heap
+            // under a worker that did not actually exit. OS cleanup is not
+            // reported as a successful orderly Activity shutdown.
+            isomr::activity_host::CancelActivityProcess(*runtime.bionic());
+            std::fflush(nullptr);
+            std::_Exit(8);
+        }
+        // Guest code is no longer callable after a real process exit.
+        const auto mode=runtime.bionic()->threads().process_exit_requested()
+            ? isomr::Aarch64ProfileShutdownMode::kGuestProcessExit
+            : isomr::Aarch64ProfileShutdownMode::kRunGuestFinalizers;
+        if (!runtime.Shutdown(&error,mode)) {
+            ReportFailure("native-activity-shutdown",error);
+            return 10;
+        }
+        std::puts("ARMR_NATIVE_ACTIVITY_SHUTDOWN=pass");
+        return 0;
+    }
 
     std::uint64_t version = 0;
     if (!runtime.CallJniOnLoad(&version, &error)) {
@@ -602,7 +659,11 @@ static int ProbeMain(int argc, wchar_t** argv) {
             return 8;
         }
         std::string shutdown_error;
-        (void)runtime.Shutdown(&shutdown_error);
+        if (!runtime.Shutdown(&shutdown_error)) {
+            ReportFailure("script-shutdown", shutdown_error);
+            return 10;
+        }
+        std::puts("ARMR_SCRIPT_SHUTDOWN=pass");
         return 0;
     }
 
@@ -657,6 +718,8 @@ static int ProbeMain(int argc, wchar_t** argv) {
             render_error = "CTR render thread attach failed: " +
                            attach_error;
         } else {
+            using Clock = std::chrono::steady_clock;
+            auto slot = Clock::now();
             render_call = isomr::CtrEntryBridge::RenderUnityOnce(
                 &runtime, &rendered, &render_error);
             if (render_call) {
@@ -665,8 +728,15 @@ static int ProbeMain(int argc, wchar_t** argv) {
                 // are dispatched by the launcher thread between frames.
                 std::size_t frames = 1;
                 while (render_call) {
-                    std::this_thread::sleep_for(
-                        std::chrono::milliseconds(16));
+                    // A render/present that already took a tick (including
+                    // driver vsync) should not pay an additional fixed sleep.
+                    using Ns = std::chrono::nanoseconds;
+                    constexpr std::uint64_t period = 16'000'000;
+                    const auto now = Clock::now();
+                    const auto elapsed = std::chrono::duration_cast<Ns>(now - slot).count();
+                    const auto delay = armr_frame_delay(period, elapsed > 0 ? elapsed : 0);
+                    slot = now + Ns(delay);
+                    if (delay != 0) std::this_thread::sleep_until(slot);
                     render_call = isomr::CtrEntryBridge::RenderUnityFrame(
                         &runtime, &rendered, &render_error);
                     if (render_call) ++frames;

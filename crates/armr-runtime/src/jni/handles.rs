@@ -20,6 +20,7 @@ pub struct Handles<T> {
     classes: HashMap<Vec<u8>, u64>,
     aliases: HashMap<u64, usize>,
     deleted_classes: HashSet<u64>,
+    weak_handles: HashSet<u64>,
     pinned: BTreeSet<u64>,
 }
 impl<T> Default for Handles<T> {
@@ -29,6 +30,7 @@ impl<T> Default for Handles<T> {
             classes: HashMap::new(),
             aliases: HashMap::new(),
             deleted_classes: HashSet::new(),
+            weak_handles: HashSet::new(),
             pinned: BTreeSet::new(),
         }
     }
@@ -81,6 +83,23 @@ impl<T> Handles<T> {
             entry.backend = 0;
         }
     }
+    pub fn ref_type(&self, address: u64, owned: bool) -> u32 {
+        if owned && self.tables[..2].iter().any(|t| t.contains_key(&address)) {
+            1
+        } else if self.tables[2..].iter().any(|t| t.contains_key(&address)) {
+            if self.weak_handles.contains(&address) {
+                3
+            } else {
+                2
+            }
+        } else {
+            0
+        }
+    }
+    pub fn mark_weak(&mut self, address: u64) {
+        debug_assert_eq!(self.ref_type(address, false), 2);
+        self.weak_handles.insert(address);
+    }
     pub fn resolve(&self, address: u64, owned: bool) -> Option<&Entry<T>> {
         self.tables
             .iter()
@@ -91,6 +110,7 @@ impl<T> Handles<T> {
         let Some(entry) = self.tables.get_mut(kind).and_then(|t| t.remove(&address)) else {
             return false;
         };
+        self.weak_handles.remove(&address);
         if kind == LOCAL_CLASS {
             self.deleted_classes.insert(address);
         }

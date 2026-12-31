@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="base_title">Canal français</string>
+    <string name="localized_only">Seulement en français</string>
+    <integer name="configured_example">9</integer>
+</resources>

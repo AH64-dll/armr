@@ -1,8 +1,10 @@
 #pragma once
 
 #include "guest_function_table.h"
+#include "armr_opensl_handles.h"
 #include "import_registry.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -13,6 +15,7 @@
 namespace isomr {
 
 class BionicThreads;
+class BionicFileSystem;
 class GuestAddressSpace;
 class GuestHeap;
 
@@ -35,7 +38,8 @@ inline constexpr SlResult kSlResultInternalError = 13;
 class NativeOpenSl {
 public:
     NativeOpenSl(GuestHeap* heap, GuestAddressSpace* address_space,
-                 NativeOpenSlMode mode, BionicThreads* threads = nullptr);
+                 NativeOpenSlMode mode, BionicThreads* threads = nullptr,
+                 BionicFileSystem* files = nullptr);
     ~NativeOpenSl() noexcept;
 
     bool RegisterImports(Aarch64ImportRegistry* registry,
@@ -56,26 +60,23 @@ private:
         kPlay,
         kBufferQueue,
         kConfiguration,
+        kVolume,
+        kSeek,
     };
     struct Player;
-    struct Interface {
-        InterfaceKind kind = InterfaceKind::kEngine;
-        std::unique_ptr<GuestFunctionTable> table;
-    };
-    struct Object {
-        ObjectKind kind = ObjectKind::kEngine;
-        bool realized = false;
+    struct ObjectResources {
         std::unique_ptr<GuestFunctionTable> object_table;
-        std::vector<Interface> interfaces;
+        std::vector<std::unique_ptr<GuestFunctionTable>> interfaces;
         std::shared_ptr<Player> player;
     };
 
-    Object* FindInterfaceOwnerLocked(std::uint64_t handle);
-    std::uint64_t FindObjectInterfaceLocked(const Object& object,
-                                            std::uint64_t iid) const;
-    void RemoveObjectInterfacesLocked(const Object& object);
-    void RetireObjectLocked(Object& object);
-    bool CreateObjectLocked(ObjectKind kind, bool realized,
+    SlResult Negotiate(std::uint32_t target, std::uint64_t count, std::uint64_t ids,
+                       std::uint64_t required, std::uint32_t* flags) const;
+    ObjectResources* FindInterfaceOwnerLocked(std::uint64_t handle, InterfaceKind kind,
+                                               bool require_realized, SlResult* result,
+                                               bool* realized = nullptr);
+    void DiscardUnpublishedLocked(std::uint64_t object);
+    bool CreateObjectLocked(ObjectKind kind, std::uint64_t engine, std::uint64_t mix,
                             std::shared_ptr<Player> player,
                             const Aarch64ImportRegistry& registry,
                             std::uint64_t* address, std::string* error);
@@ -87,6 +88,7 @@ private:
     bool RegisterIids(Aarch64ImportRegistry* registry, std::string* error);
     bool ReleaseIids(std::string* error);
     bool SlCreateEngine(Aarch64ImportRegistry::Registers*, std::string*);
+    bool ObjectGetState(Aarch64ImportRegistry::Registers*, std::string*);
     bool ObjectRealize(Aarch64ImportRegistry::Registers*, std::string*);
     bool ObjectGetInterface(Aarch64ImportRegistry::Registers*, std::string*);
     bool ObjectDestroy(Aarch64ImportRegistry::Registers*, std::string*);
@@ -100,8 +102,15 @@ private:
     bool BufferQueueRegisterCallback(Aarch64ImportRegistry::Registers*,
                                      std::string*);
     bool PlaySetState(Aarch64ImportRegistry::Registers*, std::string*);
+    bool PlayGetScalar(Aarch64ImportRegistry::Registers*, std::uint32_t media_op,
+                       std::uint32_t queue_op);
     bool PlayGetState(Aarch64ImportRegistry::Registers*, std::string*);
     bool PlayGetPosition(Aarch64ImportRegistry::Registers*, std::string*);
+    bool PlayGetDuration(Aarch64ImportRegistry::Registers*, std::string*);
+    bool PlayEventsMethod(std::size_t slot, Aarch64ImportRegistry::Registers*);
+    bool StartWorkerLocked(const std::shared_ptr<Player>& player);
+    bool SeekMethod(std::size_t slot, Aarch64ImportRegistry::Registers*);
+    bool VolumeMethod(std::size_t slot, Aarch64ImportRegistry::Registers*);
     bool ConfigurationSet(Aarch64ImportRegistry::Registers*, std::string*);
     bool ConfigurationGet(Aarch64ImportRegistry::Registers*, std::string*);
     bool WriteResultPointer(std::uint64_t output, std::uint64_t value,
@@ -109,7 +118,8 @@ private:
     std::shared_ptr<Player> FindPlayerForInterface(
         std::uint64_t handle, InterfaceKind kind, bool require_realized,
         SlResult* result, bool* realized = nullptr);
-    bool ReadGuestKey(std::uint64_t address, std::string* key) const;
+    bool ReadGuestKey(std::uint64_t address, std::string* key,
+                      std::uint64_t max = 64) const;
     void PlayerWorkerMain(const std::shared_ptr<Player>& player) noexcept;
     void StopAndJoinPlayer(const std::shared_ptr<Player>& player) noexcept;
 
@@ -117,15 +127,15 @@ private:
     GuestAddressSpace* address_space_ = nullptr;
     NativeOpenSlMode mode_ = NativeOpenSlMode::kDisabled;
     BionicThreads* threads_ = nullptr;
+    BionicFileSystem* files_ = nullptr;
     Aarch64ImportRegistry* registry_ = nullptr;
-    std::uint64_t engine_iid_ = 0;
-    std::uint64_t play_iid_ = 0;
-    std::uint64_t buffer_queue_iid_ = 0;
-    std::uint64_t android_simple_buffer_queue_iid_ = 0;
-    std::uint64_t configuration_iid_ = 0;
     mutable std::mutex mutex_;
-    std::unordered_map<std::uint64_t, Object> objects_;
-    std::unordered_map<std::uint64_t, std::uint64_t> interface_owners_;
+    std::condition_variable workers_drained_;
+    std::size_t active_workers_ = 0;
+    // Rust is authoritative for handle/type/realize/parent identity. Native
+    // resources retain only real guest table allocations and player endpoints.
+    std::unique_ptr<ArmrSlHandles, decltype(&armr_sl_handles_destroy_v1)> handles_;
+    std::unordered_map<std::uint64_t, ObjectResources> resources_;
     std::vector<std::uint64_t> iid_allocations_;
     // Destroyed SL objects keep their function tables alive here: engines
     // legitimately hold SLObjectItf/interface pointers across Destroy and

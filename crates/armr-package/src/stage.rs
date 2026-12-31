@@ -76,7 +76,7 @@ fn stream(r: &mut impl Read, w: &mut impl Write, plain: u64, crc: u32) -> Result
     }
     Ok(())
 }
-fn extract(f: &mut File, entry: &ArchiveEntry, out: &mut impl Write) -> Result<()> {
+pub(crate) fn extract(f: &mut File, entry: &ArchiveEntry, out: &mut impl Write) -> Result<()> {
     f.seek(SeekFrom::Start(entry.offset))?;
     match entry.method {
         0 => {
@@ -142,6 +142,9 @@ pub fn stage_apk(
     }
     // Reject unsupported methods before creating any destination.
     for e in entries.iter().filter(|e| keep_entry(&e.name)) {
+        if crate::reserved_asset_index_path(&e.name) {
+            return Err(invalid("Archive entry collides with reserved asset import receipt"));
+        }
         if !matches!(e.method, 0 | 8) {
             return Err(ArmrError::new(
                 ErrorKind::Unsupported,
@@ -159,6 +162,7 @@ pub fn stage_apk(
     let payload = destination.join("payload");
     create_root(&payload)?;
     let (mut files_written, mut skipped_foreign) = (0, 0);
+    let mut assets=crate::AssetIndexBuilder::default();
     for e in &entries {
         if !keep_entry(&e.name) {
             skipped_foreign += 1;
@@ -171,7 +175,13 @@ pub fn stage_apk(
             .open(target)?;
         extract(&mut file, e, &mut output)?;
         output.sync_all()?;
+        assets.record(&e.name,e.method==0,e.plain,e.crc);
         files_written += 1;
+    }
+    if let Some(data)=assets.encode() {
+        let mut receipt=OpenOptions::new().create_new(true).write(true).open(payload.join(crate::ASSET_INDEX_NAME))?;
+        receipt.write_all(&data)?;
+        receipt.sync_all()?;
     }
     let complete = destination.join("COMPLETE");
     let mut receipt = OpenOptions::new()
@@ -188,7 +198,8 @@ pub fn stage_apk(
         skipped_foreign,
     })
 }
-/// Read and CRC-check the manifest without extracting the APK or touching other files.
+/// Read and CRC-check the manifest and its bounded resource table if needed,
+/// without extracting the APK or touching unrelated entries.
 pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crate::ManifestInfo> {
     let mut file = File::open(source)?;
     let (report, entries) = parse_archive(&mut file, limits)?;
@@ -207,7 +218,22 @@ pub fn manifest_from_apk(source: &Path, limits: InspectionLimits) -> Result<crat
     }
     let mut bytes = Vec::new();
     extract(&mut file, m, &mut bytes)?;
-    crate::parse_binary_manifest(&bytes)
+    let mut manifest = crate::parse_binary_manifest(&bytes)?;
+    if manifest.has_resource_metadata() {
+        if let Some(table) = entries.iter().find(|entry| entry.name == "resources.arsc") {
+            if table.plain <= crate::MAX_RESOURCE_TABLE as u64 {
+                let mut resource_bytes = Vec::new();
+                extract(&mut file, table, &mut resource_bytes)?;
+                if let Ok(resources) =
+                    crate::parse_package_resources(&resource_bytes, &manifest.package)
+                {
+                    manifest.resolve_resource_metadata(&resources);
+                }
+            }
+        }
+    }
+    // Unresolved references remain explicit and never become omitted/default.
+    Ok(manifest)
 }
 
 #[cfg(test)]
@@ -264,6 +290,29 @@ mod tests {
         e[16..20].copy_from_slice(&off.to_le_bytes());
         local.extend(e);
         local
+    }
+    #[test]
+    fn distinct_resource_case_is_a_report_not_staging_permission() {
+        let dir = std::env::temp_dir().join(format!("armr-case-name-test-{}", std::process::id()));
+        create_root(&dir).unwrap();
+        let apk = dir.join("resources.apk");
+        let mut files = vec![
+            ("AndroidManifest.xml", b"fixture".as_slice(), false),
+            ("classes.dex", b"metadata only".as_slice(), false),
+            ("res/AAA.xml", b"light".as_slice(), false),
+            ("res/aaa.xml", b"dark".as_slice(), false),
+            ("res/AaA.xml", b"wide".as_slice(), true),
+        ];
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
+        let info = crate::inspect_native_inventory(&apk, true).unwrap();
+        assert_eq!((info.additional_case_resource_names, info.entries), (2, 5));
+        assert!(info.dex_only_candidate && info.modules.is_empty());
+        assert!(stage_apk(&apk, &dir.join("staged"), InspectionLimits::default()).is_err());
+        assert!(!dir.join("staged").exists());
+        files.push(files[3]);
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
+        assert!(crate::inspect_native_inventory(&apk, true).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn original_staging_and_refusals() {

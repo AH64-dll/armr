@@ -12,6 +12,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub const JNI_VERSION: u32 = 0x10006;
+/// Android ART's library initialization contract (distinct from GetEnv,
+/// which accepts JNI 1.1 for historical callers). Guest jint is 32 bits.
+pub const fn supported_library_version(version: u32) -> bool {
+    matches!(version, 0x0001_0002 | 0x0001_0004 | JNI_VERSION)
+}
 const MAX_FRAMES: usize = 1024;
 const MAX_REFS: usize = 65536;
 const MAX_THREADS: usize = 1024;

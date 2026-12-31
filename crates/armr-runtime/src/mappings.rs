@@ -110,20 +110,29 @@ fn split(table: &mut Table, address: u64) {
         }
     }
 }
-fn merge(table: &mut Table) {
-    let mut last: Option<u64> = None;
-    for address in table.keys().copied().collect::<Vec<_>>() {
-        if let Some(start) = last {
-            let (left, right) = (&table[&start], &table[&address]);
-            if start + left.length == address && left.continues(right) {
-                let right = table.remove(&address).expect("listed");
-                let left = table.get_mut(&start).expect("listed");
-                left.length += right.length;
-                left.filled += right.filled;
-                continue;
-            }
+/// Only intervals inside the operation and their two boundary neighbours
+/// can have become adjacent-and-equivalent. Walk those ordered keys only.
+/// Avoid allocating one key per unrelated mapping on every mprotect/msync.
+fn merge_window(table: &mut Table, start: u64, end: u64) {
+    use std::ops::Bound::{Excluded, Included};
+    let Some(mut left) = table
+        .range(..start)
+        .next_back()
+        .or_else(|| table.range(start..=end).next())
+        .map(|(&k, _)| k)
+    else {
+        return;
+    };
+    while let Some((&right, _)) = table.range((Excluded(left), Included(end))).next() {
+        let (a, b) = (&table[&left], &table[&right]);
+        if a.length == right - left && a.continues(b) {
+            let tail = table.remove(&right).expect("enumerated mapping");
+            let head = table.get_mut(&left).expect("preceding mapping");
+            head.length += tail.length;
+            head.filled += tail.filled;
+        } else {
+            left = right;
         }
-        last = Some(address);
     }
 }
 /// The mapped pieces of `address..end`, if they leave no hole.
@@ -186,13 +195,18 @@ fn report(c: &Call, name: &str, result: &str) {
 fn finish(c: &mut Call, name: &str, result: Result<u64, Errno>) -> Outcome {
     match result {
         Ok(value) => {
-            report(c, name, "pass");
+            static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *TRACE.get_or_init(|| {
+                std::env::var_os("ARMR_TRACE_MAPPINGS").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            }) {
+                report(c, name, "pass");
+            }
             c.ret(value)
         }
         Err(errno) => {
             report(c, name, &format!("fail errno={}", errno.0));
-            c.host.set_errno(errno.0);
-            c.ret(u64::MAX)
+            c.errno_failure(errno.0)
         }
     }
 }
@@ -302,7 +316,9 @@ fn replace(host: &Host, table: &mut Table, start: u64, end: u64) -> Result<(), E
     for (&address, mapping) in table.range(start..end) {
         mapping.write_back(host, address)?;
     }
-    table.retain(|address, _| !(start..end).contains(address));
+    while let Some((&at, _)) = table.range(start..end).next() {
+        table.remove(&at);
+    }
     Ok(())
 }
 pub fn mmap(c: &mut Call) -> Outcome {
@@ -355,7 +371,7 @@ fn protect(c: &Call) -> Result<u64, Errno> {
         mapping.protection = protection;
         mapping.written |= mapping.file.is_some() && protection & WRITE != 0;
     }
-    merge(&mut table);
+    merge_window(&mut table, start, end);
     Ok(0)
 }
 
@@ -400,7 +416,7 @@ fn sync(c: &Call) -> Result<u64, Errno> {
     let result = table
         .range(start..end)
         .try_for_each(|(&address, mapping)| mapping.write_back(c.host, address));
-    merge(&mut table);
+    merge_window(&mut table, start, end);
     result.map(|()| 0)
 }
 

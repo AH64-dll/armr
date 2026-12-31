@@ -166,6 +166,7 @@ pub struct Driver<M: Media> {
     activity_generation: u32,
     activity_mapping: Option<(u64, u64)>,
     finish_requested: bool,
+    window_decor: armr_android::native::GuestWindowDecor,
     initialized: usize,
     finalizers: Vec<u64>,
     on_unload: Option<u64>,
@@ -217,7 +218,7 @@ impl<M: Media> Driver<M> {
         }
         let mut imports = LIBC.to_vec();
         imports.extend_from_slice(ASSETS);
-        imports.push("ANativeActivity_finish");
+        imports.extend_from_slice(&["ANativeActivity_finish", "ANativeActivity_setWindowFlags"]);
         imports.extend_from_slice(armr_input::guest::IMPORTS);
         if dynamic {
             imports.extend(namespace::DL.iter().map(|(n, _)| *n));
@@ -380,6 +381,7 @@ impl<M: Media> Driver<M> {
             activity_generation: 0,
             activity_mapping: None,
             finish_requested: false,
+            window_decor: Default::default(),
             initialized: 0,
             finalizers,
             on_unload,
@@ -415,7 +417,7 @@ impl<M: Media> Driver<M> {
             let v = host
                 .call_guest(pc, &[crate::jni::VM, 0])
                 .map_err(|e| host.last_fault.take().unwrap_or(e.into()))?;
-            if !matches!(v as u32, 0x10001 | 0x10002 | 0x10004 | 0x10006) {
+            if !armr_jni::vm::supported_library_version(v as u32) {
                 return Err(Fault::Service("unsupported JNI_OnLoad version"));
             }
         }
@@ -515,6 +517,7 @@ impl<M: Media> Driver<M> {
             }
         };
         self.activity_mapping = Some((ptr, map_id));
+        self.window_decor = Default::default();
         self.finish_requested = false;
         let layout = Layout {
             activity: ptr,
@@ -924,12 +927,21 @@ impl<M: Media> Driver<M> {
         } else if let Some((_, op)) = namespace::DL.iter().find(|(n, _)| *n == name) {
             r.x[0] = self.dyn_import(*op, [r.x[0], r.x[1]])?;
             Ok(())
-        } else if name == "ANativeActivity_finish" {
+        } else if matches!(
+            name,
+            "ANativeActivity_finish" | "ANativeActivity_setWindowFlags"
+        ) {
             let (activity, id) = self.activity_mapping.ok_or(Fault::Ownership)?;
             if r.x[0] != activity || self.cpu.memory().allocation_id(activity, 4096) != Ok(id) {
                 return Err(Fault::Ownership);
             }
-            self.finish_requested = true;
+            if name == "ANativeActivity_finish" {
+                self.finish_requested = true;
+            } else {
+                self.window_decor
+                    .update(r.x[1] as u32, r.x[2] as u32)
+                    .map_err(Fault::Service)?;
+            }
             Ok(())
         } else {
             self.media.call(name, r, self.cpu.memory_mut())

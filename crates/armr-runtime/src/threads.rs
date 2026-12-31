@@ -15,6 +15,7 @@ struct Table {
     by_native: HashMap<u32, Thread>,
     last: u32,
     guard: u64,
+    admission_closed: bool,
 }
 #[derive(Default)]
 pub struct Threads {
@@ -28,6 +29,7 @@ impl Threads {
     pub fn attach(&self, h: &Host, supplied: Option<u64>) -> Outcome {
         let key = os::current();
         let mut t = self.lock();
+        if t.admission_closed {return Err("guest thread admission is closed".into());}
         if let Some(current) = t.by_native.get(&key) {
             if supplied.is_some_and(|s| s != current.storage) {
                 return Err("current thread already has different guest storage".into());
@@ -35,19 +37,7 @@ impl Threads {
             return Ok(());
         }
         let id = t.last.checked_add(1).ok_or("guest thread IDs exhausted")?;
-        if t.guard == 0 {
-            for _ in 0..4 {
-                let mut bytes = [0; 8];
-                getrandom::fill(&mut bytes).map_err(|_| "native stack-guard generation failed")?;
-                t.guard = u64::from_le_bytes(bytes) & !255;
-                if t.guard != 0 {
-                    break;
-                }
-            }
-            if t.guard == 0 {
-                return Err("native stack-guard generation returned zero".into());
-            }
-        }
+        Self::ensure_guard(&mut t)?;
         let mut bytes = [0; 64];
         let storage = if let Some(addr) = supplied {
             let end = addr
@@ -115,8 +105,53 @@ impl Threads {
     pub fn id(&self) -> Option<u32> {
         self.lock().by_native.get(&os::current()).map(|x| x.id)
     }
+    /// Snapshot attached monotonically allocated guest identities. The input
+    /// service uses this to drop unreferenced loopers from exited workers.
+    pub(crate) fn active_ids(&self) -> Vec<u32> {
+        self.lock()
+            .by_native
+            .values()
+            .map(|thread| thread.id)
+            .collect()
+    }
+    pub(crate) fn attachment_count(&self) -> usize {
+        self.lock().by_native.len()
+    }
+    // A refused orderly close does not mutate admission.
+    pub(crate) fn seal_idle(&self) -> Outcome {
+        let mut t = self.lock();
+        if !t.by_native.is_empty() {
+            return Err("bionic runtime still has attached guest threads".into());
+        }
+        t.admission_closed = true;
+        Ok(())
+    }
+    pub(crate) fn close_admission(&self) {
+        self.lock().admission_closed = true;
+    }
     pub fn attached(&self, addr: u64) -> bool {
         self.lock().by_native.values().any(|x| x.storage == addr)
+    }
+    // The process-global Android canary and the TLS canary share one
+    // cryptographically initialized value, even before the first attachment.
+    fn ensure_guard(t: &mut Table) -> Result<u64, String> {
+        if t.guard == 0 {
+            for _ in 0..4 {
+                let mut bytes = [0; 8];
+                getrandom::fill(&mut bytes).map_err(|_| "native stack-guard generation failed")?;
+                t.guard = u64::from_le_bytes(bytes) & !255;
+                if t.guard != 0 {
+                    break;
+                }
+            }
+            if t.guard == 0 {
+                return Err("native stack-guard generation returned zero".into());
+            }
+        }
+        Ok(t.guard)
+    }
+    pub(crate) fn initialize_guard(&self) -> Result<u64, String> {
+        Self::ensure_guard(&mut self.lock())
     }
     pub fn guard(&self) -> u64 {
         self.lock().guard

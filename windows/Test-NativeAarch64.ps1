@@ -1782,7 +1782,8 @@ if ($elfExitCode -ne 0 -or
     $elfResult -notcontains "ISOMR_BIONIC_STDIO implementation=rust streams=bionic-sF[3]-stdin-stdout-stderr fopen=modes-rwa-plus-suffixes fread-fseek-ftell-fclose=pass extended=fseeko-ftello-fgetc-ungetc-fgets-positions-fileno-fdopen-locks fflush=pass fwrite=zero-length nonempty=fail-closed reject=errno9,22 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER flags=lazy-now scopes=global,module,host export=guest import=cell,data handles=opaque errors=per-thread-clear reject=7 cleanup=pass" -or
     $elfResult -notcontains "ISOMR_BIONIC_DYNAMIC_LOADER dynamic-sibling=configured-only transactional-rollback-address-reuse initializer=once-same-thread-reentry unlocked quarantine=failed dlsym=visibility-checked process-exit-discard=unique-handle-all-references-active-work-rejected cleanup=pass" -or
-    $elfResult -notcontains "ISOMR_BIONIC_RUNTIME imports=999 components=27 sealed=pass" -or
+    $elfResult -notcontains "ISOMR_NATIVE_IMPORT_MANIFEST=pass" -or
+    -not ($elfResult -match "^ISOMR_BIONIC_RUNTIME imports=[0-9]+ components=27 sealed=pass$") -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME heap-files-time-thread-sync-tls-jumps-jni-gles-opensl=shared" -or
     $elfResult -notcontains "ISOMR_BIONIC_RUNTIME cleanup=pass main-destructor=reject reinitialize=reject" -or
     $elfResult -notcontains "ISOMR_NATIVE_BIONIC_RUNTIME=pass") {
@@ -1808,11 +1809,18 @@ if ($nativeGlesExitCode -ne 0 -or
     throw "Native GLES evidence is incomplete (exit $nativeGlesExitCode)."
 }
 
+# Same native-only and real desktop-JVM comparison executed by Linux CTest.
+$jniFrameworkBuild = Join-Path $repoRoot "native-runtime\win\build\aarch64"
+ctest --test-dir $jniFrameworkBuild -C Release --output-on-failure --no-tests=error -R '^jni-framework-offline$'
+if ($LASTEXITCODE -ne 0) {
+    throw "Native offline/JVM JNI framework evidence is incomplete."
+}
+
 $desktopJniResult = & $desktopJniOutput $jdk.Jvm $probeClasses 2>&1
 $desktopJniExitCode = $LASTEXITCODE
 $desktopJniResult | Write-Output
 if ($desktopJniExitCode -ne 0 -or
-    $desktopJniResult -notcontains "ISOMR_GUEST_JNI_DESKTOP class=pass methods=pass void-method=slot62-backend-pass-refusal-pass static-field=refused static-int-field=refused local-ref=refused constructor=refused string=refused string-utf16=refused string-length-chars=refused identity=pass exception-object=refused exception=pass threads=pass cleanup=pass" -or
+    $desktopJniResult -notcontains "ISOMR_GUEST_JNI_DESKTOP class=pass methods=pass void-method=slot62-backend-pass-refusal-pass static-field=refused static-int-field=refused local-ref=pass weak-global=pass ref-types=pass constructor=typed-ADirectV string=refused string-utf16=refused string-length-chars=refused identity=pass exception-object=refused exception=pass threads=pass cleanup=pass" -or
     $desktopJniResult -notcontains "ISOMR_NATIVE_GUEST_JNI_DESKTOP=pass") {
     throw "Native desktop GuestJni evidence is incomplete (exit $desktopJniExitCode)."
 }

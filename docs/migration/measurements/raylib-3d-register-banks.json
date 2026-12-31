@@ -1,0 +1,72 @@
+{
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "seconds_per_run": 10,
+  "backend": "Linux offscreen software EGL",
+  "source": "same unmodified upstream raylib Android 3D APK; no input or profiling",
+  "releases": {
+    "baseline": {
+      "host_sha256": "05f13e51775e234ae80958b85d7675f4159de7901823d48c8d9d2bd9c9929d52",
+      "cli_sha256": "8594293e9aea74d479f29acd07dc14891cfbb6b05c8f3a6b14d33ccec93e433c"
+    },
+    "candidate": {
+      "host_sha256": "029a07c4ec8f86064786d7b8f54f2536501fd6e502b59d02843bd81d33865f98",
+      "cli_sha256": "8594293e9aea74d479f29acd07dc14891cfbb6b05c8f3a6b14d33ccec93e433c"
+    }
+  },
+  "rows": [
+    {
+      "pair": 1,
+      "version": "baseline",
+      "frames": 32,
+      "process_seconds": 11.03
+    },
+    {
+      "pair": 1,
+      "version": "candidate",
+      "frames": 30,
+      "process_seconds": 11.061
+    },
+    {
+      "pair": 2,
+      "version": "candidate",
+      "frames": 26,
+      "process_seconds": 11.238
+    },
+    {
+      "pair": 2,
+      "version": "baseline",
+      "frames": 33,
+      "process_seconds": 11.065
+    },
+    {
+      "pair": 3,
+      "version": "candidate",
+      "frames": 33,
+      "process_seconds": 11.224
+    },
+    {
+      "pair": 3,
+      "version": "baseline",
+      "frames": 34,
+      "process_seconds": 10.938
+    },
+    {
+      "pair": 4,
+      "version": "baseline",
+      "frames": 32,
+      "process_seconds": 11.409
+    },
+    {
+      "pair": 4,
+      "version": "candidate",
+      "frames": 27,
+      "process_seconds": 11.465
+    }
+  ],
+  "median_frames": {
+    "baseline": 32.5,
+    "candidate": 28.5
+  },
+  "result": "rejected, candidate changes reverted; no speed claim or new runtime binary shipped",
+  "scope": "Bulk SVC register-bank reads/writes tested in working copy; unchanged independently authored Android Waving Cubes, 10 seconds per launch, four measured alternating pairs after warm-ups, local Linux software renderer."
+}

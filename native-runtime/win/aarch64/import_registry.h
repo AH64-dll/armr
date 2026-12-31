@@ -48,10 +48,23 @@ public:
         // AAPCS64 arguments beyond x0-x7 begin at the caller's SP. This is
         // dispatch metadata, not a writable general-purpose register.
         std::uint64_t stack_pointer = 0;
+        // Set solely by the native execution edge for an actual svc #0,
+        // not encoded in guest registers or in the Rust register ABI prefix.
+        bool raw_kernel_syscall = false;
         // Value-owned diagnostic channel. Only SVC-category telemetry enables
         // capture for a nanosleep dispatch; rollback snapshots copy it safely.
         NanosleepRequestedDurationDiagnostic
             nanosleep_requested_duration_diagnostic;
+        // Native-only delivery capability, never deserialized from guest
+        // registers. An actual Android poll callback executes on the same CPU.
+        struct FrameCall {
+            bool pending = false, completed = false;
+            std::uint64_t pc = 0, arg0 = 0, arg1 = 0, return_cell = 0;
+            // Only native registration can set runtime/generation. They never
+            // come from guest registers, and stay on the CPU until real RET.
+            const ArmrRtRuntime* fd_runtime = nullptr;
+            std::uint64_t arg2 = 0, fd_generation = 0;
+        } frame_call;
         struct NonLocalReturn {
             bool requested = false;
             std::uint64_t program_counter = 0;
@@ -81,7 +94,12 @@ public:
                                    std::size_t capacity = 4096,
                                    bool dispatch_journal_enabled = true);
 
-    bool Register(std::string name, Handler handler, std::string* error);
+    bool Register(std::string name, Handler handler, std::string* error, unsigned pure_fp_inputs = 0);
+    unsigned ScalarFpInputs(std::uint32_t n) const { return sealed_ && n && n<=fp_inputs_.size() ? fp_inputs_[n-1] : 0; }
+    // Setup-only decorator for an existing callable slot. Resolution/ABI and
+    // slot identity stay fixed when the sealed registry is shared by workers.
+    using Decorator = std::function<Handler(Handler)>;
+    bool DecorateCallable(std::string_view name, const Decorator& wrap, std::string* error);
     // Registers a name whose emitted cell contains host-authored guest code
     // instead of [svc #imm; ret]. Calls that reach the cell never dispatch to
     // the host: the registry still owns the slot mapping and the name stays
@@ -166,6 +184,7 @@ private:
     std::uint64_t guest_base_ = 0;
     bool sealed_ = false;
     std::vector<Handler> handlers_;
+    std::vector<std::uint8_t> fp_inputs_;
     std::vector<std::string> ordered_names_;
 };
 

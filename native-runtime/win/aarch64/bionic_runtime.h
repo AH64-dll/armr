@@ -15,6 +15,7 @@
 #include "import_registry.h"
 #include "native_gles.h"
 #include "native_opensles.h"
+#include "native_aaudio.h"
 #include "rust_modules.h"
 
 #include <cstddef>
@@ -54,6 +55,9 @@ public:
     bool AttachModules(Elf64ModuleSet* modules, std::string* error);
     bool AttachCurrentThread(std::string* error);
     bool DetachCurrentThread(std::string* error);
+    // After guest finalizers, quiesce the runtime-owned AAudio callback
+    // worker while its JNI, thread-local storage and executor are still live.
+    void QuiesceAAudioForExit() noexcept { aaudio_.Shutdown(); }
     bool Shutdown(std::string* error);
 
     GuestHeap& heap() { return heap_; }
@@ -76,17 +80,11 @@ public:
     const Aarch64ImportRegistry& imports() const { return imports_; }
 
 private:
-    enum class ShutdownStage : std::uint8_t {
-        kOpenSl,
-        kJumps,
-        kTime,
-        kSync,
-        kRustModules,
-        kJni,
-        kGles,
-        kDynamicLoader,
-        kComplete,
-    };
+    bool InitializeNative(const std::vector<std::string>&,std::string*);
+    bool AttachModulesNative(Elf64ModuleSet*,std::string*);
+    bool AttachCurrentThreadNative(std::string*);
+    bool DetachCurrentThreadNative(std::string*);
+    bool RunShutdownStage(std::uint32_t,std::string*);
 
     GuestHeap heap_;
     GuestAddressSpace address_space_;
@@ -103,14 +101,8 @@ private:
     Aarch64ImportRegistry imports_;
     BionicThreads threads_;
     NativeOpenSl opensl_;
-    bool initialization_attempted_ = false;
-    bool initialized_ = false;
-    ShutdownStage shutdown_stage_ = ShutdownStage::kOpenSl;
-    bool shutdown_ = false;
-    // libc data-symbol block (__stack_chk_guard/environ/optarg/...), allocated
-    // once at Initialize. Released as the final shutdown stage so a clean
-    // teardown drains the guest heap.
-    std::uint64_t libc_globals_ = 0;
+    NativeAAudio aaudio_;
+
 };
 
 }  // namespace isomr

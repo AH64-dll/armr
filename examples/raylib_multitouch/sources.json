@@ -1,0 +1,27 @@
+{
+  "raylib": {
+    "revision": "c1ab645ca298a2801097931d1079b10ff7eb9df8",
+    "files": {
+      "LICENSE": "355bdd50936805f62f091da289f7ba467ea0711586a464ad755dcc73dcfb52a8",
+      "src/config.h": "a26931429f45e74d1a97ed9c4cad7504e3cd853697302c1eed20fe2bebb11154",
+      "src/external/rprand.h": "52449d9a7fd1f2810470ed7db6528d12472f77e685a53105277e3ed24dd5f2d7",
+      "src/external/stb_image.h": "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3",
+      "src/external/stb_image_resize2.h": "75eaf304de3b578f66023bd9182cfd33fb57bf2f74c86263219de0b0e02fe6b4",
+      "src/external/stb_rect_pack.h": "6388366a30de57c1b4c29b6eed4ed1c7d758fc1443d2dd95cfce943370bb3aa1",
+      "src/external/stb_truetype.h": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab",
+      "src/platforms/rcore_android.c": "a17a8c75ffa9710dec042769191f07d0352af7de0c197adbcfa883d78d2234d8",
+      "src/raylib.h": "afb287ecd313de61e0000921375190b7e1cc35cd381ad6caf914489473a3c871",
+      "src/raymath.h": "9fa884cf6b6a4701bc13a7000d6e303a9f2db3695d6b45d4b20ff6e18b971d31",
+      "src/rcamera.h": "10141b056a207b0a97b28bd9a7e4714b452c06546e7301fe08720408339185f2",
+      "src/rcore.c": "cb8d42cb286e9c5fa1666296b3e82d28d4e39469bd588c9b3643ad3564a98d9e",
+      "src/rgestures.h": "ed48a655705a84da1f9ab5887032f619d49833465a60031f0e7de6e9e3923822",
+      "src/rlgl.h": "c6c516d3751fd1547866a9f4b6d0c71cd41c54d0d37b981fec7fc62794ba5be1",
+      "src/rshapes.c": "c2ccba9372abdb64dabd888a787bbf43790459a1513597d91e866f7d644fb10c",
+      "src/rtext.c": "4b5f4a21e796578aefc815c4710d179b0032cfd9ca0885babdf680c7cf68b453",
+      "src/rtextures.c": "300f788ffb01e39463a4fca05ecc5970ba1f60420bac9f92e9cc9029cc304c81",
+      "src/utils.c": "e32360e9fd371a03e63f174b762c58ea7bb5f45ab466907c817f7c388f072071",
+      "src/utils.h": "61e21bdd04bd93f4c8f5da41f51a080c27509064ec57068b1accabc11b43dfdc",
+      "examples/core/core_input_multitouch.c": "2d8024f3b41d19a93c4a1ec67bc1fc3b569ce341314c4729a01525350d28ddc6"
+    }
+  }
+}

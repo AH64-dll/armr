@@ -1,24 +1,56 @@
 //! Android framework fields, dispatched by the declaring class of the field ID.
 mod activity_info;
+pub mod alias;
 pub mod arrays;
+pub(crate) mod assets;
+mod attachment;
 mod audio_device_info;
 mod audio_manager;
+pub(crate) mod audio_track;
+pub(crate) mod boolean_call;
+mod broadcasts;
 mod build;
 mod build_version;
+mod bundle;
+mod call_target;
 mod configuration;
 mod context;
+mod context_dir;
+pub(crate) mod direct;
 mod display_metrics;
 mod environment;
+mod file_constructor;
+mod file_mutation;
+mod file_path;
+mod file_query;
+mod frame;
+pub(crate) mod instance_field;
+pub(crate) mod integer_call;
 mod intent;
+pub(crate) mod intent_data;
+mod intent_filter;
 mod layout_params;
 pub mod locals;
 mod media_router;
+pub(crate) mod nonvirtual_call;
+pub(crate) mod object_call;
+mod offline_privacy;
 mod package_manager;
 pub mod policy;
+mod primitive;
 pub mod reference;
+pub(crate) mod stateful;
+pub(crate) mod static_field;
+pub(crate) mod static_float;
+pub(crate) mod static_object_call;
+pub(crate) mod static_scalar;
+pub(crate) mod static_void;
 mod surface;
 pub mod table;
+pub(crate) mod value_geometry;
 mod view;
+pub(crate) mod void_call;
+pub(crate) mod wide_call;
 mod window;
 pub fn integer(class: &str, name: &str) -> Option<i32> {
     match reference::normalize(class) {
@@ -57,13 +89,12 @@ pub fn scalar(class: &str, name: &str, signature: &str) -> Option<u32> {
     match reference::normalize(class) {
         "android/util/DisplayMetrics" => display_metrics::field(name, signature),
         "android/media/AudioDeviceInfo" => audio_device_info::method(name, signature),
-        _ => None,
+        class => offline_privacy::method(class, name, signature),
     }
 }
 pub fn lookup(class: &str, key: &str) -> Option<&'static str> {
     match reference::normalize(class) {
         "android/content/Context" => context::service(key),
-        "android/media/AudioManager" => audio_manager::property(key),
         _ => None,
     }
 }
@@ -131,10 +162,22 @@ fn framework_method_results_match_fields() {
     assert_eq!(lookup(context, "location"), None);
     let manager = "android/media/AudioManager";
     let key = string(manager, "PROPERTY_OUTPUT_SAMPLE_RATE").unwrap();
-    assert_eq!(lookup(manager, &key), Some("48000"));
+    assert_eq!(lookup(manager, &key), None); // Static lookup cannot know a real output device.
+    extern "C" fn measured(which: u32) -> u32 {
+        if which == 0 {
+            44100
+        } else {
+            0
+        }
+    }
+    assert_eq!(
+        audio_manager::property(&key, Some(measured)).as_deref(),
+        Some("44100")
+    );
+    assert_eq!(audio_manager::property(&key, None), None);
     let info = "android/media/AudioDeviceInfo";
     assert_eq!(scalar(info, "isSink", "()Z"), Some(1));
-    assert_eq!(scalar(info, "getType", "()I"), Some(2));
+    assert_eq!(scalar(info, "getType", "()I"), Some(0));
     assert_eq!(scalar(info, "getType", "()Z"), None);
     assert_eq!(
         scalar("android/util/DisplayMetrics", "density", "F"),
@@ -142,18 +185,31 @@ fn framework_method_results_match_fields() {
     );
 }
 pub mod desktop;
+pub(crate) mod dex_types;
 pub mod dispatch;
 pub mod handles;
 mod input_device;
 mod java_string;
 pub mod members;
+pub(crate) mod monitors;
 pub mod motion_event;
 pub mod natives;
 mod numbers;
 pub mod objects;
+mod package_flags;
+pub(crate) mod package_info;
+mod package_permissions;
 pub mod payload;
 mod preferences;
+pub(crate) mod resources;
 pub mod storage;
 pub mod string_builder;
 pub mod strings;
 mod uri;
+
+pub(crate) mod hierarchy;
+
+/// Declared Android compatibility SDK, not a device certification.
+pub(crate) fn compatibility_sdk() -> i32 {
+    build_version::integer("SDK_INT").expect("SDK contract")
+}

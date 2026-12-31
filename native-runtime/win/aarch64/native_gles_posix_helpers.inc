@@ -91,12 +91,10 @@ bool CaptureRequestedFrame(const wchar_t* capture_variable,
     return WriteFrameBmp(path, capture_source, rgba, width, height, error);
 }
 
-bool FrameCaptureRequested(const wchar_t* capture_variable,
-                           bool* requested,
-                           std::string* error) {
-    (void)error;
-    if (capture_variable == nullptr || requested == nullptr) return false;
-    *requested = host::EnvSet(AsciiName(capture_variable).c_str());
+bool DrawCaptureRequested(bool* requested, std::string*) {
+    if (requested == nullptr) return false;
+    const char* path = std::getenv("ISOMR_DRAW_CAPTURE_BMP");
+    *requested = path != nullptr && *path != '\0';
     return true;
 }
 
@@ -220,9 +218,20 @@ void HandleSdlEvent(SDL_Window* window, NativeWindowState* state,
                     const SDL_Event& event) {
     const Uint32 window_id = SDL_GetWindowID(window);
     switch (event.type) {
+    case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION: {
+        const auto& f=event.tfinger;
+        if(!AcceptWindowInput(state)||f.windowID!=window_id||f.touchId==SDL_MOUSE_TOUCHID)return;
+        const auto action=event.type==SDL_FINGERDOWN?NativePointerAction::kDown:
+                          event.type==SDL_FINGERUP?NativePointerAction::kUp:NativePointerAction::kMove;
+        AppendTouchContact(state,action,f.touchId,f.fingerId,f.x,f.y,f.pressure,false,
+                           ContactSampleAgeMs(SDL_GetTicks(),f.timestamp));
+        return;
+    }
     case SDL_MOUSEBUTTONDOWN:
+        if(state->state_events_enabled && event.button.which==SDL_TOUCH_MOUSEID)return;
         if (event.button.windowID != window_id ||
-            event.button.button != SDL_BUTTON_LEFT || state->pointer_active)
+            event.button.button != SDL_BUTTON_LEFT || state->pointer_active ||
+            !AcceptWindowInput(state))
             return;
         (void)SDL_CaptureMouse(SDL_TRUE);
         state->pointer_active = true;
@@ -231,12 +240,14 @@ void HandleSdlEvent(SDL_Window* window, NativeWindowState* state,
             CancelActivePointer(state);
         return;
     case SDL_MOUSEMOTION:
+        if(state->state_events_enabled && event.motion.which==SDL_TOUCH_MOUSEID)return;
         if (event.motion.windowID == window_id && state->pointer_active)
             (void)AppendSdlPointerEvent(window, state,
                                         NativePointerAction::kMove,
                                         event.motion.x, event.motion.y);
         return;
     case SDL_MOUSEBUTTONUP:
+        if(state->state_events_enabled && event.button.which==SDL_TOUCH_MOUSEID)return;
         if (event.button.windowID != window_id ||
             event.button.button != SDL_BUTTON_LEFT || !state->pointer_active)
             return;
@@ -259,20 +270,32 @@ void HandleSdlEvent(SDL_Window* window, NativeWindowState* state,
                              event.type == SDL_KEYDOWN
                                  ? NativeKeyAction::kKeyDown
                                  : NativeKeyAction::kKeyUp,
-                             virtual_key);
+                             virtual_key, event.type == SDL_KEYDOWN && event.key.repeat != 0);
         return;
     }
     case SDL_WINDOWEVENT:
         if (event.window.windowID != window_id) return;
         if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            AppendTouchContact(state,NativePointerAction::kCancel);
             CancelActivePointer(state);
+            AppendWindowStateEvent(state, NativeWindowStateAction::kFocusLost);
+        } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+            AppendWindowStateEvent(state, NativeWindowStateAction::kFocusGained);
+        } else if (event.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+            AppendTouchContact(state,NativePointerAction::kCancel);
+            CancelActivePointer(state);
+            AppendWindowStateEvent(state, NativeWindowStateAction::kMinimized);
+        } else if (event.window.event == SDL_WINDOWEVENT_RESTORED) {
+            AppendWindowStateEvent(state, NativeWindowStateAction::kRestored);
         } else if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+            AppendTouchContact(state,NativePointerAction::kCancel);
             CancelActivePointer(state);
             state->close_requested = true;
             SDL_HideWindow(window);
         }
         return;
     case SDL_QUIT:
+        AppendTouchContact(state,NativePointerAction::kCancel);
         CancelActivePointer(state);
         state->close_requested = true;
         return;

@@ -10,12 +10,13 @@
 #endif
 
 #include "guest_jni.h"
+#include "host_vorbis_decoder.h"
 #include "armr_jni.h"
+#include "host_audio.h"
 
 #include "rust_files.h"
 #include "bionic_thread_state.h"
 #include "guest_address_space.h"
-#include "guest_function_table.h"
 #include "guest_heap.h"
 
 #include <algorithm>
@@ -73,14 +74,23 @@ constexpr std::string_view kGetStaticFieldId =
     "__isomr_jni_get_static_field_id";
 constexpr std::string_view kGetStaticObjectField =
     "__isomr_jni_get_static_object_field";
+constexpr std::string_view kGetStaticByteField = "__isomr_jni_get_static_byte_field";
+constexpr std::string_view kGetStaticCharField = "__isomr_jni_get_static_char_field";
+constexpr std::string_view kGetStaticShortField = "__isomr_jni_get_static_short_field";
+constexpr std::string_view kGetStaticLongField = "__isomr_jni_get_static_long_field";
+constexpr std::string_view kGetStaticFloatField = "__isomr_jni_get_static_float_field";
+constexpr std::string_view kGetStaticDoubleField = "__isomr_jni_get_static_double_field";
 constexpr std::string_view kGetStaticIntField =
     "__isomr_jni_get_static_int_field";
 constexpr std::string_view kGetMethodId = "__isomr_jni_get_method_id";
 constexpr std::string_view kGetFieldId = "__isomr_jni_get_field_id";
+constexpr std::string_view kGetBooleanField = "__isomr_jni_get_boolean_field";
 constexpr std::string_view kGetObjectField =
     "__isomr_jni_get_object_field";
 constexpr std::string_view kGetIntField = "__isomr_jni_get_int_field";
 constexpr std::string_view kGetLongField = "__isomr_jni_get_long_field";
+constexpr std::string_view kSetIntField = "__isomr_jni_set_int_field";
+constexpr std::string_view kSetFloatField = "__isomr_jni_set_float_field";
 constexpr std::string_view kGetFloatField = "__isomr_jni_get_float_field";
 constexpr std::string_view kGetDoubleField = "__isomr_jni_get_double_field";
 constexpr std::string_view kNewObject = "__isomr_jni_new_object";
@@ -152,14 +162,20 @@ constexpr std::string_view kCallBooleanMethodA =
     "__isomr_jni_call_boolean_method_a";
 constexpr std::string_view kCallByteMethod =
     "__isomr_jni_call_byte_method";
+constexpr std::string_view kCallByteMethodV =
+    "__isomr_jni_call_byte_method_v";
 constexpr std::string_view kCallByteMethodA =
     "__isomr_jni_call_byte_method_a";
 constexpr std::string_view kCallCharMethod =
     "__isomr_jni_call_char_method";
+constexpr std::string_view kCallCharMethodV =
+    "__isomr_jni_call_char_method_v";
 constexpr std::string_view kCallCharMethodA =
     "__isomr_jni_call_char_method_a";
 constexpr std::string_view kCallShortMethod =
     "__isomr_jni_call_short_method";
+constexpr std::string_view kCallShortMethodV =
+    "__isomr_jni_call_short_method_v";
 constexpr std::string_view kCallShortMethodA =
     "__isomr_jni_call_short_method_a";
 constexpr std::string_view kCallIntMethod =
@@ -215,10 +231,22 @@ constexpr std::string_view kCallStaticBooleanMethodV =
     "__isomr_jni_call_static_boolean_method_v";
 constexpr std::string_view kCallStaticBooleanMethodA =
     "__isomr_jni_call_static_boolean_method_a";
+constexpr std::string_view kCallStaticByteMethod =
+    "__isomr_jni_call_static_byte_method";
+constexpr std::string_view kCallStaticByteMethodV =
+    "__isomr_jni_call_static_byte_method_v";
 constexpr std::string_view kCallStaticByteMethodA =
     "__isomr_jni_call_static_byte_method_a";
+constexpr std::string_view kCallStaticCharMethod =
+    "__isomr_jni_call_static_char_method";
+constexpr std::string_view kCallStaticCharMethodV =
+    "__isomr_jni_call_static_char_method_v";
 constexpr std::string_view kCallStaticCharMethodA =
     "__isomr_jni_call_static_char_method_a";
+constexpr std::string_view kCallStaticShortMethod =
+    "__isomr_jni_call_static_short_method";
+constexpr std::string_view kCallStaticShortMethodV =
+    "__isomr_jni_call_static_short_method_v";
 constexpr std::string_view kCallStaticShortMethodA =
     "__isomr_jni_call_static_short_method_a";
 constexpr std::string_view kCallStaticIntMethod =
@@ -233,6 +261,18 @@ constexpr std::string_view kCallStaticLongMethodV =
     "__isomr_jni_call_static_long_method_v";
 constexpr std::string_view kCallStaticLongMethodA =
     "__isomr_jni_call_static_long_method_a";
+constexpr std::string_view kCallStaticFloatMethod =
+    "__isomr_jni_call_static_float_method";
+constexpr std::string_view kCallStaticFloatMethodV =
+    "__isomr_jni_call_static_float_method_v";
+constexpr std::string_view kCallStaticFloatMethodA =
+    "__isomr_jni_call_static_float_method_a";
+constexpr std::string_view kCallStaticDoubleMethod =
+    "__isomr_jni_call_static_double_method";
+constexpr std::string_view kCallStaticDoubleMethodV =
+    "__isomr_jni_call_static_double_method_v";
+constexpr std::string_view kCallStaticDoubleMethodA =
+    "__isomr_jni_call_static_double_method_a";
 constexpr std::string_view kCallStaticVoidMethod =
     "__isomr_jni_call_static_void_method";
 constexpr std::string_view kCallStaticVoidMethodV =
@@ -245,6 +285,10 @@ constexpr std::string_view kThrowThrowable =
     "__isomr_jni_throw";
 constexpr std::string_view kExceptionOccurred =
     "__isomr_jni_exception_occurred";
+constexpr std::string_view kExceptionDescribe =
+    "__isomr_jni_exception_describe";
+constexpr std::string_view kEnsureLocalCapacity =
+    "__isomr_jni_ensure_local_capacity";
 constexpr std::string_view kExceptionClear =
     "__isomr_jni_exception_clear";
 constexpr std::string_view kFatalError = "__isomr_jni_fatal_error";
@@ -256,6 +300,8 @@ constexpr std::string_view kRegisterNatives =
     "__isomr_jni_register_natives";
 constexpr std::string_view kUnregisterNatives =
     "__isomr_jni_unregister_natives";
+constexpr std::string_view kMonitorEnter = "__isomr_jni_monitor_enter";
+constexpr std::string_view kMonitorExit = "__isomr_jni_monitor_exit";
 constexpr std::string_view kGetJavaVm = "__isomr_jni_get_java_vm";
 constexpr std::string_view kExceptionCheck =
     "__isomr_jni_exception_check";
@@ -266,10 +312,9 @@ constexpr std::string_view kVmGetEnv = "__isomr_jvm_get_env";
 
 std::optional<float> NativeWindowsOutputVolume() {
 #ifndef _WIN32
-    // On Linux the sound server (PipeWire/PulseAudio/ALSA) applies the
-    // user's master volume after the app's output, so the app's own output
-    // is at full scale.
-    return 1.0f;
+    // There is no Linux hardware-endpoint volume query here. App mixer
+    // unity gain is not a measurement of the user's physical device.
+    return std::nullopt;
 #else
     const HRESULT initialization =
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -362,31 +407,6 @@ bool ReceiverClassMatches(std::string_view receiver,
     return armr_jni_matches(JniText(receiver), JniText(declaring), 0) != 0;
 }
 
-bool IsCompatibilityAssignable(std::string_view source,
-                               std::string_view target) {
-    return armr_jni_matches(JniText(source), JniText(target), 1) != 0;
-}
-
-bool IsSafeRelativeAssetPath(std::string_view path) {
-    constexpr std::size_t kMaximumAssetPath = 32767;
-    if (path.empty() || path.size() > kMaximumAssetPath ||
-        path.front() == '/' || path.find('\\') != std::string_view::npos ||
-        path.find(':') != std::string_view::npos)
-        return false;
-    std::size_t start = 0;
-    while (start < path.size()) {
-        const std::size_t end = path.find('/', start);
-        const std::string_view component = path.substr(
-            start, end == std::string_view::npos ? path.size() - start
-                                                  : end - start);
-        if (component.empty() || component == "." || component == "..")
-            return false;
-        if (end == std::string_view::npos) return true;
-        start = end + 1;
-    }
-    return false;
-}
-
 std::uint64_t AllocateCompatibilityReference(
     GuestHeap* heap, CompatibilityReferenceKind kind, std::string_view type,
     std::string_view value, std::string* error) {
@@ -416,11 +436,18 @@ std::uint64_t AllocateJniReference(
     return allocation;
 }
 
-std::size_t PrimitiveWidth(std::string_view type) {
-    if (type == "[B") return 1;
-    if (type == "[I") return 4;
-    if (type == "[J") return 8;
-    return 0;
+constexpr std::array<std::pair<std::size_t, std::string_view>,8> kPrimitiveTypes{{
+    {ARMR_ARRAY_BOOLEAN,"[Z"},{ARMR_ARRAY_BYTE,"[B"},{ARMR_ARRAY_CHAR,"[C"},
+    {ARMR_ARRAY_SHORT,"[S"},{ARMR_ARRAY_INT,"[I"},{ARMR_ARRAY_LONG,"[J"},
+    {ARMR_ARRAY_FLOAT,"[F"},{ARMR_ARRAY_DOUBLE,"[D"}
+}};
+std::size_t PrimitiveKind(std::string_view type) {
+    for (const auto& [kind,name] : kPrimitiveTypes) if (type==name) return kind;
+    return ARMR_ARRAY_ANY;
+}
+const char* PrimitiveDescriptor(std::size_t tag) {
+    for (const auto& [kind,name] : kPrimitiveTypes) if (tag==kind) return name.data();
+    return nullptr;
 }
 
 std::uint64_t JniResult(std::int32_t value) {
@@ -431,24 +458,6 @@ bool IsSupportedVersion(std::uint64_t value) {
     const std::uint32_t version = static_cast<std::uint32_t>(value);
     return version == kJniVersion11 || version == kJniVersion12 ||
            version == kJniVersion14 || version == kJniVersion16;
-}
-
-bool FillJniTable(GuestFunctionTable* table, const Aarch64ImportRegistry& imports,
-                  bool vm, std::size_t count, std::string* error) {
-    for (std::size_t index = 0; index < count; ++index) {
-        std::string name;
-        const int kind = armr_jni_slot(vm, index, &name, ReceiveJniText);
-        if (kind == 0) {
-            SetError(error, "guest JNI table lookup failed");
-            return false;
-        }
-        if (kind == ARMR_JNI_RESERVED) {
-            if (!table->AssignNullSlot(index, error)) return false;
-        } else if (!table->AssignSlot(index, name, imports, error)) {
-            return false;
-        }
-    }
-    return table->Seal(error);
 }
 
 // ISOMR_JNI_TRACE=1 logs each JNI env call to stderr so a protected loader's
@@ -540,13 +549,56 @@ GuestJni::GuestJni(GuestHeap* heap, GuestAddressSpace* address_space,
                    GuestJniBackend* backend)
     : arrays_(armr_arrays_create(), armr_arrays_destroy),
       locals_(armr_locals_create(), armr_locals_destroy),
-      policy_(armr_policy_create(), armr_policy_destroy),
+      policy_(backend ? armr_policy_create() : armr_policy_create_offline(),
+              armr_policy_destroy),
       refs_(armr_refs_create(), armr_refs_destroy),
+      monitors_(armr_monitors_create(), armr_monitors_destroy),
       heap_(heap), address_space_(address_space),
       thread_state_(thread_state), files_(files), backend_(backend) {
-    if (!natives_ || !arrays_ || !locals_ || !policy_ || !refs_ ||
+    if (!natives_ || !arrays_ || !locals_ || !policy_ || !refs_ || !monitors_ ||
         !method_references_.store || !field_references_.store)
         throw std::bad_alloc();
+    if (!backend_) {
+        const ArmrJavaAudioApiV1 api{
+            [](std::uint32_t rate,std::uint32_t channels,std::uint32_t frames) noexcept -> std::uint64_t {
+                try {
+                    auto source=OpenHostAudioSource({rate,channels,16,16,HostAudioSampleKind::kSigned,false,frames},nullptr);
+                    return reinterpret_cast<std::uintptr_t>(source.release());
+                } catch(...) {return 0;}
+            },
+            [](std::uint64_t raw) noexcept {delete reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw));},
+            [](std::uint64_t raw,const std::uint8_t* bytes,std::size_t size,std::uint32_t wait) noexcept -> std::int32_t {
+                return static_cast<std::int32_t>(reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->Write(bytes,size,wait));
+            },
+            [](std::uint64_t raw,std::int32_t playing) noexcept {
+                reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->SetPlaying(playing!=0);
+            },
+            [](std::uint64_t raw) noexcept {reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->Clear();},
+            [](std::uint64_t raw) noexcept -> std::uint64_t {
+                return reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->PlayedFrames();
+            },
+            [](std::uint64_t raw) noexcept -> std::int32_t {
+                return reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->DeviceLost()?1:0;
+            },
+            [](std::uint64_t raw,std::int32_t mb,std::int32_t mute) noexcept -> std::int32_t {
+                return reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->SetVolume(static_cast<std::int16_t>(mb),mute!=0)?1:0;
+            },
+        };
+        if(!armr_java_audio_configure_v1(refs_.get(),&api))throw std::bad_alloc();
+        armr_java_audio_float_source_v1(refs_.get(),
+            [](std::uint32_t rate,std::uint32_t channels,std::uint32_t frames) noexcept -> std::uint64_t {
+                try {
+                    auto source=OpenHostAudioSource({rate,channels,32,32,HostAudioSampleKind::kFloat,false,frames},nullptr);
+                    return reinterpret_cast<std::uintptr_t>(source.release());
+                } catch(...) { return 0; }
+            });
+        armr_java_audio_channel_gains_v1(refs_.get(),
+            [](std::uint64_t raw, float left, float right) noexcept -> std::int32_t {
+                return reinterpret_cast<HostAudioSource*>(static_cast<std::uintptr_t>(raw))->SetChannelGains(left, right);
+            });
+        armr_java_audio_output_properties_v1(refs_.get(), HostAudioOutputProperty);
+        armr_java_media_codec_v1(refs_.get(), &native_vorbis::kApi);
+    }
 }
 
 auto GuestJni::MemberTable::find(std::uint64_t address) const
@@ -570,7 +622,9 @@ std::uint64_t GuestJni::MemberTable::id(
                            JniText(name), JniText(signature)});
 }
 
-GuestJni::~GuestJni() = default;
+GuestJni::~GuestJni() {
+    armr_jni_vm_destroy(vm_tables_, heap_ ? heap_->get() : nullptr);
+}
 
 bool GuestJni::ConfigureCompatibility(GuestJniCompatibilityConfig config,
                                       std::string* error) {
@@ -598,8 +652,19 @@ bool GuestJni::ConfigureCompatibility(GuestJniCompatibilityConfig config,
                  "guest JNI compatibility configuration is incomplete or invalid");
         return false;
     }
+    // Install once at launch. Dispatch must never derive an app-specific
+    // directory from ambient host state or from a stale previous package.
+    if (!armr_java_configure_package(refs_.get(), JniText(config.package_name))) {
+        SetError(error, "guest JNI compatibility package identifier is invalid");
+        return false;
+    }
     compatibility_ = std::move(config);
     return true;
+}
+
+bool GuestJni::SetResourceViewport(std::uint32_t width, std::uint32_t height) {
+    const std::lock_guard lock(mutex_);
+    return armr_java_resource_viewport(refs_.get(),width,height)!=0;
 }
 
 std::uint64_t GuestJni::Attachment() const {
@@ -740,115 +805,92 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI RegisterNatives class became invalid");
                 return false;
             }
-            (*registers)[0] = JniResult(armr_natives_commit(
-                natives_.get(), JniText(class_type), batch.get())
+            const auto check_elf = [](void* context, std::uint64_t pc) -> int {
+                auto* space = static_cast<GuestAddressSpace*>(context);
+                return space && space->IsElfCodeAddress(pc);
+            };
+            (*registers)[0] = JniResult(armr_natives_commit_package(
+                natives_.get(), refs_.get(), files_ ? files_->get() : nullptr,
+                JniText(class_type), batch.get(), address_space_, check_elf)
                 ? kJniOk : kJniError);
             return true;
         };
-    const auto from_reflected_method =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI FromReflectedMethod environment is invalid");
-                return false;
+    const auto from_reflected = [this](bool field) {
+        return [this,field](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI reflected-member environment"); return false;
             }
             const std::lock_guard lock(mutex_);
-            // A null Method object yields a null jmethodID on ART rather than
-            // a crash; il2cpp reflection caching probes call this on stub
-            // Method refs.
-            if ((*registers)[1] == 0) {
-                (*registers)[0] = 0;
-                return true;
+            if (!(*regs)[1]) { (*regs)[0]=0; return true; }
+            const auto local=FindOwnedLocalObjectReferenceLocked((*regs)[1]);
+            const auto global=global_object_references_.find((*regs)[1]);
+            const bool has_local=local!=object_references_.end();
+            if (!has_local && global==global_object_references_.end()) {
+                SetError(error,"invalid reflected JNI object");return false;
             }
-            std::uint64_t method_reference = 0;
-            bool is_field = false;
-            const auto local =
-                FindOwnedLocalObjectReferenceLocked((*registers)[1]);
-            const auto global =
-                global_object_references_.find((*registers)[1]);
-            const std::string_view reflected_type =
-                local != object_references_.end()
-                    ? local->second.type
-                    : (global != global_object_references_.end()
-                           ? global->second.type
-                           : std::string_view{});
-            const std::string normalized =
-                NormalizeCompatibilityType(reflected_type);
-            if (normalized == "java/lang/reflect/Method" ||
-                normalized == "java/lang/reflect/Constructor") {
-                method_reference =
-                    local != object_references_.end()
-                        ? local->second.method_reference
-                        : global->second.method_reference;
-            } else if (normalized == "java/lang/reflect/Field") {
-                is_field = true;
-                method_reference =
-                    local != object_references_.end()
-                        ? local->second.method_reference
-                        : global->second.method_reference;
+            const auto member_id=has_local?local->second.method_reference:global->second.method_reference;
+            // Both local and global wrappers carry the original member token.
+            // A Field is never a Method, even if its token numerically exists.
+            const auto type=NormalizeCompatibilityType(has_local?local->second.type:global->second.type);
+            if (field ? type!="java/lang/reflect/Field" :
+                type!="java/lang/reflect/Method" && type!="java/lang/reflect/Constructor") {
+                SetError(error,"reflected JNI member kind mismatch");return false;
             }
-            const bool valid =
-                method_reference != 0 &&
-                (is_field ? field_references_.contains(method_reference)
-                          : method_references_.contains(method_reference));
-            if (!valid) {
-                char detail[160];
-                std::snprintf(
-                    detail, sizeof(detail),
-                    "guest JNI FromReflectedMethod object is invalid "
-                    "ref=0x%llx type=%.*s method-ref=0x%llx",
-                    static_cast<unsigned long long>((*registers)[1]),
-                    static_cast<int>(normalized.size()), normalized.data(),
-                    static_cast<unsigned long long>(method_reference));
-                SetError(call_error, detail);
-                return false;
+            const auto member=(field ? field_references_ : method_references_).find(member_id);
+            if (!member) {SetError(error,"stale reflected JNI member");return false;}
+            if (backend_) {
+                const auto source=BackendReferenceLocked((*regs)[1]);
+                std::uint64_t actual=0;
+                if (!source || !*source || !member->second.backend ||
+                    !backend_->FromReflected(*source,member->second.backend,field,&actual,error) ||
+                    actual!=member->second.backend) return false;
+            } else if (field) {
+                SetError(error,"modeled arbitrary field reflection unavailable");return false;
             }
-            (*registers)[0] = method_reference;
-            return true;
+            (*regs)[0]=member_id; return true;
         };
-    const auto to_reflected_method =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI ToReflectedMethod environment is invalid");
-                return false;
+    };
+    const auto to_reflected = [this](bool field) {
+        return [this,field](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI reflected-member environment");return false;
             }
             const std::lock_guard lock(mutex_);
-            // Null jmethodID input yields a null Method object on ART.
-            if ((*registers)[2] == 0) {
-                (*registers)[0] = 0;
-                return true;
+            if (!(*regs)[2]) { (*regs)[0]=0; return true; }
+            const auto type=ClassTypeLocked((*regs)[1]);
+            const auto identity=ReferenceIdentityLocked((*regs)[1]);
+            const auto member=(field ? field_references_ : method_references_).find((*regs)[2]);
+            const bool is_static=static_cast<std::uint8_t>((*regs)[3])!=0;
+            if (!type || !identity || !IsClassReferenceLocked((*regs)[1]) ||
+                !member || member->second.class_type!=*type ||
+                member->second.is_static!=is_static) {
+                SetError(error,"invalid JNI reflected-member class/staticness");return false;
             }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            const auto method = method_references_.find((*registers)[2]);
-            const bool requested_static = (*registers)[3] != 0;
-            if (!class_type || !IsClassReferenceLocked((*registers)[1]) ||
-                method == method_references_.end() ||
-                method->second.class_type != *class_type ||
-                method->second.is_static != requested_static) {
-                SetError(call_error,
-                         "guest JNI ToReflectedMethod arguments are invalid");
-                return false;
-            }
-            constexpr std::string_view kMethodType =
+            const std::string_view reflection_type=field ? "Ljava/lang/reflect/Field;" :
+                member->second.name=="<init>" ? "Ljava/lang/reflect/Constructor;" :
                 "Ljava/lang/reflect/Method;";
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kObject, kMethodType, {},
-                call_error);
-            if (reference == 0) return false;
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, (*registers)[2],
-                                std::string(kMethodType), {}, 0});
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
+            GuestJniBackend::Handle real=0;
+            if (backend_) {
+                const auto cls=BackendReferenceLocked((*regs)[1]);
+                if (!cls || !*cls || !member->second.backend ||
+                    !backend_->ToReflected(*cls,member->second.backend,field,is_static,&real,error))
+                    return false;
+                if (!real) {(*regs)[0]=0;return true;}
+            } else if (field || *identity!=member->second.class_identity) {
+                SetError(error,"modeled arbitrary field reflection or wrong class unavailable");return false;
+            }
+            const auto handle=AllocateJniReference(heap_,backend_==nullptr,
+                CompatibilityReferenceKind::kObject,reflection_type,{},error);
+            if (!handle) {
+                if(real){std::string ignored;(void)backend_->DeleteLocalRef(real,&ignored);}
+                return false;
+            }
+            object_references_.emplace(handle,ObjectReference{handle,(*regs)[2],std::string(reflection_type),{},real});
+            TrackLocalReferenceLocked(handle);(*regs)[0]=handle;return true;
         };
+    };
+    const auto from_reflected_method=from_reflected(false);
+    const auto to_reflected_method=to_reflected(false);
     const auto unregister_natives =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -954,11 +996,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI GetStaticFieldID environment is invalid");
                 return false;
             }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStaticFieldID is unavailable with an active backend");
-                return false;
-            }
             std::string name;
             std::string signature;
             if (!ReadGuestText(address_space_, (*registers)[2],
@@ -994,9 +1031,25 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 class_identity = ReferenceIdentityLocked((*registers)[1]);
             if (!class_type) class_type = ClassTypeLocked((*registers)[1]);
             if (!class_identity || !class_type) return false;
+            if (const auto existing = field_references_.id(
+                    nullptr, *class_identity, *class_type, name, signature, true)) {
+                (*registers)[0] = existing;
+                return true;
+            }
+            GuestJniBackend::Handle backend_field = 0;
+            if (backend_) {
+                const auto source = BackendReferenceLocked((*registers)[1]);
+                if (!source || !*source || !backend_->GetFieldId(*source, name, signature,
+                        true, &backend_field, call_error)) return false;
+                if (!backend_field) { (*registers)[0] = 0; return true; }
+            }
             const auto reference = field_references_.id(
-                heap_->get(), *class_identity, *class_type, name, signature, true);
+                heap_->get(), *class_identity, *class_type, name, signature, true, backend_field);
             if (reference == 0) {
+                if (backend_field) {
+                    std::string ignored;
+                    (void)backend_->DeleteField(backend_field, &ignored);
+                }
                 SetError(call_error,
                          "guest JNI field reference allocation failed");
                 return false;
@@ -1004,54 +1057,88 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = reference;
             return true;
         };
-    const auto get_static_int_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStaticIntField environment is invalid");
+    const auto desktop_field_handler = [this](std::uint32_t result, bool write, bool is_static,
+            Aarch64ImportRegistry::Registers* regs, std::string* error) {
+        const auto member = field_references_.find((*regs)[2]);
+        const auto receiver = BackendReferenceLocked((*regs)[1]);
+        if (!member || !member->second.backend || member->second.is_static != is_static ||
+            !receiver || !*receiver) {
+            SetError(error, "invalid desktop JVM field or receiver");
+            return false;
+        }
+        std::uint64_t value = 0;
+        if (write) {
+            value = result == ARMR_STATIC_FLOAT || result == ARMR_STATIC_DOUBLE
+                ? regs->vector[0][0] : (*regs)[3];
+            if (result == ARMR_STATIC_FIELD_OBJECT && value) {
+                const auto source = BackendReferenceLocked(value);
+                if (!source || !*source) {
+                    SetError(error, "invalid desktop JVM field object value");
+                    return false;
+                }
+                value = *source;
+            }
+        }
+        std::uint64_t bits = 0;
+        if (!backend_->Field({*receiver, member->second.backend, value, result,
+                is_static ? 1u : 0u, write ? 1u : 0u}, &bits, error)) return false;
+        if (write) { (*regs)[0] = 0; return true; }
+        if (result == ARMR_STATIC_FIELD_OBJECT && bits) {
+            const auto& type = member->second.signature;
+            const auto ref = AllocateJniReference(heap_, false, CompatibilityReferenceKind::kObject,
+                type, {}, error);
+            if (!ref) {
+                std::string ignored;
+                (void)backend_->DeleteLocalRef(bits, &ignored);
                 return false;
             }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStaticIntField is unavailable with an active backend");
+            object_references_.emplace(ref, ObjectReference{ref, 0, type, {}, bits});
+            TrackLocalReferenceLocked(ref);
+            (*regs)[0] = ref;
+        } else if (result == ARMR_STATIC_FLOAT || result == ARMR_STATIC_DOUBLE) {
+            regs->vector[0][0] = bits;
+            regs->vector[0][1] = 0;
+        } else {
+            (*regs)[0] = bits;
+        }
+        return true;
+    };
+    const auto static_field_handler = [this,desktop_field_handler](std::uint32_t result, bool write=false) {
+        return [this,result,write,desktop_field_handler](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI static field environment");
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            if (!IsClassReferenceLocked((*registers)[1]) &&
-                !RecoverClassReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI GetStaticIntField class is invalid");
+            if (backend_) return desktop_field_handler(result,write,true,regs,error);
+            if (write) {
+                SetError(error,"arbitrary modeled static field writes are unavailable");
                 return false;
             }
-            const auto field = field_references_.find((*registers)[2]);
-            const auto class_type = ClassTypeLocked((*registers)[1]);
-            if (!class_type || field == field_references_.end() ||
-                !field->second.is_static ||
-                (!ReceiverClassMatches(*class_type, field->second.class_type) &&
-                 !IsCompatibilityAssignable(*class_type, field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetStaticIntField provenance is invalid");
+            const auto kind=result==ARMR_STATIC_FIELD_OBJECT?ARMR_JAVA_STATIC_OBJECT:
+                result==ARMR_STATIC_FLOAT?ARMR_JAVA_FLOAT:
+                result==ARMR_STATIC_DOUBLE?ARMR_JAVA_DOUBLE:
+                result==ARMR_STATIC_LONG?ARMR_JAVA_LONG:
+                result==ARMR_STATIC_BOOLEAN?ARMR_JAVA_BOOLEAN:ARMR_JAVA_INT;
+            std::uint64_t bits=0;
+            std::string type,data;
+            const int status=armr_java_static_field(refs_.get(),field_references_.store.get(),
+                locals_.get(),(*regs)[1],(*regs)[2],Attachment(),result,&bits,&type,&data,ReceiveJniText);
+            if (status <= 0) {
+                SetError(error,data.empty()?"unsupported or invalid JNI static field":data);
                 return false;
             }
-            std::int32_t constant = 0;
-            if (field->second.signature == "I" &&
-                armr_jni_integer(JniText(field->second.class_type),
-                                 JniText(field->second.name), &constant)) {
-                (*registers)[0] = static_cast<std::uint32_t>(constant);
-                return true;
-            }
-            {
-                SetError(call_error,
-                         "guest JNI GetStaticIntField " +
-                             field->second.class_type + "." +
-                             field->second.name + " signature " +
-                             field->second.signature +
-                             " is not supported");
-                return false;
-            }
+            return FinishJavaReplyLocked(status,kind,bits,type,data,regs,error).value_or(false);
         };
+    };
+    const auto get_static_object_field = static_field_handler(ARMR_STATIC_FIELD_OBJECT);
+    const auto get_static_byte_field = static_field_handler(ARMR_STATIC_BYTE);
+    const auto get_static_char_field = static_field_handler(ARMR_STATIC_CHAR);
+    const auto get_static_short_field = static_field_handler(ARMR_STATIC_SHORT);
+    const auto get_static_int_field = static_field_handler(ARMR_STATIC_INT);
+    const auto get_static_long_field = static_field_handler(ARMR_STATIC_LONG);
+    const auto get_static_float_field = static_field_handler(ARMR_STATIC_FLOAT);
+    const auto get_static_double_field = static_field_handler(ARMR_STATIC_DOUBLE);
     const auto get_field_id =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -1059,11 +1146,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 !IsCurrentEnvironment((*registers)[0])) {
                 SetError(call_error,
                          "guest JNI GetFieldID environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetFieldID is unavailable with an active backend");
                 return false;
             }
             std::string name;
@@ -1102,9 +1184,25 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     ReferenceIdentityLocked((*registers)[1]);
             if (!class_type) class_type = ClassTypeLocked((*registers)[1]);
             if (!class_identity || !class_type) return false;
+            if (const auto existing = field_references_.id(
+                    nullptr, *class_identity, *class_type, name, signature, false)) {
+                (*registers)[0] = existing;
+                return true;
+            }
+            GuestJniBackend::Handle backend_field = 0;
+            if (backend_) {
+                const auto source = BackendReferenceLocked((*registers)[1]);
+                if (!source || !*source || !backend_->GetFieldId(*source, name, signature,
+                        false, &backend_field, call_error)) return false;
+                if (!backend_field) { (*registers)[0] = 0; return true; }
+            }
             const auto reference = field_references_.id(
-                heap_->get(), *class_identity, *class_type, name, signature, false);
+                heap_->get(), *class_identity, *class_type, name, signature, false, backend_field);
             if (reference == 0) {
+                if (backend_field) {
+                    std::string ignored;
+                    (void)backend_->DeleteField(backend_field, &ignored);
+                }
                 SetError(call_error,
                          "guest JNI field reference allocation failed");
                 return false;
@@ -1112,469 +1210,41 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = reference;
             return true;
         };
-    const auto get_object_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetObjectField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetObjectField is unavailable with an active backend");
+    const auto instance_field_handler = [this,desktop_field_handler](std::uint32_t result, bool write) {
+        return [this,result,write,desktop_field_handler](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI instance field environment");
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            // ART does not verify that a field's declaring class matches the
-            // receiver — the jfieldID already encodes the field. Compat
-            // objects carry best-effort types (reflection paths surface as
-            // java/lang/Object), so an opaque receiver passes unchecked,
-            // while a concrete one must be assignable to the declaring
-            // class.
-            if (!object_type || field == field_references_.end() ||
-                field->second.is_static ||
-                (NormalizeCompatibilityType(*object_type) !=
-                     "java/lang/Object" &&
-                 !IsCompatibilityAssignable(*object_type,
-                                            field->second.class_type))) {
-                char detail[224];
-                std::snprintf(
-                    detail, sizeof(detail),
-                    "guest JNI GetObjectField provenance is invalid "
-                    "obj=0x%llx objtype=%.*s field=%s.%s%s",
-                    static_cast<unsigned long long>((*registers)[1]),
-                    static_cast<int>(object_type ? object_type->size() : 0),
-                    object_type ? object_type->data() : "",
-                    field != field_references_.end()
-                        ? field->second.class_type.c_str() : "?",
-                    field != field_references_.end()
-                        ? field->second.name.c_str() : "?",
-                    field != field_references_.end()
-                        ? field->second.signature.c_str() : "?");
-                SetError(call_error, detail);
+            if (backend_) return desktop_field_handler(result,write,false,regs,error);
+            const auto kind=write?ARMR_JAVA_VOID:
+                result==ARMR_STATIC_FIELD_OBJECT?ARMR_JAVA_OBJECT:
+                result==ARMR_STATIC_FLOAT?ARMR_JAVA_FLOAT:
+                result==ARMR_STATIC_DOUBLE?ARMR_JAVA_DOUBLE:
+                result==ARMR_STATIC_LONG?ARMR_JAVA_LONG:
+                result==ARMR_STATIC_BOOLEAN?ARMR_JAVA_BOOLEAN:ARMR_JAVA_INT;
+            const auto input=write && (result==ARMR_STATIC_FLOAT || result==ARMR_STATIC_DOUBLE)
+                ? regs->vector[0][0] : (*regs)[3];
+            const ArmrJavaRequest request{(*regs)[2],(*regs)[1],input,Attachment(),result};
+            std::uint64_t bits=0;std::string type,data;
+            const int status=armr_java_instance_field(refs_.get(),field_references_.store.get(),
+                locals_.get(),files_?files_->get():nullptr,request,write,&bits,&type,&data,ReceiveJniText);
+            if (status <= 0) {
+                SetError(error,data.empty()?"unsupported or invalid JNI instance field":data);
                 return false;
             }
-            if (field->second.class_type ==
-                    "android/content/pm/ApplicationInfo" &&
-                field->second.name == "splitPublicSourceDirs" &&
-                field->second.signature == "[Ljava/lang/String;") {
-                // The native profile stages one base APK tree and therefore
-                // has no Android split APK public-source directories.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (field->second.class_type ==
-                    "android/content/pm/PackageInfo" &&
-                field->second.name == "versionName" &&
-                field->second.signature == "Ljava/lang/String;") {
-                if (compatibility_.package_version.empty()) {
-                    SetError(call_error,
-                             "guest JNI package version compatibility is not configured");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;",
-                        compatibility_.package_version,
-                        call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    compatibility_.package_version, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            // Unknown object field: hand back a compat value typed by the
-            // field signature — empty String for Ljava/lang/String;, a fresh
-            // object otherwise — rather than aborting the caller.
-            const std::string& field_type = field->second.signature;
-            const CompatibilityReferenceKind field_kind =
-                field_type == "Ljava/lang/String;"
-                    ? CompatibilityReferenceKind::kString
-                    : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, field_kind, field_type, {}, call_error);
-            if (reference == 0) return false;
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, (*registers)[2], field_type, {},
-                                0});
-            TrackLocalReferenceLocked(reference);
-            if (call_error != nullptr)
-                *call_error = "trace:jni-getobjectfield-generic-" +
-                              field->second.name;
-            (*registers)[0] = reference;
-            return true;
+            return FinishJavaReplyLocked(status,kind,bits,type,data,regs,error).value_or(false);
         };
-    const auto get_int_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetIntField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetIntField is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            // ART does not verify field/receiver provenance — see
-            // GetObjectField. An opaque java/lang/Object receiver passes
-            // unchecked; a concrete one must be assignable to the
-            // declaring class.
-            if (!object_type || field == field_references_.end() ||
-                field->second.is_static ||
-                (NormalizeCompatibilityType(*object_type) !=
-                     "java/lang/Object" &&
-                 !IsCompatibilityAssignable(*object_type,
-                                            field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetIntField provenance is invalid");
-                return false;
-            }
-            if (field->second.class_type ==
-                    "android/content/pm/PackageInfo" &&
-                field->second.name == "versionCode" &&
-                field->second.signature == "I") {
-                // The native profile carries a version name but no Android
-                // package-manager version code and stages no OBB payload.
-                (*registers)[0] = 0;
-                return true;
-            }
-            std::uint32_t bits = 0;
-            if (armr_jni_scalar(JniText(field->second.class_type),
-                                JniText(field->second.name),
-                                JniText(field->second.signature), &bits)) {
-                (*registers)[0] = bits;
-                return true;
-            }
-            if (call_error != nullptr)
-                *call_error = "trace:jni-getfield-default-" +
-                              field->second.name;
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto get_long_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetLongField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetLongField is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            // ART does not verify field/receiver provenance — see
-            // GetObjectField. An opaque java/lang/Object receiver passes
-            // unchecked; a concrete one must be assignable to the
-            // declaring class.
-            if (!object_type || field == field_references_.end() ||
-                field->second.is_static ||
-                (NormalizeCompatibilityType(*object_type) !=
-                     "java/lang/Object" &&
-                 !IsCompatibilityAssignable(*object_type,
-                                            field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetLongField provenance is invalid");
-                return false;
-            }
-            if (call_error != nullptr)
-                *call_error = "trace:jni-getfield-default-" +
-                              field->second.name;
-            (*registers)[0] = 0;
-            return true;
-        };
-    const auto get_float_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetFloatField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetFloatField is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            // ART does not verify field/receiver provenance — see
-            // GetObjectField. An opaque java/lang/Object receiver passes
-            // unchecked; a concrete one must be assignable to the
-            // declaring class.
-            if (!object_type || field == field_references_.end() ||
-                field->second.is_static ||
-                (NormalizeCompatibilityType(*object_type) !=
-                     "java/lang/Object" &&
-                 !IsCompatibilityAssignable(*object_type,
-                                            field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetFloatField provenance is invalid");
-                return false;
-            }
-            std::uint32_t bits = 0;
-            if (armr_jni_scalar(JniText(field->second.class_type),
-                                JniText(field->second.name),
-                                JniText(field->second.signature), &bits)) {
-                registers->SetFloatResult(std::bit_cast<float>(bits));
-                return true;
-            }
-            if (call_error != nullptr)
-                *call_error = "trace:jni-getfield-default-" +
-                              field->second.name;
-            registers->SetFloatResult(0.0f);
-            return true;
-        };
-    const auto get_double_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetDoubleField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetDoubleField is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            // ART does not verify field/receiver provenance — see
-            // GetObjectField. An opaque java/lang/Object receiver passes
-            // unchecked; a concrete one must be assignable to the
-            // declaring class.
-            if (!object_type || field == field_references_.end() ||
-                field->second.is_static ||
-                (NormalizeCompatibilityType(*object_type) !=
-                     "java/lang/Object" &&
-                 !IsCompatibilityAssignable(*object_type,
-                                            field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetDoubleField provenance is invalid");
-                return false;
-            }
-            if (call_error != nullptr)
-                *call_error = "trace:jni-getfield-default-" +
-                              field->second.name;
-            registers->SetDoubleResult(0.0);
-            return true;
-        };
-    const auto get_static_object_field =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI GetStaticObjectField environment is invalid");
-                return false;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI GetStaticObjectField is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            if (!IsClassReferenceLocked((*registers)[1]) &&
-                !RecoverClassReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI GetStaticObjectField class is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            const auto field = field_references_.find((*registers)[2]);
-            if (!class_type || field == field_references_.end() ||
-                !field->second.is_static ||
-                (!ReceiverClassMatches(*class_type, field->second.class_type) &&
-                 !IsCompatibilityAssignable(*class_type, field->second.class_type))) {
-                SetError(call_error,
-                         "guest JNI GetStaticObjectField provenance is invalid");
-                return false;
-            }
-            std::string value;
-            if (field->second.signature == "Ljava/lang/String;") {
-                armr_jni_string(JniText(field->second.class_type),
-                                JniText(field->second.name), &value,
-                                ReceiveJniText);
-            }
-            if (value.empty() && ReceiverClassMatches(*class_type,
-                                            "com/ea/nimble/Error") &&
-                       field->second.name == "ERROR_DOMAIN" &&
-                       field->second.signature == "Ljava/lang/String;") {
-                // Nimble error-domain label; the engine only strings it
-                // into error reports, and the compat runtime reports no
-                // Nimble errors, so the exact spelling is cosmetic.
-                value = "com.ea.nimble";
-            }
-            if (backend_ == nullptr &&
-                field->second.is_static &&
-                field->second.signature == "Lcom/ea/nimble/Persistence$Storage;") {
-                // Persistence$Storage constants (DOCUMENT/CACHE/...) are
-                // identity-only enum values; each field name gets its own
-                // compat object so separate constants stay distinct.
-                const std::string enum_type =
-                    field->second.signature;
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        enum_type, std::string(field->second.name),
-                        call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI Persistence$Storage allocation "
-                             "failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, enum_type,
-                                    std::string(field->second.name), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/PvZActivity" &&
-                field->second.name == "mInstance" &&
-                field->second.signature ==
-                    "Lcom/ea/game/pvzfree_row/PvZActivity;") {
-                // The activity singleton: hand back a compat typed object so
-                // engine code can call its instance methods.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Lcom/ea/game/pvzfree_row/PvZActivity;", {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI mInstance allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0,
-                                    "Lcom/ea/game/pvzfree_row/PvZActivity;",
-                                    {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/unity3d/player/UnityPlayer" &&
-                field->second.name == "currentActivity") {
-                // UnityPlayer.currentActivity is the running Activity. The
-                // profile creates the Activity compat object at initJni time;
-                // return a fresh local alias to that registered object rather
-                // than a fresh dummy so its identity stays consistent across
-                // the engine's uses.
-                ArmrRefView activity{};
-                if (!armr_refs_object(refs_.get(), JniText("android/app/Activity"),
-                                      &activity)) {
-                    SetError(call_error,
-                             "guest JNI UnityPlayer.currentActivity has no "
-                             "registered Activity");
-                    return false;
-                }
-                const auto activity_identity = activity.identity;
-                const auto activity_method = activity.method;
-                const std::string activity_type(activity.name.data, activity.name.length);
-                const std::uint64_t activity_reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        activity_type, {}, call_error);
-                if (activity_reference == 0) {
-                    SetError(call_error,
-                             "guest JNI local activity reference allocation "
-                             "failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    activity_reference,
-                    ObjectReference{activity_identity, activity_method,
-                                    std::string(activity_type), {}, 0});
-                TrackLocalReferenceLocked(activity_reference);
-                (*registers)[0] = activity_reference;
-                return true;
-            }
-            if (value.empty() &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/adjust/sdk/LogLevel") {
-                // Adjust SDK LogLevel enum constants (VERBOSE/DEBUG/...)
-                // are read via a generic Ljava/lang/Object; jfieldID. Serve a
-                // compat object of the concrete enum type so getClass and
-                // method dispatch observe LogLevel rather than Object.
-                const std::uint64_t level_reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Lcom/adjust/sdk/LogLevel;", {}, call_error);
-                if (level_reference == 0) {
-                    SetError(call_error,
-                             "guest JNI LogLevel reference allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    level_reference,
-                    ObjectReference{level_reference, 0, "Lcom/adjust/sdk/LogLevel;", {}, 0});
-                TrackLocalReferenceLocked(level_reference);
-                (*registers)[0] = level_reference;
-                return true;
-            }
-            if (value.empty()) {
-                SetError(call_error,
-                         "guest JNI GetStaticObjectField " +
-                             std::string(*class_type) + "." +
-                             field->second.name + " signature " +
-                             field->second.signature +
-                             " is not supported");
-                return false;
-            }
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, CompatibilityReferenceKind::kString,
-                "Ljava/lang/String;", value, call_error);
-            if (reference == 0) {
-                SetError(call_error,
-                         "guest JNI static object reference allocation failed");
-                return false;
-            }
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, 0, "Ljava/lang/String;",
-                                std::string(value), 0});
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
-        };
+    };
+    const auto get_object_field = instance_field_handler(ARMR_STATIC_FIELD_OBJECT,false);
+    const auto get_boolean_field = instance_field_handler(ARMR_STATIC_BOOLEAN,false);
+    const auto get_int_field = instance_field_handler(ARMR_STATIC_INT,false);
+    const auto get_long_field = instance_field_handler(ARMR_STATIC_LONG,false);
+    const auto get_float_field = instance_field_handler(ARMR_STATIC_FLOAT,false);
+    const auto get_double_field = instance_field_handler(ARMR_STATIC_DOUBLE,false);
+    const auto set_int_field = instance_field_handler(ARMR_STATIC_INT,true);
+    const auto set_float_field = instance_field_handler(ARMR_STATIC_FLOAT,true);
     const auto get_method_id =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -1774,6 +1444,68 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             return true;
         };
+    const auto exception_describe =
+        [this](Aarch64ImportRegistry::Registers* regs, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0]) || backend_) {
+                SetError(error, "JNI ExceptionDescribe needs the compatibility VM");
+                return false;
+            }
+            const std::lock_guard lock(mutex_);
+            const auto thread = Attachment();
+            if (!has_pending_thrown_exception()) return true;
+            std::string type, message;
+            std::uint64_t identity = 0;
+            if (!armr_local_exception(locals_.get(), thread, &type, &message,
+                                      &identity, ReceiveJniText)) {
+                SetError(error, "cannot describe the guest exception");
+                return false;
+            }
+            // The pure compatibility VM has no Java stack trace to report.
+            // Do not let arbitrary guest control characters rewrite host logs.
+            const auto visible = [](std::string& value) {
+                for (char& ch : value)
+                    if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+            };
+            visible(type);
+            visible(message);
+            std::fprintf(stderr, "ARMR_GUEST_EXCEPTION %s: %s\n", type.c_str(), message.c_str());
+            // JNI ExceptionDescribe clears the pending exception as a side effect.
+            armr_local_op(locals_.get(), ARMR_LOCAL_CLEAR, thread, 0);
+            MirrorPendingExceptionLocked();
+            return true;
+        };
+    const auto ensure_local_capacity =
+        [this](Aarch64ImportRegistry::Registers* regs, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0]) || backend_) {
+                SetError(error, "JNI EnsureLocalCapacity needs the compatibility VM");
+                return false;
+            }
+            const auto thread = Attachment();
+            if (!thread) {
+                SetError(error, "JNI EnsureLocalCapacity thread is not attached");
+                return false;
+            }
+            const std::lock_guard lock(mutex_);
+            const auto requested = static_cast<std::int32_t>((*regs)[1]);
+            if (requested < 0) {
+                (*regs)[0] = JniResult(kJniError);
+                return true;
+            }
+            if (!armr_local_op(locals_.get(), ARMR_LOCAL_ENSURE, thread,
+                               static_cast<std::uint32_t>(requested))) {
+                if (!has_pending_thrown_exception() && !armr_local_throw(
+                        locals_.get(), thread, JniText("java/lang/OutOfMemoryError"),
+                        JniText("JNI local reference capacity unavailable"), 0)) {
+                    SetError(error, "cannot report local reference reservation failure");
+                    return false;
+                }
+                MirrorPendingExceptionLocked();
+                (*regs)[0] = JniResult(kJniError);
+            } else {
+                (*regs)[0] = JniResult(kJniOk);
+            }
+            return true;
+        };
     const auto push_local_frame =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -1806,108 +1538,73 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             return DeleteLocalReference((*registers)[1], call_error);
         };
-    const auto new_global_ref =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            ref_op_counts[0].fetch_add(1, std::memory_order_relaxed);
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewGlobalRef environment is invalid");
+    // The Rust store owns JNI identity, aliases and attachment-local frames.
+    // Only real VM calls cross this host bridge; guest handles never expose JVM pointers.
+    const auto new_reference = [this](std::uint32_t kind) {
+        return [this, kind](Aarch64ImportRegistry::Registers* registers, std::string* error) {
+            if (!registers || !IsCurrentEnvironment((*registers)[0])) {
+                SetError(error, "guest JNI new reference environment is invalid");
                 return false;
             }
-            const std::uint64_t source = (*registers)[1];
-            if (source == 0) {
-                (*registers)[0] = 0;
-                return true;
-            }
+            const auto source = (*registers)[1];
+            if (!source) { (*registers)[0] = 0; return true; }
+            if (kind != 1) ref_op_counts[0].fetch_add(1, std::memory_order_relaxed);
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked(source);
-            if (!identity) {
-                SetError(call_error,
-                         "guest JNI NewGlobalRef reference is invalid");
-                return false;
-            }
-            const auto local_class = class_references_.find(source);
-            const auto global_class = global_class_references_.find(source);
-            const auto local_object = object_references_.find(source);
-            const auto global_object = global_object_references_.find(source);
-            const bool is_class = local_class != class_references_.end() ||
-                                  global_class != global_class_references_.end();
-            if (!is_class && local_object == object_references_.end() &&
-                global_object == global_object_references_.end()) {
-                SetError(call_error,
-                         "guest JNI NewGlobalRef object provenance is invalid");
-                return false;
-            }
-            const std::string type =
-                is_class
-                    ? (local_class != class_references_.end()
-                           ? local_class->second.type
-                           : global_class->second.type)
-                    : (local_object != object_references_.end()
-                           ? local_object->second.type
-                           : global_object->second.type);
-            const std::string string_value =
-                is_class
-                    ? std::string{}
-                    : (local_object != object_references_.end()
-                           ? local_object->second.string_value
-                           : global_object->second.string_value);
-            const CompatibilityReferenceKind kind =
-                is_class
-                    ? CompatibilityReferenceKind::kClass
-                    : IsStringTypeName(type)
-                          ? CompatibilityReferenceKind::kString
-                          : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateJniReference(
-                heap_, backend_ == nullptr, kind, type, string_value,
-                call_error);
-            if (reference == 0) {
-                SetError(call_error,
-                         "guest JNI global reference allocation failed");
-                return false;
-            }
-            GuestJniBackend::Handle backend_reference = 0;
-            if (backend_ != nullptr) {
-                const std::optional<GuestJniBackend::Handle> backend_source =
-                    BackendReferenceLocked(source);
-                if (!backend_source ||
-                    !backend_->NewGlobalRef(*backend_source,
-                                            &backend_reference, call_error)) {
-                    std::string ignored;
-                    (void)heap_->Release(reference, &ignored);
+            const auto thread = Attachment();
+            GuestJniBackend::Handle backend_ref = 0;
+            if (backend_) {
+                const auto old = BackendReferenceLocked(source);
+                if (!old || !*old) {
+                    SetError(error, "guest JNI source reference is unavailable to this thread");
                     return false;
                 }
-                if (backend_reference == 0) {
-                    std::string ignored;
-                    (void)heap_->Release(reference, &ignored);
-                    (*registers)[0] = 0;
-                    return true;
-                }
+                const bool created = kind == 1 ? backend_->NewLocalRef(*old, &backend_ref, error) :
+                    kind == 2 ? backend_->NewGlobalRef(*old, &backend_ref, error) :
+                                backend_->NewWeakGlobalRef(*old, &backend_ref, error);
+                if (!created) return false;
+                if (!backend_ref) { (*registers)[0] = 0; return true; }
             }
-            if (is_class) {
-                global_class_references_.emplace(
-                    reference,
-                    GlobalClassReference{*identity, type,
-                                         backend_reference});
-            } else {
-                const std::uint64_t method =
-                    local_object != object_references_.end()
-                        ? local_object->second.method_reference
-                        : global_object->second.method_reference;
-                global_object_references_.emplace(
-                    reference,
-                    GlobalObjectReference{*identity, method, type,
-                                          string_value,
-                                          backend_reference});
+            auto reference = armr_jni_alias(refs_.get(), locals_.get(), heap_->get(),
+                                            thread, source, kind, backend_ref);
+            if (!reference) {
+                if (backend_ref) {
+                    std::string ignored;
+                    if (kind == 1) backend_->DeleteLocalRef(backend_ref, &ignored);
+                    else backend_->DeleteGlobalRef(backend_ref, &ignored);
+                }
+                SetError(error, "guest JNI source is invalid or reference allocation failed");
+                return false;
             }
             (*registers)[0] = reference;
             return true;
         };
-    const auto delete_global_ref =
-        [this](Aarch64ImportRegistry::Registers* registers,
+    };
+    const auto direct_buffer = [this](std::uint32_t slot) {
+        return [this,slot](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"guest JNI NIO buffer environment is invalid");
+                return false;
+            }
+            // A desktop JVM cannot read a guest VA. Never use NewDirectByteBuffer
+            // on the Opt-in backend with a cast of the guest integer.
+            if (backend_) { (*regs)[0] = slot == 231 ? UINT64_MAX : 0; return true; }
+            const std::lock_guard lock(mutex_);
+            (*regs)[0] = armr_jni_direct_buffer(refs_.get(),locals_.get(),heap_->get(),Attachment(),slot,(*regs)[1],(*regs)[2]);
+            return true;
+        };
+    };
+    const auto get_object_ref_type =
+        [this](Aarch64ImportRegistry::Registers* regs, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "guest JNI GetObjectRefType environment is invalid");
+                return false;
+            }
+            const std::lock_guard lock(mutex_);
+            (*regs)[0] = armr_jni_ref_type(refs_.get(), locals_.get(), Attachment(), (*regs)[1]);
+            return true;
+        };
+    const auto delete_global_ref = [this](std::uint32_t kind) {
+        return [this, kind](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
             const uint64_t dele =
                 ref_op_counts[1].fetch_add(1, std::memory_order_relaxed) + 1;
@@ -1936,6 +1633,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::uint64_t reference = (*registers)[1];
             if (reference == 0) return true;
             const std::lock_guard lock(mutex_);
+            if (armr_jni_ref_type(refs_.get(), locals_.get(), Attachment(), reference) != kind) {
+                SetError(call_error, "guest JNI global reference kind mismatch");
+                return false;
+            }
             const auto object = global_object_references_.find(reference);
             if (object != global_object_references_.end()) {
                 const std::uint64_t identity = object->second.identity;
@@ -1945,6 +1646,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     return false;
                 if (!heap_->Release(reference, call_error)) return false;
                 global_object_references_.erase(object);
+                queued_message_arguments_.erase(reference);
                 return ReclaimLocked(identity, call_error);
             }
             const auto class_reference =
@@ -1962,6 +1664,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                      "guest JNI DeleteGlobalRef reference is invalid");
             return false;
         };
+    };
     const auto is_same_object =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -2027,94 +1730,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     (left == right ? "same" : "different") + "-result-" +
                     ((*registers)[0] == 0 ? "false" : "true");
             }
-            return true;
-        };
-    const auto new_local_ref =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef environment is invalid");
-                return false;
-            }
-            const std::uint64_t source = (*registers)[1];
-            if (source == 0) {
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef is unavailable with an active backend");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked(source);
-            if (!identity) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef source is invalid");
-                return false;
-            }
-            const auto local_class = class_references_.find(source);
-            const auto global_class = global_class_references_.find(source);
-            if (local_class != class_references_.end() ||
-                global_class != global_class_references_.end()) {
-                const std::string& type =
-                    local_class != class_references_.end()
-                        ? local_class->second.type
-                        : global_class->second.type;
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kClass, type, {},
-                    call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI local class reference allocation failed");
-                    return false;
-                }
-                class_references_.emplace(
-                    reference, ClassReference{*identity, type, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            const auto local_object = object_references_.find(source);
-            const auto global_object =
-                global_object_references_.find(source);
-            if (local_object == object_references_.end() &&
-                global_object == global_object_references_.end()) {
-                SetError(call_error,
-                         "guest JNI NewLocalRef provenance is invalid");
-                return false;
-            }
-            const std::uint64_t method =
-                local_object != object_references_.end()
-                    ? local_object->second.method_reference
-                    : global_object->second.method_reference;
-            const std::string& type =
-                local_object != object_references_.end()
-                    ? local_object->second.type
-                    : global_object->second.type;
-            const std::string& string_value =
-                local_object != object_references_.end()
-                    ? local_object->second.string_value
-                    : global_object->second.string_value;
-            const CompatibilityReferenceKind kind =
-                IsStringTypeName(type)
-                    ? CompatibilityReferenceKind::kString
-                    : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateCompatibilityReference(
-                heap_, kind, type, string_value, call_error);
-            if (reference == 0) {
-                SetError(call_error,
-                         "guest JNI local object reference allocation failed");
-                return false;
-            }
-            object_references_.emplace(
-                reference,
-                ObjectReference{*identity, method, type, string_value, 0});
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
             return true;
         };
     const auto get_object_class =
@@ -2184,8 +1799,44 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = reference;
             return true;
         };
+    const auto desktop_constructor =
+        [this](Aarch64ImportRegistry::Registers* regs, bool array, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "guest JNI constructor environment is invalid");
+                return false;
+            }
+            const std::lock_guard lock(mutex_);
+            const auto method = method_references_.find((*regs)[2]);
+            if (method == method_references_.end() || !method->second.backend) {
+                SetError(error, "guest JNI constructor method is invalid");
+                return false;
+            }
+            return backend_->Construct(refs_.get(), locals_.get(), heap_->get(), address_space_->get(),
+                                       {Attachment(), (*regs)[1], method->second.backend,
+                                        (*regs)[3], array ? 1U : 0U}, &(*regs)[0], error);
+        };
+    const auto try_modeled_constructor =
+        [this](Aarch64ImportRegistry::Registers* regs, bool array, std::string* error)
+                -> std::optional<bool> {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "invalid JNI modeled constructor environment");
+                return false;
+            }
+            const std::lock_guard lock(mutex_);
+            std::uint64_t result = 0;
+            const auto rc = armr_java_value_new(refs_.get(), locals_.get(), heap_->get(),
+                method_references_.store.get(), address_space_->get(), Attachment(),
+                (*regs)[1], (*regs)[2], (*regs)[3], array, &result);
+            if (rc == 0) return std::nullopt;
+            if (rc != 1) {
+                SetError(error, "invalid or unsupported JNI modeled constructor");
+                return false;
+            }
+            (*regs)[0] = result;
+            return true;
+        };
     const auto new_object_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
+        [this, desktop_constructor, try_modeled_constructor](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
             if (registers == nullptr ||
                 !IsCurrentEnvironment((*registers)[0])) {
@@ -2193,11 +1844,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI NewObjectV environment is invalid");
                 return false;
             }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI NewObjectV is unavailable with an active backend");
-                return false;
-            }
+            if (backend_) return desktop_constructor(registers, false, call_error);
+            if (const auto geometry = try_modeled_constructor(registers, false, call_error))
+                return *geometry;
+
             if ((*registers)[3] == 0) {
                 SetError(call_error,
                          "guest JNI NewObjectV va_list is invalid");
@@ -2293,44 +1943,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 HttpObservationEventKind::kConstructor,
                 method->second.class_type, method->second.name,
                 method->second.signature, observed_arguments);
-            std::uint64_t scanner_stream_identity = 0;
-            if (NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/util/Scanner" &&
-                (method->second.signature ==
-                     "(Ljava/io/InputStream;)V" ||
-                 method->second.signature ==
-                     "(Ljava/io/InputStream;Ljava/lang/String;)V")) {
-                std::uint64_t stream_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &stream_reference,
-                                              call_error))
-                    return false;
-                const std::optional<std::uint64_t> identity =
-                    ReferenceIdentityLocked(stream_reference);
-                if (!identity || !input_streams_.contains(*identity)) {
-                    SetError(call_error,
-                             "guest JNI Scanner constructor InputStream is invalid");
-                    return false;
-                }
-                scanner_stream_identity = *identity;
-                if (method->second.signature ==
-                    "(Ljava/io/InputStream;Ljava/lang/String;)V") {
-                    std::uint64_t charset_reference = 0;
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &charset_reference,
-                                                  call_error, 1))
-                        return false;
-                    const std::optional<std::string_view> charset_type =
-                        ObjectTypeLocked(charset_reference);
-                    if (!charset_type ||
-                        !IsStringTypeName(*charset_type)) {
-                        SetError(call_error,
-                                 "guest JNI Scanner constructor charset is invalid");
-                        return false;
-                    }
-                }
+            if (NormalizeCompatibilityType(type) == "java/io/File" ||
+                NormalizeCompatibilityType(type) == "java/util/Scanner") {
+                if (const auto handled = TryJavaCallLocked(
+                        ARMR_JAVA_NEW_OBJECT, registers, call_error))
+                    return *handled;
             }
             const std::uint64_t reference = AllocateCompatibilityReference(
                 heap_, CompatibilityReferenceKind::kObject, type, {},
@@ -2389,7 +2006,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                             identity
                                 ? interface_proxies_.find(*identity)
                                 : interface_proxies_.end();
-                        if (proxy != interface_proxies_.end()) {
+                        if (proxy != interface_proxies_.end() && proxy->second.native_handle &&
+                            std::ranges::any_of(proxy->second.interfaces, [](const auto& iface) {
+                                return NormalizeCompatibilityType(iface) == "android/os/Handler$Callback";
+                            })) {
                             handler_callbacks_.emplace(
                                 reference, proxy->second.native_handle);
                             if (call_error != nullptr)
@@ -2414,11 +2034,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     cookie != 0) {
                     choreographer_callbacks_.push_back({reference, cookie});
                 }
-            }
-            if (scanner_stream_identity != 0) {
-                scanners_.emplace(
-                    reference,
-                    ScannerStorage{scanner_stream_identity, {}, false});
             }
             if (NormalizeCompatibilityType(type) ==
                 "android/app/AlertDialog$Builder") {
@@ -2458,6 +2073,21 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return true;
             }
             const std::lock_guard lock(mutex_);
+            if (slot == 220 || slot == 221) {
+                const auto status = input ? armr_string_region(
+                    refs_.get(), address_space_->get(), locals_.get(), Attachment(), slot, input,
+                    static_cast<std::int32_t>(argument), static_cast<std::int32_t>((*registers)[3]), (*registers)[4]) : -2;
+                if (status < 0) {
+                    const auto type = status == -2 ? "java/lang/NullPointerException" : "java/lang/StringIndexOutOfBoundsException";
+                    if (!armr_local_throw(locals_.get(), Attachment(), JniText(type), JniText("Invalid JNI string region"), 0))
+                        return false;
+                    MirrorPendingExceptionLocked();
+                } else if (!status) {
+                    SetError(call_error, "invalid guest string reference or region destination"); return false;
+                }
+                (*registers)[0] = 0;
+                return true;
+            }
             if (!armr_string_call(refs_.get(), heap_->get(), address_space_->get(),
                                   locals_.get(), Attachment(), slot, input,
                                   argument, &(*registers)[0])) {
@@ -2476,57 +2106,69 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
     const auto get_string_utf_chars = string_slot(kGetStringUtfCharsSlot);
     const auto release_string_chars = string_slot(kReleaseStringCharsSlot);
     const auto release_string_utf_chars = string_slot(kReleaseStringUtfCharsSlot);
-    const auto is_instance_of =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI IsInstanceOf environment is invalid");
+    const auto get_superclass = [this](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+        if (!regs || !IsCurrentEnvironment((*regs)[0])) return false;
+        const std::lock_guard lock(mutex_);
+        const auto child=ClassTypeLocked((*regs)[1]);
+        if (!child) {SetError(error,"invalid guest class"); return false;}
+        std::string name;
+        GuestJniBackend::Handle java=0;
+        if (backend_) {
+            const auto id=BackendReferenceLocked((*regs)[1]);
+            if (!id || !backend_->Superclass(*id,&java,&name,error)) return false;
+            if (!java) {(*regs)[0]=0; return true;}
+        } else {
+            const int status=armr_jni_package_parent(refs_.get(),files_?files_->get():nullptr,JniText(*child),&name,ReceiveJniText);
+            if (status<0) {SetError(error,"superclass metadata unavailable for guest class"); return false;}
+            if (!status) {(*regs)[0]=0; return true;}
+        }
+        const auto handle=AllocateJniReference(heap_,backend_==nullptr,CompatibilityReferenceKind::kClass,name,{},error);
+        if (!handle) {
+            if (java) {std::string ignored; (void)backend_->DeleteLocalRef(java,&ignored);}
+            return false;
+        }
+        class_references_.emplace(handle,ClassReference{handle,std::move(name),java});
+        TrackLocalReferenceLocked(handle); (*regs)[0]=handle; return true;
+    };
+    const auto class_test = [this](bool instance) { return [this,instance](
+        Aarch64ImportRegistry::Registers* regs,std::string* error) {
+        if (!regs || !IsCurrentEnvironment((*regs)[0])) return false;
+        const std::lock_guard lock(mutex_);
+        const auto a=(*regs)[1], b=(*regs)[2];
+        const auto target=ClassTypeLocked(b);
+        if (!target) {SetError(error,"JNI relationship target is not a live class");return false;}
+        if (backend_) {
+            const auto source=instance && !a ? std::optional<GuestJniBackend::Handle>{0} : BackendReferenceLocked(a);
+            const auto dest=BackendReferenceLocked(b);
+            if (!source || !dest) {SetError(error,"invalid desktop JVM relationship reference"); return false;}
+            return backend_->Relationship(instance,*source,*dest,&(*regs)[0],error);
+        }
+        if (instance && !a) {(*regs)[0]=1; return true;}
+        auto source=instance ? ObjectTypeLocked(a) : ClassTypeLocked(a);
+        if (!source && instance && IsClassReferenceLocked(a)) source="java/lang/Class";
+        if (!source) {SetError(error,"JNI relationship source is invalid");return false;}
+        // Managed objects have no provenance in this native-only VM. Only
+        // Class token relations use DEX declaration proof; existing modeled
+        // object checks retain the framework/native object hierarchy.
+        const int result=instance?armr_jni_assignability(JniText(*source),JniText(*target)):
+            armr_jni_package_assignability(refs_.get(),files_?files_->get():nullptr,JniText(*source),JniText(*target));
+        if (result<0) {SetError(error,"guest class relationship metadata unavailable");return false;}
+        (*regs)[0]=static_cast<std::uint64_t>(result);return true;
+    }; };
+    const auto is_instance_of=class_test(true);
+    // A valid Java operation can complete by raising a pending Throwable.
+    // Forged native references still fail dispatch rather than masquerading
+    // as Java null or as a type that was never established.
+    const auto raise_array_exception_locked =
+        [this](Aarch64ImportRegistry::Registers* regs, std::string_view type, std::string_view message) {
+            if (!armr_local_throw(locals_.get(), Attachment(), JniText(type), JniText(message), 0))
                 return false;
-            }
-            const std::lock_guard lock(mutex_);
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI IsInstanceOf is unavailable with an active backend");
-                return false;
-            }
-            const auto local_target =
-                FindOwnedLocalClassReferenceLocked((*registers)[2]);
-            const auto global_target =
-                global_class_references_.find((*registers)[2]);
-            if (local_target == class_references_.end() &&
-                global_target == global_class_references_.end()) {
-                SetError(call_error,
-                         "guest JNI IsInstanceOf class is invalid");
-                return false;
-            }
-            if ((*registers)[1] == 0) {
-                (*registers)[0] = 1;
-                return true;
-            }
-            std::string_view source_type;
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            if (object_type) {
-                source_type = *object_type;
-            } else if (IsClassReferenceLocked((*registers)[1])) {
-                source_type = "java/lang/Class";
-            } else {
-                SetError(call_error,
-                         "guest JNI IsInstanceOf object is invalid");
-                return false;
-            }
-            const std::string& target_type =
-                local_target != class_references_.end()
-                    ? local_target->second.type
-                    : global_target->second.type;
-            (*registers)[0] =
-                IsCompatibilityAssignable(source_type, target_type) ? 1 : 0;
+            MirrorPendingExceptionLocked();
+            (*regs)[0] = 0;
             return true;
         };
     const auto get_array_length =
-        [this](Aarch64ImportRegistry::Registers* registers,
+        [this, raise_array_exception_locked](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
             if (registers == nullptr ||
                 !IsCurrentEnvironment((*registers)[0])) {
@@ -2540,6 +2182,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 return false;
             }
             const std::lock_guard lock(mutex_);
+            if (!(*registers)[1])
+                return raise_array_exception_locked(registers, "java/lang/NullPointerException", "Null JNI array");
+
             const std::optional<std::uint64_t> identity =
                 ReferenceIdentityLocked((*registers)[1]);
             const std::optional<std::string_view> type =
@@ -2551,7 +2196,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const auto object_length = identity && type
                 ? armr_objects_length(arrays_.get(), *identity, JniText(*type))
                 : SIZE_MAX;
-            const auto width = type ? PrimitiveWidth(*type) : 0;
+            const auto width = type ? PrimitiveKind(*type) : 0;
             if (width != 0 && length(width) != SIZE_MAX) {
                 (*registers)[0] = length(width);
                 return true;
@@ -2672,7 +2317,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             return true;
         };
     const auto new_object_array =
-        [this, snapshot_object_array_element_locked](
+        [this, snapshot_object_array_element_locked, raise_array_exception_locked](
             Aarch64ImportRegistry::Registers* registers,
             std::string* call_error) {
             if (registers == nullptr ||
@@ -2688,13 +2333,6 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             }
             const std::int32_t signed_length = static_cast<std::int32_t>(
                 static_cast<std::uint32_t>((*registers)[1]));
-            if (signed_length < 0 ||
-                static_cast<std::uint32_t>(signed_length) >
-                    kMaximumObjectArrayLength) {
-                SetError(call_error,
-                         "guest JNI NewObjectArray length is invalid or too large");
-                return false;
-            }
             const std::lock_guard lock(mutex_);
             const std::optional<std::string_view> class_type =
                 ClassTypeLocked((*registers)[2]);
@@ -2703,6 +2341,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                          "guest JNI NewObjectArray element class is invalid");
                 return false;
             }
+            if (signed_length < 0)
+                return raise_array_exception_locked(registers, "java/lang/NegativeArraySizeException", "Negative JNI object array length");
+            if (static_cast<std::uint32_t>(signed_length) > kMaximumObjectArrayLength)
+                return raise_array_exception_locked(registers, "java/lang/OutOfMemoryError", "JNI object array exceeds supported capacity");
             std::string array_type = "[";
             if (class_type->starts_with('[') ||
                 (class_type->starts_with('L') && class_type->ends_with(';')))
@@ -2713,6 +2355,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             if (!snapshot_object_array_element_locked(
                     (*registers)[3], &initial, call_error))
                 return false;
+            const auto initial_view = View(initial);
+            const int acceptance = armr_objects_accepts(arrays_.get(), 0, JniText(array_type), &initial_view);
+            if (acceptance == 0)
+                return raise_array_exception_locked(registers, "java/lang/ArrayStoreException", "Incompatible JNI object array initial value");
+            if (acceptance != 1) {
+                SetError(call_error, "JNI object array element hierarchy unavailable");
+                return false;
+            }
             const std::uint64_t reference = AllocateCompatibilityReference(
                 heap_, CompatibilityReferenceKind::kObject, array_type, {},
                 call_error);
@@ -2724,15 +2374,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const auto first = View(initial);
             if (!armr_objects_create(arrays_.get(), reference, JniText(array_type),
                                      static_cast<std::size_t>(signed_length), &first)) {
-                DeleteLocalReferenceLocked(reference, call_error);
-                SetError(call_error, "guest JNI NewObjectArray initial element type is incompatible");
-                return false;
+                if (!DeleteLocalReferenceLocked(reference, call_error)) return false;
+                return raise_array_exception_locked(registers, "java/lang/OutOfMemoryError", "JNI object array allocation failed");
             }
             (*registers)[0] = reference;
             return true;
         };
     const auto get_object_array_element =
-        [this](Aarch64ImportRegistry::Registers* registers,
+        [this, raise_array_exception_locked](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
             if (registers == nullptr ||
                 !IsCurrentEnvironment((*registers)[0])) {
@@ -2748,13 +2397,19 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::int32_t index = static_cast<std::int32_t>(
                 static_cast<std::uint32_t>((*registers)[2]));
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
+            if (!(*registers)[1])
+                return raise_array_exception_locked(registers, "java/lang/NullPointerException", "Null JNI object array");
+            const auto identity = ReferenceIdentityLocked((*registers)[1]);
+            const auto length = identity ? armr_objects_length(arrays_.get(), *identity, {}) : SIZE_MAX;
+            if (!identity || length == SIZE_MAX) {
+                SetError(call_error, "invalid JNI object array reference");
+                return false;
+            }
+            if (index < 0 || static_cast<std::size_t>(index) >= length)
+                return raise_array_exception_locked(registers, "java/lang/ArrayIndexOutOfBoundsException", "JNI object array index out of range");
             std::optional<ObjectArrayElement> element;
-            if (!identity || index < 0 ||
-                !ReadElement(*identity, static_cast<std::size_t>(index), &element)) {
-                SetError(call_error,
-                         "guest JNI GetObjectArrayElement array or index is invalid");
+            if (!ReadElement(*identity, static_cast<std::size_t>(index), &element)) {
+                SetError(call_error, "JNI object array element read failed");
                 return false;
             }
             if (!element) {
@@ -2787,7 +2442,7 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             return true;
         };
     const auto set_object_array_element =
-        [this, snapshot_object_array_element_locked](
+        [this, snapshot_object_array_element_locked, raise_array_exception_locked](
             Aarch64ImportRegistry::Registers* registers,
             std::string* call_error) {
             if (registers == nullptr ||
@@ -2804,21 +2459,29 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             const std::int32_t index = static_cast<std::int32_t>(
                 static_cast<std::uint32_t>((*registers)[2]));
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto length = identity
-                ? armr_objects_length(arrays_.get(), *identity, {}) : SIZE_MAX;
-            if (!identity || length == SIZE_MAX || index < 0 ||
-                static_cast<std::size_t>(index) >= length) {
-                SetError(call_error,
-                         "guest JNI SetObjectArrayElement array or index is invalid");
+            if (!(*registers)[1])
+                return raise_array_exception_locked(registers, "java/lang/NullPointerException", "Null JNI object array");
+            const auto identity = ReferenceIdentityLocked((*registers)[1]);
+            const auto length = identity ? armr_objects_length(arrays_.get(), *identity, {}) : SIZE_MAX;
+            if (!identity || length == SIZE_MAX) {
+                SetError(call_error, "invalid JNI object array reference");
                 return false;
             }
+            if (index < 0 || static_cast<std::size_t>(index) >= length)
+                return raise_array_exception_locked(registers, "java/lang/ArrayIndexOutOfBoundsException", "JNI object array index out of range");
             std::optional<ObjectArrayElement> element;
             if (!snapshot_object_array_element_locked(
                     (*registers)[3], &element, call_error))
                 return false;
             const auto item = View(element);
+            const int acceptance = armr_objects_accepts(arrays_.get(), *identity, {}, &item);
+            if (acceptance == 0)
+                return raise_array_exception_locked(registers, "java/lang/ArrayStoreException", "Incompatible JNI object array assignment");
+            if (acceptance != 1) {
+                SetError(call_error, "JNI object array element hierarchy unavailable");
+                return false;
+            }
+
             if (!armr_objects_set(arrays_.get(), *identity,
                                   static_cast<std::size_t>(index), &item)) {
                 SetError(call_error,
@@ -2830,8 +2493,8 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = 0;
             return true;
         };
-    const auto array_handler = [this](ArmrArrayOp operation, std::size_t width) {
-        return [this, operation, width](Aarch64ImportRegistry::Registers* registers,
+    const auto array_handler = [this](ArmrArrayOp operation, std::size_t kind) {
+        return [this, operation, kind](Aarch64ImportRegistry::Registers* registers,
                                         std::string* call_error) {
             if (!registers || !IsCurrentEnvironment((*registers)[0]) || backend_) {
                 SetError(call_error, "guest JNI primitive array requires a compatibility environment");
@@ -2841,27 +2504,48 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             std::uint64_t identity = 0;
             const auto reference = (*registers)[1];
             std::array<std::uint64_t, 3> args{reference, 0, 0};
+            const auto throw_java = [&](std::string_view klass, std::string_view message) {
+                if (!armr_local_throw(locals_.get(), Attachment(), JniText(klass), JniText(message), 0))
+                    return false;
+                MirrorPendingExceptionLocked();
+                (*registers)[0] = 0;
+                return true;
+            };
+            if (operation == ARMR_ARRAY_NEW && static_cast<std::int32_t>(reference) < 0)
+                return throw_java("java/lang/NegativeArraySizeException", "Negative JNI array length");
             if (operation != ARMR_ARRAY_NEW) {
+                if (!reference) return throw_java("java/lang/NullPointerException", "Null JNI primitive array");
                 const auto object = ReferenceIdentityLocked(reference);
                 const auto type = ObjectTypeLocked(reference);
-                const auto actual = type ? PrimitiveWidth(*type) : 0;
-                if (!object || actual == 0 || (width != 0 && width != actual)) {
+                const auto actual = type ? PrimitiveKind(*type) : 0;
+                if (!object || actual == 0 || (kind != 0 && kind != actual)) {
                     SetError(call_error, "guest JNI primitive array reference is invalid");
                     return false;
                 }
                 identity = *object;
                 args = {(*registers)[2], (*registers)[3], (*registers)[4]};
+                if (operation == ARMR_ARRAY_READ || operation == ARMR_ARRAY_WRITE) {
+                    const auto start = static_cast<std::uint32_t>(args[0]);
+                    const auto length = static_cast<std::uint32_t>(args[1]);
+                    const auto capacity = armr_arrays_length(arrays_.get(), identity, kind);
+                    if (capacity == SIZE_MAX) {
+                        SetError(call_error, "JNI array has no matching storage");
+                        return false;
+                    }
+                    if (start > capacity || length > capacity - start)
+                        return throw_java("java/lang/ArrayIndexOutOfBoundsException", "JNI array region out of range");
+                }
             }
             std::uint64_t value = 0;
             char reason[160]{};
             if (!armr_arrays_call(arrays_.get(), heap_->get(), address_space_->get(),
-                                  operation, width, identity, args.data(), &value,
+                                  operation, kind, identity, args.data(), &value,
                                   reason, sizeof(reason))) {
                 SetError(call_error, std::string("guest JNI primitive array: ") + reason);
                 return false;
             }
             if (operation == ARMR_ARRAY_NEW) {
-                const char* descriptor = width == 1 ? "[B" : width == 4 ? "[I" : "[J";
+                const char* descriptor = PrimitiveDescriptor(kind);
                 object_references_.emplace(
                     value, ObjectReference{value, 0, descriptor, {}, 0});
                 TrackLocalReferenceLocked(value);
@@ -2870,848 +2554,99 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             return true;
         };
     };
-    const auto call_object_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodV va_list is invalid");
-                return false;
+    const auto object_handler = [this](bool array_form) {
+        return [this, array_form](Aarch64ImportRegistry::Registers* registers, std::string* call_error) {
+            if (!registers || !IsCurrentEnvironment((*registers)[0])) {
+                SetError(call_error, "invalid JNI object environment"); return false;
             }
             const std::lock_guard lock(mutex_);
             const auto method = method_references_.find((*registers)[2]);
-            if (method == method_references_.end() ||
-                method->second.is_static) {
-                if (backend_ == nullptr) {
-                    // With no Java backend an object-method call on an
-                    // unregistered or static method id has no target to
-                    // reach. Return a live synthetic String reference rather
-                    // than aborting the frame — the transition path calls
-                    // GetStringUTFChars on the result, and a real (registered)
-                    // handle lets follow-up calls resolve to further stubs
-                    // where a bare null would re-crash on the next chained
-                    // dispatch.
-                    const auto recv_type = ObjectTypeLocked((*registers)[1]);
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_OBJECT_STUB mid=%llx found=%d "
-                                 "static=%d recv=%llx rtype=%s\n",
-                                 (unsigned long long)(*registers)[2],
-                                 method != method_references_.end() ? 1 : 0,
-                                 method != method_references_.end()
-                                     ? (method->second.is_static ? 1 : 0)
-                                     : 0,
-                                 (unsigned long long)(*registers)[1],
-                                 recv_type
-                                     ? std::string(*recv_type).c_str()
-                                     : "<none>");
-                    std::fflush(stderr);
-                    const std::uint64_t reference = AllocateJniReference(
-                        heap_, true, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", {}, call_error);
-                    if (reference == 0) {
-                        (*registers)[0] = 0;
-                        return true;
-                    }
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        "Ljava/lang/String;", {}, 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
+            if (method == method_references_.end() || method->second.is_static) {
+                SetError(call_error, "invalid JNI object method ID"); return false;
+            }
+            const auto& signature = method->second.signature;
+            const auto& name = method->second.name;
+            const auto cls = NormalizeCompatibilityType(method->second.class_type);
+            const ArmrJavaRequest request{(*registers)[2], (*registers)[1], (*registers)[3],
+                                          Attachment(), ARMR_JAVA_OBJECT};
+            if (backend_) {
+                // The independent desktop VM has only actual no-argument
+                // object forwarding. Its own JNI resolver validates receiver.
+                Aarch64VaList va{};
+                if (!array_form && !ReadGuestVaList(address_space_, request.args, &va, call_error)) return false;
+                if (!signature.starts_with("()") ||
+                    (!ReturnType(signature).starts_with("L") && !ReturnType(signature).starts_with("["))) {
+                    SetError(call_error, "desktop JVM object call shape is not supported"); return false;
                 }
-                SetError(call_error,
-                         "guest JNI CallObjectMethodV method is invalid");
+                const auto receiver = BackendReferenceLocked(request.receiver);
+                GuestJniBackend::Handle result = 0;
+                if (!receiver || !*receiver || !backend_->CallObjectMethod(*receiver,
+                      method->second.backend, false, &result, call_error)) return false;
+                if (!result) {(*registers)[0] = 0; return true;}
+                const auto type = ReturnType(signature);
+                const auto ref = AllocateJniReference(heap_, false, CompatibilityReferenceKind::kObject,
+                    type, {}, call_error);
+                if (!ref) {std::string ignored; backend_->DeleteLocalRef(result, &ignored); return false;}
+                object_references_.emplace(ref, ObjectReference{ref, request.method, type, {}, result});
+                TrackLocalReferenceLocked(ref);
+                (*registers)[0] = ref;
+                return true;
+            }
+            std::uint64_t bits = 0;
+            std::string type, data;
+            const int status = armr_java_object_call(refs_.get(), method_references_.store.get(),
+                locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+                files_ ? files_->get() : nullptr, request, array_form, &bits,
+                &type, &data, ReceiveJniText);
+            if (status < 0) {
+                std::string ignored; ReclaimLocked(0, &ignored);
+                SetError(call_error, data.empty() ? "invalid JNI object call" : data);
                 return false;
             }
-            // JNI defines jclass as an object-reference subtype. Unity's
-            // initJni calls java/lang/Class.getClassLoader() on the jclass
-            // returned by GetObjectClass, so rejecting class handles here
-            // violates the JNI receiver contract.
-            // GetActivity()Landroid/app/Activity; — the engine calls this
-            // on the fake_activity heap block, which isn't tracked. Return
-            // the receiver itself as the Activity reference.
-            if (method->second.name == "GetActivity" &&
-                method->second.signature == "()Landroid/app/Activity;") {
-                (*registers)[0] = (*registers)[1];
-                return true;
+            RecordHttpObservationEventLocked(HttpObservationEventKind::kObjectCall,
+                method->second.class_type, name, signature);
+            if (status != ARMR_OBJECT_NATIVE) {
+                const auto handled = FinishJavaReplyLocked(status, ARMR_JAVA_OBJECT,
+                    bits, type, data, registers, call_error);
+                if (handled) return *handled;
+                SetError(call_error, "unsupported JNI object call"); return false;
             }
-            const bool object_to_string_call =
-                method->second.name == "toString" &&
-                method->second.signature == "()Ljava/lang/String;" &&
-                (method->second.class_type == "java/lang/Object" ||
-                 method->second.class_type == "Ljava/lang/Object;");
-            // A compat object that is still registered is a real receiver no
-            // matter which attached thread issues the call; the per-thread
-            // local-ref ownership table only governs cleanup timing. Unity's
-            // main/render split and StringBuilder traffic hand objects across
-            // JNI threads, so a registered object must dispatch even when the
-            // calling thread did not create the ref.
-            const bool known_object_receiver =
-                object_references_.contains((*registers)[1]) ||
-                global_object_references_.contains((*registers)[1]);
-            if (!known_object_receiver &&
-                !IsClassReferenceLocked((*registers)[1]) &&
-                !object_to_string_call) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodV object is invalid for " +
-                             method->second.class_type + "." +
-                             method->second.name +
-                             method->second.signature);
-                return false;
+            if (data.size() % sizeof(std::uint64_t) != 0 || data.size() > 255 * sizeof(std::uint64_t)) {
+                SetError(call_error, "invalid typed JNI native argument vector"); return false;
             }
-            const std::string& signature = method->second.signature;
-            RecordHttpObservationEventLocked(
-                HttpObservationEventKind::kObjectCall,
-                method->second.class_type, method->second.name,
-                method->second.signature);
-            if (call_error != nullptr) {
-                *call_error =
-                    "trace:jni-call-object-" + method->second.class_type +
-                    "." + method->second.name + signature;
-            }
-            // SexyAppFrameworkActivity methods called on the untracked
-            // fake_activity heap block: serve known queries and return
-            // the raw heap block for self-referencing calls.
-            if (backend_ == nullptr) {
-                if (method->second.name == "GetActivity" &&
-                    signature == "()Landroid/app/Activity;") {
-                    (*registers)[0] = (*registers)[1];
-                    return true;
-                }
-                if (method->second.name == "StartTracing" ||
-                    method->second.name == "StopTracing") {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                // Activity self: return the receiver for any unknown
-                // Activity-returning method.
-                if (signature == "()Lcom/popcap/SexyAppFramework/SexyAppFrameworkActivity;") {
-                    (*registers)[0] = (*registers)[1];
-                    return true;
-                }
-            }
-            const std::size_t close = signature.find(')');
-            const std::string normalized_method_class =
-                NormalizeCompatibilityType(method->second.class_type);
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "getFromStringStore" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;)Ljava/lang/String;") {
-                // Resolve the lookup from the string store kept by
-                // setToStringStore; a miss returns an empty string so the
-                // engine treats it as a default value.
-                std::uint64_t key_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error)) {
-                    return false;
-                }
-                std::string key;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                if (local_key != object_references_.end() &&
-                    IsStringTypeName(local_key->second.type)) {
-                    key = local_key->second.string_value;
-                } else if (global_key != global_object_references_.end() &&
-                           IsStringTypeName(global_key->second.type)) {
-                    key = global_key->second.string_value;
-                }
-                const auto stored = compat_string_store_.find(key);
-                const std::string value = stored != compat_string_store_.end()
-                                              ? stored->second
-                                              : std::string();
-                static std::atomic<int> miss_log{0};
-                if (stored == compat_string_store_.end() &&
-                    miss_log.fetch_add(1) < 24) {
-                    std::fprintf(stderr,
-                                 "ISOMR_STRING_STORE miss key=%s\n",
-                                 key.c_str());
-                    std::fflush(stderr);
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kString,
-                    "Ljava/lang/String;", value, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest getFromStringStore allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, "Ljava/lang/String;", value,
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/lang/reflect/Method" &&
-                (method->second.name == "getName" ||
-                 method->second.name == "getDeclaringClass" ||
-                 method->second.name == "toString")) {
-                const auto local_reflected =
-                    object_references_.find((*registers)[1]);
-                const auto global_reflected =
-                    global_object_references_.find((*registers)[1]);
-                const std::uint64_t reflected_method_id =
-                    local_reflected != object_references_.end() &&
-                            NormalizeCompatibilityType(local_reflected->second.type) == "java/lang/reflect/Method"
-                        ? local_reflected->second.method_reference
-                        : global_reflected !=
-                                      global_object_references_.end() &&
-                                  NormalizeCompatibilityType(global_reflected->second.type) == "java/lang/reflect/Method"
-                              ? global_reflected->second.method_reference
-                              : 0;
-                const auto reflected_method =
-                    method_references_.find(reflected_method_id);
-                if (reflected_method == method_references_.end()) {
-                    SetError(call_error,
-                             "guest JNI reflected Method receiver is invalid");
-                    return false;
-                }
-                if (method->second.name == "getName" &&
-                    signature == "()Ljava/lang/String;") {
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kString,
-                            "Ljava/lang/String;",
-                            reflected_method->second.name, call_error);
-                    if (reference == 0) return false;
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        "Ljava/lang/String;",
-                                        reflected_method->second.name, 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
-                }
-
-                if (method->second.name == "toString" &&
-                    signature == "()Ljava/lang/String;" &&
-                    reflected_method->second.class_type ==
-                        "java/lang/Runnable" &&
-                    reflected_method->second.name == "run" &&
-                    reflected_method->second.signature == "()V") {
-                    constexpr std::string_view kDescription =
-                        "public abstract void java.lang.Runnable.run()";
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kString,
-                            "Ljava/lang/String;", kDescription, call_error);
-                    if (reference == 0) return false;
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        "Ljava/lang/String;",
-                                        std::string(kDescription), 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
-                }
-                if (method->second.name == "getDeclaringClass" &&
-                    signature == "()Ljava/lang/Class;") {
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kClass,
-                            reflected_method->second.class_type, {},
-                            call_error);
-                    if (reference == 0) return false;
-                    class_references_.emplace(
-                        reference,
-                        ClassReference{
-                            reflected_method->second.class_identity,
-                            reflected_method->second.class_type, 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI reflected Method accessor signature is unsupported");
-                return false;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getFilesDir" &&
-                signature == "()Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getFilesDir receiver is invalid");
-                    return false;
-                }
-                const std::string path =
-                    "/data/data/" + compatibility_.package_name + "/files";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getExternalFilesDir" &&
-                signature == "(Ljava/lang/String;)Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getExternalFilesDir receiver is invalid");
-                    return false;
-                }
-                std::uint64_t directory_type = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &directory_type, call_error))
-                    return false;
-                if (directory_type != 0) {
-                    const std::optional<std::string_view> argument_type =
-                        ObjectTypeLocked(directory_type);
-                    if (!argument_type ||
-                        !IsStringTypeName(*argument_type)) {
-                        SetError(call_error,
-                                 "guest JNI Context.getExternalFilesDir type is invalid");
-                        return false;
-                    }
-                }
-                const std::string path =
-                    "/data/Android/data/" + compatibility_.package_name +
-                    "/files";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                (method->second.name == "getCacheDir" ||
-                 method->second.name == "getExternalCacheDir") &&
-                signature == "()Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getCacheDir receiver is invalid");
-                    return false;
-                }
-                const std::string path =
-                    "/data/data/" + compatibility_.package_name + "/cache";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;", path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getObbDirs" &&
-                signature == "()[Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getObbDirs receiver is invalid");
-                    return false;
-                }
-                constexpr std::string_view kArrayType =
-                    "[Ljava/io/File;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kArrayType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kArrayType), {}, 0});
-                const ArmrElement empty{};
-                if (!armr_objects_create(arrays_.get(), reference,
-                                         JniText(kArrayType), 0, &empty))
-                    return false;
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "Resources_GetUserDataFolder" &&
-                method->second.signature == "()Ljava/lang/String;") {
-                std::fprintf(stderr, "ISOMR_FOLDER_SERVE userData\n");
-                std::fflush(stderr);
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", "/data/data", call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", "/data/data", 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "Resources_GetCacheDataFolder" &&
-                method->second.signature == "()Ljava/lang/String;") {
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", "/data/cache", call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", "/data/cache", 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "Resources_GetAppSupportDataFolder" &&
-                method->second.signature == "()Ljava/lang/String;") {
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", "/data/appsupport", call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    "/data/appsupport", 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/lang/Object" &&
-                method->second.name == "toString" &&
+            std::vector<std::uint64_t> values(data.size() / sizeof(std::uint64_t));
+            if (!values.empty()) std::memcpy(values.data(), data.data(), data.size());
+            const auto native = [&]() -> std::optional<bool> {
+            if ((cls == "android/content/Context" || cls == "android/content/ContextWrapper" ||
+                 cls == "android/view/ContextThemeWrapper" || cls == "android/app/Activity" ||
+                 cls == "android/app/NativeActivity" || cls == "android/app/Application" ||
+                 cls == "android/app/Service") && name == "getPackageCodePath" &&
                 signature == "()Ljava/lang/String;") {
-                const auto local_obj =
-                    object_references_.find((*registers)[1]);
-                const auto global_obj =
-                    global_object_references_.find((*registers)[1]);
-                std::string type;
-                std::string value;
-                if (local_obj != object_references_.end()) {
-                    type = local_obj->second.type;
-                    value = local_obj->second.string_value;
-                } else if (global_obj != global_object_references_.end()) {
-                    type = global_obj->second.type;
-                    value = global_obj->second.string_value;
-                } else {
-                    // Java defines toString on every object; an untracked
-                    // receiver still gets a stable generic description.
-                    char address_text[32];
-                    snprintf(address_text, sizeof(address_text), "@0x%llx",
-                             (unsigned long long)(*registers)[1]);
-                    type = "java/lang/Object";
-                    value = address_text;
+                if (compatibility_.package_code_path.empty()) {
+                    SetError(call_error, "No guest package code path configured"); return false;
                 }
-                std::string description = type;
-                if (!value.empty()) description += ": " + value;
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", description, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", description, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
+                return CreateCompatibilityStringReferenceLocked(compatibility_.package_code_path,
+                    &(*registers)[0], call_error);
             }
-            if (backend_ == nullptr &&
-                normalized_method_class.ends_with("Throwable") &&
-                (method->second.name == "getMessage" ||
-                 method->second.name == "getLocalizedMessage" ||
-                 method->second.name == "toString") &&
-                method->second.signature == "()Ljava/lang/String;") {
-                const auto pending_local =
-                    object_references_.find((*registers)[1]);
-                const auto pending_global =
-                    global_object_references_.find((*registers)[1]);
-                const std::string pending_type =
-                    pending_local != object_references_.end()
-                        ? pending_local->second.type
-                        : pending_global != global_object_references_.end()
-                              ? pending_global->second.type
-                              : std::string();
-                const std::string pending_value =
-                    pending_local != object_references_.end()
-                        ? pending_local->second.string_value
-                        : pending_global != global_object_references_.end()
-                              ? pending_global->second.string_value
-                              : std::string();
-                if (pending_type.empty()) {
-                    SetError(call_error,
-                             "guest JNI Throwable receiver is invalid");
-                    return false;
+            if (cls == "csdk/glucentralservices/util/AndroidPlatform" &&
+                (name == "getFromStringStore" || name == "readSharedProperty") &&
+                signature == "(Ljava/lang/String;)Ljava/lang/String;") {
+                if (values.size() != 1 || values[0] == 0) {
+                    SetError(call_error, "JNI local string-store key is invalid"); return false;
                 }
-                std::string value =
-                    method->second.name == "toString"
-                        ? (pending_value.empty()
-                               ? pending_type
-                               : pending_type + ": " + pending_value)
-                        : pending_value;
-                std::fprintf(stdout,
-                    "ISOMR_CTR_THROWABLE_QUERY method=%s value=%s\n",
-                    method->second.name.c_str(), value.c_str());
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", value, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", value, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
+                const auto local = FindOwnedLocalObjectReferenceLocked(values[0]);
+                const auto global = global_object_references_.find(values[0]);
+                if (local == object_references_.end() && global == global_object_references_.end()) {
+                    SetError(call_error, "JNI local string-store key is invalid"); return false;
+                }
+                const auto key = local != object_references_.end()
+                    ? local->second.string_value : global->second.string_value;
+                const auto found = compat_string_store_.find(key);
+                return CreateCompatibilityStringReferenceLocked(
+                    found == compat_string_store_.end() ? std::string_view{} : std::string_view(found->second),
+                    &(*registers)[0], call_error);
             }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                method->second.name == "getObbDir" &&
-                signature == "()Ljava/io/File;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context.getObbDir receiver is invalid");
-                    return false;
-                }
-                constexpr std::string_view kObbPath = "/data/obb";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/io/File;", kObbPath, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/io/File;",
-                                    std::string(kObbPath), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "android/content/Context" &&
-                (method->second.name == "getPackageName" ||
-                 method->second.name == "getPackageCodePath") &&
-                signature == "()Ljava/lang/String;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI Context package query receiver is invalid");
-                    return false;
-                }
-                if (compatibility_.package_name.empty() ||
-                    compatibility_.package_code_path.empty()) {
-                    SetError(call_error,
-                             "guest JNI package compatibility is not configured");
-                    return false;
-                }
-                const std::string_view value =
-                    method->second.name == "getPackageName"
-                        ? std::string_view(compatibility_.package_name)
-                        : std::string_view(
-                              compatibility_.package_code_path);
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", value, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    std::string(value), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/content/pm/PackageManager" &&
-                method->second.name == "getPackageInfo" &&
-                signature ==
-                    "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    NormalizeCompatibilityType(*receiver_type) !=
-                        "android/content/pm/PackageManager") {
-                    SetError(call_error,
-                             "guest JNI PackageManager.getPackageInfo receiver is invalid");
-                    return false;
-                }
-                std::uint64_t package_reference = 0;
-                std::uint64_t flags = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &package_reference,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &flags,
-                                              call_error, 1))
-                    return false;
-                static_cast<void>(flags);
-                const auto local_package =
-                    FindOwnedLocalObjectReferenceLocked(package_reference);
-                const auto global_package =
-                    global_object_references_.find(package_reference);
-                std::optional<std::string> package_name =
-                    local_package != object_references_.end() &&
-                            IsStringTypeName(local_package->second.type)
-                        ? std::make_optional(local_package->second.string_value)
-                        : global_package !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_package->second.type)
-                              ? std::make_optional(global_package->second.string_value)
-                              : std::nullopt;
-                if (compatibility_.package_name.empty() ||
-                    !package_name ||
-                    *package_name != compatibility_.package_name) {
-                    SetError(call_error,
-                             "guest JNI PackageManager.getPackageInfo package is invalid");
-                    return false;
-                }
-                constexpr std::string_view kPackageInfoType =
-                    "Landroid/content/pm/PackageInfo;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kPackageInfoType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kPackageInfoType), {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            // Context.registerReceiver returns the first matching sticky
-            // broadcast or null. A live empty Intent is strictly safer than
-            // null: callers that chain getAction()/get*Extra on the result
-            // see empty defaults instead of a NullPointerException, and
-            // callers that null-check still behave (an empty Intent is
-            // indistinguishable from a sticky broadcast with no extras).
-            if (backend_ == nullptr &&
-                method->second.name == "registerReceiver" &&
-                ReturnType(signature) == "Landroid/content/Intent;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (receiver_type &&
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/content/Context") &&
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "android/app/Activity") &&
-                    !IsCompatibilityAssignable(*receiver_type,
-                                               "java/lang/Object")) {
-                    SetError(call_error,
-                             "guest JNI Context.registerReceiver receiver is invalid");
-                    return false;
-                }
-                std::uint64_t receiver_arg = 0;
-                std::uint64_t filter_arg = 0;
-                if (ReadGuestGeneralArgument(address_space_,
-                                             (*registers)[3], &receiver_arg,
-                                             call_error, 0) &&
-                    ReadGuestGeneralArgument(address_space_,
-                                             (*registers)[3], &filter_arg,
-                                             call_error, 1)) {
-                    const std::optional<std::string_view> arg_type =
-                        ObjectTypeLocked(receiver_arg);
-                    const std::optional<std::uint64_t> arg_identity =
-                        ReferenceIdentityLocked(receiver_arg);
-                    const auto arg_proxy =
-                        arg_identity
-                            ? interface_proxies_.find(*arg_identity)
-                            : interface_proxies_.end();
-                    const std::optional<std::string_view> filter_type =
-                        ObjectTypeLocked(filter_arg);
-                    std::string actions;
-                    const auto local_filter =
-                        object_references_.find(filter_arg);
-                    if (local_filter != object_references_.end())
-                        actions = local_filter->second.string_value;
-                    std::fprintf(stderr,
-                                 "ISOMR_REGISTER_RECEIVER recv=%s proxy=%d filter=%s actions='%s'\n",
-                                 arg_type ? std::string(*arg_type).c_str()
-                                          : "<null>",
-                                 arg_proxy != interface_proxies_.end() ? 1 : 0,
-                                 filter_type ? std::string(*filter_type).c_str()
-                                             : "<null>",
-                                 actions.c_str());
-                    std::fflush(stderr);
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Landroid/content/Intent;", {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Landroid/content/Intent;", {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            // AdvertisingIdClient.Info.getId: a stable all-zero advertising
-            // id — the value real devices report when the ad id is absent or
-            // reset, so callers tolerate it.
-            if (backend_ == nullptr &&
-                method->second.name == "getId" &&
-                signature == "()Ljava/lang/String;") {
-                const auto local_info =
-                    object_references_.find((*registers)[1]);
-                const auto global_info =
-                    global_object_references_.find((*registers)[1]);
-                const bool is_ad_info =
-                    (local_info != object_references_.end() &&
-                     NormalizeCompatibilityType(local_info->second.type)
-                             .find("AdvertisingIdClient$Info") !=
-                         std::string::npos) ||
-                    (global_info != global_object_references_.end() &&
-                     NormalizeCompatibilityType(global_info->second.type)
-                             .find("AdvertisingIdClient$Info") !=
-                         std::string::npos);
-                if (is_ad_info) {
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kString,
-                            "Ljava/lang/String;",
-                            "00000000-0000-0000-0000-000000000000",
-                            call_error);
-                    if (reference == 0) return false;
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        "Ljava/lang/String;",
-                                        "00000000-0000-0000-0000-000000000000",
-                                        0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
-                }
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/lang/ClassLoader" &&
-                method->second.name == "findLibrary" &&
-                signature ==
-                    "(Ljava/lang/String;)Ljava/lang/String;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    NormalizeCompatibilityType(*receiver_type) !=
-                        "java/lang/ClassLoader") {
-                    SetError(call_error,
-                             "guest JNI ClassLoader.findLibrary receiver is invalid");
-                    return false;
-                }
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference,
-                                              call_error))
-                    return false;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                const auto global_name =
-                    global_object_references_.find(name_reference);
-                std::optional<std::string> name =
-                    local_name != object_references_.end() &&
-                            IsStringTypeName(local_name->second.type)
-                        ? std::make_optional(local_name->second.string_value)
-                        : global_name != global_object_references_.end() &&
-                                  IsStringTypeName(global_name->second.type)
-                              ? std::make_optional(global_name->second.string_value)
-                              : std::nullopt;
-                if (!name || name->empty()) {
-                    SetError(call_error,
-                             "guest JNI ClassLoader.findLibrary name is invalid");
-                    return false;
-                }
-                if (*name != "main" && *name != "unity" &&
-                    *name != "il2cpp") {
-                    // Java ClassLoader.findLibrary returns null when its
-                    // search path has no matching native module.
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const std::string library_name = "lib" + *name + ".so";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", library_name, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", library_name,
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/app/AlertDialog$Builder" &&
+            if (cls == "android/app/AlertDialog$Builder" &&
                 (method->second.name == "setTitle" ||
                  method->second.name == "setMessage") &&
                 signature ==
@@ -3722,13 +2657,9 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                     builder_identity
                         ? alert_dialog_builders_.find(*builder_identity)
                         : alert_dialog_builders_.end();
-                std::uint64_t title_reference = 0;
+                const auto title_reference = values.empty() ? 0 : values[0];
                 if (!builder_identity ||
-                    builder == alert_dialog_builders_.end() ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &title_reference,
-                                              call_error)) {
+                    builder == alert_dialog_builders_.end() || values.size() != 1) {
                     if (call_error == nullptr || call_error->empty())
                         SetError(call_error,
                                  "guest JNI AlertDialog.Builder text setter state is invalid");
@@ -3751,694 +2682,15 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                              "guest JNI AlertDialog.Builder text value is not a copied String");
                     return false;
                 }
+                if (!CopyLocalReferenceLocked((*registers)[1], &(*registers)[0], call_error))
+                    return false;
                 if (method->second.name == "setTitle")
                     builder->second.title = *title;
                 else
                     builder->second.message = *title;
-                (*registers)[0] = (*registers)[1];
                 return true;
             }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/app/AlertDialog$Builder" &&
-                method->second.name != "create" &&
-                method->second.name != "show") {
-                // Generic Builder chain setter: validate the receiver is a
-                // tracked builder and return it so guest chaining continues.
-                const std::optional<std::uint64_t> builder_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                if (!builder_identity ||
-                    alert_dialog_builders_.find(*builder_identity) ==
-                        alert_dialog_builders_.end()) {
-                    SetError(call_error,
-                             "guest JNI AlertDialog.Builder receiver is invalid");
-                    return false;
-                }
-                (*registers)[0] = (*registers)[1];
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class ==
-                    "android/app/AlertDialog$Builder" &&
-                (method->second.name == "create" ||
-                 method->second.name == "show") &&
-                ReturnType(signature) == "Landroid/app/AlertDialog;") {
-                const std::optional<std::uint64_t> builder_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                auto builder =
-                    builder_identity
-                        ? alert_dialog_builders_.find(*builder_identity)
-                        : alert_dialog_builders_.end();
-                if (!builder_identity ||
-                    builder == alert_dialog_builders_.end()) {
-                    SetError(call_error,
-                             "guest JNI AlertDialog.Builder receiver is invalid");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Landroid/app/AlertDialog;",
-                        builder->second.title + "|" + builder->second.message,
-                        call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Landroid/app/AlertDialog;",
-                                    builder->second.title + "|" +
-                                        builder->second.message,
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                std::fprintf(stderr,
-                             "ISOMR_CTR_DIALOG show title='%s' message='%s'\n",
-                             builder->second.title.c_str(),
-                             builder->second.message.c_str());
-                std::fflush(stderr);
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/io/File" &&
-                (method->second.name == "getPath" ||
-                 method->second.name == "getAbsolutePath" ||
-                 method->second.name == "getCanonicalPath") &&
-                signature == "()Ljava/lang/String;") {
-                const auto local_file =
-                    object_references_.find((*registers)[1]);
-                const auto global_file =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> path =
-                    local_file != object_references_.end() &&
-                            NormalizeCompatibilityType(local_file->second.type) == "java/io/File"
-                        ? std::make_optional(local_file->second.string_value)
-                        : global_file !=
-                                      global_object_references_.end() &&
-                                  NormalizeCompatibilityType(global_file->second.type) == "java/io/File"
-                              ? std::make_optional(global_file->second.string_value)
-                              : std::nullopt;
-                if (!path || path->empty()) {
-                    SetError(call_error,
-                             "guest JNI File path receiver is invalid");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", *path, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", *path, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/io/File" &&
-                (method->second.name == "getParent" ||
-                 method->second.name == "getParentFile")) {
-                const std::string_view expected =
-                    method->second.name == "getParent"
-                        ? "()Ljava/lang/String;"
-                        : "()Ljava/io/File;";
-                if (signature != expected) {
-                    SetError(call_error,
-                             "guest JNI File parent signature is invalid");
-                    return false;
-                }
-                const auto local_file =
-                    object_references_.find((*registers)[1]);
-                const auto global_file =
-                    global_object_references_.find((*registers)[1]);
-                std::optional<std::string> path =
-                    local_file != object_references_.end() &&
-                            NormalizeCompatibilityType(
-                                local_file->second.type) == "java/io/File"
-                        ? std::make_optional(local_file->second.string_value)
-                        : global_file !=
-                                      global_object_references_.end() &&
-                                  NormalizeCompatibilityType(
-                                      global_file->second.type) ==
-                                      "java/io/File"
-                              ? std::make_optional(global_file->second.string_value)
-                              : std::nullopt;
-                if (!path || path->empty() ||
-                    (*path)[0] != '/') {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                std::string trimmed(*path);
-                while (trimmed.size() > 1 && trimmed.back() == '/')
-                    trimmed.pop_back();
-                const std::size_t separator = trimmed.find_last_of('/');
-                std::string parent =
-                    separator == std::string::npos ? std::string()
-                    : separator == 0 ? std::string("/")
-                                     : trimmed.substr(0, separator);
-                if (parent.empty()) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const bool as_file =
-                    method->second.name == "getParentFile";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_,
-                        as_file ? CompatibilityReferenceKind::kObject
-                                : CompatibilityReferenceKind::kString,
-                        as_file ? "Ljava/io/File;" : "Ljava/lang/String;",
-                        parent, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    as_file ? "Ljava/io/File;"
-                                            : "Ljava/lang/String;",
-                                    parent, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/util/Scanner" &&
-                method->second.name == "useDelimiter" &&
-                signature ==
-                    "(Ljava/lang/String;)Ljava/util/Scanner;") {
-                const std::optional<std::uint64_t> scanner_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto scanner = scanner_identity
-                                         ? scanners_.find(*scanner_identity)
-                                         : scanners_.end();
-                std::uint64_t delimiter_reference = 0;
-                if (!scanner_identity || scanner == scanners_.end()) {
-                    const auto local_receiver =
-                        object_references_.find((*registers)[1]);
-                    const auto global_receiver =
-                        global_object_references_.find((*registers)[1]);
-                    const std::uint64_t constructor_reference =
-                        local_receiver != object_references_.end()
-                            ? local_receiver->second.method_reference
-                            : global_receiver !=
-                                      global_object_references_.end()
-                                  ? global_receiver->second.method_reference
-                                  : 0;
-                    const auto constructor =
-                        method_references_.find(constructor_reference);
-                    SetError(
-                        call_error,
-                        "guest JNI Scanner.useDelimiter receiver is not linked to its InputStream constructor=" +
-                            (constructor != method_references_.end()
-                                 ? constructor->second.signature
-                                 : std::string("<unknown>")));
-                    return false;
-                }
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &delimiter_reference,
-                                              call_error))
-                    return false;
-                const auto local_delimiter =
-                    FindOwnedLocalObjectReferenceLocked(delimiter_reference);
-                const auto global_delimiter =
-                    global_object_references_.find(delimiter_reference);
-                std::optional<std::string> delimiter =
-                    local_delimiter != object_references_.end() &&
-                            IsStringTypeName(local_delimiter->second.type)
-                        ? std::make_optional(local_delimiter->second.string_value)
-                        : global_delimiter !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_delimiter->second.type)
-                              ? std::make_optional(global_delimiter->second.string_value)
-                              : std::nullopt;
-                if (!delimiter ||
-                    (*delimiter != "\\A" && *delimiter != "\\Z" &&
-                     *delimiter != "\\z")) {
-                    SetError(call_error,
-                             "guest JNI Scanner.useDelimiter pattern is unsupported");
-                    return false;
-                }
-                scanner->second.delimiter = *delimiter;
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "Ljava/util/Scanner;", {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{*scanner_identity, (*registers)[2],
-                                    "Ljava/util/Scanner;", {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                normalized_method_class == "java/util/Scanner" &&
-                method->second.name == "next" &&
-                signature == "()Ljava/lang/String;") {
-                const std::optional<std::uint64_t> scanner_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto scanner = scanner_identity
-                                         ? scanners_.find(*scanner_identity)
-                                         : scanners_.end();
-                const auto stream =
-                    scanner != scanners_.end()
-                        ? input_streams_.find(
-                              scanner->second.input_stream_identity)
-                        : input_streams_.end();
-                if (!scanner_identity || scanner == scanners_.end() ||
-                    stream == input_streams_.end() ||
-                    stream->second.descriptor < 0 ||
-                    scanner->second.consumed ||
-                    scanner->second.delimiter.empty()) {
-                    SetError(call_error,
-                             "guest JNI Scanner.next state is invalid");
-                    return false;
-                }
-                const std::int64_t current = files_->Lseek64(
-                    stream->second.descriptor, 0, 1);
-                const std::int64_t end = files_->Lseek64(
-                    stream->second.descriptor, 0, 2);
-                if (current < 0 || end < current ||
-                    files_->Lseek64(stream->second.descriptor, current, 0) !=
-                        current ||
-                    end - current > 16 * 1024 * 1024) {
-                    SetError(call_error,
-                             "guest JNI Scanner.next asset size is invalid");
-                    return false;
-                }
-                const std::size_t remaining =
-                    static_cast<std::size_t>(end - current);
-                const std::uint64_t buffer =
-                    heap_->Allocate(remaining == 0 ? 1 : remaining);
-                if (buffer == 0) {
-                    SetError(call_error,
-                             "guest JNI Scanner.next staging allocation failed");
-                    return false;
-                }
-                std::size_t total = 0;
-                while (total < remaining) {
-                    const std::int64_t read = files_->Read(
-                        stream->second.descriptor, buffer + total,
-                        remaining - total);
-                    if (read <= 0) break;
-                    total += static_cast<std::size_t>(read);
-                }
-                std::string value(total, '\0');
-                const bool copied =
-                    total == 0 || heap_->Read(buffer, value.data(), total);
-                std::string ignored;
-                const bool released = heap_->Release(buffer, &ignored);
-                if (!released || !copied || total != remaining) {
-                    SetError(call_error,
-                             "guest JNI Scanner.next asset read failed");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", value, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", std::move(value),
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                scanner->second.consumed = true;
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "android/content/res/AssetManager" &&
-                method->second.name == "open" &&
-                signature ==
-                    "(Ljava/lang/String;)Ljava/io/InputStream;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    NormalizeCompatibilityType(*receiver_type) != "android/content/res/AssetManager") {
-                    SetError(call_error,
-                             "guest JNI AssetManager.open receiver is invalid");
-                    return false;
-                }
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference, call_error))
-                    return false;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                const auto global_name =
-                    global_object_references_.find(name_reference);
-                std::optional<std::string> name =
-                    local_name != object_references_.end() &&
-                            IsStringTypeName(local_name->second.type)
-                        ? std::make_optional(local_name->second.string_value)
-                        : global_name != global_object_references_.end() &&
-                                  IsStringTypeName(global_name->second.type)
-                              ? std::make_optional(global_name->second.string_value)
-                              : std::nullopt;
-                if (!name) {
-                    SetError(call_error,
-                             "guest JNI AssetManager.open path is invalid");
-                    return false;
-                }
-                // EA's appbundle:/ scheme surfaces absolute guest paths
-                // (e.g. /app/assets/main.0...obb); resolve those through
-                // the /app mount instead of demanding relative names.
-                std::string opened_path;
-                if (name->starts_with("/app/")) {
-                    opened_path = *name;
-                } else if (!IsSafeRelativeAssetPath(*name)) {
-                    SetError(call_error,
-                             "guest JNI AssetManager.open path is invalid");
-                    return false;
-                }
-                const std::string path =
-                    opened_path.empty() ? "/app/assets/" + *name : opened_path;
-                const std::uint64_t path_address =
-                    heap_->Allocate(path.size() + 1);
-                std::string ignored;
-                if (path_address == 0 ||
-                    !heap_->Write(path_address, path.c_str(),
-                                  path.size() + 1)) {
-                    if (path_address != 0)
-                        (void)heap_->Release(path_address, &ignored);
-                    SetError(call_error,
-                             "guest JNI AssetManager.open path staging failed");
-                    return false;
-                }
-                const int descriptor = files_->Open(path_address, 0, 0);
-                if (!heap_->Release(path_address, &ignored)) {
-                    if (descriptor >= 0) (void)files_->Close(descriptor);
-                    SetError(call_error,
-                             "guest JNI AssetManager.open path cleanup failed");
-                    return false;
-                }
-                if (descriptor < 0) {
-                    SetError(call_error,
-                             "guest JNI AssetManager.open mounted asset is unavailable: " +
-                                 *name);
-                    return false;
-                }
-                constexpr std::string_view kInputStreamType =
-                    "Ljava/io/InputStream;";
-                const std::uint64_t reference = AllocateJniReference(
-                    heap_, true, CompatibilityReferenceKind::kObject,
-                    kInputStreamType, {}, call_error);
-                if (reference == 0) {
-                    (void)files_->Close(descriptor);
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kInputStreamType), {}, 0});
-                input_streams_.emplace(
-                    reference, InputStreamStorage{descriptor});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            constexpr std::string_view kLoadClassSignature =
-                "(Ljava/lang/String;)Ljava/lang/Class;";
-            if (method->second.name == "loadClass" &&
-                signature == kLoadClassSignature) {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV loadClass is unavailable with an active backend");
-                    return false;
-                }
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    NormalizeCompatibilityType(*receiver_type) != "java/lang/ClassLoader") {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV loadClass receiver is invalid");
-                    return false;
-                }
-                std::uint64_t argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &argument,
-                                              call_error))
-                    return false;
-                const auto local_string =
-                    FindOwnedLocalObjectReferenceLocked(argument);
-                const auto global_string =
-                    global_object_references_.find(argument);
-                if ((local_string == object_references_.end() &&
-                     global_string == global_object_references_.end()) ||
-                    (local_string != object_references_.end()
-                         ? local_string->second.type
-                         : global_string->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV loadClass argument is not a string reference");
-                    return false;
-                }
-                const std::string& class_name =
-                    local_string != object_references_.end()
-                        ? local_string->second.string_value
-                        : global_string->second.string_value;
-                if (!IsBoundedMetadata(class_name, 1024)) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV loadClass name is invalid");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kClass,
-                        class_name, {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI class reference allocation failed");
-                    return false;
-                }
-                class_references_.emplace(
-                    reference, ClassReference{reference, class_name, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            constexpr std::string_view kIntentStringArraySignature =
-                "(Ljava/lang/String;)[Ljava/lang/String;";
-            if (method->second.name == "getIntentStringArrayExtra" &&
-                signature == kIntentStringArraySignature) {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV intent string array is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &argument,
-                                              call_error))
-                    return false;
-                const auto local_string =
-                    FindOwnedLocalObjectReferenceLocked(argument);
-                const auto global_string =
-                    global_object_references_.find(argument);
-                if ((local_string == object_references_.end() &&
-                     global_string == global_object_references_.end()) ||
-                    (local_string != object_references_.end()
-                         ? local_string->second.type
-                         : global_string->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV intent key is not a string reference");
-                    return false;
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            constexpr std::string_view kGetSystemServiceSignature =
-                "(Ljava/lang/String;)Ljava/lang/Object;";
-            if (method->second.name == "getSystemService" &&
-                signature == kGetSystemServiceSignature) {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getSystemService is unavailable with an active backend");
-                    return false;
-                }
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    !receiver_type->starts_with('L') ||
-                    !receiver_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getSystemService receiver is invalid");
-                    return false;
-                }
-                std::uint64_t argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &argument,
-                                              call_error))
-                    return false;
-                const auto local_string =
-                    FindOwnedLocalObjectReferenceLocked(argument);
-                const auto global_string =
-                    global_object_references_.find(argument);
-                std::optional<std::string> service =
-                    local_string != object_references_.end() &&
-                            IsStringTypeName(local_string->second.type)
-                        ? std::make_optional(local_string->second.string_value)
-                        : global_string !=
-                                      global_object_references_.end() &&
-                                  IsStringTypeName(global_string->second.type)
-                              ? std::make_optional(global_string->second.string_value)
-                              : std::nullopt;
-                if (!service) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getSystemService argument is not a string reference");
-                    return false;
-                }
-                std::string service_type;
-                if (!armr_jni_lookup(JniText("android/content/Context"),
-                                     JniText(*service), &service_type, ReceiveJniText)) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        service_type, {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI system service reference allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    service_type, {},
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            constexpr std::string_view kGetAudioPropertySignature =
-                "(Ljava/lang/String;)Ljava/lang/String;";
-            if (method->second.name == "getProperty" &&
-                signature == kGetAudioPropertySignature) {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getProperty is unavailable with an active backend");
-                    return false;
-                }
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    NormalizeCompatibilityType(*receiver_type) != "android/media/AudioManager") {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getProperty receiver is invalid");
-                    return false;
-                }
-                std::uint64_t argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &argument,
-                                              call_error))
-                    return false;
-                const auto local_string =
-                    FindOwnedLocalObjectReferenceLocked(argument);
-                const auto global_string =
-                    global_object_references_.find(argument);
-                std::optional<std::string> key =
-                    local_string != object_references_.end()
-                        ? std::make_optional(local_string->second.string_value)
-                        : global_string != global_object_references_.end()
-                              ? std::make_optional(global_string->second.string_value)
-                              : std::nullopt;
-                if ((local_string == object_references_.end() &&
-                     global_string == global_object_references_.end()) ||
-                    (local_string != object_references_.end()
-                         ? local_string->second.type
-                         : global_string->second.type) !=
-                        "Ljava/lang/String;" ||
-                    !key) {
-                    SetError(call_error,
-                             "guest JNI getProperty requires a string key");
-                    return false;
-                }
-                std::string value;
-                if (!armr_jni_lookup(JniText("android/media/AudioManager"),
-                                     JniText(*key), &value, ReceiveJniText)) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", value, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI audio property string allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", std::string(value),
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "getDevices" &&
-                signature == "(I)[Landroid/media/AudioDeviceInfo;") {
-                // Unity's Android audio layer polls the output-device
-                // inventory every frame and keeps re-running device-change
-                // handling while it answers null/empty; the flask loader
-                // spins forever in that retry loop. Serve one stable
-                // built-in sink so discovery completes and stays done.
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    (*receiver_type != "android/media/AudioManager" &&
-                     NormalizeCompatibilityType(*receiver_type) !=
-                         "android/media/AudioManager")) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV getDevices receiver is invalid");
-                    return false;
-                }
-                const std::uint64_t info_reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "android/media/AudioDeviceInfo", {}, call_error);
-                if (info_reference == 0) return false;
-                object_references_.emplace(
-                    info_reference,
-                    ObjectReference{info_reference, 0,
-                                    "android/media/AudioDeviceInfo", {}, 0});
-                TrackLocalReferenceLocked(info_reference);
-                const ObjectArrayElement info{
-                    false, info_reference, 0,
-                    "Landroid/media/AudioDeviceInfo;", {}};
-                const std::uint64_t array_reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        "[Landroid/media/AudioDeviceInfo;", {}, call_error);
-                if (array_reference == 0) return false;
-                object_references_.emplace(
-                    array_reference,
-                    ObjectReference{array_reference, 0,
-                                    "[Landroid/media/AudioDeviceInfo;", {},
-                                    0});
-                TrackLocalReferenceLocked(array_reference);
-                const std::optional<ObjectArrayElement> initial(info);
-                const auto first = View(initial);
-                if (!armr_objects_create(arrays_.get(), array_reference,
-                                         JniText("[Landroid/media/AudioDeviceInfo;"),
-                                         1, &first))
-                    return false;
-                (*registers)[0] = array_reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com/king/http/HttpManager" &&
+            if (cls == "com/king/http/HttpManager" &&
                 method->second.name == "createTask" &&
                 signature ==
                     "(JILjava/lang/String;IZLcom/king/http/HttpHeaders;[B)Lcom/king/http/HttpTask;") {
@@ -4452,14 +2704,11 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                              "receiver is invalid");
                     return false;
                 }
-                std::array<std::uint64_t, 7> task_arguments{};
-                for (std::size_t index = 0; index < task_arguments.size();
-                     ++index) {
-                    if (!ReadGuestGeneralArgument(
-                            address_space_, (*registers)[3],
-                            &task_arguments[index], call_error, index))
-                        return false;
+                if (values.size() != 7) {
+                    SetError(call_error, "guest JNI HTTP task argument count is invalid");
+                    return false;
                 }
+                const auto& task_arguments = values;
                 const auto local_url =
                     FindOwnedLocalObjectReferenceLocked(task_arguments[2]);
                 const auto global_url =
@@ -4547,1436 +2796,192 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/cloudstorage/CloudStorage" &&
-                method->second.name == "Load" &&
-                signature ==
-                    "(Ljava/lang/String;)Ljava/lang/String;") {
-                const std::optional<std::string_view> receiver_type =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_type ||
-                    (*receiver_type !=
-                         "com/king/usdk/cloudstorage/CloudStorage" &&
-                     NormalizeCompatibilityType(*receiver_type) != "com/king/usdk/cloudstorage/CloudStorage")) {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV CloudStorage.Load "
-                             "receiver is invalid");
+            if (cls == "android/os/Handler" && name == "obtainMessage" &&
+                signature == "(I)Landroid/os/Message;") {
+                const auto handler_id = ReferenceIdentityLocked(request.receiver);
+                const auto callback = handler_id ? handler_callbacks_.find(*handler_id) : handler_callbacks_.end();
+                if (callback == handler_callbacks_.end() || values.size() != 1 || values[0] != 0) {
+                    SetError(call_error, "JNI Handler has no supported registered wakeup callback");
                     return false;
                 }
-                std::uint64_t key_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error))
-                    return false;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                if ((local_key == object_references_.end() &&
-                     global_key == global_object_references_.end()) ||
-                    (local_key != object_references_.end()
-                         ? local_key->second.type
-                         : global_key->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallObjectMethodV CloudStorage.Load "
-                             "key is not a string reference");
-                    return false;
-                }
-                // A fresh native profile has no cloud data. The retained
-                // compatibility contract returns null and performs no I/O.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name.starts_with("create") &&
-                method->second.signature.starts_with(
-                    "(Ljava/lang/String;Ljava/util/Map;)L") &&
-                method->second.signature.back() == ';') {
-                // The Glu analytics factory returns a plugin object whose
-                // event calls are fire-and-forget; hand back a compat typed
-                // object of the advertised analytics type.
-                const std::string analytics_type =
-                    method->second.signature.substr(
-                        method->second.signature.rfind(')') + 1);
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject, analytics_type,
-                    {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest createAnalytics allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, analytics_type, {}, 0});
+                const auto reference = AllocateCompatibilityReference(heap_,
+                    CompatibilityReferenceKind::kObject, "Landroid/os/Message;", {}, call_error);
+                if (!reference) return false;
+                object_references_.emplace(reference,
+                    ObjectReference{reference, request.method, "Landroid/os/Message;", {}, 0});
                 TrackLocalReferenceLocked(reference);
+                message_callbacks_.emplace(reference, callback->second);
                 (*registers)[0] = reference;
                 return true;
             }
-            if (backend_ == nullptr &&
-                method->second.name == "readProperties" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;[Ljava/lang/String;)"
-                    "[Ljava/lang/String;") {
-                // No property store exists in the compat runtime; an empty
-                // String[] yields no overrides and the engine keeps its
-                // built-in defaults.
-                // mutex_ is already held by the enclosing dispatch lambda.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "[Ljava/lang/String;", {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest readProperties array allocation failed");
-                    return false;
+            // Exact registered game-script methods are a vendor extension,
+            // not a framework/provider identity or security override.
+            if (scripted_jni_handler_ && !cls.starts_with("java/") &&
+                !cls.starts_with("javax/") && !cls.starts_with("android/") &&
+                !cls.starts_with("androidx/") && !cls.starts_with("com/google/")) {
+                ScriptedJniContext ctx{};
+                ctx.kind = "object";
+                ctx.class_type = method->second.class_type;
+                ctx.name = name;
+                ctx.signature = signature;
+                ctx.receiver = request.receiver;
+                ctx.method_ref = request.method;
+                ctx.registers_v = registers;
+                ctx.call_error = call_error;
+                ctx.jni = this;
+                ctx.typed_arguments = values.data();
+                ctx.typed_count = values.size();
+                ctx.typed_instance_call = true;
+                if (call_error) call_error->clear();
+                bool handled = scripted_jni_handler_(ctx);
+                if (!handled && (!call_error || call_error->empty()) && signature.ends_with(")Ljava/lang/String;")) {
+                    ctx.kind = "string";
+                    handled = scripted_jni_handler_(ctx);
                 }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, "[Ljava/lang/String;", {},
-                                    0});
-                TrackLocalReferenceLocked(reference);
-                const ArmrElement empty{};
-                if (!armr_objects_create(arrays_.get(), reference,
-                                         JniText("[Ljava/lang/String;"), 0, &empty))
-                    return false;
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_OBJECT, registers, call_error))
-                return *handled;
-            if (backend_ == nullptr &&
-                (normalized_method_class == "java/lang/StringBuilder" ||
-                 normalized_method_class == "java/lang/StringBuffer" ||
-                 normalized_method_class ==
-                     "java/lang/AbstractStringBuilder")) {
-                const auto receiver = (*registers)[1];
-                if (method->second.name == "toString" &&
-                    signature == "()Ljava/lang/String;") {
-                    ArmrRefView view{};
-                    if (!armr_refs_get(refs_.get(), ARMR_LOCAL_OBJECT, receiver, &view) &&
-                        !armr_refs_get(refs_.get(), ARMR_GLOBAL_OBJECT, receiver, &view)) {
-                        SetError(call_error, "JNI builder receiver is invalid");
-                        return false;
+                if (handled) {
+                    if ((*registers)[0] && (*registers)[0] != ctx.last_created_reference) {
+                        if (!armr_java_object_result(refs_.get(), method_references_.store.get(),
+                                locals_.get(), Attachment(), request.method, (*registers)[0]))
+                            return false;
+                        return CopyLocalReferenceLocked((*registers)[0], &(*registers)[0], call_error);
                     }
-                    const std::string text(view.value.data, view.value.length);
-                    return CreateCompatibilityStringReferenceLocked(
-                        text, &(*registers)[0], call_error);
-                }
-                if (method->second.name == "append") {
-                    std::uint64_t raw = 0;
-                    if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                                  &raw, call_error, 0))
-                        return false;
-                    if (!armr_refs_append(refs_.get(), receiver,
-                                          JniText(signature), raw)) {
-                        SetError(call_error, "JNI builder append failed for " +
-                                             std::string(signature));
-                        return false;
-                    }
-                    // append(x) returns the same builder instance.
-                    (*registers)[0] = (*registers)[1];
-                    return true;
-                }
-            }
-            if (backend_ == nullptr &&
-                (method->second.name == "put" ||
-                 method->second.name == "get" ||
-                 method->second.name == "remove") &&
-                (signature ==
-                     "(Ljava/lang/Object;Ljava/lang/Object;)"
-                     "Ljava/lang/Object;" ||
-                 signature == "(Ljava/lang/Object;)Ljava/lang/Object;")) {
-                // java.util.Map traffic on compat-created maps (bundles,
-                // intent extras): a fresh map answers put with the absent
-                // previous value (null) and get/remove with null.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                (method->second.name == "size" ||
-                 method->second.name == "isEmpty") &&
-                (signature == "()I" || signature == "()Z")) {
-                // Compat-created collections hold nothing.
-                (*registers)[0] =
-                    method->second.name == "size" ? 0 : 1;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "readSharedProperty" &&
-                signature == "(Ljava/lang/String;)Ljava/lang/String;") {
-                // Consent flow property lookup; serve from the string store
-                // the engine filled via setToStringStore, empty otherwise.
-                // mutex_ is already held by the enclosing dispatch lambda.
-                std::uint64_t key_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error, 0))
-                    return false;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                std::optional<std::string> key =
-                    local_key != object_references_.end() &&
-                            IsStringTypeName(local_key->second.type)
-                        ? std::make_optional(local_key->second.string_value)
-                        : global_key != global_object_references_.end() &&
-                                  IsStringTypeName(global_key->second.type)
-                              ? std::make_optional(global_key->second.string_value)
-                              : std::nullopt;
-                if (!key) {
-                    SetError(call_error,
-                             "guest readSharedProperty key is invalid");
-                    return false;
-                }
-                const auto stored = compat_string_store_.find(*key);
-                const std::string value =
-                    stored != compat_string_store_.end() ? stored->second
-                                                         : std::string();
-                std::uint64_t string_reference = 0;
-                if (!CreateCompatibilityStringReferenceLocked(
-                        value, &string_reference, call_error))
-                    return false;
-                (*registers)[0] = string_reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "readAssetAsString" &&
-                signature == "(Ljava/lang/String;)Ljava/lang/String;") {
-                // Glu consent/config step: after the first onTimerEvent
-                // fires, the platform reads its config asset as one
-                // string. Serve it from the /app assets mount; an
-                // unreadable asset yields an empty string so the caller
-                // keeps its defaults instead of failing the session.
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference, call_error, 0))
-                    return false;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                const auto global_name =
-                    global_object_references_.find(name_reference);
-                std::optional<std::string> name =
-                    local_name != object_references_.end() &&
-                            IsStringTypeName(local_name->second.type)
-                        ? std::make_optional(local_name->second.string_value)
-                        : global_name != global_object_references_.end() &&
-                                  IsStringTypeName(global_name->second.type)
-                              ? std::make_optional(global_name->second.string_value)
-                              : std::nullopt;
-                if (!name) {
-                    SetError(call_error,
-                             "guest JNI readAssetAsString path is invalid");
-                    return false;
-                }
-                std::string value;
-                if (name->starts_with("/app/") ||
-                    IsSafeRelativeAssetPath(*name)) {
-                    const std::string path = name->starts_with("/app/")
-                                                 ? *name
-                                                 : "/app/assets/" + *name;
-                    const std::uint64_t path_address =
-                        heap_->Allocate(path.size() + 1);
-                    std::string ignored;
-                    if (path_address != 0 &&
-                        heap_->Write(path_address, path.c_str(),
-                                     path.size() + 1)) {
-                        const int descriptor =
-                            files_->Open(path_address, 0, 0);
-                        if (descriptor >= 0) {
-                            const std::int64_t end =
-                                files_->Lseek64(descriptor, 0, 2);
-                            if (0 <= end &&
-                                end <= 16 * 1024 * 1024) {
-                                const std::size_t size =
-                                    static_cast<std::size_t>(end);
-                                const std::uint64_t buffer = heap_->Allocate(
-                                    size == 0 ? 1 : size);
-                                std::size_t total = 0;
-                                while (buffer != 0 && total < size) {
-                                    const std::int64_t got = files_->Read(
-                                        descriptor, buffer + total,
-                                        size - total);
-                                    if (got <= 0) break;
-                                    total += static_cast<std::size_t>(got);
-                                }
-                                value.resize(total);
-                                if (total != 0 &&
-                                    !heap_->Read(buffer, value.data(), total))
-                                    value.clear();
-                                if (buffer != 0)
-                                    (void)heap_->Release(buffer, &ignored);
-                            }
-                            (void)files_->Close(descriptor);
-                        } else {
-                            std::fprintf(stderr,
-                                         "ISOMR_READ_ASSET missing=%s\n",
-                                         name->c_str());
-                            std::fflush(stderr);
+                    if (!armr_java_object_result(refs_.get(), method_references_.store.get(),
+                            locals_.get(), Attachment(), request.method, (*registers)[0])) {
+                        if ((*registers)[0] && (*registers)[0] == ctx.last_created_reference) {
+                            std::string ignored; DeleteLocalReferenceLocked((*registers)[0], &ignored);
                         }
-                        (void)heap_->Release(path_address, &ignored);
+                        SetError(call_error, "scripted JNI object result is incompatible");
+                        return false;
                     }
-                }
-                std::uint64_t string_reference = 0;
-                // Already under mutex_ (the dispatch lambda holds it);
-                // the public wrapper would relock and throw.
-                if (!CreateCompatibilityStringReferenceLocked(
-                        value, &string_reference, call_error))
-                    return false;
-                (*registers)[0] = string_reference;
-                return true;
-            }
-            if (ApplyCompatOverride("object", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            // A string-valued override satisfies object calls whose
-            // advertised return type is java/lang/String (paths, names,
-            // identifiers the engine dereferences immediately).
-            if (signature.ends_with(")Ljava/lang/String;") &&
-                ApplyCompatOverride("string", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/os/Handler" &&
-                method->second.name == "obtainMessage" &&
-                method->second.signature ==
-                    "(I)Landroid/os/Message;") {
-                // Unity posts its native task-queue wakeup as
-                // handler.obtainMessage(0).sendToTarget(). Fabricate a real
-                // Message reference and bind the handler's Callback proxy
-                // (captured at construction) so sendToTarget can enqueue the
-                // peer handle for the UI drain to run.
-                const std::uint64_t reference = AllocateJniReference(
-                    heap_, true, CompatibilityReferenceKind::kObject,
-                    "Landroid/os/Message;", {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI obtainMessage reference allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Landroid/os/Message;", {}, 0});
-                TrackLocalReferenceLocked(reference);
-                const std::optional<std::uint64_t> handler_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto callback =
-                    handler_identity
-                        ? handler_callbacks_.find(*handler_identity)
-                        : handler_callbacks_.end();
-                if (callback != handler_callbacks_.end()) {
-                    message_callbacks_.emplace(reference,
-                                               callback->second);
-                    if (call_error != nullptr)
-                        *call_error = "trace:jni-message-bound";
-                } else if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-message-unbound-handler0x" +
-                        ([](std::uint64_t v) { char b[24];
-                            snprintf(b, sizeof(b), "%llx",
-                                     (unsigned long long)v);
-                            return std::string(b); })((*registers)[1]);
-                (*registers)[0] = reference;
-                return true;
-            }
-            // UMP builder setters are fluent: `new Builder().setX(...)`
-            // returns the same Builder for chaining. The generic arg-bearing
-            // stub returns null, which makes the follow-on call throw a
-            // managed NullReferenceException inside the consent coroutine.
-            if (backend_ == nullptr &&
-                normalized_method_class.starts_with(
-                    "com/google/android/ump/") &&
-                normalized_method_class.ends_with("$Builder")) {
-                if (method->second.name == "build") {
-                    const std::string product_type =
-                        ReturnType(method->second.signature);
-                    const std::uint64_t reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kObject,
-                            product_type, {}, call_error);
-                    if (reference == 0) return false;
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        product_type, {}, 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
                     return true;
                 }
-                (*registers)[0] = (*registers)[1];
-                return true;
+                if (call_error && !call_error->empty()) return false;
             }
-            if (!signature.starts_with("()") || close == std::string::npos ||
-                close + 1 >= signature.size() ||
-                (signature[close + 1] != 'L' &&
-                 signature[close + 1] != '[')) {
-                if (backend_ == nullptr) {
-                    // No Java backend runs the target; an unimplemented
-                    // object method with arguments returns the JNI null
-                    // default rather than aborting the caller.
-                    if (call_error != nullptr)
-                        *call_error =
-                            "trace:jni-call-object-stub-" +
-                            method->second.class_type + "." +
-                            method->second.name + method->second.signature;
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallObjectMethodV method " +
-                             method->second.name + " signature " + signature +
-                             " is not yet supported");
-                return false;
-            }
-            GuestJniBackend::Handle backend_reference = 0;
-            if (backend_ != nullptr) {
-                const std::optional<GuestJniBackend::Handle> backend_object =
-                    BackendReferenceLocked((*registers)[1]);
-                if (!backend_object ||
-                    !backend_->CallObjectMethod(*backend_object,
-                                                method->second.backend,
-                                                false, &backend_reference,
-                                                call_error))
-                    return false;
-                if (backend_reference == 0) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-            }
-            const std::string return_type =
-                ReturnType(method->second.signature);
-            const CompatibilityReferenceKind kind =
-                return_type == "Ljava/lang/String;"
-                    ? CompatibilityReferenceKind::kString
-                    : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateJniReference(
-                heap_, backend_ == nullptr, kind, return_type, {}, call_error);
-            if (reference == 0) {
-                if (backend_reference != 0) {
-                    std::string ignored;
-                    (void)backend_->DeleteLocalRef(backend_reference,
-                                                   &ignored);
-                }
-                SetError(call_error,
-                         "guest JNI object reference allocation failed");
-                return false;
-            }
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, (*registers)[2], return_type, {},
-                                backend_reference});
-            EnsureStubArrayStorageLocked(reference, return_type);
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto call_object_method_a =
-        [this, call_object_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallObjectMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_object_method_v(&sub, call_error);
-            // The V handler writes the jobject result into registers[0]; the
-            // copy above means that landed in sub[0], so propagate it back or
-            // the caller reads the untouched env pointer as the return value.
-            if (result) (*registers)[0] = sub[0];
-            return result;
-        };
-    const auto call_boolean_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallBooleanMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallBooleanMethodV va_list is invalid");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            {
-                // SexyAppFramework config lookups: the compat runtime
-                // provisions no config keys, so existence checks report
-                // absent and callers fall back to defaults.
-                const auto method0 = method_references_.find((*registers)[2]);
-                if (method0 != method_references_.end() &&
-                    method0->second.name == "Config_ConfigKeyExists" &&
-                    method0->second.signature ==
-                        "(Ljava/lang/String;)Z") {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-            }
-            if (const auto type = ObjectTypeLocked((*registers)[1]);
-                type && NormalizeCompatibilityType(*type) == "android/view/MotionEvent") {
-                if (const auto handled = TryJavaCallLocked(
-                        ARMR_JAVA_BOOLEAN, registers, call_error))
-                    return *handled;
-            }
-            const auto audio_device_bool =
-                method_references_.find((*registers)[2]);
-            if (backend_ == nullptr &&
-                audio_device_bool != method_references_.end() &&
-                NormalizeCompatibilityType(
-                    audio_device_bool->second.class_type) ==
-                    "android/media/AudioDeviceInfo" &&
-                audio_device_bool->second.signature == "()Z") {
-                std::uint32_t result = 0;
-                if (armr_jni_scalar(JniText("android/media/AudioDeviceInfo"),
-                                    JniText(audio_device_bool->second.name),
-                                    JniText(audio_device_bool->second.signature),
-                                    &result)) {
-                    (*registers)[0] = result;
-                    return true;
-                }
-            }
-            if ((*registers)[1] == 0) {
-                // Null receiver (and typically a null method id): the guest
-                // reached a JNI helper whose cached state was never
-                // initialized. Real JNI would fault; serve the Java default
-                // (false) and keep booting, with the call on record.
-                static std::size_t boolean_null_receiver_logs = 0;
-                if (boolean_null_receiver_logs < 8) {
-                    ++boolean_null_receiver_logs;
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_JNI_BOOL_NULL_RECEIVER lr=%llx served=false\n",
-                        static_cast<unsigned long long>(
-                            (*registers)[30]));
-                    std::fflush(stderr);
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (!IsObjectReferenceLocked((*registers)[1])) {
-                // Name the call before rejecting: the method id and the
-                // receiver kind identify which init path needs a serve.
-                static std::size_t boolean_reject_logs = 0;
-                if (boolean_reject_logs < 8) {
-                    ++boolean_reject_logs;
-                    const auto rejected_method =
-                        method_references_.find((*registers)[2]);
-                    std::fprintf(
-                        stderr,
-                        "ISOMR_JNI_BOOL_REJECT receiver=%llx class_ref=%d "
-                        "global=%d method=%s%s%s\n",
-                        static_cast<unsigned long long>((*registers)[1]),
-                        IsClassReferenceLocked((*registers)[1]) ? 1 : 0,
-                        global_object_references_.contains(
-                            (*registers)[1])
-                            ? 1
-                            : 0,
-                        rejected_method != method_references_.end()
-                            ? rejected_method->second.class_type.c_str()
-                            : "<unknown>",
-                        rejected_method != method_references_.end()
-                            ? rejected_method->second.name.c_str()
-                            : "",
-                        rejected_method != method_references_.end()
-                            ? rejected_method->second.signature.c_str()
-                            : "");
-                    std::fflush(stderr);
-                }
-                SetError(call_error,
-                         "guest JNI CallBooleanMethodV object is invalid");
-                return false;
-            }
-            const auto method = method_references_.find((*registers)[2]);
-            if (method == method_references_.end() ||
-                method->second.is_static) {
-                if (backend_ == nullptr) {
-                    // No Java backend: a boolean call on an unknown or static
-                    // method id returns JNI false instead of aborting.
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_BOOL_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallBooleanMethodV method is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            RecordHttpObservationEventLocked(
-                HttpObservationEventKind::kVoidCall,
-                method->second.class_type, method->second.name,
-                method->second.signature);
-            const auto receiver_matches_declaring_class = [&]() {
-                if (!object_type) return false;
-                // Nimble stores dotted declaring classes while receivers
-                // carry slashed JNI types; compare normalized forms.
-                if (ReceiverClassMatches(*object_type,
-                                         method->second.class_type))
-                    return true;
-                if (method->second.class_type.size() >= 2 &&
-                    method->second.class_type.front() == 'L' &&
-                    method->second.class_type.back() == ';')
-                    return *object_type == method->second.class_type;
-                return object_type->size() >= 2 &&
-                       object_type->front() == 'L' &&
-                       object_type->back() == ';' &&
-                       object_type->substr(1, object_type->size() - 2) ==
-                           method->second.class_type;
+            return std::nullopt;
             };
-            if (!receiver_matches_declaring_class()) {
-                SetError(call_error,
-                         "guest JNI CallBooleanMethodV receiver " +
-                             std::string(object_type.value_or("<unknown>")) +
-                             " does not match declaring class " +
-                             method->second.class_type);
+            const auto result = native();
+            if (!result || !*result) {
+                if (!call_error || call_error->empty())
+                    SetError(call_error, "unsupported native JNI object method " + cls + "." + name + signature);
                 return false;
             }
-            if (backend_ == nullptr &&
-                ReceiverClassMatches(*object_type,
-                                     method->second.class_type) &&
-                method->second.class_type.find("ISynergyEnvironment") !=
-                    std::string_view::npos &&
-                method->second.name == "isDataAvailable" &&
-                method->second.signature == "()Z") {
-                // The Nimble SynergyEnvironment has no downloaded data in
-                // the compat runtime.
-                (*registers)[0] = 0;
-                return true;
+            if (!armr_java_object_result(refs_.get(), method_references_.store.get(),
+                    locals_.get(), Attachment(), request.method, (*registers)[0])) {
+                SetError(call_error, "native JNI object callback returned an invalid reference or class");
+                return false;
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/unity3d/player/UnityPlayer" &&
-                method->second.name == "initializeGoogleAr" &&
-                method->second.signature == "()Z") {
-                // Google ARCore is not part of the native Windows profile.
-                (*registers)[0] = 0;
-                return true;
+            return ReclaimLocked(0, call_error);
+        };
+    };
+    const auto call_object_method_v = object_handler(false);
+    const auto boolean_handler = [this](bool array_form) {
+        return [this, array_form](Aarch64ImportRegistry::Registers* regs, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "invalid JNI boolean environment");
+                return false;
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/unity3d/player/PlayAssetDeliveryUnityWrapper" &&
-                method->second.name == "playCoreApiMissing" &&
-                method->second.signature == "()Z") {
-                // Google Play Core is not present in the native Windows
-                // profile. Unity uses this signal to stay on local assets.
-                (*registers)[0] = 1;
-                return true;
+            const std::lock_guard lock(mutex_);
+            // The optional desktop VM has no instance boolean forwarder.
+            // Keep it independent of native compatibility and never invent
+            // an answer on the live VM's behalf.
+            if (backend_) {
+                SetError(error, "desktop JVM CallBooleanMethod is not supported");
+                return false;
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/util/Scanner" &&
-                method->second.name == "hasNext" &&
-                method->second.signature == "()Z") {
-                const std::optional<std::uint64_t> scanner_identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto scanner = scanner_identity
-                                         ? scanners_.find(*scanner_identity)
-                                         : scanners_.end();
-                const auto stream =
-                    scanner != scanners_.end()
-                        ? input_streams_.find(
-                              scanner->second.input_stream_identity)
-                        : input_streams_.end();
-                if (!scanner_identity || scanner == scanners_.end() ||
-                    stream == input_streams_.end() ||
-                    stream->second.descriptor < 0) {
-                    SetError(call_error,
-                             "guest JNI Scanner.hasNext state is invalid");
+            std::uint64_t bits = 0, aux = 0;
+            std::string type, message;
+            const ArmrJavaRequest request{(*regs)[2], (*regs)[1], (*regs)[3], Attachment(),
+                                          ARMR_JAVA_BOOLEAN};
+            const int status = armr_java_boolean_call(refs_.get(), method_references_.store.get(),
+                locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+                files_ ? files_->get() : nullptr, request, array_form, &bits, &aux,
+                &type, &message, ReceiveJniText);
+            if (status < 0) {
+                SetError(error, message.empty() ? "unsupported or invalid JNI boolean call" : message);
+                return false;
+            }
+            if (!ReclaimLocked(0, error)) return false;
+            if (const auto method = method_references_.find(request.method);
+                method != method_references_.end()) {
+                RecordHttpObservationEventLocked(HttpObservationEventKind::kVoidCall,
+                    method->second.class_type, method->second.name, method->second.signature);
+            }
+            if (status == ARMR_REPLY_SCALAR) {
+                if (bits > 1) {
+                    SetError(error, "invalid JNI boolean result");
                     return false;
                 }
-                const std::int64_t current = files_->Lseek64(
-                    stream->second.descriptor, 0, 1);
-                const std::int64_t end = files_->Lseek64(
-                    stream->second.descriptor, 0, 2);
-                if (current < 0 || end < current ||
-                    files_->Lseek64(stream->second.descriptor, current, 0) !=
-                        current) {
-                    SetError(call_error,
-                             "guest JNI Scanner.hasNext seek failed");
-                    return false;
-                }
-                (*registers)[0] =
-                    !scanner->second.consumed && end > current ? 1 : 0;
+                (*regs)[0] = bits;
                 return true;
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/util/Iterator" &&
-                method->second.name == "hasNext" &&
-                method->second.signature == "()Z") {
-                // SharedPreferences.getAll() represents the native profile's
-                // fresh, empty preference store. The generic Map -> Set ->
-                // Iterator compatibility chain therefore has no next entry.
-                (*registers)[0] = 0;
+            if (status == ARMR_REPLY_THROW) {
+                if (!armr_local_throw(locals_.get(), Attachment(), JniText(type), JniText(message), 0)) {
+                    SetError(error, "cannot raise JNI boolean exception");
+                    return false;
+                }
+                MirrorPendingExceptionLocked();
+                (*regs)[0] = 0;
                 return true;
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/os/Handler" &&
-                ((method->second.name == "post" &&
-                  method->second.signature ==
-                      "(Ljava/lang/Runnable;)Z") ||
-                 (method->second.name == "postDelayed" &&
-                  method->second.signature ==
-                      "(Ljava/lang/Runnable;J)Z"))) {
-                std::uint64_t runnable = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &runnable,
-                                              call_error))
-                    return false;
-                std::uint64_t delay_milliseconds = 0;
-                if (method->second.name == "postDelayed") {
-                    std::uint64_t requested_delay = 0;
-                    if (!ReadGuestGeneralArgument(
-                            address_space_, (*registers)[3],
-                            &requested_delay, call_error, 1))
-                        return false;
-                    const std::int64_t signed_delay =
-                        static_cast<std::int64_t>(requested_delay);
-                    delay_milliseconds =
-                        signed_delay > 0
-                            ? static_cast<std::uint64_t>(signed_delay)
-                            : 0;
-                }
-                const std::optional<std::string_view> runnable_type =
-                    ObjectTypeLocked(runnable);
-                const std::optional<std::uint64_t> runnable_identity =
-                    ReferenceIdentityLocked(runnable);
-                const auto proxy =
-                    runnable_identity
-                        ? interface_proxies_.find(*runnable_identity)
-                        : interface_proxies_.end();
-                const bool implements_runnable =
-                    proxy != interface_proxies_.end() &&
-                    std::ranges::any_of(
-                        proxy->second.interfaces,
-                        [](const std::string& interface_type) {
-                            return NormalizeCompatibilityType(
-                                       interface_type) ==
-                                   "java/lang/Runnable";
-                        });
+            if (status == ARMR_BOOL_NATIVE_POST) {
+                // Only native UI/proxy ownership remains here. Rust already
+                // checked the method, typed Runnable handle and signed delay.
+                const auto identity = ReferenceIdentityLocked(bits);
+                const auto proxy = identity ? interface_proxies_.find(*identity) : interface_proxies_.end();
+                const bool runnable = proxy != interface_proxies_.end() &&
+                    std::ranges::any_of(proxy->second.interfaces, [](const std::string& interface_type) {
+                        return NormalizeCompatibilityType(interface_type) == "java/lang/Runnable";
+                    });
                 constexpr std::size_t kMaximumPendingUiTasks = 1024;
-                if (!runnable_type || !runnable_identity ||
-                    !implements_runnable ||
-                    pending_ui_tasks_.size() >=
-                        kMaximumPendingUiTasks) {
-                    std::string interfaces;
-                    if (proxy != interface_proxies_.end()) {
-                        for (const std::string& interface_type :
-                             proxy->second.interfaces) {
-                            if (!interfaces.empty()) interfaces += ',';
-                            interfaces += interface_type;
-                        }
-                    }
-                    SetError(call_error,
-                             "guest JNI Handler.post runnable is invalid or queue is full type=" +
-                                 std::string(runnable_type.value_or(
-                                     "<unknown>")) +
-                                 " identity=" +
-                                 std::to_string(
-                                     runnable_identity.value_or(0)) +
-                                 " proxy=" +
-                                 (proxy != interface_proxies_.end()
-                                      ? "yes"
-                                      : "no") +
-                                 " interfaces=" + interfaces +
-                                 " queued=" +
-                                 std::to_string(
-                                     pending_ui_tasks_.size()));
+                if (!ObjectTypeLocked(bits) || !identity || !runnable ||
+                    pending_ui_tasks_.size() >= kMaximumPendingUiTasks) {
+                    SetError(error, "guest JNI Handler.post runnable is invalid or queue is full");
                     return false;
                 }
-                pending_ui_tasks_.push_back(PendingUiTask{
-                    proxy->second.native_handle,
-                    UiTaskReadyAt(delay_milliseconds)});
-                // Handler posting returns true when the Runnable is accepted
-                // into the target queue, not when it has already executed.
-                (*registers)[0] = 1;
+                pending_ui_tasks_.push_back(PendingUiTask{proxy->second.native_handle, UiTaskReadyAt(aux)});
+                (*regs)[0] = 1;
                 return true;
             }
-            if (backend_ == nullptr &&
-                method->second.class_type == "android/os/Bundle" &&
-                method->second.name == "containsKey" &&
-                method->second.signature == "(Ljava/lang/String;)Z") {
-                std::uint64_t key_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error))
-                    return false;
-                const std::optional<std::string_view> key_type =
-                    ObjectTypeLocked(key_reference);
-                if (!key_type || !IsStringTypeName(*key_type)) {
-                    SetError(call_error,
-                             "guest JNI CallBooleanMethodV Bundle.containsKey key is invalid");
-                    return false;
-                }
-                // The native Windows launcher has no Android Intent extras.
-                // Represent its compatibility Bundle as empty.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/core/HapticManager" &&
-                method->second.name == "hasVibrator" &&
-                method->second.signature == "()Z") {
-                // Win32 haptics are not connected yet, so capability is
-                // reported accurately as absent.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/popupguard/internal/PopupDialog" &&
-                method->second.name == "isWebviewEnabled" &&
-                method->second.signature == "()Z") {
-                // The Java wrapper returns false when its Activity is absent,
-                // the current Android WebView package is absent, or the
-                // platform query throws. Native Windows supplies no Android
-                // WebView package, so expose that exact fallback result.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/AdsPlatformAbstraction" &&
-                method->second.name == "isClassAvailable" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;)Z") {
-                std::uint64_t class_name_reference = 0;
-                if (!ReadGuestGeneralArgument(
-                        address_space_, (*registers)[3],
-                        &class_name_reference, call_error))
-                    return false;
-                const std::optional<std::string_view> argument_type =
-                    ObjectTypeLocked(class_name_reference);
-                if (!argument_type ||
-                    !IsStringTypeName(*argument_type)) {
-                    SetError(call_error,
-                             "guest JNI CallBooleanMethodV AdsPlatformAbstraction.isClassAvailable argument is invalid");
-                    return false;
-                }
-                // No Android advertising SDK classes are loaded by the
-                // native Windows profile. Report absence without probing a
-                // host JVM or fabricating availability.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/AdsPlatformAbstraction" &&
-                method->second.name ==
-                    "isInternetPermissionGranted" &&
-                method->second.signature == "()Z") {
-                // The native Windows profile currently exposes no external
-                // network transport, so it must not claim Android INTERNET
-                // permission or online capability.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/audio/AudioSessionHandler" &&
-                method->second.name == "IsUsingDeviceSpeaker" &&
-                method->second.signature == "()Z") {
-                // A Windows render endpoint is not an Android handset
-                // speaker session. Report the mobile-specific capability as
-                // absent until native endpoint routing is implemented.
-                (*registers)[0] = 0;
-                return true;
-            }
-            const bool advertising_info =
-                method->second.class_type ==
-                    "com/king/usdk/adinfo/AdvertisingId$AdvertisingInfo" ||
-                method->second.class_type ==
-                    "Lcom/king/usdk/adinfo/AdvertisingId$AdvertisingInfo;";
-            if (backend_ == nullptr && advertising_info &&
-                (method->second.name == "isValid" ||
-                 method->second.name == "isLimitAdTrackingEnabled") &&
-                method->second.signature == "()Z") {
-                // The native Windows profile exposes no advertising identity,
-                // so there is neither a valid ID nor a tracking state to
-                // report.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/notificationtokenprovider/NotificationTokenProviderModule" &&
-                (method->second.name == "isPushNotificationSupported" ||
-                 method->second.name == "isPushNotificationsEnabled") &&
-                method->second.signature == "()Z") {
-                // isPushNotificationSupported returns true only when Google
-                // Play Services is available. Native Windows has no Google
-                // Play Services, token provider, or push delivery transport,
-                // so both support and enabled state are accurately absent.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.signature == "()Z" &&
-                (method->second.name.rfind("Is", 0) == 0 ||
-                 method->second.name.rfind("Has", 0) == 0) &&
-                NormalizeCompatibilityType(method->second.class_type)
-                        .starts_with("com/ea/blast/") &&
-                NormalizeCompatibilityType(method->second.class_type)
-                        .ends_with("AndroidDelegate")) {
-                // Hardware/state queries on blast delegates (physical
-                // keyboard visible, sensors present, ...) are accurately
-                // false in the compat runtime.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "checkPrivateDirectoryExists" &&
-                method->second.signature == "(Ljava/lang/String;Z)Z") {
-                // The private-directory probe is answered as existing so
-                // the engine uses its configured storage paths.
-                (*registers)[0] = 1;
-                return true;
-            }
-            if (ApplyCompatOverride("boolean", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            // UMP ConsentInformation.canRequestAds: consent is reported
-            // OBTAINED, so ads may be requested. isConsentFormAvailable
-            // reports false — no form to show.
-            if (backend_ == nullptr &&
-                (method->second.name == "canRequestAds" ||
-                 method->second.name == "isConsentFormAvailable") &&
-                method->second.signature == "()Z") {
-                const auto local_consent =
-                    object_references_.find((*registers)[1]);
-                const auto global_consent =
-                    global_object_references_.find((*registers)[1]);
-                const bool is_consent =
-                    (local_consent != object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         local_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation") ||
-                    (global_consent != global_object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         global_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation");
-                if (is_consent) {
-                    (*registers)[0] =
-                        method->second.name == "canRequestAds" ? 1 : 0;
-                    return true;
-                }
-            }
-            // AdvertisingIdClient.Info.isLimitAdTrackingEnabled: ad tracking
-            // is not limited.
-            if (backend_ == nullptr &&
-                method->second.name == "isLimitAdTrackingEnabled" &&
-                method->second.signature == "()Z") {
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_BOOLEAN, registers, call_error))
-                return *handled;
-            if (backend_ == nullptr) {
-                // No Java backend runs the target; an unimplemented boolean
-                // method returns the JNI zero default (false) rather than
-                // aborting the caller on an unimplemented signature.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-boolean-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            SetError(call_error,
-                     "guest JNI CallBooleanMethodV class " +
-                         method->second.class_type + " method " +
-                         method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
+            SetError(error, "invalid JNI boolean contract response");
             return false;
         };
-    const auto call_long_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallLongMethodV arguments are invalid");
+    };
+    const auto call_boolean_method_v = boolean_handler(false);
+    const auto integer_handler = [this](bool array_form, ArmrJavaIntegralResult result_type) {
+        return [this, array_form, result_type](Aarch64ImportRegistry::Registers* regs,
+                                               std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "invalid JNI integer environment");
                 return false;
             }
             const std::lock_guard lock(mutex_);
-            const auto method = method_references_.find((*registers)[2]);
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_LONG, registers, call_error))
-                return *handled;
-            if (backend_ == nullptr && method != method_references_.end() &&
-                ApplyCompatOverride("long", method->second.class_type,
-                                    method->second.name, method->second.signature,
-                                    registers, call_error))
-                return true;
-            if (call_error && call_error->empty())
-                SetError(call_error, "unsupported guest JNI CallLongMethodV");
-            return false;
+            // No native instance integral forwarding implementation exists for
+            // the optional desktop JVM. Never answer on that VM's behalf.
+            if (backend_) {
+                SetError(error, "desktop JVM integral method is not supported");
+                return false;
+            }
+            std::uint64_t bits = 0;
+            std::string type, message;
+            const ArmrJavaRequest request{(*regs)[2], (*regs)[1], (*regs)[3], Attachment(),
+                                          ARMR_JAVA_INT};
+            const int status = armr_java_integer_call(refs_.get(), method_references_.store.get(),
+                locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+                files_ ? files_->get() : nullptr, request, array_form, result_type,
+                &bits, &type, &message, ReceiveJniText);
+            if (status != ARMR_REPLY_SCALAR && status != ARMR_REPLY_THROW) {
+                SetError(error, message.empty() ? "unsupported or invalid JNI integer call" : message);
+                return false;
+            }
+            const auto handled = FinishJavaReplyLocked(status, ARMR_JAVA_INT, bits, type,
+                                                       message, regs, error);
+            return handled.value_or(false);
         };
-    const auto call_int_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallIntMethodV arguments are invalid");
-                return false;
-            }
-            Aarch64VaList arguments{};
-            if (!ReadGuestVaList(address_space_, (*registers)[3],
-                                 &arguments, call_error))
-                return false;
-            const std::lock_guard lock(mutex_);
-            if (!IsObjectReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI CallIntMethodV object is invalid");
-                return false;
-            }
-            if (const auto type = ObjectTypeLocked((*registers)[1]);
-                type && NormalizeCompatibilityType(*type) == "android/view/MotionEvent") {
-                if (const auto handled = TryJavaCallLocked(
-                        ARMR_JAVA_INT, registers, call_error))
-                    return *handled;
-            }
-            const auto method = method_references_.find((*registers)[2]);
-            if (method == method_references_.end() ||
-                method->second.is_static) {
-                if (backend_ == nullptr) {
-                    // No Java backend: an int call on an unknown or static
-                    // method id returns the JNI zero default instead of
-                    // aborting the frame.
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_INT_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallIntMethodV method is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> receiver_type =
-                ObjectTypeLocked((*registers)[1]);
-            // Nimble declares interfaces under dotted names while receivers
-            // carry slashed JNI types (ILog etc.); compare with the same
-            // slash/dot/L; tolerance the void path uses. Subclass receivers
-            // (Activity -> Context, etc.) are accepted via the compatibility
-            // assignability walk.
-            const bool receiver_matches =
-                receiver_type &&
-                (ReceiverClassMatches(*receiver_type,
-                                      method->second.class_type) ||
-                 IsCompatibilityAssignable(*receiver_type,
-                                           method->second.class_type));
-            // java.lang.Enum methods are inherited by every enum
-            // constant; the declaring class never equals the concrete
-            // receiver type. Answer ordinal() synthetically with the
-            // first constant (PvZ1 reads Network$Status.ordinal to pick
-            // its connectivity behavior; the first constant drives the
-            // offline path).
-            if (!receiver_matches &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java.lang.Enum" &&
-                method->second.name == "ordinal" &&
-                method->second.signature == "()I") {
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (!receiver_matches) {
-                std::fprintf(stderr,
-                             "ISOMR_JNI_INT_RECEIVER_MISMATCH cls=%s name=%s sig=%s recv=%s\n",
-                             method->second.class_type.c_str(),
-                             method->second.name.c_str(),
-                             method->second.signature.c_str(),
-                             receiver_type ? std::string(*receiver_type).c_str()
-                                           : "<none>");
-                std::fflush(stderr);
-                SetError(call_error,
-                         "guest JNI CallIntMethodV receiver does not match declaring class " +
-                             method->second.class_type);
-                return false;
-            }
-            if (backend_ == nullptr &&
-                ReceiverClassMatches("com/ea/nimble/ILog",
-                                     method->second.class_type) &&
-                method->second.name == "getThresholdLevel" &&
-                method->second.signature == "()I") {
-                // Nimble log threshold: report the highest severity so the
-                // compat session stays quiet; the engine only gates its own
-                // logging volume with this value.
-                (*registers)[0] = 5;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/media/AudioDeviceInfo") {
-                std::uint32_t result = 0;
-                if (armr_jni_scalar(JniText("android/media/AudioDeviceInfo"),
-                                    JniText(method->second.name),
-                                    JniText(method->second.signature), &result)) {
-                    (*registers)[0] = result;
-                    return true;
-                }
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/view/View" &&
-                method->second.name == "getSystemUiVisibility" &&
-                method->second.signature == "()I") {
-                // System-UI visibility setters are accepted no-ops, so the
-                // tracked flags read back as zero (plain visible state).
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/MainActivity" &&
-                (method->second.name == "getDisplayWidth" ||
-                 method->second.name == "getDisplayHeight") &&
-                method->second.signature == "()I") {
-                // The blast renderer sizes its surface from the activity's
-                // display metrics. There is no Android display service in
-                // the compat runtime; report the probe's declared surface.
-                (*registers)[0] =
-                    method->second.name == "getDisplayWidth" ? 1280U : 720U;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "getCpuCoreCount" &&
-                method->second.signature == "()I") {
-                // Report the host's hardware thread count, capped for
-                // mobile-oriented pacing assumptions.
-                const std::uint64_t cores = std::thread::hardware_concurrency();
-                (*registers)[0] = cores == 0 ? 4U : (cores > 8U ? 8U : cores);
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "getDeviceTier" &&
-                method->second.signature == "()I") {
-                // A desktop GPU outranks every mobile tier; report the
-                // highest device tier so the engine picks full quality.
-                (*registers)[0] = 3;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/DisplayAndroidDelegate" &&
-                method->second.signature == "()I" &&
-                (method->second.name == "GetStdOrientation" ||
-                 method->second.name == "GetCurrentWidth" ||
-                 method->second.name == "GetCurrentHeight")) {
-                // The probe declares a 1280x720 landscape surface, matching
-                // Android's ORIENTATION_LANDSCAPE.
-                if (method->second.name == "GetStdOrientation") {
-                    (*registers)[0] = 2;
-                } else if (method->second.name == "GetCurrentWidth") {
-                    (*registers)[0] = 1280;
-                } else {
-                    (*registers)[0] = 720;
-                }
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/SystemAndroidDelegate" &&
-                method->second.name == "GetApplicationVersionCode" &&
-                method->second.signature == "()I") {
-                // Derive a store-style version code (major*10000 +
-                // minor*100 + patch) from the configured package version.
-                unsigned components[3] = {0, 0, 0};
-                int index = 0;
-                for (const char c : compatibility_.package_version) {
-                    if (c == '.') {
-                        if (++index > 2) break;
-                        continue;
-                    }
-                    if (c < '0' || c > '9') break;
-                    components[index] =
-                        components[index] * 10U +
-                        static_cast<unsigned>(c - '0');
-                }
-                (*registers)[0] =
-                    components[0] * 10000U + components[1] * 100U +
-                    components[2];
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/SystemAndroidDelegate" &&
-                method->second.name.rfind("Get", 0) == 0 &&
-                method->second.name.find("Count") !=
-                    std::string::npos &&
-                method->second.signature == "()I") {
-                // Hardware/sensor count queries (accelerometer, camera, ...)
-                // report zero devices by default, but a compat override may
-                // advertise a device the runtime synthesizes — e.g. the
-                // touchscreen that carries pointer input into the guest's
-                // TouchScreen module (a count of zero there prevents the
-                // module from being created at all, dropping all input).
-                if (!ApplyCompatOverride("int", method->second.class_type,
-                                         method->second.name,
-                                         method->second.signature, registers,
-                                         call_error))
-                    (*registers)[0] = 0;
-                return true;
-            }
-            if (ApplyCompatOverride("int", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            // UMP ConsentInformation status getters on the compat object:
-            // consent OBTAINED(3) / privacy-options NOT_REQUIRED(0) so the
-            // game's consent coroutine completes instead of hanging.
-            if (backend_ == nullptr &&
-                (method->second.name == "getConsentStatus" ||
-                 method->second.name ==
-                     "getPrivacyOptionsRequirementStatus") &&
-                method->second.signature == "()I") {
-                const auto local_consent =
-                    object_references_.find((*registers)[1]);
-                const auto global_consent =
-                    global_object_references_.find((*registers)[1]);
-                const bool is_consent =
-                    (local_consent != object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         local_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation") ||
-                    (global_consent != global_object_references_.end() &&
-                     NormalizeCompatibilityType(
-                         global_consent->second.type) ==
-                         "com/google/android/ump/ConsentInformation");
-                if (is_consent) {
-                    (*registers)[0] =
-                        method->second.name == "getConsentStatus" ? 3 : 0;
-                    return true;
-                }
-            }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_INT, registers, call_error))
-                return *handled;
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) !=
-                    "java/io/InputStream") {
-                // No Java backend runs the target; an unimplemented int
-                // method (other than the InputStream reads handled below)
-                // returns the JNI zero default rather than aborting.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-int-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ != nullptr) {
-                SetError(call_error,
-                         "guest JNI CallIntMethodV method " +
-                             method->second.class_type + "." +
-                             method->second.name +
-                             method->second.signature +
-                             " is not yet supported");
-                return false;
-            }
-            const std::optional<std::uint64_t> stream_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto stream = stream_identity
-                                    ? input_streams_.find(*stream_identity)
-                                    : input_streams_.end();
-            if (!stream_identity || stream == input_streams_.end() ||
-                stream->second.descriptor < 0) {
-                SetError(call_error,
-                         "guest JNI InputStream is closed or invalid");
-                return false;
-            }
-            if (method->second.name == "available" &&
-                method->second.signature == "()I") {
-                const std::int64_t current = files_->Lseek64(
-                    stream->second.descriptor, 0, 1);
-                const std::int64_t end = files_->Lseek64(
-                    stream->second.descriptor, 0, 2);
-                if (current < 0 || end < current ||
-                    files_->Lseek64(stream->second.descriptor, current, 0) !=
-                        current) {
-                    SetError(call_error,
-                             "guest JNI InputStream.available seek failed");
-                    return false;
-                }
-                const std::int64_t remaining = end - current;
-                (*registers)[0] = static_cast<std::uint32_t>(
-                    std::min<std::int64_t>(
-                        remaining,
-                        std::numeric_limits<std::int32_t>::max()));
-                return true;
-            }
-            if (method->second.name == "read" &&
-                method->second.signature == "()I") {
-                const std::uint64_t buffer = heap_->Allocate(1);
-                if (buffer == 0) {
-                    SetError(call_error,
-                             "guest JNI InputStream.read staging allocation failed");
-                    return false;
-                }
-                const std::int64_t count = files_->Read(
-                    stream->second.descriptor, buffer, 1);
-                std::uint8_t value = 0;
-                const bool copied = count == 1 &&
-                                    heap_->Read(buffer, &value, 1);
-                std::string ignored;
-                const bool released = heap_->Release(buffer, &ignored);
-                if (!released || count < 0 || (count == 1 && !copied)) {
-                    SetError(call_error,
-                             "guest JNI InputStream.read failed");
-                    return false;
-                }
-                (*registers)[0] = count == 0
-                                      ? JniResult(-1)
-                                      : static_cast<std::uint32_t>(value);
-                return true;
-            }
-            const bool read_whole_array =
-                method->second.name == "read" &&
-                method->second.signature == "([B)I";
-            const bool read_array_region =
-                method->second.name == "read" &&
-                method->second.signature == "([BII)I";
-            if (!read_whole_array && !read_array_region) {
-                // This branch only runs with no Java backend; an
-                // unimplemented InputStream int method returns the JNI zero
-                // default rather than aborting the caller.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-int-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            std::uint64_t array_reference = 0;
-            if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                          &array_reference, call_error))
-                return false;
-            const std::optional<std::uint64_t> array_identity =
-                ReferenceIdentityLocked(array_reference);
-            const auto capacity = array_identity
-                ? armr_arrays_length(arrays_.get(), *array_identity, 1) : SIZE_MAX;
-            if (!array_identity || capacity == SIZE_MAX) {
-                SetError(call_error,
-                         "guest JNI InputStream.read array is invalid");
-                return false;
-            }
-            std::int32_t offset = 0;
-            std::int32_t requested =
-                static_cast<std::int32_t>(capacity);
-            if (read_array_region) {
-                std::uint64_t raw_offset = 0;
-                std::uint64_t raw_requested = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &raw_offset,
-                                              call_error, 1) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &raw_requested, call_error, 2))
-                    return false;
-                offset = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(raw_offset));
-                requested = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(raw_requested));
-            }
-            if (offset < 0 || requested < 0 ||
-                static_cast<std::size_t>(offset) > capacity ||
-                static_cast<std::size_t>(requested) >
-                    capacity -
-                        static_cast<std::size_t>(offset)) {
-                SetError(call_error,
-                         "guest JNI InputStream.read range is invalid");
-                return false;
-            }
-            if (requested == 0) {
-                (*registers)[0] = 0;
-                return true;
-            }
-            constexpr std::size_t kMaximumRead = 16U * 1024U * 1024U;
-            const std::size_t transfer = std::min<std::size_t>(
-                static_cast<std::size_t>(requested), kMaximumRead);
-            const std::uint64_t buffer = heap_->Allocate(transfer);
-            if (buffer == 0) {
-                SetError(call_error,
-                         "guest JNI InputStream.read staging allocation failed");
-                return false;
-            }
-            const std::int64_t count = files_->Read(
-                stream->second.descriptor, buffer, transfer);
-            const std::uint64_t region[] = {static_cast<std::uint64_t>(offset),
-                static_cast<std::uint64_t>(count), buffer};
-            std::uint64_t unused = 0;
-            const bool copied = count > 0 && armr_arrays_call(
-                arrays_.get(), heap_->get(), address_space_->get(), ARMR_ARRAY_WRITE,
-                1, *array_identity, region, &unused, nullptr, 0);
-            std::string ignored;
-            const bool released = heap_->Release(buffer, &ignored);
-            if (!released || count < 0 || (count > 0 && !copied)) {
-                SetError(call_error,
-                         "guest JNI InputStream.read failed");
-                return false;
-            }
-            (*registers)[0] =
-                count == 0 ? JniResult(-1)
-                           : static_cast<std::uint32_t>(count);
-            return true;
-        };
+    };
+    const auto call_int_method_v = integer_handler(false, ARMR_RESULT_INT);
+    const auto call_byte_method_v = integer_handler(false, ARMR_RESULT_BYTE);
+    const auto call_char_method_v = integer_handler(false, ARMR_RESULT_CHAR);
+    const auto call_short_method_v = integer_handler(false, ARMR_RESULT_SHORT);
     const auto pop_local_frame =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -6016,4554 +3021,964 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = result;
             return true;
         };
-    const auto call_double_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallDoubleMethodV arguments are invalid");
-                return false;
+    const auto wide_handler = [this](bool array_form, ArmrJavaCall kind) {
+        return [this, array_form, kind](Aarch64ImportRegistry::Registers* regs,
+                                        std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "invalid JNI wide environment"); return false;
             }
             const std::lock_guard lock(mutex_);
-            const auto method = method_references_.find((*registers)[2]);
-            std::string described =
-                method != method_references_.end()
-                    ? method->second.class_type + "." +
-                          method->second.name + " signature " +
-                          method->second.signature
-                    : "<unknown method>";
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "getRamAmount" &&
-                method->second.signature == "()D") {
-                // Report 8 GiB of device RAM; a desktop comfortably covers
-                // any mobile-tier memory budget the engine assumes.
-                registers->vector[0] = {};
-                registers->vector[0][0] =
-                    std::bit_cast<std::uint64_t>(8589934592.0);
-                return true;
+            if (backend_) {
+                // The optional desktop JVM has no implemented wide instance
+                // forwarding API. Never supply a native compatibility result.
+                SetError(error, "desktop JVM wide method is not supported");
+                return false;
             }
-            if (ApplyCompatOverride("double", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                // No Java backend runs the target; an unimplemented double
-                // method returns the JNI zero default rather than aborting.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-double-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                registers->vector[0] = {};
-                return true;
+            const auto method = method_references_.find((*regs)[2]);
+            if (method == method_references_.end() || method->second.is_static) {
+                SetError(error, "invalid JNI wide method ID"); return false;
             }
-            SetError(call_error,
-                     "guest JNI CallDoubleMethodV " + described +
-                         " is not yet supported");
+            const ArmrJavaRequest request{(*regs)[2], (*regs)[1], (*regs)[3],
+                Attachment(), static_cast<std::uint32_t>(kind)};
+            std::uint64_t bits = 0;
+            std::string type, data;
+            const int status = armr_java_wide_call(refs_.get(), method_references_.store.get(),
+                locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+                files_ ? files_->get() : nullptr, request, array_form, &bits,
+                &type, &data, ReceiveJniText);
+            if (status < 0) {
+                std::string ignored; ReclaimLocked(0, &ignored);
+                SetError(error, data.empty() ? "invalid or unsupported JNI wide method" : data);
+                return false;
+            }
+            if (status == ARMR_REPLY_SCALAR || status == ARMR_REPLY_THROW) {
+                const auto handled = FinishJavaReplyLocked(status, kind, bits, type, data, regs, error);
+                return handled.value_or(false);
+            }
+            if (status != ARMR_WIDE_NATIVE || data.size()%sizeof(std::uint64_t) ||
+                data.size()>255*sizeof(std::uint64_t)) {
+                SetError(error, "invalid typed JNI wide response"); return false;
+            }
+            const auto cls = NormalizeCompatibilityType(method->second.class_type);
+            const auto& name = method->second.name;
+            const auto& sig = method->second.signature;
+            if (kind==ARMR_JAVA_FLOAT && cls=="com/king/audio/AudioSessionHandler" &&
+                name=="GetHardwareOutputVolume" && sig=="()F") {
+                const auto volume=NativeWindowsOutputVolume();
+                if (volume) {
+                    regs->SetFloatResult(*volume); return ReclaimLocked(0,error);
+                }
+                type="java/lang/UnsupportedOperationException";
+                data="Native audio endpoint volume is unavailable";
+                const auto handled=FinishJavaReplyLocked(ARMR_REPLY_THROW,kind,0,type,data,regs,error);
+                return handled.value_or(false);
+            }
+            // Real registered app script only. No flat-file overrides, unknown
+            // defaults, invented RAM/display values or external provider state.
+            if (scripted_jni_handler_ && !cls.starts_with("java/") && !cls.starts_with("javax/") &&
+                !cls.starts_with("android/") && !cls.starts_with("androidx/") &&
+                !cls.starts_with("com/google/")) {
+                std::vector<std::uint64_t> values(data.size()/sizeof(std::uint64_t));
+                if (!values.empty()) std::memcpy(values.data(),data.data(),data.size());
+                ScriptedJniContext ctx{};
+                ctx.kind=kind==ARMR_JAVA_LONG ? "long" : kind==ARMR_JAVA_FLOAT ? "float" : "double";
+                ctx.class_type=method->second.class_type;ctx.name=name;ctx.signature=sig;
+                ctx.receiver=request.receiver;ctx.method_ref=request.method;ctx.registers_v=regs;
+                ctx.call_error=error;ctx.jni=this;ctx.typed_arguments=values.data();
+                ctx.typed_count=values.size();ctx.typed_instance_call=true;
+                if (error) error->clear();
+                if (scripted_jni_handler_(ctx)) return ReclaimLocked(0,error);
+                if (error&&!error->empty()) return false;
+            }
+            SetError(error,"unsupported native JNI wide method "+cls+"."+name+sig);
             return false;
         };
-    const auto call_float_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallFloatMethodV arguments are invalid");
-                return false;
+    };
+    const auto call_long_method_v = wide_handler(false, ARMR_JAVA_LONG);
+    const auto call_float_method_v = wide_handler(false, ARMR_JAVA_FLOAT);
+    const auto call_double_method_v = wide_handler(false, ARMR_JAVA_DOUBLE);
+    const auto void_handler = [this](bool array_form) {
+        return [this, array_form](Aarch64ImportRegistry::Registers* regs, std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error, "invalid JNI void environment"); return false;
             }
-            Aarch64VaList arguments{};
-            if (!ReadGuestVaList(address_space_, (*registers)[3],
-                                 &arguments, call_error))
-                return false;
             const std::lock_guard lock(mutex_);
-            if (!IsObjectReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI CallFloatMethodV object is invalid");
-                return false;
+            const auto method = method_references_.find((*regs)[2]);
+            if (method == method_references_.end() || method->second.is_static) {
+                SetError(error, "invalid JNI void method ID"); return false;
             }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_FLOAT, registers, call_error))
-                return *handled;
-            const auto method = method_references_.find((*registers)[2]);
-            if (method == method_references_.end() ||
-                method->second.is_static) {
-                if (backend_ == nullptr) {
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_FLOAT_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    registers->SetFloatResult(0.0f);
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallFloatMethodV method is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const bool receiver_matches =
-                object_type &&
-                ReceiverClassMatches(*object_type,
-                                     method->second.class_type);
-            if (!receiver_matches) {
-                SetError(call_error,
-                         "guest JNI CallFloatMethodV receiver " +
-                             std::string(object_type.value_or("<unknown>")) +
-                             " does not match declaring class " +
-                             method->second.class_type);
-                return false;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/audio/AudioSessionHandler" &&
-                method->second.name == "GetHardwareOutputVolume" &&
-                method->second.signature == "()F") {
-                // Query the current native Windows render endpoint. A host
-                // without an endpoint is treated as silent, not as a
-                // fabricated full-volume Android device.
-                const float volume =
-                    NativeWindowsOutputVolume().value_or(0.0f);
-                registers->SetFloatResult(volume);
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/DisplayAndroidDelegate" &&
-                (method->second.name == "GetDpiX" ||
-                 method->second.name == "GetDpiY") &&
-                method->second.signature == "()F") {
-                // Report the Android mdpi baseline density; the compat
-                // runtime has no display metrics service.
-                registers->SetFloatResult(160.0f);
-                return true;
-            }
-            if (ApplyCompatOverride("float", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                // No Java backend runs the target; an unimplemented float
-                // method returns the JNI zero default rather than aborting.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-float-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                registers->SetFloatResult(0.0f);
-                return true;
-            }
-            SetError(call_error,
-                     "guest JNI CallFloatMethodV class " +
-                         method->second.class_type + " method " +
-                         method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
-            return false;
-        };
-    const auto call_void_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallVoidMethodV arguments are invalid");
-                return false;
-            }
-            Aarch64VaList arguments{};
-            if (!ReadGuestVaList(address_space_, (*registers)[3],
-                                 &arguments, call_error))
-                return false;
-            const std::lock_guard lock(mutex_);
-            if ((*registers)[1] == 0 && backend_ == nullptr) {
-                // A void call on a null receiver (a method resolved on a stub
-                // object that came back null) is a benign no-op when no Java
-                // backend runs the target.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_VOID, registers, call_error))
-                return *handled;
-            if (!IsObjectReferenceLocked((*registers)[1])) {
-                const auto method_dbg =
-                    method_references_.find((*registers)[2]);
-                std::fprintf(stderr,
-                             "ISOMR_JNI_VOID_OBJ_BAD ref=%llx local=%d global=%d cls=%d gcls=%d mid=%s.%s\n",
-                             (unsigned long long)(*registers)[1],
-                             (int)object_references_.count((*registers)[1]),
-                             (int)global_object_references_.count(
-                                 (*registers)[1]),
-                             (int)class_references_.count((*registers)[1]),
-                             (int)global_class_references_.count(
-                                 (*registers)[1]),
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.class_type.c_str()
-                                 : "?",
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.name.c_str()
-                                 : "?");
-                std::fflush(stderr);
-                SetError(call_error,
-                         "guest JNI CallVoidMethodV object is invalid");
-                return false;
-            }
-            const auto method = method_references_.find((*registers)[2]);
-            if (method == method_references_.end() ||
-                method->second.is_static) {
-                if (backend_ == nullptr) {
-                    // No Java backend to reach: a void call on an unknown or
-                    // static method id is a benign no-op (ack+drop) rather
-                    // than a frame-aborting fault.
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_VOID_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallVoidMethodV method is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> object_type =
-                ObjectTypeLocked((*registers)[1]);
-            const auto receiver_matches_declaring_class = [&]() {
-                if (!object_type) return false;
-                // Nimble stores dotted declaring classes while receivers
-                // carry slashed JNI types; compare normalized forms.
-                if (ReceiverClassMatches(*object_type,
-                                         method->second.class_type))
-                    return true;
-                if (method->second.class_type.size() >= 2 &&
-                    method->second.class_type.front() == 'L' &&
-                    method->second.class_type.back() == ';') {
-                    return *object_type == method->second.class_type;
-                }
-                return object_type->size() >= 2 &&
-                       object_type->front() == 'L' &&
-                       object_type->back() == ';' &&
-                       object_type->substr(1, object_type->size() - 2) ==
-                           method->second.class_type;
-            };
-            const auto finish = [&]() {
-                if (call_error != nullptr) {
-                    *call_error =
-                        "trace:jni-call-void-" + method->second.class_type +
-                        "." + method->second.name +
-                        method->second.signature;
-                }
-                (*registers)[0] = 0;
-                return true;
-            };
-            if (backend_ == nullptr &&
-                receiver_matches_declaring_class() &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/util/Scanner" &&
-                method->second.name == "close" &&
-                method->second.signature == "()V") {
-                const std::optional<std::uint64_t> identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto scanner = identity ? scanners_.find(*identity)
-                                              : scanners_.end();
-                if (!identity || scanner == scanners_.end() ||
-                    !CloseInputStreamLocked(
-                        scanner->second.input_stream_identity,
-                        call_error)) {
-                    if (call_error == nullptr || call_error->empty())
-                        SetError(call_error,
-                                 "guest JNI Scanner.close state is invalid");
+            const auto cls = NormalizeCompatibilityType(method->second.class_type);
+            const auto& name = method->second.name;
+            const auto& sig = method->second.signature;
+            const ArmrJavaRequest request{(*regs)[2], (*regs)[1], (*regs)[3], Attachment(), ARMR_JAVA_VOID};
+            if (backend_) {
+                // The separate real desktop backend forwards only actual
+                // supported no-argument void calls, never native stubs.
+                const auto receiver = BackendReferenceLocked(request.receiver);
+                Aarch64VaList va{};
+                if (!array_form && !ReadGuestVaList(address_space_, request.args, &va, error)) return false;
+                if (sig != "()V" || !receiver || !*receiver || !method->second.backend ||
+                    !backend_->CallVoidMethod(*receiver, method->second.backend, error))
                     return false;
-                }
-                scanner->second.consumed = true;
-                return finish();
+                (*regs)[0] = 0;
+                return true;
             }
-            if (backend_ == nullptr &&
-                receiver_matches_declaring_class() &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "java/io/InputStream" &&
-                method->second.name == "close" &&
-                method->second.signature == "()V") {
-                const std::optional<std::uint64_t> identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                if (!identity ||
-                    !CloseInputStreamLocked(*identity, call_error))
-                    return false;
-                return finish();
+            std::uint64_t bits = 0;
+            std::string type, data;
+            const int status = armr_java_void_call(refs_.get(), method_references_.store.get(),
+                locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+                files_ ? files_->get() : nullptr, request, array_form, &bits,
+                &type, &data, ReceiveJniText);
+            if (status < 0) {
+                std::string ignored; ReclaimLocked(0, &ignored);
+                SetError(error, data.empty() ? "invalid JNI void call" : data);
+                return false;
             }
-            if (backend_ == nullptr &&
-                receiver_matches_declaring_class() &&
-                method->second.class_type ==
-                    "com/king/usdk/popupguard/internal/PopupDialog" &&
-                method->second.name == "showNativeDialog" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJ)V") {
-                std::array<std::uint64_t, 5> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
-                }
-                const auto copied_string = [&](std::uint64_t reference)
-                    -> std::optional<std::string> {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(reference);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return std::make_optional(local->second.string_value);
-                    const auto global =
-                        global_object_references_.find(reference);
-                    if (global != global_object_references_.end() &&
-                        IsStringTypeName(global->second.type))
-                        return std::make_optional(global->second.string_value);
+            RecordHttpObservationEventLocked(HttpObservationEventKind::kVoidCall,
+                method->second.class_type, name, sig);
+            if (status != ARMR_VOID_NATIVE) {
+                const auto handled = FinishJavaReplyLocked(status, ARMR_JAVA_VOID,
+                    bits, type, data, regs, error);
+                if (handled) return *handled;
+                SetError(error, "unsupported JNI void method"); return false;
+            }
+            if (data.size() % sizeof(std::uint64_t) || data.size() > 255 * sizeof(std::uint64_t)) {
+                SetError(error, "invalid typed JNI native argument vector"); return false;
+            }
+            std::vector<std::uint64_t> values(data.size()/sizeof(std::uint64_t));
+            if (!values.empty()) std::memcpy(values.data(),data.data(),data.size());
+            const auto arg = [&](std::size_t i){return values.at(i);};
+            const auto finish = [&](){
+                (*regs)[0]=0;
+                if (error) *error = "trace:jni-call-void-" + cls + "." + name + sig;
+                return ReclaimLocked(0,error);
+            };
+            const auto fail = [&](const char* message){SetError(error,message);return false;};
+            const auto copy_string = [&](std::uint64_t handle)->std::optional<std::string>{
+                const auto local=FindOwnedLocalObjectReferenceLocked(handle);
+                if (local!=object_references_.end() && IsStringTypeName(local->second.type))
+                    return local->second.string_value;
+                const auto global=global_object_references_.find(handle);
+                if (global!=global_object_references_.end() && IsStringTypeName(global->second.type))
+                    return global->second.string_value;
+                return std::nullopt;
+            };
+            const auto proxy_handle = [&](std::uint64_t handle,std::string_view expected)->std::optional<std::uint64_t>{
+                const auto identity=ReferenceIdentityLocked(handle);
+                const auto proxy=identity?interface_proxies_.find(*identity):interface_proxies_.end();
+                if (proxy==interface_proxies_.end() || !proxy->second.native_handle ||
+                    !std::ranges::any_of(proxy->second.interfaces,
+                    [&](const auto& iface){return NormalizeCompatibilityType(iface)==expected;}))
                     return std::nullopt;
-                };
-                std::optional<std::string> message = copied_string(values[0]);
-                std::optional<std::string> title = copied_string(values[1]);
-                std::optional<std::string> button = copied_string(values[2]);
-                if (!message || !title ||
-                    !button) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV PopupDialog text "
-                             "arguments are invalid");
-                    return false;
-                }
-                if (values[3] > 1) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV PopupDialog boolean "
-                             "argument is invalid");
-                    return false;
-                }
-                if (!QueuePopupDialogRequestLocked(
-                        PopupDialogRequest{0, *message, *title, *button,
-                                           values[3] != 0, values[4]},
-                        call_error))
+                return proxy->second.native_handle;
+            };
+            const auto jint = [&](std::size_t i){return static_cast<std::int32_t>(static_cast<std::uint32_t>(arg(i)));};
+            constexpr std::size_t kQueueLimit=1024;
+            // Only concrete local host state/registered callbacks are
+            // dispatched here. Every argument was checked and narrowed in
+            // Rust before crossing this boundary.
+            if (cls=="com/king/usdk/popupguard/internal/PopupDialog" && name=="showNativeDialog" &&
+                 sig=="(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJ)V") {
+                const auto message=copy_string(arg(0)), title=copy_string(arg(1)), button=copy_string(arg(2));
+                if (!message||!title||!button) return fail("PopupDialog text arguments are invalid");
+                if (arg(3)>1) return fail("PopupDialog boolean argument is invalid");
+                if (!QueuePopupDialogRequestLocked(PopupDialogRequest{0,*message,*title,*button,arg(3)!=0,arg(4)},error))
                     return false;
                 return finish();
             }
-            if (backend_ == nullptr &&
-                (method->second.class_type == "java/lang/Thread" ||
-                 method->second.class_type == "Ljava/lang/Thread;") &&
-                method->second.name == "setName" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Thread.setName "
-                             "receiver is invalid");
-                    return false;
-                }
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference, call_error))
-                    return false;
-                std::optional<std::string> name = std::nullopt;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                if (local_name != object_references_.end() &&
-                    IsStringTypeName(local_name->second.type))
-                    name = std::make_optional(local_name->second.string_value);
-                else {
-                    const auto global_name =
-                        global_object_references_.find(name_reference);
-                    if (global_name != global_object_references_.end() &&
-                        IsStringTypeName(global_name->second.type))
-                        name = std::make_optional(global_name->second.string_value);
-                }
-                if (!name) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Thread.setName "
-                             "argument is not a string reference");
-                    return false;
-                }
-                if (thread_state_ == nullptr ||
-                    thread_state_->SetCurrentJavaThreadName(
-                        *name, call_error) != 0) {
-                    if (call_error != nullptr && call_error->empty())
-                        *call_error =
-                            "guest JNI CallVoidMethodV Thread.setName "
-                            "native Windows update failed";
-                    return false;
-                }
+            if (cls=="java/lang/Thread" && name=="setName" && sig=="(Ljava/lang/String;)V") {
+                const auto value=copy_string(arg(0));
+                if (!value) return fail("Thread.setName argument is not a string reference");
+                if (!thread_state_ || thread_state_->SetCurrentJavaThreadName(*value,error)!=0) return false;
                 return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/core/HapticManager" &&
-                method->second.name ==
-                    "setHapticsInExternalDisplayEnabled" &&
-                method->second.signature == "(Z)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV haptics receiver " +
-                                 std::string(object_type.value_or("<unknown>")) +
-                                 " does not match declaring class " +
-                                 method->second.class_type);
-                    return false;
+            if (cls=="com/king/core/HapticManager") {
+                if (name=="setHapticsInExternalDisplayEnabled" && sig=="(Z)V") {
+                    if (arg(0)>1) return fail("haptics argument is not boolean");
+                    haptics_in_external_display_enabled_=arg(0)!=0; return finish();
                 }
-                std::uint64_t enabled = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &enabled,
-                                              call_error))
-                    return false;
-                if (enabled > 1) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV haptics argument is not boolean");
-                    return false;
+                if (name=="vibrate" && sig=="(I)V") {
+                    if (jint(0)<0) return fail("negative haptic duration");
+                    // Record the local request, no hardware vibrator claim.
+                    ++haptics_vibrate_requests_; return finish();
                 }
-                haptics_in_external_display_enabled_ = enabled != 0;
-                return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/core/HapticManager" &&
-                method->second.name == "vibrate" &&
-                method->second.signature == "(I)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV haptics receiver " +
-                                 std::string(object_type.value_or("<unknown>")) +
-                                 " does not match declaring class " +
-                                 method->second.class_type);
-                    return false;
-                }
-                std::uint64_t duration = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &duration,
-                                              call_error))
-                    return false;
-                if (duration > 0xFFFFFFFFULL) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV vibrate argument is not a jint");
-                    return false;
-                }
-                // Native Windows has no vibrator device; record the bounded
-                // request and drop it exactly like an absent Android vibrator.
-                ++haptics_vibrate_requests_;
-                return finish();
+            // View.setKeepScreenOn is the Android API. Activity's historical
+            // profile bridge is retained as an exact compatibility extension,
+            // never an arbitrary app subclass match. This is a local host-window
+            // request flag, not a claim of OS power policy or display control.
+            if ((cls=="android/view/View" || cls=="android/app/Activity" ||
+                 cls=="android/app/NativeActivity") &&
+                name=="setKeepScreenOn" && sig=="(Z)V") {
+                if (arg(0)>1) return fail("keep-screen-on argument is not boolean");
+                keep_screen_on_=arg(0)!=0; return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type == "android/view/View" &&
-                method->second.name ==
-                    "setOnSystemUiVisibilityChangeListener" &&
-                method->second.signature ==
-                    "(Landroid/view/View$OnSystemUiVisibilityChangeListener;)V") {
-                const std::optional<std::string_view> receiver_view =
-                    ObjectTypeLocked((*registers)[1]);
-                if (!receiver_view ||
-                    receiver_view->find("View") == std::string_view::npos) {
-                    SetError(call_error,
-                             "guest JNI View receiver is invalid");
-                    return false;
+            if (cls=="android/app/Activity" || cls=="android/app/NativeActivity") {
+                if(name=="onStartupLoadingFinished" && sig=="()V") {
+                    startup_loading_finished_=true; return finish();
                 }
-                // Native Windows has no system-UI visibility transitions;
-                // the listener proxy is accepted and never fired.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "Landroid/app/Activity;" &&
-                method->second.name == "setKeepScreenOn" &&
-                method->second.signature == "(Z)V") {
-                if (!object_type || !object_type->starts_with('L') ||
-                    !object_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV keep-screen-on receiver is invalid");
-                    return false;
+                if(name=="initializeInputMapProvider" && sig=="()V") {
+                    input_map_provider_initialized_=true; return finish();
                 }
-                std::uint64_t enabled = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &enabled,
-                                              call_error))
-                    return false;
-                if (enabled > 1) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV keep-screen-on argument is not boolean");
-                    return false;
-                }
-                keep_screen_on_ = enabled != 0;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/app/Activity" &&
-                method->second.name == "runOnUiThread" &&
-                method->second.signature ==
-                    "(Ljava/lang/Runnable;)V") {
-                if (!object_type ||
-                    !IsCompatibilityAssignable(*object_type,
-                                               "android/app/Activity")) {
-                    SetError(call_error,
-                             "guest JNI Activity.runOnUiThread receiver is invalid");
-                    return false;
-                }
-                std::uint64_t runnable = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &runnable,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> runnable_type =
-                    ObjectTypeLocked(runnable);
-                const std::optional<std::uint64_t> runnable_identity =
-                    ReferenceIdentityLocked(runnable);
-                const auto proxy =
-                    runnable_identity
-                        ? interface_proxies_.find(*runnable_identity)
-                        : interface_proxies_.end();
-                const bool implements_runnable =
-                    proxy != interface_proxies_.end() &&
-                    std::ranges::any_of(
-                        proxy->second.interfaces,
-                        [](const std::string& interface_type) {
-                            return NormalizeCompatibilityType(
-                                       interface_type) ==
-                                   "java/lang/Runnable";
-                        });
-                constexpr std::size_t kMaximumPendingUiTasks = 1024;
-                if (!runnable_type || !runnable_identity ||
-                    !implements_runnable ||
-                    pending_ui_tasks_.size() >=
-                        kMaximumPendingUiTasks) {
-                    SetError(call_error,
-                             "guest JNI Activity.runOnUiThread runnable is invalid or queue is full");
-                    return false;
-                }
-                // There is no Win32 UI dispatcher in the entry probe yet.
-                // Preserve the JNIBridge callback handle for the launcher to
-                // drain instead of claiming that the Runnable already ran.
-                pending_ui_tasks_.push_back(PendingUiTask{
-                    proxy->second.native_handle, UiTaskReadyAt(0)});
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "Landroid/app/Activity;" &&
-                method->second.name == "onStartupLoadingFinished" &&
-                method->second.signature == "()V") {
-                if (!object_type || !object_type->starts_with('L') ||
-                    !object_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV startup-loading-finished receiver is invalid");
-                    return false;
-                }
-                // This is the guest's observed lifecycle notification. Keep
-                // the state available to the native host without painting or
-                // hiding any host-composited content on the guest's behalf.
-                startup_loading_finished_ = true;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "Landroid/app/Activity;" &&
-                method->second.name == "initializeInputMapProvider" &&
-                method->second.signature == "()V") {
-                if (!object_type || !object_type->starts_with('L') ||
-                    !object_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV input-map receiver is invalid");
-                    return false;
-                }
-                input_map_provider_initialized_ = true;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/core/AppNotRespondingTaskProcessor" &&
-                method->second.name == "scheduleTaskOnUiThread" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(
-                        call_error,
-                        "guest JNI CallVoidMethodV AppNotRespondingTaskProcessor receiver is invalid");
-                    return false;
-                }
-                // The native host has no Android UI looper. Preserve the
-                // validated request so a Win32 main-thread scheduler can
-                // consume it without claiming that the task already ran.
-                app_not_responding_ui_task_requested_ = true;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/core/AppNotRespondingTaskProcessor" &&
-                method->second.name == "setActive" &&
-                method->second.signature == "(Z)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(
-                        call_error,
-                        "guest JNI CallVoidMethodV AppNotRespondingTaskProcessor.setActive receiver is invalid");
-                    return false;
-                }
-                std::uint64_t active = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &active,
-                                              call_error))
-                    return false;
-                if (active > 1) {
-                    SetError(
-                        call_error,
-                        "guest JNI CallVoidMethodV AppNotRespondingTaskProcessor.setActive argument is not boolean");
-                    return false;
-                }
-                // This is local task-processor lifecycle state. It neither
-                // creates an Android UI looper nor delivers guest work
-                // reentrantly from the native Windows host.
-                app_not_responding_task_processor_active_ = active != 0;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/AdsPlatformAbstraction" &&
-                method->second.name == "setActivity" &&
-                method->second.signature ==
-                    "(Landroid/app/Activity;)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV AdsPlatformAbstraction.setActivity receiver is invalid");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                if (activity == 0) {
-                    ads_platform_activity_identity_.reset();
+                if(name=="runOnUiThread" && sig=="(Ljava/lang/Runnable;)V") {
+                    const auto proxy=proxy_handle(arg(0),"java/lang/Runnable");
+                    if (!proxy||pending_ui_tasks_.size()>=kQueueLimit)
+                        return fail("Activity.runOnUiThread runnable is invalid or queue is full");
+                    pending_ui_tasks_.push_back(PendingUiTask{*proxy,UiTaskReadyAt(0)});
                     return finish();
                 }
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                const std::optional<std::uint64_t> activity_identity =
-                    ReferenceIdentityLocked(activity);
-                if (!activity_type || !activity_identity ||
-                    !activity_type->starts_with('L') ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV AdsPlatformAbstraction.setActivity argument is invalid");
-                    return false;
-                }
-                ads_platform_activity_identity_ = *activity_identity;
-                return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/AdsPlatformAbstraction" &&
-                method->second.name == "initNetworkListener" &&
-                method->second.signature == "(J)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV AdsPlatformAbstraction.initNetworkListener receiver is invalid");
-                    return false;
+            if (cls=="com/king/core/AppNotRespondingTaskProcessor") {
+                if (name=="scheduleTaskOnUiThread" && sig=="()V") {
+                    app_not_responding_ui_task_requested_=true; return finish();
                 }
-                std::uint64_t native_pointer = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_pointer, call_error))
-                    return false;
-                if (native_pointer == 0) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV AdsPlatformAbstraction.initNetworkListener pointer is invalid");
-                    return false;
+                if (name=="setActive" && sig=="(Z)V") {
+                    if(arg(0)>1) return fail("setActive argument is not boolean");
+                    app_not_responding_task_processor_active_=arg(0)!=0; return finish();
                 }
-                // Preserve the guest correlation value for a future local
-                // Win32 network-change adapter. Do not contact an external
-                // service or fabricate a network callback here.
-                ads_network_listener_native_pointer_ = native_pointer;
-                return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/AdsPlatformAbstraction" &&
-                method->second.name == "uninit" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV AdsPlatformAbstraction.uninit receiver is invalid");
-                    return false;
+            // These SDK-facing states are local request/correlation metadata.
+            // No external service, connection, delivery or permission is
+            // fabricated; exact disconnect/cancel clears only local state.
+            if(cls=="com/king/abm/internal/AdsPlatformAbstraction") {
+                if(name=="setActivity" && sig=="(Landroid/app/Activity;)V") {
+                    if (!arg(0)) {ads_platform_activity_identity_.reset(); return finish();}
+                    const auto id=ReferenceIdentityLocked(arg(0));
+                    if(!id) return fail("setActivity argument is invalid");
+                    ads_platform_activity_identity_=*id; return finish();
                 }
-                // Native Windows owns no Android Ads SDK lifecycle. Clear
-                // the two locally recorded adapter values without inventing
-                // a network listener or SDK callback.
-                ads_platform_activity_identity_.reset();
-                ads_network_listener_native_pointer_.reset();
-                return finish();
+                if(name=="initNetworkListener" && sig=="(J)V") {
+                    if(!arg(0)) return fail("initNetworkListener pointer is invalid");
+                    ads_network_listener_native_pointer_=arg(0); return finish();
+                }
+                if(name=="uninit" && sig=="()V") {
+                    ads_platform_activity_identity_.reset(); ads_network_listener_native_pointer_.reset(); return finish();
+                }
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/abm/internal/Http" &&
-                method->second.name == "resetHttpInstance" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Ads Http.resetHttpInstance receiver is invalid");
-                    return false;
-                }
-                // The ABM Android HTTP singleton has no native-Windows
-                // counterpart. Record its validated reset separately from
-                // the local com/king/http/HttpManager task model.
-                ads_http_reset_requested_ = true;
-                return finish();
+            if(cls=="com/king/abm/internal/Http" && name=="resetHttpInstance" && sig=="()V") {
+                ads_http_reset_requested_=true; return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/google/billing/GoogleBillingLibGlue" &&
-                method->second.name == "connect" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV GoogleBillingLibGlue.connect receiver is invalid");
-                    return false;
-                }
-                // There is no Google Play Billing service on native Windows.
-                // Record the request without claiming a connection or
-                // fabricating purchase callbacks.
-                google_billing_connect_requested_ = true;
-                return finish();
+            if(cls=="com/king/google/billing/GoogleBillingLibGlue" && sig=="()V" &&
+                (name=="connect"||name=="disconnect")) {
+                google_billing_connect_requested_=name=="connect"; return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/google/billing/GoogleBillingLibGlue" &&
-                method->second.name == "disconnect" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV GoogleBillingLibGlue.disconnect receiver is invalid");
-                    return false;
-                }
-                // Native Windows has no Google Play Billing connection to
-                // tear down. Clear the locally recorded connect request so
-                // Candy can complete its real destruction sequence without
-                // fabricating a billing service or callback.
-                google_billing_connect_requested_ = false;
-                return finish();
+            if(cls=="com/king/usdk/facebook/sdk/FacebookSdkWrapper" && name=="tearDown" && sig=="(J)V") {
+                facebook_sdk_teardown_requested_=true; return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/facebook/sdk/FacebookSdkWrapper" &&
-                method->second.name == "tearDown" &&
-                method->second.signature == "(J)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV FacebookSdkWrapper.tearDown receiver is invalid");
-                    return false;
+            if(cls=="com/king/usdk/braze/BrazeAndroidModule") {
+                if(name=="configure" && sig=="(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;ZIZI)V") {
+                    BrazeConfiguration config{};
+                    constexpr std::array<std::size_t,5> string_indices{0,1,2,4,5};
+                    for(std::size_t i=0;i<string_indices.size();++i) config.string_present[i]=arg(string_indices[i])!=0;
+                    if(arg(6)>1||arg(8)>1) return fail("Braze.configure boolean argument is invalid");
+                    config.session_timeout=jint(3); config.location_enabled=arg(6)!=0;
+                    config.trigger_interval=jint(7); config.logging_enabled=arg(8)!=0; config.log_level=jint(9);
+                    braze_configuration_=std::move(config); return finish();
                 }
-                std::uint64_t native_pointer = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_pointer, call_error))
-                    return false;
-                // Native Windows has no Facebook SDK transport to tear down.
-                // Candy legitimately passes zero when no SDK instance was
-                // created. Record the validated lifecycle request without
-                // fabricating an SDK instance or callback.
-                (void)native_pointer;
-                facebook_sdk_teardown_requested_ = true;
-                return finish();
+                if(name=="disconnectFromNativeSide" && sig=="()V") {
+                    braze_configuration_.reset(); return finish();
+                }
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/braze/BrazeAndroidModule" &&
-                method->second.name == "configure" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;ZIZI)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Braze.configure receiver is invalid");
-                    return false;
-                }
-                std::array<std::uint64_t, 10> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
-                }
-                const auto is_string_reference =
-                    [this](std::uint64_t reference) {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(reference);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return true;
-                    const auto global =
-                        global_object_references_.find(reference);
-                    return global != global_object_references_.end() &&
-                           IsStringTypeName(global->second.type);
-                };
-                BrazeConfiguration configuration{};
-                const std::array<std::size_t, 5> string_indices{
-                    0, 1, 2, 4, 5};
-                for (std::size_t index = 0; index < string_indices.size();
-                     ++index) {
-                    const std::uint64_t reference =
-                        values[string_indices[index]];
-                    configuration.string_present[index] = reference != 0;
-                    if (reference != 0 && !is_string_reference(reference)) {
-                        SetError(call_error,
-                                 "guest JNI CallVoidMethodV Braze.configure string argument is invalid");
-                        return false;
-                    }
-                }
-                const std::uint32_t location_enabled =
-                    static_cast<std::uint32_t>(values[6]);
-                const std::uint32_t logging_enabled =
-                    static_cast<std::uint32_t>(values[8]);
-                if (location_enabled > 1 || logging_enabled > 1) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Braze.configure boolean argument is invalid");
-                    return false;
-                }
-                configuration.session_timeout = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(values[3]));
-                configuration.location_enabled = location_enabled != 0;
-                configuration.trigger_interval = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(values[7]));
-                configuration.logging_enabled = logging_enabled != 0;
-                configuration.log_level = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(values[9]));
-                // Preserve non-secret request metadata for diagnostics.
-                // Native Windows intentionally has no external Braze
-                // transport, so this does not contact or enable a service.
-                braze_configuration_ = std::move(configuration);
-                return finish();
+            if(cls=="com/king/usdk/notificationtokenprovider/NotificationTokenProviderModule" &&
+                name=="disconnectFromNativeSide" && sig=="()V") {
+                notification_token_provider_disconnected_=true; return finish();
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/braze/BrazeAndroidModule" &&
-                method->second.name == "disconnectFromNativeSide" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV Braze.disconnectFromNativeSide receiver is invalid");
-                    return false;
-                }
-                // No external Braze service is connected on native Windows.
-                // Clear only the validated local adapter configuration so
-                // Candy's explicit destruction sequence remains idempotent
-                // at the guest-process boundary.
-                braze_configuration_.reset();
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/notificationtokenprovider/NotificationTokenProviderModule" &&
-                method->second.name == "disconnectFromNativeSide" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV NotificationTokenProviderModule.disconnectFromNativeSide receiver is invalid");
-                    return false;
-                }
-                // Native Windows has no Google Play token provider or push
-                // transport. Record the exact validated lifecycle boundary
-                // without fabricating a token, service, or callback.
-                notification_token_provider_disconnected_ = true;
-                return finish();
-            }
-            const bool is_push_notification_module =
-                method->second.class_type ==
-                "com/king/usdk/braze/pushnotification/NotificationModule";
-            const bool is_local_notification_module =
-                method->second.class_type ==
-                "com/king/usdk/localnotification/LocalNotificationModule";
-            if (backend_ == nullptr &&
-                (is_push_notification_module ||
-                 is_local_notification_module) &&
-                method->second.name == "cancelAllNotifications" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV NotificationModule.cancelAllNotifications receiver is invalid");
-                    return false;
-                }
-                // There is no native Windows push-notification transport.
-                // Record the cancellation request without claiming a remote
-                // service or fabricating a callback.
-                if (is_push_notification_module)
-                    notification_cancel_all_requested_ = true;
-                else
-                    local_notification_cancel_all_requested_ = true;
-                return finish();
-            }
-            if (backend_ == nullptr && is_push_notification_module &&
-                method->second.name == "disconnectFromNativeSide" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV NotificationModule.disconnectFromNativeSide receiver is invalid");
-                    return false;
-                }
-                // Native Windows owns no Braze push-notification transport.
-                // Clear only the local cancellation state recorded above.
-                notification_cancel_all_requested_ = false;
-                return finish();
-            }
-            if (backend_ == nullptr && is_local_notification_module &&
-                method->second.name == "disconnectFromNativeSide" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV LocalNotificationModule.disconnectFromNativeSide receiver is invalid");
-                    return false;
-                }
-                // Native Windows owns no Android local-notification adapter.
-                // Clear only the validated local cancellation and schedule
-                // metadata without delivering or cancelling a host alert.
-                local_notification_cancel_all_requested_ = false;
-                local_notification_schedule_.reset();
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/localnotification/LocalNotificationModule" &&
-                method->second.name == "scheduleLocalNotification" &&
-                method->second.signature ==
-                    "(IJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV LocalNotificationModule.scheduleLocalNotification receiver is invalid");
-                    return false;
-                }
-                std::array<std::uint64_t, 10> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
-                }
-                const auto is_string_reference =
-                    [this](std::uint64_t reference) {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(reference);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return true;
-                    const auto global =
-                        global_object_references_.find(reference);
-                    return global != global_object_references_.end() &&
-                           IsStringTypeName(global->second.type);
-                };
-                LocalNotificationSchedule schedule{};
-                schedule.first_integer = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(values[0]));
-                schedule.long_value = static_cast<std::int64_t>(values[1]);
-                for (std::size_t index = 0;
-                     index < schedule.string_present.size(); ++index) {
-                    const std::uint64_t reference = values[index + 2];
-                    schedule.string_present[index] = reference != 0;
-                    if (reference != 0 && !is_string_reference(reference)) {
-                        SetError(call_error,
-                                 "guest JNI CallVoidMethodV LocalNotificationModule.scheduleLocalNotification string argument is invalid");
-                        return false;
-                    }
-                }
-                schedule.final_integer = static_cast<std::int32_t>(
-                    static_cast<std::uint32_t>(values[9]));
-                // Preserve only non-sensitive request metadata. No Windows
-                // notification is claimed until a real local adapter exists.
-                local_notification_schedule_ = schedule;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/usdk/cloudstorage/CloudStorage" &&
-                method->second.name == "ClearKey" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV CloudStorage.ClearKey "
-                             "receiver is invalid");
-                    return false;
-                }
-                std::uint64_t key_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error))
-                    return false;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key_reference);
-                const auto global_key =
-                    global_object_references_.find(key_reference);
-                if ((local_key == object_references_.end() &&
-                     global_key == global_object_references_.end()) ||
-                    (local_key != object_references_.end()
-                         ? local_key->second.type
-                         : global_key->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV CloudStorage.ClearKey "
-                             "key is not a string reference");
-                    return false;
-                }
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com/king/http/HttpManager" &&
-                method->second.name == "addHeader" &&
-                method->second.signature ==
-                    "(Lcom/king/http/HttpHeaders;Ljava/lang/String;Ljava/lang/String;)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.addHeader "
-                             "receiver is invalid");
-                    return false;
-                }
-                std::array<std::uint64_t, 3> argument_references{};
-                for (std::size_t index = 0;
-                     index < argument_references.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(
-                            address_space_, (*registers)[3],
-                            &argument_references[index], call_error, index))
-                        return false;
-                }
-                const std::optional<std::string_view> headers_type =
-                    ObjectTypeLocked(argument_references[0]);
-                const std::optional<std::uint64_t> headers_identity =
-                    ReferenceIdentityLocked(argument_references[0]);
-                if (!headers_identity || !headers_type ||
-                    (*headers_type != "com/king/http/HttpHeaders" &&
-                     NormalizeCompatibilityType(*headers_type) != "com/king/http/HttpHeaders")) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.addHeader "
-                             "headers object is invalid");
-                    return false;
-                }
-                const auto string_value = [this](std::uint64_t reference)
-                    -> std::optional<std::string> {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(reference);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type))
-                        return std::make_optional(local->second.string_value);
-                    const auto global =
-                        global_object_references_.find(reference);
-                    if (global != global_object_references_.end() &&
-                        IsStringTypeName(global->second.type))
-                        return std::make_optional(global->second.string_value);
-                    return std::nullopt;
-                };
-                std::optional<std::string> name = string_value(argument_references[1]);
-                std::optional<std::string> value =
-                    string_value(argument_references[2]);
-                if (!name || !value) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.addHeader "
-                             "name or value is not a string reference");
-                    return false;
-                }
-                // Preserve the Java facade's local request state. Native
-                // Windows networking remains disconnected, so this performs
-                // no network I/O and does not fabricate a response.
-                http_headers_.push_back(
-                    HttpHeaderEntry{*headers_identity, *name, *value});
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com/king/http/HttpManager" &&
-                method->second.name == "executeTask" &&
-                method->second.signature ==
-                    "(Lcom/king/http/HttpTask;)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.executeTask "
-                             "receiver is invalid");
-                    return false;
-                }
-                std::uint64_t task_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &task_reference, call_error))
-                    return false;
-                const std::optional<std::string_view> task_type =
-                    ObjectTypeLocked(task_reference);
-                const std::optional<std::uint64_t> task_identity =
-                    ReferenceIdentityLocked(task_reference);
-                const auto task = task_identity
-                                      ? http_tasks_.find(*task_identity)
-                                      : http_tasks_.end();
-                if (!task_identity || !task_type ||
-                    NormalizeCompatibilityType(*task_type) != "com/king/http/HttpTask" ||
-                    task == http_tasks_.end()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.executeTask "
-                             "task object is invalid");
-                    return false;
-                }
-                // Record the lifecycle transition without contacting a
-                // network service or fabricating a completion callback.
-                task->second.execution_requested = true;
-                RecordHttpLifecycleEventLocked(
-                    HttpLifecycleEventKind::kExecuteTask,
-                    task->second.request_id);
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com/king/http/HttpManager" &&
-                method->second.name == "cancelTask" &&
-                method->second.signature == "(J)V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.cancelTask "
-                             "receiver is invalid");
-                    return false;
-                }
-                std::uint64_t request_id = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &request_id,
-                                              call_error))
-                    return false;
-                // Record the guest's cancellation request locally. There is
-                // no Windows network operation or completion callback to
-                // cancel until a native transport is implemented.
-                last_http_cancel_request_id_ = request_id;
-                RecordHttpLifecycleEventLocked(
-                    HttpLifecycleEventKind::kCancelTask, request_id);
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com/king/http/HttpManager" &&
-                method->second.name == "shutDown" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV HttpManager.shutDown "
-                             "receiver is invalid");
-                    return false;
-                }
-                // The compatibility facade owns no native-Windows network
-                // transport. Discard its local request state without
-                // fabricating completion callbacks or contacting a service.
-                http_headers_.clear();
-                http_tasks_.clear();
-                last_http_cancel_request_id_.reset();
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/king/device/DeviceImpl" &&
-                method->second.signature == "()V" &&
-                (method->second.name == "start" ||
-                 method->second.name == "stop" ||
-                 method->second.name == "getScreenInfo")) {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV DeviceImpl receiver " +
-                                 std::string(
-                                     object_type.value_or("<unknown>")) +
-                                 " does not match declaring class " +
-                                 method->second.class_type);
-                    return false;
-                }
-                if (method->second.name == "start")
-                    device_impl_started_ = true;
-                else if (method->second.name == "stop")
-                    device_impl_started_ = false;
-                else
-                    device_screen_info_requested_ = true;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                !compatibility_.splash_removal_class.empty() &&
-                method->second.class_type ==
-                    compatibility_.splash_removal_class &&
-                method->second.name == "removeSplashScreen" &&
-                method->second.signature == "()V") {
-                if (!receiver_matches_declaring_class()) {
-                    SetError(call_error,
-                             "guest JNI CallVoidMethodV configured splash-removal receiver is invalid");
-                    return false;
-                }
-                // The native probe has no host-composited splash overlay.
-                // Track the guest's ready transition so a Win32 launcher can
-                // remove one without presenting diagnostic pixels as content.
-                platform_splash_visible_ = false;
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "com.ea.nimble.ILog" &&
-                method->second.name == "writeWithTitle" &&
-                method->second.signature ==
-                    "(ILjava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V") {
-                // Nimble's C++ components forward every engine log line into
-                // the Java logging service. The compat runtime has no Java
-                // log service; accept the line and continue. Engine progress
-                // evidence still streams through __android_log_print.
-                // Decode the va_list (priority, tag, message, args) and echo
-                // the message so the Nimble channel doubles as the engine's
-                // boot log — it names whatever the startup is waiting on.
-                // AAPCS64 va_list is a struct: __stack, __gr_top, __vr_top,
-                // __gr_offs, __vr_offs. Integer/pointer varargs live at
-                // __gr_top+__gr_offs while __gr_offs is negative, else at
-                // __stack.
-                {
-                    static std::size_t nimble_log_echoes = 0;
-                    if (nimble_log_echoes < 400) {
-                        ++nimble_log_echoes;
-                        std::array<std::uint64_t, 4> list_header{};
-                        if ((*registers)[3] != 0 &&
-                            address_space_->Read((*registers)[3],
-                                                 list_header.data(),
-                                                 sizeof(list_header))) {
-                            const std::uint64_t stack_base = list_header[0];
-                            const std::int32_t gr_offs = static_cast<
-                                std::int32_t>(list_header[3]);
-                            std::array<std::uint64_t, 4> log_args{};
-                            const std::uint64_t source =
-                                gr_offs < 0
-                                    ? list_header[1] +
-                                          static_cast<std::uint64_t>(
-                                              gr_offs)
-                                    : stack_base;
-                            const bool decoded =
-                                address_space_->Read(source, log_args.data(),
-                                                     sizeof(log_args));
-                            if (decoded) {
-                                const auto read_string =
-                                    [&](std::uint64_t ref,
-                                        std::string* out) {
-                                        const auto found =
-                                            object_references_.find(ref);
-                                        if (found == object_references_.end()) {
-                                            const auto global_found =
-                                                global_object_references_.find(
-                                                    ref);
-                                            if (global_found ==
-                                                global_object_references_
-                                                    .end())
-                                                return false;
-                                            *out = global_found->second
-                                                       .string_value;
-                                            return true;
-                                        }
-                                        *out = found->second.string_value;
-                                        return true;
-                                    };
-                                std::string tag;
-                                std::string message;
-                                read_string(log_args[1], &tag);
-                                read_string(log_args[2], &message);
-                                std::fprintf(stderr,
-                                             "ISOMR_NIMBLE_LOG tag=%s %s\n",
-                                             tag.c_str(), message.c_str());
-                                std::fflush(stderr);
-                            }
-                        }
-                    }
-                }
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.signature == "()V" &&
-                ((method->second.name == "OnLifeCycleFocusGained" ||
-                  method->second.name == "OnLifeCycleFocusLost") &&
-                 NormalizeCompatibilityType(method->second.class_type)
-                     .starts_with("com/ea/blast/"))) {
-                // Blast delegates deliver activity focus transitions to
-                // their handlers. Without device sensors there is no
-                // orientation state to update; accept the notification.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/view/Choreographer" &&
-                method->second.name == "postFrameCallback" &&
-                method->second.signature ==
-                    "(Landroid/view/Choreographer$FrameCallback;)V") {
-                // Real Choreographer queues the FrameCallback to fire once on
-                // the next vsync then drops it. Preserve the JNIBridge proxy
-                // handle so the launcher's vsync pump delivers doFrame(J)V
-                // exactly once per post — consuming the callback stops the
-                // guest's re-post loop instead of stubbing it away.
-                std::uint64_t callback = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &callback,
-                                              call_error))
-                    return false;
-                const std::optional<std::uint64_t> callback_identity =
-                    ReferenceIdentityLocked(callback);
-                const auto proxy =
-                    callback_identity
-                        ? interface_proxies_.find(*callback_identity)
-                        : interface_proxies_.end();
-                constexpr std::size_t kMaximumPendingFrameCallbacks = 4096;
-                if (proxy != interface_proxies_.end() &&
-                    pending_frame_callbacks_.size() <
-                        kMaximumPendingFrameCallbacks) {
-                    pending_frame_callbacks_.push_back(
-                        {callback, proxy->second.native_handle});
-                }
-                return finish();
-            }
-            std::fprintf(stderr, "ISOMR_VOIDV candidate class=%s name=%s sig=%s\n",
-                         method->second.class_type.c_str(),
-                         method->second.name.c_str(),
-                         method->second.signature.c_str());
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "setToStringStore" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/lang/String;)V") {
-                // The engine registers named values with the Java platform
-                // service (storage paths and similar); keep them so the
-                // matching getFromStringStore lookups resolve.
-                std::uint64_t key_reference = 0;
-                std::uint64_t value_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &key_reference, call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &value_reference, call_error,
-                                              1)) {
-                    return false;
-                }
-                const auto resolve_string = [&](std::uint64_t reference,
-                                                std::string* out) {
-                    const auto local =
-                        FindOwnedLocalObjectReferenceLocked(reference);
-                    if (local != object_references_.end() &&
-                        IsStringTypeName(local->second.type)) {
-                        *out = local->second.string_value;
-                        return true;
-                    }
-                    const auto global =
-                        global_object_references_.find(reference);
-                    if (global != global_object_references_.end() &&
-                        IsStringTypeName(global->second.type)) {
-                        *out = global->second.string_value;
-                        return true;
-                    }
-                    return false;
-                };
-                std::string key;
-                std::string value;
-                if (key_reference == 0 || value_reference == 0 ||
-                    !resolve_string(key_reference, &key) ||
-                    !resolve_string(value_reference, &value)) {
+            const bool push=cls=="com/king/usdk/braze/pushnotification/NotificationModule";
+            const bool local=cls=="com/king/usdk/localnotification/LocalNotificationModule";
+            if((push||local)&&sig=="()V") {
+                if(name=="cancelAllNotifications") {
+                    if(push) notification_cancel_all_requested_=true;
+                    else local_notification_cancel_all_requested_=true;
                     return finish();
                 }
-                compat_string_store_[key] = value;
-                std::fprintf(stderr,
-                             "ISOMR_STRING_STORE set key=%s value=%s\n",
-                             key.c_str(), value.c_str());
-                std::fflush(stderr);
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/gluads/GluAdsNativeBridge" &&
-                method->second.name == "setAdvertisingListener" &&
-                method->second.signature == "()V") {
-                // The compat runtime presents no ads surface, so there is
-                // no advertising listener to attach.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                object_type &&
-                ReceiverClassMatches(std::string(*object_type),
-                                     "com/ea/nimble/tracking/ITracking")) {
-                // Nimble telemetry surfaces (ITracking) report nowhere in
-                // the compat runtime; every tracking call is acknowledged
-                // and dropped.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                (NormalizeCompatibilityType(method->second.class_type)
-                         .rfind("com/glu/plugins/gluanalytics/", 0) == 0 ||
-                 (object_type &&
-                  NormalizeCompatibilityType(std::string(*object_type))
-                          .rfind("com/glu/plugins/gluanalytics/", 0) == 0))) {
-                // The createAnalytics factory hands back compat dummy plugin
-                // objects whose reporting methods are fire-and-forget. The
-                // compat runtime has no Glu analytics transport, so every
-                // call on the package is acknowledged and dropped rather
-                // than aborting the caller on an unimplemented signature.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "setValue" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/io/Serializable;)V") {
-                // The compat Persistence dummy stores nothing; writes are
-                // acknowledged and dropped.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "writeProperties" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;[Ljava/lang/String;)V") {
-                // Property persistence is the write side of the handled
-                // readProperties; the compat runtime keeps nothing, and
-                // the consent flow only checks that the call succeeds.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "requestCMPConsentInfo" &&
-                method->second.signature ==
-                    "(JLandroid/app/Activity;)V") {
-                // CMP consent request: the game passes a native callback
-                // pointer (jlong) that Java's side hands back through the
-                // onRequestCMPConsentInfoComplete export, which
-                // dereferences it directly. Capture the handle for the
-                // launcher loop to complete immediately with
-                // consent-known=1; acking silently would park the flow.
-                std::uint64_t handle = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &handle,
-                                              call_error, 0))
-                    return false;
-                pending_consent_completions_.emplace_back(false, handle);
-                std::fprintf(stderr,
-                             "ISOMR_CMP_REQUEST captured handle=%llx\n",
-                             static_cast<unsigned long long>(handle));
-                std::fflush(stderr);
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "showCMPConsentForm" &&
-                method->second.signature ==
-                    "(JLandroid/app/Activity;ZZ)V") {
-                // CMP consent-form display: same native-callback-pointer
-                // pattern as requestCMPConsentInfo; complete it with
-                // onShowCMPConsentFormComplete from the launcher loop.
-                std::uint64_t handle = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &handle,
-                                              call_error, 0))
-                    return false;
-                pending_consent_completions_.emplace_back(true, handle);
-                std::fprintf(stderr,
-                             "ISOMR_CMP_FORM captured handle=%llx\n",
-                             static_cast<unsigned long long>(handle));
-                std::fflush(stderr);
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "registerApplicationEvent" &&
-                method->second.signature == "()V") {
-                // Application-event registration targets the Glu analytics
-                // service, which the compat runtime does not run.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "scheduleEvent" &&
-                method->second.signature == "(JJ)V") {
-                // The game asks Java to schedule a timer callback
-                // (AndroidPlatform.scheduleEvent(delay, id)) and blocks
-                // progress on the matching onTimerEvent callback. The
-                // compat runtime has no Java handler thread, so capture
-                // the event for the launcher loop to fire back into the
-                // guest export instead of acknowledging it silently.
-                // Match on method identity alone and log the declaring
-                // class so an unexpected source stays visible; the
-                // receiver is the host activity object rather than an
-                // AndroidPlatform instance.
-                std::array<std::uint64_t, 2> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
+                if(name=="disconnectFromNativeSide") {
+                    if(push) notification_cancel_all_requested_=false;
+                    else {local_notification_cancel_all_requested_=false; local_notification_schedule_.reset();}
+                    return finish();
                 }
-                pending_scheduled_events_.push_back(values);
-                std::fprintf(stderr,
-                             "ISOMR_SCHEDULE_EVENT captured class=%s "
-                             "a0=%llu a1=%llu\n",
-                             method->second.class_type.c_str(),
-                             static_cast<unsigned long long>(values[0]),
-                             static_cast<unsigned long long>(values[1]));
-                std::fflush(stderr);
-                return finish();
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                method->second.name == "VerifyUrlLaunch" &&
-                method->second.signature == "()V") {
-                // The compat runtime launches no URLs; the verification
-                // callback has nothing to reject.
-                return finish();
+            if(local&&name=="scheduleLocalNotification" &&
+               sig=="(IJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V") {
+                LocalNotificationSchedule schedule{}; schedule.first_integer=jint(0);
+                schedule.long_value=static_cast<std::int64_t>(arg(1));
+                for(std::size_t i=0;i<schedule.string_present.size();++i) schedule.string_present[i]=arg(i+2)!=0;
+                schedule.final_integer=jint(9); local_notification_schedule_=schedule; return finish();
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                method->second.name == "RegisterApplicationForNotifications" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;)V") {
-                // There is no Google Play services or notification transport
-                // on native Windows, so application registration records
-                // nothing (consistent with the token-provider handlers).
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                (method->second.name ==
-                     "NotifyPendingStartupPushNotifications" ||
-                 method->second.name ==
-                     "NotifyPendingStartupLocalNotifications") &&
-                method->second.signature == "(JJ)V") {
-                // No push or local notification transport exists to have
-                // queued startup notifications; the delivery walk has
-                // nothing to deliver.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/ViewAndroidDelegate" &&
-                method->second.name == "SetViewFrame" &&
-                method->second.signature ==
-                    "(ILjava/lang/Object;IIIIZ)V") {
-                // Blast asks the Android view hierarchy to place a native
-                // surface view. The compat runtime renders through the host
-                // window surface directly; there is no view hierarchy to
-                // position, so acknowledge the frame assignment.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.signature == "(Z)V" &&
-                (method->second.name == "SetEnabled" ||
-                 method->second.name == "UserSetVisible") &&
-                NormalizeCompatibilityType(method->second.class_type)
-                    .starts_with("com/ea/blast/") &&
-                NormalizeCompatibilityType(method->second.class_type)
-                    .ends_with("AndroidDelegate")) {
-                // Delegate enable/disable switches toggle hardware-backed
-                // polling the compat runtime does not perform; the virtual
-                // keyboard has no soft-input surface to show or hide.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.signature == "(I)V" &&
-                method->second.name == "SetStdOrientation" &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/DisplayAndroidDelegate") {
-                // The engine echoes the reported orientation back; there is
-                // no display service to notify.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "StartTracing" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                // Profiling trace start: no-op in the compat runtime.
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "StopTracing" &&
-                method->second.signature == "()V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "Graphics_GetScreenSizeInPixels" &&
-                method->second.signature == "([I)V") {
-                // The engine asks the surface view to fill an int array
-                // with the pixel size; the compat surface is 1280x720.
-                std::array<std::uint8_t, 16> va{};
-                if ((*registers)[3] != 0 &&
-                    address_space_->Read((*registers)[3], va.data(),
-                                         va.size())) {
-                    std::uint64_t array_ref = 0;
-                    std::memcpy(&array_ref, va.data(), sizeof(array_ref));
-                    const std::uint32_t dimensions[] = {1280, 720};
-                    (void)armr_arrays_input(arrays_.get(), array_ref, 4,
-                                            dimensions, sizeof(dimensions), 1);
+            if(cls=="com/king/http/HttpManager") {
+                if(name=="addHeader" && sig=="(Lcom/king/http/HttpHeaders;Ljava/lang/String;Ljava/lang/String;)V") {
+                    const auto id=ReferenceIdentityLocked(arg(0));
+                    if(!arg(0)||!id) return fail("HttpManager.addHeader headers object is invalid");
+                    const auto header=copy_string(arg(1)),value=copy_string(arg(2));
+                    if(!header||!value) return fail("HttpManager.addHeader name or value is not a string reference");
+                    http_headers_.push_back(HttpHeaderEntry{*id,*header,*value}); return finish();
                 }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.signature == "()V" &&
-                (method->second.name == "OnLifeCycleFocusGained" ||
-                 method->second.name == "OnLifeCycleFocusLost") &&
-                NormalizeCompatibilityType(method->second.class_type)
-                    .starts_with("com/ea/blast/")) {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                (method->second.name == "SetEnabled" ||
-                 method->second.name == "UserSetVisible") &&
-                method->second.signature == "(Z)V" &&
-                NormalizeCompatibilityType(method->second.class_type)
-                    .starts_with("com/ea/blast/") &&
-                NormalizeCompatibilityType(method->second.class_type)
-                    .ends_with("AndroidDelegate")) {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/DisplayAndroidDelegate" &&
-                method->second.name == "SetStdOrientation" &&
-                method->second.signature == "(I)V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                method->second.name == "VerifyUrlLaunch" &&
-                method->second.signature == "()V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                method->second.name == "RegisterApplicationForNotifications" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;)V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/NotificationAndroid" &&
-                (method->second.name ==
-                     "NotifyPendingStartupPushNotifications" ||
-                 method->second.name ==
-                     "NotifyPendingStartupLocalNotifications") &&
-                method->second.signature == "(JJ)V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ea/blast/ViewAndroidDelegate" &&
-                method->second.name == "SetViewFrame" &&
-                method->second.signature ==
-                    "(ILjava/lang/Object;IIIIZ)V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "setToStringStore" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/lang/String;)V") {
-                return finish();
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/hardware/display/DisplayManager" &&
-                method->second.name == "registerDisplayListener" &&
-                method->second.signature ==
-                    "(Landroid/hardware/display/DisplayManager$DisplayListener;"
-                    "Landroid/os/Handler;)V") {
-                // Real Android fires onDisplayAdded for existing displays as
-                // soon as the listener registers. Swappy's
-                // SwappyDisplayManager relies on that callback to learn the
-                // refresh period; without it the frame pacer keeps a zero
-                // interval and its deadline catch-up loop spins forever.
-                // Capture the listener proxy so the launcher can deliver the
-                // refresh-period notification.
-                std::uint64_t listener = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &listener, call_error)) {
-                    const std::optional<std::uint64_t> listener_identity =
-                        ReferenceIdentityLocked(listener);
-                    const auto proxy =
-                        listener_identity
-                            ? interface_proxies_.find(*listener_identity)
-                            : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end()) {
-                        display_listeners_.push_back(
-                            {listener, proxy->second.native_handle});
-                    }
+                if(name=="executeTask" && sig=="(Lcom/king/http/HttpTask;)V") {
+                    const auto id=ReferenceIdentityLocked(arg(0));
+                    auto task=id?http_tasks_.find(*id):http_tasks_.end();
+                    if(task==http_tasks_.end()) return fail("HttpManager.executeTask task object is invalid");
+                    task->second.execution_requested=true;
+                    RecordHttpLifecycleEventLocked(HttpLifecycleEventKind::kExecuteTask,task->second.request_id);
+                    return finish();
                 }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.name == "requestConsentInfoUpdate") {
-                // UMP consent: consent is already OBTAINED, so the update
-                // succeeds immediately — deliver
-                // ConsentInformation$OnConsentInfoUpdateSuccessListener
-                // .onConsentInfoUpdateSuccess() through the UI-task pump.
-                // Args: (activity, params, successListener, failureListener).
-                std::uint64_t success_listener = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &success_listener, call_error,
-                                             2)) {
-                    const std::optional<std::uint64_t> listener_identity =
-                        ReferenceIdentityLocked(success_listener);
-                    const auto proxy =
-                        listener_identity
-                            ? interface_proxies_.find(*listener_identity)
-                            : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end() &&
-                        pending_ui_tasks_.size() < 1024) {
-                        PendingUiTask task{};
-                        task.native_handle = proxy->second.native_handle;
-                        task.ready_at = UiTaskReadyAt(0);
-                        task.dispatch_class =
-                            "com/google/android/ump/"
-                            "ConsentInformation$"
-                            "OnConsentInfoUpdateSuccessListener";
-                        task.dispatch_name = "onConsentInfoUpdateSuccess";
-                        task.dispatch_signature = "()V";
-                        task.argument_reference = 0;
-                        pending_ui_tasks_.push_back(std::move(task));
-                        if (call_error != nullptr)
-                            *call_error =
-                                "trace:jni-consent-update-queued";
-                    }
+                if(name=="cancelTask" && sig=="(J)V") {
+                    last_http_cancel_request_id_=arg(0);
+                    RecordHttpLifecycleEventLocked(HttpLifecycleEventKind::kCancelTask,arg(0));
+                    return finish();
                 }
-                (*registers)[0] = 0;
-                return true;
+                if(name=="shutDown" && sig=="()V") {
+                    http_headers_.clear();http_tasks_.clear();last_http_cancel_request_id_.reset();return finish();
+                }
             }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/os/Message" &&
-                method->second.name == "sendToTarget" &&
-                method->second.signature == "()V") {
-                // Unity's SwappyDisplayManager wakes its handler thread with
-                // handler.obtainMessage(0).sendToTarget(); the message exists
-                // only to schedule the Callback's handleMessage, which runs
-                // the queued native task that releases the render thread.
-                const std::optional<std::uint64_t> identity =
-                    ReferenceIdentityLocked((*registers)[1]);
-                const auto callback =
-                    identity ? message_callbacks_.find(*identity)
-                             : message_callbacks_.end();
-                if (callback != message_callbacks_.end() &&
-                    pending_ui_tasks_.size() < 1024) {
-                    PendingUiTask task{};
-                    task.native_handle = callback->second;
-                    task.ready_at = UiTaskReadyAt(0);
-                    task.dispatch_class = "android/os/Handler$Callback";
-                    task.dispatch_name = "handleMessage";
-                    task.dispatch_signature =
-                        "(Landroid/os/Message;)Z";
-                    task.argument_reference = (*registers)[1];
+            if(cls=="com/king/device/DeviceImpl" && sig=="()V") {
+                if(name=="start"){device_impl_started_=true;return finish();}
+                if(name=="stop"){device_impl_started_=false;return finish();}
+                if(name=="getScreenInfo"){device_screen_info_requested_=true;return finish();}
+            }
+            if(!compatibility_.splash_removal_class.empty() &&
+               cls==NormalizeCompatibilityType(compatibility_.splash_removal_class) &&
+               name=="removeSplashScreen" && sig=="()V") {
+                platform_splash_visible_=false; return finish();
+            }
+            if(cls=="com/ea/nimble/ILog" && name=="writeWithTitle" &&
+               sig=="(ILjava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V") {
+                const auto tag=copy_string(arg(1)),message=copy_string(arg(2));
+                if(!tag||!message) return fail("Nimble log message is invalid");
+                // Normal local app logging, with a bounded diagnostic prefix.
+                static std::atomic<unsigned> log_count{0};
+                if(log_count.fetch_add(1,std::memory_order_relaxed)<400)
+                    std::fprintf(stderr,"ISOMR_NIMBLE_LOG tag=%.128s %.1024s\n",tag->c_str(),message->c_str());
+                return finish();
+            }
+            if(cls=="csdk/glucentralservices/util/AndroidPlatform") {
+                if(name=="setToStringStore" && sig=="(Ljava/lang/String;Ljava/lang/String;)V") {
+                    const auto key=copy_string(arg(0)),value=copy_string(arg(1));
+                    if(!key||!value) return fail("JNI local string-store input is invalid");
+                    compat_string_store_[*key]=*value;return finish();
+                }
+                if(name=="scheduleEvent" && sig=="(JJ)V") {
+                    if(pending_scheduled_events_.size()>=kQueueLimit)
+                        return fail("native timer queue is full");
+                    pending_scheduled_events_.push_back({arg(0),arg(1)});return finish();
+                }
+            }
+            if(cls=="android/view/Choreographer" && name=="postFrameCallback" &&
+               sig=="(Landroid/view/Choreographer$FrameCallback;)V") {
+                const auto proxy=proxy_handle(arg(0),"android/view/Choreographer$FrameCallback");
+                if(!proxy||pending_frame_callbacks_.size()>=4096)
+                    return fail("Choreographer callback is invalid or queue is full");
+                pending_frame_callbacks_.push_back({arg(0),*proxy});return finish();
+            }
+            if(cls=="android/hardware/display/DisplayManager" && name=="registerDisplayListener" &&
+               sig=="(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V") {
+                const auto proxy=proxy_handle(arg(0),"android/hardware/display/DisplayManager$DisplayListener");
+                if(!proxy||display_listeners_.size()>=kQueueLimit)
+                    return fail("DisplayManager listener is invalid or queue is full");
+                // Only the existing no-Handler native notification path.
+                if(arg(1)!=0) return fail("DisplayManager custom Handler is unsupported");
+                display_listeners_.push_back({arg(0),*proxy});return finish();
+            }
+            if(cls=="com/google/android/ump/ConsentInformation" && name=="requestConsentInfoUpdate" &&
+               sig=="(Landroid/app/Activity;Lcom/google/android/ump/ConsentRequestParameters;Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateSuccessListener;Lcom/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener;)V") {
+                constexpr std::string_view success_type="com/google/android/ump/ConsentInformation$OnConsentInfoUpdateSuccessListener";
+                constexpr std::string_view failure_type="com/google/android/ump/ConsentInformation$OnConsentInfoUpdateFailureListener";
+                if(arg(2)&&!proxy_handle(arg(2),success_type))
+                    return fail("invalid consent success listener reference");
+                const auto failure=proxy_handle(arg(3),failure_type);
+                if(!failure||pending_ui_tasks_.size()>=kQueueLimit) {
+                    if(!armr_local_throw(locals_.get(),Attachment(),JniText("java/lang/UnsupportedOperationException"),
+                            JniText("No consent service or available failure callback"),0))
+                        return fail("could not record unavailable consent service");
+                    MirrorPendingExceptionLocked();return finish();
+                }
+                // The immutable offline diagnostic outlives the requesting
+                // frame. No success callback or advertising consent.
+                if(!offline_consent_error_) {
+                    constexpr std::string_view ty="Lcom/google/android/ump/FormError;";
+                    const auto ref=AllocateCompatibilityReference(heap_,CompatibilityReferenceKind::kObject,ty,{},error);
+                    if(!ref) return false;
+                    global_object_references_.emplace(ref,GlobalObjectReference{ref,0,std::string(ty),{},0});
+                    offline_consent_error_=ref;
+                }
+                PendingUiTask task{};
+                task.native_handle=*failure;task.ready_at=UiTaskReadyAt(0);
+                task.dispatch_class=std::string(failure_type);
+                task.dispatch_name="onConsentInfoUpdateFailure";
+                task.dispatch_signature="(Lcom/google/android/ump/FormError;)V";
+                task.argument_reference=offline_consent_error_;
+                pending_ui_tasks_.push_back(std::move(task));return finish();
+            }
+            if(cls=="android/os/Message" && name=="sendToTarget" && sig=="()V") {
+                const auto id=ReferenceIdentityLocked(request.receiver);
+                const auto callback=id?message_callbacks_.find(*id):message_callbacks_.end();
+                if(callback==message_callbacks_.end()||pending_ui_tasks_.size()>=kQueueLimit)
+                    return fail("Message has no registered target or queue is full");
+                for(auto retained : queued_message_arguments_) {
+                    if(ReferenceIdentityLocked(retained)==id)
+                        return fail("Message already has a pending delivery");
+                }
+                PendingUiTask task{};task.native_handle=callback->second;task.ready_at=UiTaskReadyAt(0);
+                task.dispatch_class="android/os/Handler$Callback";task.dispatch_name="handleMessage";
+                task.dispatch_signature="(Landroid/os/Message;)Z";
+                try {
+                    pending_ui_tasks_.reserve(pending_ui_tasks_.size()+1);
+                    queued_message_arguments_.reserve(queued_message_arguments_.size()+1);
+                } catch(...) {return fail("could not reserve queued Message state");}
+                const auto retained=armr_jni_alias(refs_.get(),locals_.get(),heap_->get(),
+                    Attachment(),request.receiver,2,0);
+                if(!retained) return fail("could not retain queued Message");
+                task.argument_reference=retained;
+                try {
+                    queued_message_arguments_.insert(retained);
                     pending_ui_tasks_.push_back(std::move(task));
-                    if (call_error != nullptr)
-                        *call_error = "trace:jni-message-queued";
-                } else if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-message-miss-recv0x" +
-                        ([](std::uint64_t v) { char b[24];
-                            snprintf(b, sizeof(b), "%llx",
-                                     (unsigned long long)v);
-                            return std::string(b); })((*registers)[1]);
-                (*registers)[0] = 0;
-                return true;
-            }
-            // IntentFilter.addAction records each action on the filter's
-            // compat storage so registerReceiver can see which broadcasts
-            // the guest subscribed to.
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "android/content/IntentFilter" &&
-                method->second.name == "addAction" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                std::uint64_t action_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &action_reference, call_error))
-                    return false;
-                std::optional<std::string> action = std::nullopt;
-                const auto local_action =
-                    FindOwnedLocalObjectReferenceLocked(action_reference);
-                if (local_action != object_references_.end() &&
-                    IsStringTypeName(local_action->second.type))
-                    action = std::make_optional(local_action->second.string_value);
-                else {
-                    const auto global_action =
-                        global_object_references_.find(action_reference);
-                    if (global_action != global_object_references_.end() &&
-                        IsStringTypeName(global_action->second.type))
-                        action = std::make_optional(global_action->second.string_value);
+                } catch(...) {
+                    queued_message_arguments_.erase(retained);
+                    const auto ref=global_object_references_.find(retained);
+                    std::string ignored;
+                    if(ref!=global_object_references_.end() && heap_->Release(retained,&ignored)) {
+                        global_object_references_.erase(ref); ReclaimLocked(*id,&ignored);
+                    }
+                    return fail("could not queue retained Message");
                 }
-                if (action && !armr_refs_write(refs_.get(), (*registers)[1],
-                                                ARMR_TEXT_ACTION, JniText(*action))) {
-                    SetError(call_error, "JNI IntentFilter update failed");
-                    return false;
-                }
-                std::fprintf(stderr, "ISOMR_INTENTFILTER_ACTION '%s'\n",
-                             action ? action->c_str() : "<unresolved>");
-                std::fflush(stderr);
                 return finish();
             }
-            if (ApplyCompatOverride("void", method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                // No Java backend runs the target, so a registered but
-                // unimplemented void method is a benign no-op (acknowledged
-                // and dropped, logged as a stub note) rather than aborting
-                // the caller on an unimplemented signature.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-void-stub-" + method->second.class_type +
-                        "." + method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
+            if(scripted_jni_handler_ && !cls.starts_with("java/") && !cls.starts_with("javax/") &&
+               !cls.starts_with("android/") && !cls.starts_with("androidx/") && !cls.starts_with("com/google/")) {
+                ScriptedJniContext ctx{};
+                ctx.kind="void";ctx.class_type=method->second.class_type;
+                ctx.name=name;ctx.signature=sig;ctx.receiver=request.receiver;ctx.method_ref=request.method;
+                ctx.registers_v=regs;ctx.call_error=error;ctx.jni=this;
+                ctx.typed_arguments=values.data();ctx.typed_count=values.size();ctx.typed_instance_call=true;
+                if(error) error->clear();
+                if(scripted_jni_handler_(ctx)) return finish();
+                if(error&&!error->empty()) return false;
             }
-            if (method->second.signature != "()V") {
-                SetError(call_error,
-                         "guest JNI CallVoidMethodV class " +
-                             method->second.class_type + " method " +
-                             method->second.name + " signature " +
-                             method->second.signature +
-                             " is not supported");
-                return false;
-            }
-            if (!receiver_matches_declaring_class()) {
-                SetError(call_error,
-                         "guest JNI CallVoidMethodV receiver " +
-                             std::string(object_type.value_or("<unknown>")) +
-                             " does not match declaring class " +
-                             method->second.class_type);
-                return false;
-            }
-            const std::optional<GuestJniBackend::Handle> backend_object =
-                BackendReferenceLocked((*registers)[1]);
-            if (!backend_object || *backend_object == 0 ||
-                method->second.backend == 0 ||
-                !backend_->CallVoidMethod(*backend_object,
-                                          method->second.backend,
-                                          call_error))
-                return false;
-            return finish();
+            SetError(error,"unsupported native JNI void method "+cls+"."+name+sig);
+            return false;
         };
-    const auto call_static_object_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                std::fprintf(stderr,
-                             "ISOMR_JNI_SOBJECT_V_ARGBAD tid=%u this=%p ts=%p errno=%llx regs_null=%d env=%llx env_ok=%d cur_env=%llx argp=%llx\n",
-                             (unsigned)host::CurrentThreadId(),
-                             (void*)this,
-                             (void*)thread_state_,
-                             (unsigned long long)(
-                                 thread_state_ != nullptr
-                                     ? thread_state_->CurrentErrnoAddress()
-                                           .value_or(0)
-                                     : 0),
-                             registers == nullptr ? 1 : 0,
-                             (unsigned long long)(registers != nullptr
-                                                      ? (*registers)[0]
-                                                      : 0),
-                             (registers != nullptr &&
-                              IsCurrentEnvironment((*registers)[0]))
-                                 ? 1
-                                 : 0,
-                             (unsigned long long)CurrentEnvironmentAddress()
-                                 .value_or(0),
-                             (unsigned long long)(registers != nullptr
-                                                      ? (*registers)[3]
-                                                      : 0));
-                std::fflush(stderr);
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodV va_list is invalid");
-                return false;
+    };
+    const auto call_void_method_v = void_handler(false);
+    const auto static_object_handler = [this](bool array_form) {
+        return [this,array_form](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI static object environment"); return false;
             }
             const std::lock_guard lock(mutex_);
-            if (!IsClassReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodV class is invalid");
-                return false;
+            const auto method=method_references_.find((*regs)[2]);
+            if(method==method_references_.end() || !method->second.is_static) {
+                SetError(error,"invalid JNI static object method ID");return false;
             }
-            const auto method = method_references_.find((*registers)[2]);
-            const std::optional<std::uint64_t> class_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            // A jclass resolved via a fresh FindClass/local ref has a new
-            // reference identity even though it denotes the same class. A
-            // static method belongs to a class type, so accept the call when
-            // the passed class's type matches the registered class_type even
-            // if the identity tokens differ.
-            const std::optional<std::string_view> call_class_type =
-                ClassTypeLocked((*registers)[1]);
-            const bool class_matches =
-                method != method_references_.end() && class_identity &&
-                (method->second.class_identity == *class_identity ||
-                 (call_class_type &&
-                  ReceiverClassMatches(method->second.class_type,
-                                       *call_class_type)));
-            if (method == method_references_.end() || !class_matches ||
-                !method->second.is_static) {
-                if (backend_ == nullptr) {
-                    // No Java backend: a static object call that cannot be
-                    // dispatched returns a live synthetic Object handle so a
-                    // chained follow-up call resolves instead of re-faulting.
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_SOBJECT_STUB mid=%llx found=%d cls_id=%llx want_cls=%llx static=%d m=%s.%s%s\n",
-                                 (unsigned long long)(*registers)[2],
-                                 method != method_references_.end() ? 1 : 0,
-                                 (unsigned long long)class_identity.value_or(0),
-                                 (unsigned long long)(
-                                     method != method_references_.end()
-                                         ? method->second.class_identity
-                                         : 0),
-                                 method != method_references_.end() &&
-                                         method->second.is_static
-                                     ? 1
-                                     : 0,
-                                 method != method_references_.end()
-                                     ? method->second.class_type.c_str()
-                                     : "?",
-                                 method != method_references_.end()
-                                     ? method->second.name.c_str()
-                                     : "?",
-                                 method != method_references_.end()
-                                     ? method->second.signature.c_str()
-                                     : "?");
-                    std::fflush(stderr);
-                    const std::uint64_t reference = AllocateJniReference(
-                        heap_, true, CompatibilityReferenceKind::kObject,
-                        "Ljava/lang/Object;", {}, call_error);
-                    if (reference == 0) {
-                        (*registers)[0] = 0;
-                        return true;
-                    }
-                    object_references_.emplace(
-                        reference,
-                        ObjectReference{reference, (*registers)[2],
-                                        "Ljava/lang/Object;", {}, 0});
-                    TrackLocalReferenceLocked(reference);
-                    (*registers)[0] = reference;
-                    return true;
+            const ArmrJavaRequest request{(*regs)[2],(*regs)[1],(*regs)[3],
+                Attachment(),ARMR_JAVA_STATIC_OBJECT};
+            const auto cls=NormalizeCompatibilityType(method->second.class_type);
+            const auto& name=method->second.name;
+            const auto& sig=method->second.signature;
+            if(backend_) {
+                // Independent real JVM: only its implemented no-argument
+                // forwarder. Never match separate class loaders by name.
+                const auto identity=ReferenceIdentityLocked(request.receiver);
+                const auto backend_class=BackendReferenceLocked(request.receiver);
+                const auto ty=ReturnType(sig);
+                Aarch64VaList va{};
+                if (!array_form && !ReadGuestVaList(address_space_, request.args, &va, error)) return false;
+                if(!IsClassReferenceLocked(request.receiver)||!identity||
+                    *identity!=method->second.class_identity||!backend_class||!*backend_class||
+                    !method->second.backend||!sig.starts_with("()")||
+                    (!ty.starts_with("L")&&!ty.starts_with("["))) {
+                    SetError(error,"desktop JVM static object call shape/class is invalid");return false;
                 }
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodV method is invalid");
-                return false;
+                GuestJniBackend::Handle result=0;
+                if(!backend_->CallObjectMethod(*backend_class,method->second.backend,true,&result,error))return false;
+                if(!result){(*regs)[0]=0;return true;}
+                const auto reference=AllocateJniReference(heap_,false,CompatibilityReferenceKind::kObject,ty,{},error);
+                if(!reference){std::string ignored;backend_->DeleteLocalRef(result,&ignored);return false;}
+                object_references_.emplace(reference,ObjectReference{reference,request.method,ty,{},result});
+                TrackLocalReferenceLocked(reference);(*regs)[0]=reference;return true;
             }
-            const std::string& signature = method->second.signature;
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            if (call_error != nullptr) {
-                *call_error =
-                    "trace:jni-call-static-object-" +
-                    method->second.class_type + "." + method->second.name +
-                    signature;
+            std::uint64_t bits=0;
+            std::string type,data;
+            const int status=armr_java_static_object_call(refs_.get(),method_references_.store.get(),
+                locals_.get(),arrays_.get(),heap_->get(),address_space_->get(),
+                files_?files_->get():nullptr,request,array_form,&bits,&type,&data,ReceiveJniText);
+            if(status<0){
+                std::string ignored;ReclaimLocked(0,&ignored);
+                SetError(error,data.empty()?"invalid JNI static object call":data);return false;
             }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com.ea.nimble.bridge.NimbleCppComponentRegistrar" &&
-                method->second.name == "getComponentId" &&
-                signature == "(Lcom/ea/nimble/Component;)Ljava/lang/String;") {
-                // The registrar asks Java for each C++ component's id during
-                // setup. The Component jobject is a compat object created by
-                // the engine; derive a stable id from the object identity so
-                // every component registers under a unique (if synthetic)
-                // name and the setup walk completes.
-                std::array<std::uint64_t, 4> setup_args{};
-                if (!address_space_->Read((*registers)[3], setup_args.data(),
-                                          sizeof(setup_args))) {
-                    SetError(call_error,
-                             "guest JNI getComponentId va_list is invalid");
-                    return false;
-                }
-                const std::uint64_t component_ref = setup_args[0];
-                std::string component_type;
-                const auto found = object_references_.find(component_ref);
-                if (found != object_references_.end())
-                    component_type = found->second.type;
-                char id_text[96];
-                snprintf(id_text, sizeof(id_text), "cpp-%s-%llx",
-                         component_type.c_str(),
-                         static_cast<unsigned long long>(component_ref));
-                std::fprintf(stderr, "ISOMR_NIMBLE_COMPONENT id=%s\n",
-                             id_text);
-                std::fflush(stderr);
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kString,
-                    "Ljava/lang/String;", std::string(id_text), call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    std::string(id_text), 0});
+            if(status!=ARMR_STATIC_OBJECT_NATIVE){
+                const auto handled=FinishJavaReplyLocked(status,ARMR_JAVA_STATIC_OBJECT,bits,type,data,regs,error);
+                return handled.value_or(false);
+            }
+            if(data.size()%sizeof(std::uint64_t)||data.size()>255*sizeof(std::uint64_t)){
+                SetError(error,"invalid typed JNI static object argument vector");return false;
+            }
+            std::vector<std::uint64_t> values(data.size()/sizeof(std::uint64_t));
+            if(!values.empty())std::memcpy(values.data(),data.data(),data.size());
+            // Rust proves the exact interface/array and attached handles;
+            // the host owns the actual proxy callback correlation table.
+            const auto make_proxy=[&](std::uint64_t handle,std::vector<std::string> interfaces){
+                if(!handle||interfaces.empty()){SetError(error,"invalid proxy arguments");return false;}
+                std::string proxy_type="L"+NormalizeCompatibilityType(interfaces.front())+";";
+                const auto reference=AllocateCompatibilityReference(heap_,CompatibilityReferenceKind::kObject,proxy_type,{},error);
+                if(!reference)return false;
+                object_references_.emplace(reference,ObjectReference{reference,request.method,proxy_type,{},0});
                 TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/unity3d/player/ReflectionHelper" &&
-                method->second.name == "getFieldID" &&
-                signature ==
-                    "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)"
-                    "Ljava/lang/reflect/Field;") {
-                // ReflectionHelper.getFieldID(Class,name,sig,isStatic)
-                // reflects a declared field on the Java side. There is no
-                // Java backend, so mint a FieldReference for the requested
-                // (class,name,sig) and hand back a Field object carrying that
-                // token; FromReflectedField then resolves it to a jfieldID.
-                const auto read_string_arg =
-                    [&](std::size_t index, std::string* out) {
-                        std::uint64_t arg = 0;
-                        if (!ReadGuestGeneralArgument(address_space_,
-                                                      (*registers)[3], &arg,
-                                                      call_error, index))
-                            return false;
-                        if (arg != 0) {
-                            const auto local =
-                                FindOwnedLocalObjectReferenceLocked(arg);
-                            const auto global =
-                                global_object_references_.find(arg);
-                            if (local != object_references_.end())
-                                *out = local->second.string_value;
-                            else if (global != global_object_references_.end())
-                                *out = global->second.string_value;
-                        }
-                        return true;
-                    };
-                std::uint64_t class_arg = 0;
-                std::uint64_t static_arg = 0;
-                std::string field_name;
-                std::string field_signature;
-                if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &class_arg, call_error, 0) ||
-                    !read_string_arg(1, &field_name) ||
-                    !read_string_arg(2, &field_signature) ||
-                    !ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &static_arg, call_error, 3))
-                    return false;
-                const std::optional<std::uint64_t> target_identity =
-                    ReferenceIdentityLocked(class_arg);
-                const std::optional<std::string_view> target_type =
-                    ClassTypeLocked(class_arg);
-                if (!target_identity || !target_type ||
-                    !IsFieldSignature(field_signature)) {
-                    SetError(call_error,
-                             "guest JNI getFieldID class is invalid");
-                    return false;
+                try {
+                    interface_proxies_.emplace(reference,InterfaceProxyStorage{handle,std::move(interfaces)});
+                } catch(...) {
+                    std::string ignored;DeleteLocalReferenceLocked(reference,&ignored);
+                    SetError(error,"native proxy state allocation failed");return false;
                 }
-                const auto field_reference = field_references_.id(
-                    heap_->get(), *target_identity, *target_type,
-                    field_name, field_signature, static_arg != 0);
-                if (!field_reference) {
-                    SetError(call_error, "guest JNI field reference allocation failed");
-                    return false;
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Ljava/lang/reflect/Field;", field_signature, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, field_reference,
-                                    "Ljava/lang/reflect/Field;",
-                                    field_signature, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/unity3d/player/ReflectionHelper" &&
-                method->second.name == "getFieldSignature" &&
-                signature ==
-                    "(Ljava/lang/reflect/Field;)Ljava/lang/String;") {
-                // getFieldSignature(Field) returns the field's declared type
-                // signature; the compat Field object stores it in
-                // string_value.
-                std::uint64_t field_ref = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &field_ref,
-                                              call_error, 0))
-                    return false;
-                std::string field_signature;
-                const auto local =
-                    FindOwnedLocalObjectReferenceLocked(field_ref);
-                const auto global =
-                    global_object_references_.find(field_ref);
-                if (local != object_references_.end())
-                    field_signature = local->second.string_value;
-                else if (global != global_object_references_.end())
-                    field_signature = global->second.string_value;
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kString,
-                    "Ljava/lang/String;", field_signature, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;", field_signature, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/unity3d/player/ReflectionHelper" &&
-                method->second.name == "getConstructorID" &&
-                signature ==
-                    "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;") {
-                // Mirror of getMethodID for <init>: mint a MethodReference
-                // carrying the declared signature and hand back a Constructor
-                // object so FromReflectedMethod resolves it to a jmethodID.
-                std::uint64_t class_arg = 0;
-                std::uint64_t signature_arg = 0;
-                if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &class_arg, call_error, 0) ||
-                    !ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &signature_arg, call_error, 1))
-                    return false;
-                std::string ctor_signature;
-                const auto local_signature =
-                    FindOwnedLocalObjectReferenceLocked(signature_arg);
-                const auto global_signature =
-                    global_object_references_.find(signature_arg);
-                if (local_signature != object_references_.end())
-                    ctor_signature = local_signature->second.string_value;
-                else if (global_signature != global_object_references_.end())
-                    ctor_signature = global_signature->second.string_value;
-                const std::optional<std::uint64_t> target_identity =
-                    ReferenceIdentityLocked(class_arg);
-                const std::optional<std::string_view> target_type =
-                    ClassTypeLocked(class_arg);
-                if (!target_identity || !target_type) {
-                    SetError(call_error,
-                             "guest JNI getConstructorID class is invalid");
-                    return false;
-                }
-                const auto method_reference = method_references_.id(
-                    heap_->get(), *target_identity, *target_type,
-                    "<init>", ctor_signature, false);
-                if (!method_reference) {
-                    SetError(call_error, "guest JNI method reference allocation failed");
-                    return false;
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Ljava/lang/reflect/Constructor;", ctor_signature,
-                    call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, method_reference,
-                                    "Ljava/lang/reflect/Constructor;",
-                                    ctor_signature, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com/unity3d/player/ReflectionHelper" &&
-                (method->second.name == "getMethodID" ||
-                 method->second.name == "getStaticMethodID") &&
-                signature.starts_with("(Ljava/lang/Class;Ljava/lang/String;"
-                                      "Ljava/lang/String;") &&
-                signature.ends_with(")Ljava/lang/reflect/Method;")) {
-                // ReflectionHelper.getMethodID/getStaticMethodID reflect a
-                // declared method. Mint a MethodReference for (class,name,sig)
-                // and hand back a Method object carrying that token so
-                // FromReflectedMethod resolves it to a jmethodID.
-                const auto read_string_arg =
-                    [&](std::size_t index, std::string* out) {
-                        std::uint64_t arg = 0;
-                        if (!ReadGuestGeneralArgument(address_space_,
-                                                      (*registers)[3], &arg,
-                                                      call_error, index))
-                            return false;
-                        if (arg != 0) {
-                            const auto local =
-                                FindOwnedLocalObjectReferenceLocked(arg);
-                            const auto global =
-                                global_object_references_.find(arg);
-                            if (local != object_references_.end())
-                                *out = local->second.string_value;
-                            else if (global != global_object_references_.end())
-                                *out = global->second.string_value;
-                        }
-                        return true;
-                    };
-                std::uint64_t class_arg = 0;
-                std::uint64_t static_arg = 0;
-                std::string method_name;
-                std::string method_signature;
-                if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &class_arg, call_error, 0) ||
-                    !read_string_arg(1, &method_name) ||
-                    !read_string_arg(2, &method_signature))
-                    return false;
-                const bool explicit_static =
-                    method->second.name == "getStaticMethodID";
-                if (!explicit_static &&
-                    !ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &static_arg, call_error, 3))
-                    return false;
-                const std::optional<std::uint64_t> target_identity =
-                    ReferenceIdentityLocked(class_arg);
-                const std::optional<std::string_view> target_type =
-                    ClassTypeLocked(class_arg);
-                if (!target_identity || !target_type) {
-                    SetError(call_error,
-                             "guest JNI getMethodID class is invalid");
-                    return false;
-                }
-                // Bounded diagnostic: log each unique resolved (class,name,
-                // sig) once so the event stream shows which methods managed
-                // code looks up — SDK callback names in particular.
-                {
-                    static std::unordered_map<std::string, bool> seen_methods;
-                    std::string key = std::string(*target_type) + "." +
-                                      method_name + method_signature;
-                    if (seen_methods.emplace(key, true).second &&
-                        call_error != nullptr)
-                        *call_error = "trace:jni-reflect-mid-" + key;
-                }
-                const auto method_reference = method_references_.id(
-                    heap_->get(), *target_identity, *target_type,
-                    method_name, method_signature, explicit_static || static_arg != 0);
-                if (!method_reference) {
-                    SetError(call_error, "guest JNI method reference allocation failed");
-                    return false;
-                }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Ljava/lang/reflect/Method;", method_signature,
-                    call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, method_reference,
-                                    "Ljava/lang/reflect/Method;",
-                                    method_signature, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                class_type &&
-                ReceiverClassMatches(*class_type,
-                                     "com/ea/nimble/PersistenceService") &&
-                method->second.name == "getPersistenceForNimbleComponent" &&
-                signature.starts_with("(Ljava/lang/String;")) {
-                // Persistence handles: the compat runtime persists nothing,
-                // so every component gets a distinct typed dummy handle.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Lcom/ea/nimble/Persistence;", {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0, "Lcom/ea/nimble/Persistence;",
-                                    std::string(method->second.name), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (const auto handled = TryJavaCallLocked(
-                    ARMR_JAVA_STATIC_OBJECT, registers, call_error))
-                return *handled;
-            if (class_type == "bitter/jnibridge/JNIBridge" &&
-                method->second.name == "newInterfaceProxy" &&
-                signature == "(J[Ljava/lang/Class;)Ljava/lang/Object;") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI JNIBridge proxy creation is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t native_handle = 0;
-                std::uint64_t interfaces_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_handle, call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &interfaces_reference,
-                                              call_error, 1))
-                    return false;
-                const std::optional<std::uint64_t> array_identity =
-                    ReferenceIdentityLocked(interfaces_reference);
-                const auto length = array_identity
-                    ? armr_objects_length(arrays_.get(), *array_identity,
-                                          JniText("[Ljava/lang/Class;"))
-                    : SIZE_MAX;
-                if (!native_handle || !array_identity || !length || length == SIZE_MAX) {
-                    SetError(call_error,
-                             "guest JNI JNIBridge proxy arguments are invalid");
-                    return false;
-                }
+                (*regs)[0]=reference;return true;
+            };
+            if(cls=="bitter/jnibridge/JNIBridge" && name=="newInterfaceProxy" &&
+                sig=="(J[Ljava/lang/Class;)Ljava/lang/Object;" && values.size()==2){
+                const auto identity=ReferenceIdentityLocked(values[1]);
+                const auto count=identity?armr_objects_length(arrays_.get(),*identity,JniText("[Ljava/lang/Class;")):SIZE_MAX;
+                if(!identity||!count||count>64){SetError(error,"invalid native proxy interface array");return false;}
                 std::vector<std::string> interfaces;
                 try {
-                    interfaces.reserve(length);
-                    for (std::size_t i = 0; i < length; ++i) {
+                    interfaces.reserve(count);
+                    for(std::size_t i=0;i<count;++i){
                         std::optional<ObjectArrayElement> element;
-                        if (!ReadElement(*array_identity, i, &element) ||
-                            !element || !element->is_class ||
-                            element->type.empty()) {
-                            SetError(call_error,
-                                     "guest JNI JNIBridge interface array contains an invalid class");
-                            return false;
+                        if(!ReadElement(*identity,i,&element)||!element||!element->is_class){
+                            SetError(error,"invalid native proxy interface entry");return false;
                         }
-                        interfaces.push_back(element->type);
+                        interfaces.push_back(NormalizeCompatibilityType(element->type));
                     }
-                } catch (const std::bad_alloc&) {
-                    SetError(call_error,
-                             "guest JNI JNIBridge interface storage allocation failed");
-                    return false;
-                }
-                const std::string proxy_type =
-                    interfaces.front().starts_with('[')
-                        ? interfaces.front()
-                        : "L" + interfaces.front() + ";";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        proxy_type, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2], proxy_type,
-                                    {}, 0});
-                TrackLocalReferenceLocked(reference);
-                interface_proxies_.emplace(
-                    reference,
-                    InterfaceProxyStorage{native_handle,
-                                          std::move(interfaces)});
-                (*registers)[0] = reference;
-                return true;
+                } catch(...) {SetError(error,"native proxy interface storage failed");return false;}
+                return make_proxy(values[0],std::move(interfaces));
             }
-            if (backend_ == nullptr &&
-                class_type == "android/os/Environment" &&
-                method->second.name == "getExternalStorageState" &&
-                signature == "()Ljava/lang/String;") {
-                constexpr std::string_view kMounted = "mounted";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", kMounted, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    std::string(kMounted), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
+            if(cls=="com/unity3d/player/ReflectionHelper"&&name=="newProxyInstance"&&
+                sig=="(Lcom/unity3d/player/UnityPlayer;JLjava/lang/Class;)Ljava/lang/Object;"&&values.size()==3){
+                const auto iface=ClassTypeLocked(values[2]);
+                if(!iface){SetError(error,"invalid native proxy interface token");return false;}
+                return make_proxy(values[1],{NormalizeCompatibilityType(*iface)});
             }
-            if (backend_ == nullptr &&
-                class_type ==
-                    "com/unity3d/player/PlayAssetDeliveryUnityWrapper" &&
-                method->second.name == "init" &&
-                signature ==
-                    "(Landroid/content/Context;)Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;") {
-                std::uint64_t context = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &context,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> context_type =
-                    ObjectTypeLocked(context);
-                if (!context_type ||
-                    !IsCompatibilityAssignable(*context_type,
-                                               "android/content/Context")) {
-                    SetError(call_error,
-                             "guest JNI PlayAssetDeliveryUnityWrapper.init context is invalid");
-                    return false;
+            // No arbitrary static object/profile placeholders. Only an exact
+            // registered app script can supply an explicit local result.
+            if(scripted_jni_handler_&&!cls.starts_with("java/")&&!cls.starts_with("javax/")&&
+                !cls.starts_with("android/")&&!cls.starts_with("androidx/")&&!cls.starts_with("com/google/")){
+                ScriptedJniContext ctx{};
+                ctx.kind="static-object";ctx.class_type=method->second.class_type;
+                ctx.name=name;ctx.signature=sig;ctx.receiver=request.receiver;ctx.method_ref=request.method;
+                ctx.registers_v=regs;ctx.call_error=error;ctx.jni=this;
+                ctx.typed_arguments=values.data();ctx.typed_count=values.size();ctx.typed_instance_call=true;
+                if(error)error->clear();
+                bool handled=scripted_jni_handler_(ctx);
+                if(!handled&&(!error||error->empty())&&sig.ends_with(")Ljava/lang/String;")){
+                    ctx.kind="static-string";handled=scripted_jni_handler_(ctx);
                 }
-                constexpr std::string_view kWrapperType =
-                    "Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kWrapperType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kWrapperType), {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/abm/internal/DefaultFileSystem" &&
-                method->second.name == "getDefaultAppDirectory" &&
-                signature ==
-                    "(Landroid/app/Activity;)Ljava/lang/String;") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV default app directory query is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV default app directory activity is invalid");
-                    return false;
-                }
-                constexpr std::string_view kDefaultAppDirectory = "/data";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;", kDefaultAppDirectory,
-                        call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI default app directory string allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    std::string(kDefaultAppDirectory), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (class_type == "com/king/core/AndroidCallstackUtils" &&
-                method->second.name == "getPackageVersionName" &&
-                signature ==
-                    "(Landroid/content/Context;)Ljava/lang/String;") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV package version query is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t context = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &context,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> context_type =
-                    ObjectTypeLocked(context);
-                if (!context_type ||
-                    (NormalizeCompatibilityType(*context_type) != "android/content/Context" &&
-                     !context_type->ends_with("Activity;"))) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV package version context is invalid");
-                    return false;
-                }
-                if (compatibility_.package_version.empty()) {
-                    SetError(call_error,
-                             "guest JNI package version compatibility is not configured");
-                    return false;
-                }
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kString,
-                        "Ljava/lang/String;",
-                        compatibility_.package_version, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI package version string allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    compatibility_.package_version, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (class_type == "com/king/core/AndroidCallstackUtils" &&
-                method->second.name == "getThreadsCallstacks" &&
-                signature == "()[Ljava/lang/String;") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV thread-callstacks query is unavailable with an active backend");
-                    return false;
-                }
-                constexpr std::string_view kArrayType =
-                    "[Ljava/lang/String;";
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        kArrayType, {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    std::string(kArrayType), {}, 0});
-                TrackLocalReferenceLocked(reference);
-                // The native host has no Android Java thread runtime to
-                // enumerate. Preserve the JNI array contract while reporting
-                // no fabricated Java call stacks.
-                const ArmrElement empty{};
-                if (!armr_objects_create(arrays_.get(), reference,
-                                         JniText(kArrayType), 0, &empty))
-                    return false;
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                class_type ==
-                    "com/king/usdk/popupwebview/internal/PopupFactory" &&
-                method->second.name == "initFactory" &&
-                signature ==
-                    "(Landroid/app/Activity;)Lcom/king/usdk/popupwebview/internal/PopupFactory;") {
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV PopupFactory "
-                             "activity is invalid");
-                    return false;
-                }
-                const std::string return_type = ReturnType(signature);
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        return_type, {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI PopupFactory object allocation "
-                             "failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    return_type, {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                class_type ==
-                    "com/king/usdk/braze/BrazeAndroidModule$ForcedIGPOrientation" &&
-                method->second.name == "valueOf" &&
-                signature ==
-                    "(Ljava/lang/String;)Lcom/king/usdk/braze/BrazeAndroidModule$ForcedIGPOrientation;") {
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference, call_error))
-                    return false;
-                const std::optional<std::string_view> name_type =
-                    ObjectTypeLocked(name_reference);
-                std::optional<std::string_view> enum_name;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                if (local_name != object_references_.end())
-                    enum_name = local_name->second.string_value;
-                else {
-                    const auto global_name =
-                        global_object_references_.find(name_reference);
-                    if (global_name != global_object_references_.end())
-                        enum_name = global_name->second.string_value;
-                }
-                if (!name_type || !IsStringTypeName(*name_type) ||
-                    !enum_name ||
-                    (*enum_name != "NONE" && *enum_name != "PORTRAIT" &&
-                     *enum_name != "LANDSCAPE")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticObjectMethodV Braze orientation name is invalid");
-                    return false;
-                }
-                const std::string return_type =
-                    ReturnType(method->second.signature);
-                const std::uint64_t reference =
-                    AllocateCompatibilityReference(
-                        heap_, CompatibilityReferenceKind::kObject,
-                        return_type, *enum_name, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest JNI Braze orientation object allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2], return_type,
-                                    std::string(*enum_name), 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            const std::size_t close = signature.find(')');
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "org/cocos2dx/lib/Cocos2dxDownloader" &&
-                method->second.name == "createDownloader" &&
-                signature ==
-                    "(IILjava/lang/String;I)"
-                    "Lorg/cocos2dx/lib/Cocos2dxDownloader;") {
-                // The compat runtime has no HTTP download transport; hand
-                // back a compat downloader handle. No tasks will be enqueued
-                // through it, so no progress/finish callbacks can fire.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Lorg/cocos2dx/lib/Cocos2dxDownloader;", {}, call_error);
-                if (reference == 0) {
-                    SetError(call_error,
-                             "guest downloader allocation failed");
-                    return false;
-                }
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, 0,
-                                    "Lorg/cocos2dx/lib/Cocos2dxDownloader;",
-                                    {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/unity3d/player/ReflectionHelper" &&
-                method->second.name == "newProxyInstance" &&
-                signature ==
-                    "(Lcom/unity3d/player/UnityPlayer;JLjava/lang/Class;)"
-                    "Ljava/lang/Object;") {
-                // Unity's ReflectionHelper proxy factory is a single-interface
-                // variant of JNIBridge.newInterfaceProxy: argument 1 is the
-                // native invocation handle and argument 2 is the interface
-                // Class. Returning null leaves the managed caller holding a
-                // dead proxy (observed as a NullReferenceException in CTR's
-                // BroadcastReceiver registration path).
-                std::uint64_t native_handle = 0;
-                std::uint64_t interface_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &native_handle, call_error, 1) ||
-                    !ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                              &interface_reference, call_error,
-                                              2)) {
-                    SetError(call_error,
-                             "guest JNI ReflectionHelper proxy arguments are unreadable");
-                    return false;
-                }
-                const std::optional<std::string_view> interface_type =
-                    ClassTypeLocked(interface_reference);
-                std::string interface_name;
-                if (interface_type) interface_name.assign(*interface_type);
-                if (native_handle == 0 || interface_name.empty()) {
-                    std::fprintf(stderr,
-                                 "ISOMR_PROXY_MISS handle=%llx ifref=%llx "
-                                 "iface=%s\n",
-                                 (unsigned long long)native_handle,
-                                 (unsigned long long)interface_reference,
-                                 interface_name.c_str());
-                    if (call_error != nullptr)
-                        *call_error =
-                            "trace:jni-proxy-miss-" + std::to_string(
-                                (unsigned long long)interface_reference);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                if (!interface_name.starts_with('[') &&
-                    !interface_name.starts_with('L'))
-                    interface_name = "L" + interface_name + ";";
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject, interface_name,
-                    {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2], interface_name,
-                                    {}, 0});
-                TrackLocalReferenceLocked(reference);
-                interface_proxies_.emplace(
-                    reference,
-                    InterfaceProxyStorage{native_handle, {interface_name}});
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/google/android/ump/UserMessagingPlatform" &&
-                method->second.name == "getConsentInformation" &&
-                (signature.ends_with(
-                     ")Lcom/google/android/ump/ConsentInformation;") ||
-                 signature.ends_with(")Ljava/lang/Object;"))) {
-                // Google UMP consent flow: returning null makes the game
-                // dereference ConsentInformation and die inside its consent
-                // coroutine. Hand back a compat object whose status getters
-                // report consent already obtained.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Lcom/google/android/ump/ConsentInformation;", {},
-                    call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "Lcom/google/android/ump/ConsentInformation;",
-                                    {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/google/android/gms/ads/identifier/"
-                    "AdvertisingIdClient" &&
-                method->second.name == "getAdvertisingIdInfo") {
-                // GMS advertising-id lookup: returning null makes the caller
-                // dereference Info.getId() and die. On devices without Play
-                // services this call throws IOException; games broadly catch
-                // that, but a non-null Info keeps the managed path alive.
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "Lcom/google/android/gms/ads/identifier/"
-                    "AdvertisingIdClient$Info;",
-                    {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{
-                        reference, (*registers)[2],
-                        "Lcom/google/android/gms/ads/identifier/"
-                        "AdvertisingIdClient$Info;",
-                        {}, 0});
-                TrackLocalReferenceLocked(reference);
-                (*registers)[0] = reference;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type == "android/view/MotionEvent" &&
-                method->second.name == "obtain") {
-                std::uint64_t source = 0;
-                if (signature.starts_with("(Landroid/view/MotionEvent;")) {
-                    std::uint64_t input = 0;
-                    if (!ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                                  &input, call_error, 0))
-                        return false;
-                    source = ReferenceIdentityLocked(input).value_or(0);
-                    if (!source) {
-                        SetError(call_error, "invalid MotionEvent copy source");
-                        return false;
+                if(handled){
+                    if(!armr_java_static_object_result(refs_.get(),method_references_.store.get(),
+                        locals_.get(),files_?files_->get():nullptr,Attachment(),request.method,(*regs)[0])){
+                        if(ctx.last_created_reference){std::string ignored;DeleteLocalReferenceLocked(ctx.last_created_reference,&ignored);}
+                        SetError(error,"static script returned invalid reference type or ownership");return false;
                     }
+                    if((*regs)[0]&&(*regs)[0]!=ctx.last_created_reference)
+                        return CopyLocalReferenceLocked((*regs)[0],&(*regs)[0],error);
+                    return ReclaimLocked(0,error);
                 }
-                const std::uint64_t reference = AllocateCompatibilityReference(
-                    heap_, CompatibilityReferenceKind::kObject,
-                    "android/view/MotionEvent", {}, call_error);
-                if (reference == 0) return false;
-                object_references_.emplace(
-                    reference,
-                    ObjectReference{reference, (*registers)[2],
-                                    "android/view/MotionEvent", {}, 0});
-                TrackLocalReferenceLocked(reference);
-                if (!armr_motion_set(refs_.get(), reference, source, 0, 0, 0, 0)) {
-                    DeleteLocalReferenceLocked(reference, call_error);
-                    SetError(call_error, "guest JNI MotionEvent copy failed");
-                    return false;
-                }
-                (*registers)[0] = reference;
-                return true;
+                if(error&&!error->empty())return false;
             }
-            if (ApplyCompatOverride("static-object",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            // A string-valued override satisfies static object calls whose
-            // advertised return type is java/lang/String (paths, names,
-            // identifiers the engine dereferences immediately).
-            if (signature.ends_with(")Ljava/lang/String;") &&
-                ApplyCompatOverride("static-string",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (!signature.starts_with("()") || close == std::string::npos ||
-                close + 1 >= signature.size() ||
-                (signature[close + 1] != 'L' &&
-                 signature[close + 1] != '[')) {
-                if (backend_ == nullptr) {
-                    // No Java backend runs the target; an unimplemented
-                    // static object method with arguments returns the JNI
-                    // null default rather than aborting the caller.
-                    if (call_error != nullptr)
-                        *call_error =
-                            "trace:jni-call-static-object-stub-" +
-                            method->second.class_type + "." +
-                            method->second.name + method->second.signature;
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodV class " +
-                             std::string(class_type.value_or("<unknown>")) +
-                             " method " + method->second.name +
-                             " signature " + signature +
-                             " is not yet supported");
-                return false;
-            }
-            GuestJniBackend::Handle backend_reference = 0;
-            if (backend_ != nullptr) {
-                const std::optional<GuestJniBackend::Handle> backend_class =
-                    BackendReferenceLocked((*registers)[1]);
-                if (!backend_class ||
-                    !backend_->CallObjectMethod(*backend_class,
-                                                method->second.backend,
-                                                true, &backend_reference,
-                                                call_error))
-                    return false;
-                if (backend_reference == 0) {
-                    (*registers)[0] = 0;
-                    return true;
-                }
-            }
-            const std::string return_type =
-                ReturnType(method->second.signature);
-            const CompatibilityReferenceKind kind =
-                return_type == "Ljava/lang/String;"
-                    ? CompatibilityReferenceKind::kString
-                    : CompatibilityReferenceKind::kObject;
-            const std::uint64_t reference = AllocateJniReference(
-                heap_, backend_ == nullptr, kind, return_type, {}, call_error);
-            if (reference == 0) {
-                if (backend_reference != 0) {
-                    std::string ignored;
-                    (void)backend_->DeleteLocalRef(backend_reference,
-                                                   &ignored);
-                }
-                SetError(call_error,
-                         "guest JNI object reference allocation failed");
-                return false;
-            }
-            object_references_.emplace(
-                reference,
-                ObjectReference{reference, (*registers)[2], return_type, {},
-                                backend_reference});
-            EnsureStubArrayStorageLocked(reference, return_type);
-            TrackLocalReferenceLocked(reference);
-            (*registers)[0] = reference;
-            return true;
-        };
-    const auto call_static_long_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallStaticLongMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallStaticLongMethodV va_list is invalid");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const auto method_pre = method_references_.find((*registers)[2]);
-            if (method_pre != method_references_.end() &&
-                method_pre->second.name == "getHasCrashReport" &&
-                method_pre->second.signature == "()Z") {
-                // No crash report exists in the compat runtime; the boot
-                // checks this before proceeding to the surface pipeline.
-                (*registers)[0] = 0;
-                return true;
-            }
-            const std::optional<std::uint64_t> class_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto method = method_references_.find((*registers)[2]);
-            // A static method belongs to a class type, not a jclass
-            // instance — a fresh FindClass of the same class carries a new
-            // identity, so match on class_type like CallStaticObjectMethodV.
-            const std::optional<std::string_view> call_class_type =
-                ClassTypeLocked((*registers)[1]);
-            const bool class_matches =
-                method != method_references_.end() && class_identity &&
-                (method->second.class_identity == *class_identity ||
-                 (call_class_type &&
-                  ReceiverClassMatches(method->second.class_type,
-                                       *call_class_type)));
-            if (!class_identity || !IsClassReferenceLocked((*registers)[1]) ||
-                method == method_references_.end() || !class_matches ||
-                !method->second.is_static) {
-                if (backend_ == nullptr) {
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_SLONG_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallStaticLongMethodV provenance is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            if (class_type ==
-                    "com/king/usdk/adinfo/AppInstallTimeProvider" &&
-                (method->second.name == "getInstallTimeMsts" ||
-                 method->second.name == "getUpdateTimeMsts") &&
-                method->second.signature == "(Landroid/app/Activity;)J") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticLongMethodV app install "
-                             "time query is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticLongMethodV app install "
-                             "time activity is invalid");
-                    return false;
-                }
-                // There is no Android package manager timestamp on the native
-                // Windows profile. Zero means unavailable and does not invent
-                // user-install metadata.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "android/os/Debug" &&
-                method->second.name == "getPss" &&
-                method->second.signature == "()J") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticLongMethodV Debug "
-                             "getPss query is unavailable with an active "
-                             "backend");
-                    return false;
-                }
-                // The Windows host does not implement Android PSS accounting.
-                // Zero is the nonnegative kilobyte contract without inventing
-                // a memory measurement.
-                (*registers)[0] = 0;
-                return true;
-            }
-            // Real wall/monotonic time for the Java-side clocks the game
-            // engine and Choreographer read. Without these every time-based
-            // transition (splash timeouts, Handler delays, animation deltas)
-            // sees elapsed time frozen at zero and never fires.
-            if (method->second.signature == "()J") {
-                const std::string_view clock_name = method->second.name;
-                std::int64_t clock_result = -1;
-                if (class_type == "java/lang/System" &&
-                    clock_name == "nanoTime") {
-                    clock_result = std::chrono::duration_cast<
-                        std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now()
-                                .time_since_epoch())
-                        .count();
-                } else if (class_type == "java/lang/System" &&
-                           clock_name == "currentTimeMillis") {
-                    clock_result = std::chrono::duration_cast<
-                        std::chrono::milliseconds>(
-                            std::chrono::system_clock::now()
-                                .time_since_epoch())
-                        .count();
-                } else if (class_type == "android/os/SystemClock" &&
-                           (clock_name == "uptimeMillis" ||
-                            clock_name == "elapsedRealtime" ||
-                            clock_name == "elapsedRealtimeNanos" ||
-                            clock_name == "currentThreadTimeMillis" ||
-                            clock_name == "elapsedRealtimeCpu")) {
-                    const auto steady_now =
-                        std::chrono::steady_clock::now().time_since_epoch();
-                    clock_result =
-                        (clock_name == "elapsedRealtimeNanos")
-                            ? std::chrono::duration_cast<
-                                  std::chrono::nanoseconds>(steady_now).count()
-                            : std::chrono::duration_cast<
-                                  std::chrono::milliseconds>(steady_now)
-                                  .count();
-                }
-                if (clock_result >= 0) {
-                    (*registers)[0] =
-                        static_cast<std::uint64_t>(clock_result);
-                    return true;
-                }
-            }
-            if (ApplyCompatOverride("static-long",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                if (call_error != nullptr)
-                    *call_error = "trace:jni-call-static-long-stub-" +
-                                  method->second.class_type + "." +
-                                  method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            SetError(call_error,
-                     "guest JNI CallStaticLongMethodV class " +
-                         std::string(class_type.value_or("<unknown>")) +
-                         " method " + method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
+            SetError(error,"unsupported native JNI static object method "+cls+"."+name+sig);
             return false;
         };
-    const auto call_static_int_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallStaticIntMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallStaticIntMethodV va_list is invalid");
-                return false;
+    };
+    const auto call_static_object_method_v=static_object_handler(false);
+    const auto static_scalar_handler = [this](bool array_form, ArmrJavaStaticResult result) {
+        return [this,array_form,result](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if(!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI static scalar environment");return false;
             }
             const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> class_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto method = method_references_.find((*registers)[2]);
-            // A static method belongs to a class type, not a jclass
-            // instance — a fresh FindClass of the same class carries a new
-            // identity, so match on class_type like CallStaticObjectMethodV.
-            const std::optional<std::string_view> call_class_type =
-                ClassTypeLocked((*registers)[1]);
-            const bool class_matches =
-                method != method_references_.end() && class_identity &&
-                (method->second.class_identity == *class_identity ||
-                 (call_class_type &&
-                  ReceiverClassMatches(method->second.class_type,
-                                       *call_class_type)));
-            if (!class_identity || !IsClassReferenceLocked((*registers)[1]) ||
-                method == method_references_.end() || !class_matches ||
-                !method->second.is_static) {
-                if (backend_ == nullptr) {
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_SINT_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallStaticIntMethodV provenance is invalid");
-                return false;
+            if(backend_) {
+                SetError(error,"desktop JVM static primitive forwarding is unavailable");return false;
             }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/EAMIO/StorageDirectory" &&
-                method->second.name == "GetPrimaryExternalStorageState" &&
-                method->second.signature == "()I") {
-                // Report the primary external storage as mounted (state 1)
-                // so the engine uses the configured /data storage root.
-                (*registers)[0] = 1;
-                return true;
+            const auto member=method_references_.find((*regs)[2]);
+            if(member==method_references_.end() || !member->second.is_static) {
+                SetError(error,"invalid JNI static primitive method ID");return false;
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "csdk/glucentralservices/util/AndroidPlatform" &&
-                method->second.name == "getDeviceTier" &&
-                method->second.signature == "()I") {
-                // A desktop GPU outranks every mobile tier; report the
-                // highest device tier so the engine picks full quality.
-                (*registers)[0] = 3;
-                return true;
+            const ArmrJavaRequest request{(*regs)[2],(*regs)[1],(*regs)[3],Attachment(),ARMR_JAVA_STATIC_OBJECT};
+            const auto kind=result==ARMR_STATIC_FLOAT?ARMR_JAVA_FLOAT:
+                result==ARMR_STATIC_DOUBLE?ARMR_JAVA_DOUBLE:
+                result==ARMR_STATIC_LONG?ARMR_JAVA_LONG:
+                result==ARMR_STATIC_BOOLEAN?ARMR_JAVA_BOOLEAN:ARMR_JAVA_INT;
+            std::uint64_t bits=0;
+            std::string type,data;
+            const int status=armr_java_static_scalar_call(refs_.get(),method_references_.store.get(),
+                locals_.get(),address_space_->get(),files_?files_->get():nullptr,request,array_form,
+                static_cast<std::uint32_t>(result),&bits,&type,&data,ReceiveJniText);
+            if(status<0) {
+                SetError(error,data.empty()?"invalid JNI static primitive call":data);return false;
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/PvZActivity" &&
-                method->second.is_static &&
-                (method->second.name == "getSafeInsetLeft" ||
-                 method->second.name == "getSafeInsetTop" ||
-                 method->second.name == "getSafeInsetRight" ||
-                 method->second.name == "getSafeInsetBottom") &&
-                method->second.signature == "()I") {
-                // The compat window has no cutout insets; report zero.
-                (*registers)[0] = 0;
-                return true;
+            if(status==ARMR_REPLY_SCALAR || status==ARMR_REPLY_THROW) {
+                const auto handled=FinishJavaReplyLocked(status,kind,bits,type,data,regs,error);
+                return handled.value_or(false);
             }
-            if (class_type == "com/king/device/DeviceImpl" &&
-                method->second.name == "getNetworkTypeCached" &&
-                method->second.signature == "()I") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticIntMethodV DeviceImpl network query is unavailable with an active backend");
-                    return false;
-                }
-                // This is the profile's cached native connectivity category,
-                // not a claim that an Android network service is present.
-                // The historical compatibility contract uses category 1.
-                (*registers)[0] = 1;
-                return true;
+            if(status!=ARMR_STATIC_SCALAR_NATIVE || data.size()%sizeof(std::uint64_t) ||
+               data.size()>255*sizeof(std::uint64_t)) {
+                SetError(error,"invalid typed JNI static primitive response");return false;
             }
-            if (ApplyCompatOverride("static-int",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                if (call_error != nullptr)
-                    *call_error = "trace:jni-call-static-int-stub-" +
-                                  method->second.class_type + "." +
-                                  method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
+            const auto cls=NormalizeCompatibilityType(member->second.class_type);
+            const auto& name=member->second.name;
+            const auto& sig=member->second.signature;
+            // The only remaining fallback is a trusted exact local scripted
+            // app callback, not wildcard metadata or a fabricated provider.
+            if(scripted_jni_handler_&&!cls.starts_with("java/")&&!cls.starts_with("javax/")&&
+               !cls.starts_with("android/")&&!cls.starts_with("androidx/")&&!cls.starts_with("com/google/")){
+                constexpr std::array labels{"static-boolean","static-byte","static-char","static-short",
+                                             "static-int","static-long","static-float","static-double"};
+                std::vector<std::uint64_t> values(data.size()/sizeof(std::uint64_t));
+                if(!values.empty())std::memcpy(values.data(),data.data(),data.size());
+                ScriptedJniContext ctx{};
+                ctx.kind=labels.at(static_cast<std::size_t>(result));
+                ctx.class_type=member->second.class_type;ctx.name=name;ctx.signature=sig;
+                ctx.receiver=request.receiver;ctx.method_ref=request.method;ctx.registers_v=regs;
+                ctx.call_error=error;ctx.jni=this;ctx.typed_arguments=values.data();
+                ctx.typed_count=values.size();ctx.typed_instance_call=true;
+                if(error)error->clear();
+                if(scripted_jni_handler_(ctx))return ReclaimLocked(0,error);
+                if(error&&!error->empty())return false;
             }
-            SetError(call_error,
-                     "guest JNI CallStaticIntMethodV class " +
-                         std::string(class_type.value_or("<unknown>")) +
-                         " method " + method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
+            SetError(error,"unsupported native JNI static primitive method "+cls+"."+name+sig);
             return false;
         };
-    const auto call_static_void_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodV va_list is invalid");
-                return false;
+    };
+    const auto call_static_boolean_method_v = static_scalar_handler(false, ARMR_STATIC_BOOLEAN);
+    const auto call_static_byte_method_v = static_scalar_handler(false, ARMR_STATIC_BYTE);
+    const auto call_static_char_method_v = static_scalar_handler(false, ARMR_STATIC_CHAR);
+    const auto call_static_short_method_v = static_scalar_handler(false, ARMR_STATIC_SHORT);
+    const auto call_static_int_method_v = static_scalar_handler(false, ARMR_STATIC_INT);
+    const auto call_static_long_method_v = static_scalar_handler(false, ARMR_STATIC_LONG);
+    const auto call_static_float_method_v = static_scalar_handler(false, ARMR_STATIC_FLOAT);
+    const auto call_static_double_method_v = static_scalar_handler(false, ARMR_STATIC_DOUBLE);
+    const auto static_void_handler=[this](bool array_form) {
+        return [this,array_form](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if(!regs||!IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid JNI static void environment");return false;
             }
             const std::lock_guard lock(mutex_);
-            if (!IsClassReferenceLocked((*registers)[1])) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodV class is invalid");
-                return false;
+            if(backend_) {
+                SetError(error,"desktop JVM static void forwarding is unavailable");return false;
             }
-            const auto method = method_references_.find((*registers)[2]);
-            const std::optional<std::uint64_t> class_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            // A static method belongs to a class type, not a jclass
-            // instance — a fresh FindClass of the same class carries a new
-            // identity, so match on class_type like CallStaticObjectMethodV.
-            const std::optional<std::string_view> call_class_type =
-                ClassTypeLocked((*registers)[1]);
-            const bool class_matches =
-                method != method_references_.end() && class_identity &&
-                (method->second.class_identity == *class_identity ||
-                 (call_class_type &&
-                  ReceiverClassMatches(method->second.class_type,
-                                       *call_class_type)));
-            if (method == method_references_.end() || !class_identity ||
-                !class_matches || !method->second.is_static) {
-                if (backend_ == nullptr) {
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_SVOID_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodV method is invalid");
-                return false;
+            const auto member=method_references_.find((*regs)[2]);
+            if(member==method_references_.end()||!member->second.is_static) {
+                SetError(error,"invalid JNI static void method ID");return false;
             }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/PvZActivity" &&
-                method->second.is_static &&
-                method->second.signature.ends_with(")V")) {
-                // The compat PvZActivity is an inert handle: static UI
-                // flags (SetImpressumRequired and friends) have no surface
-                // to reach, so acknowledge and drop.
-                return true;
+            const auto cls=NormalizeCompatibilityType(member->second.class_type);
+            const auto& name=member->second.name;
+            const auto& sig=member->second.signature;
+            const ArmrJavaRequest request{(*regs)[2],(*regs)[1],(*regs)[3],Attachment(),ARMR_JAVA_STATIC_OBJECT};
+            std::uint64_t bits=0;
+            std::string type,data;
+            const auto status=armr_java_static_void_call(refs_.get(),method_references_.store.get(),
+                locals_.get(),arrays_.get(),address_space_->get(),files_?files_->get():nullptr,request,array_form,
+                &bits,&type,&data,ReceiveJniText);
+            if(status<0){SetError(error,data.empty()?"invalid JNI static void call":data);return false;}
+            if(status==ARMR_REPLY_THROW || status==ARMR_REPLY_SCALAR) {
+                const auto handled=FinishJavaReplyLocked(status,ARMR_JAVA_VOID,bits,type,data,regs,error);
+                return handled.value_or(false);
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                ReceiverClassMatches(*class_type,
-                                     "com/ea/nimble/Utility") &&
-                method->second.name == "sendBroadcastSerializable" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Ljava/util/Map;)V") {
-                // Nimble broadcasts target Android's broadcast transport,
-                // which the compat runtime does not run; acknowledge and
-                // drop (no receiver will observe the missing broadcast).
-                return true;
+            if(status!=ARMR_STATIC_VOID_NATIVE||data.size()%sizeof(std::uint64_t)||
+               data.size()>255*sizeof(std::uint64_t)){
+                SetError(error,"invalid typed JNI static void response");return false;
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/EAThread/EAThread" &&
-                method->second.name == "setCurrentThreadName" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                // Thread naming is diagnostic-only on device; the compat
-                // runtime has no OS thread-name surface to update.
-                return true;
+            std::vector<std::uint64_t> values(data.size()/sizeof(std::uint64_t));
+            if(!values.empty())std::memcpy(values.data(),data.data(),data.size());
+            const auto arg=[&](std::size_t n){return values.at(n);};
+            const auto jint=[&](std::size_t n){return static_cast<std::int32_t>(static_cast<std::uint32_t>(arg(n)));};
+            const auto finish=[&](){
+                (*regs)[0]=0;
+                if(error)*error="trace:jni-call-static-void-"+cls+"."+name+sig;
+                return ReclaimLocked(0,error);
+            };
+            const auto fail=[&](const char* message){SetError(error,message);return false;};
+            const auto copy_string=[&](std::uint64_t handle)->std::optional<std::string>{
+                const auto local=FindOwnedLocalObjectReferenceLocked(handle);
+                if(local!=object_references_.end()&&IsStringTypeName(local->second.type))
+                    return local->second.string_value;
+                const auto global=global_object_references_.find(handle);
+                if(global!=global_object_references_.end()&&IsStringTypeName(global->second.type))
+                    return global->second.string_value;
+                return std::nullopt;
+            };
+            // Real host effects only. The Rust parser validated the exact
+            // signature, live class/argument references and primitive widths.
+            if(cls=="android/os/Process"&&name=="setThreadPriority"&&(sig=="(II)V"||sig=="(I)V")) {
+                if(!thread_state_)return fail("guest JNI thread priority target unavailable");
+                const auto tid=sig=="(I)V"?thread_state_->CurrentGuestThreadId().value_or(0):
+                    (jint(0)>0?static_cast<std::uint32_t>(jint(0)):0);
+                const auto priority=jint(sig=="(I)V"?0:1);
+                if(!tid)return fail("guest JNI Android Process thread priority target is invalid");
+                if(priority< -20||priority>19)return fail("guest JNI Android Process thread priority is outside the Android nice range");
+                std::string reason;
+                if(!thread_state_->SetGuestThreadNice(tid,priority,&reason)) {
+                    SetError(error,"guest JNI Android Process thread priority update failed: "+reason);return false;
+                }
+                return finish();
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/AppShortcutUtil" &&
-                (method->second.name == "CreateShortcut" ||
-                 method->second.name == "ApplyShortcuts") &&
-                method->second.signature.ends_with("V")) {
-                // Desktop shortcuts do not exist in the compat runtime; the
-                // request is acknowledged and dropped.
-                return true;
+            if(cls=="com/ea/EAThread/EAThread"&&name=="setCurrentThreadName"&&sig=="(Ljava/lang/String;)V"){
+                const auto text=copy_string(arg(0));
+                if(!text||!thread_state_||text->find('\0')!=std::string::npos)
+                    return fail("native thread name unavailable");
+                if(thread_state_->SetCurrentJavaThreadName(*text,error)!=0)return false;
+                return finish();
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "org/cocos2dx/lib/Cocos2dxDownloader" &&
-                method->second.name == "createTask" &&
-                method->second.signature.ends_with("V")) {
-                // The compat runtime has no HTTP transport; download tasks
-                // are acknowledged and dropped (no progress/finish events).
-                return true;
+            if(cls=="com/king/core/GameLib") {
+                if((name=="updateAllowedScreenOrientations"||name=="initAllowedScreenOrientations")&&sig=="(ZZZZ)V") {
+                    allowed_screen_orientations_=std::array<std::uint8_t,4>{
+                        static_cast<std::uint8_t>(arg(0)),static_cast<std::uint8_t>(arg(1)),
+                        static_cast<std::uint8_t>(arg(2)),static_cast<std::uint8_t>(arg(3))};
+                    return finish();
+                }
+                if(name=="setupPlatform"&&sig=="(IIIII)V") {
+                    platform_setup_=std::array<std::int32_t,5>{jint(0),jint(1),jint(2),jint(3),jint(4)};
+                    return finish();
+                }
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/CrashlyticsBridge" &&
-                method->second.signature.ends_with("V")) {
-                // Crashlytics telemetry has no native-Windows transport;
-                // keys, logs, and user data are acknowledged and dropped.
-                return true;
+            if(cls=="com/ff/basesdk/activity/bridge/FFBaseSdkActivityBridge"&&name=="init"&&sig=="()V"){
+                // Local bridge state, not an external SDK connection.
+                ff_base_sdk_initialized_=true;return finish();
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com.ea.nimble.Utility" &&
-                method->second.name == "registerReceiver" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Landroid/content/BroadcastReceiver;)V") {
-                // Nimble registers broadcast receivers for connectivity and
-                // battery events; the compat runtime dispatches none.
-                return true;
+            if(cls=="com/king/usdk/adinfo/AdvertisingId") {
+                if(name=="registerNativePtr"&&sig=="(J)V"){
+                    advertising_id_native_pointer_=arg(0);return finish();
+                }
+                if(name=="unregisterNativePtr"&&sig=="()V"){
+                    advertising_id_native_pointer_.reset();return finish();
+                }
+                if((name=="requestAdvertisingInfo"||name=="requestAppSetId")&&sig=="(Landroid/app/Activity;)V"){
+                    // Retain only the local request; real availability remains
+                    // false through Rust's static primitive contract.
+                    advertising_info_requested_=true;return finish();
+                }
             }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/EAAudioCore/AndroidEAAudioCore" &&
-                method->second.name == "Startup" &&
-                method->second.signature == "()V") {
-                // The Java audio bridge has no native-Windows transport; the
-                // OpenSL ES shim already discards output. Audio startup is
-                // acknowledged so the engine proceeds.
-                return true;
+            if(cls=="com/king/usdk/kdid/AnalyticsReceiver"&&name=="getValue"&&
+               sig=="(Ljava/lang/String;Landroid/app/Activity;)V"){
+                const auto key=copy_string(arg(0));
+                if(!key)return fail("AnalyticsReceiver key is not a string reference");
+                if(!QueueAnalyticsValueRequestLocked(*key,error))return false;
+                analytics_value_key_=*key;return finish();
             }
-            if (class_type == "android/os/Process" &&
-                method->second.name == "setThreadPriority" &&
-                method->second.signature == "(II)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Android Process thread-priority update is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t thread_argument = 0;
-                std::uint64_t priority_argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &thread_argument, call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &priority_argument,
-                                              call_error, 1))
-                    return false;
-                const std::int32_t thread_id =
-                    static_cast<std::int32_t>(
-                        static_cast<std::uint32_t>(thread_argument));
-                const std::int32_t android_priority =
-                    static_cast<std::int32_t>(
-                        static_cast<std::uint32_t>(priority_argument));
-                if (thread_id <= 0 || thread_state_ == nullptr) {
-                    SetError(call_error,
-                             "guest JNI Android Process thread priority target " +
-                                 std::to_string(thread_id) +
-                                 " is invalid or unavailable (priority " +
-                                 std::to_string(android_priority) + ")");
-                    return false;
-                }
-                if (android_priority < -20 || android_priority > 19) {
-                    SetError(call_error,
-                             "guest JNI Android Process thread priority is outside the Android nice range");
-                    return false;
-                }
-                std::string priority_error;
-                if (!thread_state_->SetGuestThreadNice(
-                        static_cast<std::uint32_t>(thread_id),
-                        android_priority, &priority_error)) {
-                    SetError(call_error,
-                             "guest JNI Android Process thread priority update failed: " +
-                                 priority_error);
-                    return false;
-                }
-                (*registers)[0] = 0;
-                return true;
+            if(cls=="com/king/usdk/privacyagecompliance/UsdkAgeSignals"&&name=="request"&&
+               sig=="(Landroid/content/Context;JJJ)V"){
+                // The existing owner drains this as an explicit unavailable
+                // error; no age/compliance success is synthesized.
+                if(!QueueAgeSignalsRequestLocked(arg(1),arg(2),arg(3),error))return false;
+                return finish();
             }
-            if (class_type == "com/king/core/UncaughtExceptionWriter" &&
-                method->second.name == "enable" &&
-                method->second.signature == "()V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV UncaughtExceptionWriter enable is unavailable with an active backend");
-                    return false;
+            if(cls=="com/king/firebaseanalytics/FirebaseAnalyticsManager"){
+                // Local configuration only, never external analytics I/O.
+                if(name=="init"&&sig=="(Landroid/app/Activity;JJZ)V"){
+                    firebase_analytics_configuration_=std::array<std::uint64_t,3>{arg(1),arg(2),arg(3)};return finish();
                 }
-                (*registers)[0] = 0;
-                return true;
+                if(name=="setCollectionEnabled"&&sig=="(Z)V"){
+                    firebase_analytics_collection_enabled_=arg(0)!=0;return finish();
+                }
+                if(name=="disconnectFromNativeSide"&&sig=="()V"){
+                    firebase_analytics_configuration_.reset();firebase_analytics_collection_enabled_.reset();return finish();
+                }
             }
-            if (class_type == "com/king/core/GameLib" &&
-                (method->second.name ==
-                     "updateAllowedScreenOrientations" ||
-                 method->second.name ==
-                     "initAllowedScreenOrientations") &&
-                method->second.signature == "(ZZZZ)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV GameLib orientation update is unavailable with an active backend");
-                    return false;
+            if(cls=="com/king/usdk/adinfo/ReferrerProvider"){
+                if(name=="startFetch"&&sig=="(Landroid/app/Activity;J)V"){
+                    // Opaque local correlation only, no Play response.
+                    referrer_fetch_native_pointer_=arg(1);return finish();
                 }
-                std::array<std::uint8_t, 4> orientations{};
-                for (std::size_t index = 0; index < orientations.size();
-                     ++index) {
-                    std::uint64_t argument = 0;
-                    if (!ReadGuestGeneralArgument(
-                            address_space_, (*registers)[3], &argument,
-                            call_error, index))
-                        return false;
-                    if (argument > 1) {
-                        SetError(call_error,
-                                 "guest JNI CallStaticVoidMethodV GameLib orientation argument is not boolean");
-                        return false;
-                    }
-                    orientations[index] =
-                        static_cast<std::uint8_t>(argument);
+                if(name=="clearUserData"&&sig=="()V"){
+                    referrer_fetch_native_pointer_.reset();return finish();
                 }
-                allowed_screen_orientations_ = orientations;
-                (*registers)[0] = 0;
-                return true;
             }
-            if (class_type == "com/king/core/GameLib" &&
-                method->second.name == "setupPlatform" &&
-                method->second.signature == "(IIIII)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV GameLib platform setup is unavailable with an active backend");
-                    return false;
-                }
-                std::array<std::int32_t, 5> setup{};
-                for (std::size_t index = 0; index < setup.size(); ++index) {
-                    std::uint64_t argument = 0;
-                    if (!ReadGuestGeneralArgument(
-                            address_space_, (*registers)[3], &argument,
-                            call_error, index))
-                        return false;
-                    setup[index] = static_cast<std::int32_t>(
-                        static_cast<std::uint32_t>(argument));
-                }
-                platform_setup_ = setup;
-                (*registers)[0] = 0;
-                return true;
+            if(cls=="com/king/lifecycletracking/WebViewHelper"&&name=="getUserAgent"&&
+               sig=="(Landroid/app/Activity;J)V"){
+                web_view_user_agent_native_pointer_=arg(1);return finish();
             }
-            if (class_type ==
-                    "com/ff/basesdk/activity/bridge/FFBaseSdkActivityBridge" &&
-                method->second.name == "init" &&
-                method->second.signature == "()V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV FFBaseSdkActivityBridge init is unavailable with an active backend");
-                    return false;
-                }
-                ff_base_sdk_initialized_ = true;
-                (*registers)[0] = 0;
-                return true;
+            if(cls=="com/king/core/UncaughtExceptionWriter"&&name=="setBuildId"&&
+               sig=="(Ljava/lang/String;)V"){
+                const auto id=copy_string(arg(0));
+                if(!id)return fail("guest JNI build id is not a string reference");
+                uncaught_exception_build_id_=*id;return finish();
             }
-            if (class_type == "com/king/usdk/adinfo/AdvertisingId" &&
-                method->second.name == "registerNativePtr" &&
-                method->second.signature == "(J)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV AdvertisingId "
-                             "registration is unavailable with an active "
-                             "backend");
-                    return false;
-                }
-                std::uint64_t native_pointer = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_pointer, call_error))
-                    return false;
-                advertising_id_native_pointer_ = native_pointer;
-                (*registers)[0] = 0;
-                return true;
+            if(cls=="com/popcap/pcsp/NetworkerJNI"&&name=="HttpGet"&&sig=="(Ljava/lang/String;J)V"){
+                const auto url=copy_string(arg(0));
+                if(!url||!arg(1)||pending_networker_completions_.size()>=1024)
+                    return fail("native offline HTTP request correlation invalid or full");
+                // The game owner's real local callback reports failure, not
+                // a remote request or a fabricated response.
+                pending_networker_completions_.push_back(arg(1));return finish();
             }
-            if (class_type == "com/king/usdk/adinfo/AdvertisingId" &&
-                method->second.name == "unregisterNativePtr" &&
-                method->second.signature == "()V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV AdvertisingId "
-                             "unregistration is unavailable with an active "
-                             "backend");
-                    return false;
-                }
-                advertising_id_native_pointer_.reset();
-                (*registers)[0] = 0;
-                return true;
+            if(scripted_jni_handler_&&!cls.starts_with("java/")&&!cls.starts_with("javax/")&&
+               !cls.starts_with("android/")&&!cls.starts_with("androidx/")&&!cls.starts_with("com/google/")){
+                ScriptedJniContext ctx{};
+                ctx.kind="static-void";ctx.class_type=member->second.class_type;ctx.name=name;
+                ctx.signature=sig;ctx.receiver=request.receiver;ctx.method_ref=request.method;
+                ctx.registers_v=regs;ctx.call_error=error;ctx.jni=this;
+                ctx.typed_arguments=values.data();ctx.typed_count=values.size();ctx.typed_instance_call=true;
+                if(error)error->clear();
+                if(scripted_jni_handler_(ctx))return finish();
+                if(error&&!error->empty())return false;
             }
-            if (class_type == "com/king/usdk/adinfo/AdvertisingId" &&
-                (method->second.name == "requestAdvertisingInfo" ||
-                 method->second.name == "requestAppSetId") &&
-                method->second.signature == "(Landroid/app/Activity;)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV AdvertisingId "
-                             "request is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type || !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV AdvertisingId "
-                             "activity is invalid");
-                    return false;
-                }
-                advertising_info_requested_ = true;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/usdk/kdid/AnalyticsReceiver" &&
-                method->second.name == "getValue" &&
-                method->second.signature ==
-                    "(Ljava/lang/String;Landroid/app/Activity;)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV "
-                             "AnalyticsReceiver request is unavailable with "
-                             "an active backend");
-                    return false;
-                }
-                std::uint64_t key = 0;
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &key,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error, 1))
-                    return false;
-                const auto local_key =
-                    FindOwnedLocalObjectReferenceLocked(key);
-                const auto global_key = global_object_references_.find(key);
-                if ((local_key == object_references_.end() &&
-                     global_key == global_object_references_.end()) ||
-                    (local_key != object_references_.end()
-                         ? local_key->second.type
-                         : global_key->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV "
-                             "AnalyticsReceiver key is not a string "
-                             "reference");
-                    return false;
-                }
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV "
-                             "AnalyticsReceiver activity is invalid");
-                    return false;
-                }
-                // The native Windows profile deliberately performs no
-                // external analytics I/O. Retain the validated local request
-                // so the host can provide a response bridge without exposing
-                // guest references or pretending that a value exists.
-                const std::string key_value =
-                    local_key != object_references_.end()
-                        ? local_key->second.string_value
-                        : global_key->second.string_value;
-                if (!QueueAnalyticsValueRequestLocked(key_value,
-                                                      call_error))
-                    return false;
-                analytics_value_key_ = key_value;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/usdk/privacyagecompliance/UsdkAgeSignals" &&
-                method->second.name == "request" &&
-                method->second.signature ==
-                    "(Landroid/content/Context;JJJ)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Age Signals "
-                             "request is unavailable with an active backend");
-                    return false;
-                }
-                std::array<std::uint64_t, 4> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
-                }
-                const std::optional<std::string_view> context_type =
-                    ObjectTypeLocked(values[0]);
-                if (!context_type ||
-                    (!context_type->ends_with("Context;") &&
-                     !context_type->ends_with("Activity;"))) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Age Signals "
-                             "context is invalid");
-                    return false;
-                }
-                // The Java wrapper forwards the first and third long values
-                // to both native completions; the middle long selects a local
-                // debug scenario. Preserve all three until the owner-thread
-                // bridge supplies the native-Windows offline completion.
-                if (!QueueAgeSignalsRequestLocked(values[1], values[2],
-                                                  values[3], call_error))
-                    return false;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/firebaseanalytics/FirebaseAnalyticsManager" &&
-                method->second.name == "init" &&
-                method->second.signature ==
-                    "(Landroid/app/Activity;JJZ)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase "
-                             "Analytics initialization is unavailable with "
-                             "an active backend");
-                    return false;
-                }
-                std::array<std::uint64_t, 4> values{};
-                for (std::size_t index = 0; index < values.size(); ++index) {
-                    if (!ReadGuestGeneralArgument(address_space_,
-                                                  (*registers)[3],
-                                                  &values[index], call_error,
-                                                  index))
-                        return false;
-                }
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(values[0]);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase "
-                             "Analytics activity is invalid");
-                    return false;
-                }
-                if (values[3] > 1) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase "
-                             "Analytics initialization argument is not "
-                             "boolean");
-                    return false;
-                }
-                // Firebase is intentionally not connected to an external
-                // service. Preserve the validated guest configuration for a
-                // local host adapter while keeping initialization side-effect
-                // free.
-                firebase_analytics_configuration_ =
-                    std::array<std::uint64_t, 3>{values[1], values[2],
-                                                  values[3]};
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/firebaseanalytics/FirebaseAnalyticsManager" &&
-                method->second.name == "setCollectionEnabled" &&
-                method->second.signature == "(Z)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase "
-                             "Analytics collection update is unavailable "
-                             "with an active backend");
-                    return false;
-                }
-                std::uint64_t enabled = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &enabled,
-                                              call_error))
-                    return false;
-                if (enabled > 1) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase "
-                             "Analytics collection argument is not boolean");
-                    return false;
-                }
-                firebase_analytics_collection_enabled_ = enabled != 0;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/firebaseanalytics/FirebaseAnalyticsManager" &&
-                method->second.name == "disconnectFromNativeSide" &&
-                method->second.signature == "()V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV Firebase Analytics disconnect is unavailable with an active backend");
-                    return false;
-                }
-                // No external Firebase service is connected on native
-                // Windows. Clear only the local adapter configuration.
-                firebase_analytics_configuration_.reset();
-                firebase_analytics_collection_enabled_.reset();
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/usdk/adinfo/ReferrerProvider" &&
-                method->second.name == "startFetch" &&
-                method->second.signature == "(Landroid/app/Activity;J)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV referrer "
-                             "request is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                std::uint64_t native_pointer = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_pointer, call_error, 1))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV referrer "
-                             "activity is invalid");
-                    return false;
-                }
-                // Native Windows does not contact the Play referrer service.
-                // Keep the validated correlation value available to a local
-                // adapter without claiming that a response was delivered.
-                referrer_fetch_native_pointer_ = native_pointer;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/usdk/adinfo/ReferrerProvider" &&
-                method->second.name == "clearUserData" &&
-                method->second.signature == "()V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV referrer "
-                             "clear is unavailable with an active backend");
-                    return false;
-                }
-                // No Play referrer service exists on native Windows. Clear
-                // the validated local correlation value without claiming an
-                // external deletion or synthesizing a callback.
-                referrer_fetch_native_pointer_.reset();
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/lifecycletracking/WebViewHelper" &&
-                method->second.name == "getUserAgent" &&
-                method->second.signature == "(Landroid/app/Activity;J)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV WebView user-agent request is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                std::uint64_t native_pointer = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error) ||
-                    !ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &native_pointer, call_error, 1))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type || !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV WebView user-agent activity is invalid");
-                    return false;
-                }
-                // Record the validated correlation value for a future native
-                // Windows WebView adapter. Do not fabricate a Java callback or
-                // claim that an Android WebView supplied a user agent.
-                web_view_user_agent_native_pointer_ = native_pointer;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/core/UncaughtExceptionWriter" &&
-                method->second.name == "setBuildId" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV UncaughtExceptionWriter setBuildId is unavailable with an active backend");
-                    return false;
-                }
-                std::uint64_t argument = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &argument,
-                                              call_error))
-                    return false;
-                const auto local_string =
-                    FindOwnedLocalObjectReferenceLocked(argument);
-                const auto global_string =
-                    global_object_references_.find(argument);
-                if ((local_string == object_references_.end() &&
-                     global_string == global_object_references_.end()) ||
-                    (local_string != object_references_.end()
-                         ? local_string->second.type
-                         : global_string->second.type) !=
-                        "Ljava/lang/String;") {
-                    SetError(call_error,
-                             "guest JNI CallStaticVoidMethodV build id is not a string reference");
-                    return false;
-                }
-                uncaught_exception_build_id_ =
-                    local_string != object_references_.end()
-                        ? local_string->second.string_value
-                        : global_string->second.string_value;
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                method->second.class_type ==
-                    "com.ea.nimble.bridge.NimbleCppComponentRegistrar" &&
-                method->second.name == "register" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                // Nimble's native components self-register with the Java
-                // bridge; there is no Java registry to update in the
-                // compatibility runtime, so accept and drop the request.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/popcap/pcsp/NetworkerJNI" &&
-                method->second.name == "HttpGet" &&
-                method->second.signature == "(Ljava/lang/String;J)V") {
-                // The game's Draper/IronSource content request asks Java to
-                // perform an HTTP GET and complete through
-                // Java_com_popcap_pcsp_NetworkerJNI_callback(env, cls, J
-                // context, int status, String body). The J context is the
-                // guest's heap-allocated std::function<void(int,string)>.
-                // No HTTP transport exists, so capture the context for the
-                // launcher loop to complete with a failure status — the
-                // caller's completion still runs and the app finishes
-                // loading instead of parking on the pending request.
-                std::uint64_t context = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &context,
-                                              call_error, 1))
-                    return false;
-                pending_networker_completions_.push_back(context);
-                std::fprintf(stderr,
-                             "ISOMR_NETWORKER_HTTPGET captured context=%llx\n",
-                             static_cast<unsigned long long>(context));
-                std::fflush(stderr);
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/applovin/mediation/unity/MaxUnityPlugin" &&
-                method->second.name == "setBackgroundCallback") {
-                // MAX Unity plugin: capture the BackgroundCallback proxy so
-                // initializeSdk can deliver OnSdkInitializedEvent.
-                std::uint64_t callback = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &callback, call_error, 0)) {
-                    const std::optional<std::uint64_t> identity =
-                        ReferenceIdentityLocked(callback);
-                    const auto proxy =
-                        identity ? interface_proxies_.find(*identity)
-                                 : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end())
-                        max_background_callback_handle_ =
-                            proxy->second.native_handle;
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/applovin/mediation/unity/MaxUnityPlugin" &&
-                method->second.name == "initializeSdk") {
-                // The managed side added its OnSdkInitializedEvent listener
-                // before this call; on a real device the AppLovin SDK posts
-                // the event to the background callback once init completes.
-                // Deliver it immediately so the boot sequence proceeds.
-                if (max_background_callback_handle_ != 0 &&
-                    pending_ui_tasks_.size() < 1024) {
-                    const std::string event_json =
-                        "{\"name\":\"OnSdkInitializedEvent\"}";
-                    const std::uint64_t event_reference =
-                        AllocateCompatibilityReference(
-                            heap_, CompatibilityReferenceKind::kString,
-                            "Ljava/lang/String;", event_json, call_error);
-                    if (event_reference != 0) {
-                        object_references_.emplace(
-                            event_reference,
-                            ObjectReference{event_reference, (*registers)[2],
-                                            "Ljava/lang/String;", event_json,
-                                            0});
-                        TrackLocalReferenceLocked(event_reference);
-                        PendingUiTask task{};
-                        task.native_handle = max_background_callback_handle_;
-                        task.ready_at = UiTaskReadyAt(0);
-                        task.dispatch_class =
-                            "com/applovin/mediation/unity/"
-                            "MaxUnityAdManager$BackgroundCallback";
-                        task.dispatch_name = "forwardUnityEvent";
-                        task.dispatch_signature = "(Ljava/lang/String;)V";
-                        task.argument_reference = event_reference;
-                        pending_ui_tasks_.push_back(std::move(task));
-                        if (call_error != nullptr)
-                            *call_error = "trace:jni-maxinit-queued";
-                    }
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ironsource/adqualitysdk/sdk/unity/"
-                    "IronSourceAdQuality" &&
-                method->second.name == "setUnityISAdQualityInitListener") {
-                std::uint64_t listener = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &listener, call_error, 0)) {
-                    const std::optional<std::uint64_t> identity =
-                        ReferenceIdentityLocked(listener);
-                    const auto proxy =
-                        identity ? interface_proxies_.find(*identity)
-                                 : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end())
-                        adquality_init_listener_handle_ =
-                            proxy->second.native_handle;
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/ironsource/adqualitysdk/sdk/unity/"
-                    "IronSourceAdQuality" &&
-                method->second.name == "initialize") {
-                // AdQuality init completes asynchronously on a real device;
-                // the Unity listener's adQualitySdkInitSuccess releases the
-                // game's SDK-wait gate.
-                if (adquality_init_listener_handle_ != 0 &&
-                    pending_ui_tasks_.size() < 1024) {
-                    PendingUiTask task{};
-                    task.native_handle = adquality_init_listener_handle_;
-                    task.ready_at = UiTaskReadyAt(0);
-                    task.dispatch_class =
-                        "com/ironsource/adqualitysdk/sdk/unity/"
-                        "UnityISAdQualityInitListener";
-                    task.dispatch_name = "adQualitySdkInitSuccess";
-                    task.dispatch_signature = "()V";
-                    task.argument_reference = 0;
-                    pending_ui_tasks_.push_back(std::move(task));
-                    if (call_error != nullptr)
-                        *call_error = "trace:jni-adquality-init-queued";
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/adjust/sdk/Adjust" &&
-                method->second.name == "getAdid") {
-                // Adjust SDK ad-id fetch: on Android the listener's
-                // onAdidRead(adid) fires asynchronously. Deliver the zero id
-                // through the UI-task pump so SDK init completes instead of
-                // parking on a callback that never arrives.
-                std::uint64_t listener = 0;
-                if (ReadGuestGeneralArgument(address_space_, (*registers)[3],
-                                             &listener, call_error, 0)) {
-                    const std::optional<std::uint64_t> listener_identity =
-                        ReferenceIdentityLocked(listener);
-                    const auto proxy =
-                        listener_identity
-                            ? interface_proxies_.find(*listener_identity)
-                            : interface_proxies_.end();
-                    if (proxy != interface_proxies_.end() &&
-                        pending_ui_tasks_.size() < 1024) {
-                        const std::uint64_t adid_reference =
-                            AllocateCompatibilityReference(
-                                heap_, CompatibilityReferenceKind::kString,
-                                "Ljava/lang/String;",
-                                "00000000-0000-0000-0000-000000000000",
-                                call_error);
-                        if (adid_reference != 0) {
-                            object_references_.emplace(
-                                adid_reference,
-                                ObjectReference{
-                                    adid_reference, (*registers)[2],
-                                    "Ljava/lang/String;",
-                                    "00000000-0000-0000-0000-000000000000",
-                                    0});
-                            TrackLocalReferenceLocked(adid_reference);
-                            PendingUiTask task{};
-                            task.native_handle =
-                                proxy->second.native_handle;
-                            task.ready_at = UiTaskReadyAt(0);
-                            task.dispatch_class =
-                                "com/adjust/sdk/"
-                                "OnAdidReadListener";
-                            task.dispatch_name = "onAdidRead";
-                            task.dispatch_signature =
-                                "(Ljava/lang/String;)V";
-                            task.argument_reference = adid_reference;
-                            pending_ui_tasks_.push_back(std::move(task));
-                            if (call_error != nullptr)
-                                *call_error = "trace:jni-adid-queued";
-                        }
-                    }
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                NormalizeCompatibilityType(method->second.class_type) ==
-                    "com/zeptolab/ctr/CtrAndroidCloudReader" &&
-                method->second.name == "startReading" &&
-                method->second.signature == "(Ljava/lang/String;)V") {
-                // On device this posts a UI runnable that calls
-                // PlayGames.getGamesSignInClient; the APK ships no Play
-                // Games metadata, so that call throws and the catch path
-                // delivers
-                // UnitySendMessage(gameObject, "OnCloudDataAvailable", "").
-                // Queue that delivery so the managed cloud-wait completes.
-                std::uint64_t name_reference = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3],
-                                              &name_reference, call_error, 0))
-                    return false;
-                std::optional<std::string> name = std::nullopt;
-                const auto local_name =
-                    FindOwnedLocalObjectReferenceLocked(name_reference);
-                if (local_name != object_references_.end() &&
-                    IsStringTypeName(local_name->second.type))
-                    name = std::make_optional(local_name->second.string_value);
-                else {
-                    const auto global_name =
-                        global_object_references_.find(name_reference);
-                    if (global_name != global_object_references_.end() &&
-                        IsStringTypeName(global_name->second.type))
-                        name = std::make_optional(global_name->second.string_value);
-                }
-                if (name &&
-                    pending_unity_messages_.size() < 64) {
-                    pending_unity_messages_.push_back(
-                        PendingUnityMessage{*name, "OnCloudDataAvailable",
-                                          ""});
-                    if (call_error != nullptr)
-                        *call_error =
-                            "trace:jni-unitymsg-queued-" + *name;
-                }
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (ApplyCompatOverride("static-void",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                // No Java backend runs the target; a registered but
-                // unimplemented static void method is a benign no-op
-                // (acknowledged and dropped, logged as a stub note) rather
-                // than aborting the caller on an unimplemented signature.
-                if (call_error != nullptr)
-                    *call_error =
-                        "trace:jni-call-static-void-stub-" +
-                        method->second.class_type + "." +
-                        method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            SetError(call_error,
-                     "guest JNI CallStaticVoidMethodV class " +
-                         std::string(class_type.value_or("<unknown>")) +
-                         " method " +
-                         method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
+            SetError(error,"unsupported native JNI static void method "+cls+"."+name+sig);
             return false;
         };
-    const auto call_static_void_method_a =
-        [this, call_static_void_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodA environment is invalid");
-                return false;
+    };
+    const auto call_static_void_method_v=static_void_handler(false);
+    const auto alloc_object = [this](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+        if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+            SetError(error,"invalid JNI AllocObject environment");return false;
+        }
+        const std::lock_guard lock(mutex_);
+        if (backend_) {SetError(error,"desktop JVM AllocObject forwarding unavailable");return false;}
+        std::uint64_t bits=0;std::string type,data;
+        const auto status=armr_java_alloc_object(refs_.get(),locals_.get(),heap_->get(),
+            Attachment(),(*regs)[1],&bits,&type,&data,ReceiveJniText);
+        return FinishJavaReplyLocked(status,ARMR_JAVA_OBJECT,bits,type,data,regs,error).value_or(false);
+    };
+    // Explicit class/method identity and all result semantics are Rust-owned.
+    // The direct form has four leading GP arguments, unlike the ordinary
+    // virtual method family; preserve x4-x7 and real SIMD/stack saves.
+    const auto nonvirtual_handler = [this](std::uint32_t result,std::uint32_t form) {
+        return [this,result,form](Aarch64ImportRegistry::Registers* regs,std::string* error) {
+            if (!regs || !IsCurrentEnvironment((*regs)[0])) {
+                SetError(error,"invalid nonvirtual JNI environment");return false;
             }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticVoidMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_void_method_v(&sub, call_error);
-            if (result) (*registers)[0] = sub[0];
-            return result;
-        };
-    // CallStaticObjectMethodA passes a jvalue[] array instead of an AArch64
-    // va_list. Synthesize a va_list whose overflow stack points at the jvalue
-    // array (general_offset == 0 selects stack reads), then reuse the shared
-    // CallStaticObjectMethodV logic.
-    const auto call_static_object_method_a =
-        [this, call_static_object_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticObjectMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_object_method_v(&sub, call_error);
-            // The V handler writes the jobject result into registers[0]; the
-            // copy above means that landed in sub[0], so propagate it back or
-            // the caller reads the untouched env pointer as the return value.
-            if (result) (*registers)[0] = sub[0];
-            if (!result) {
-                const int env_ok =
-                    IsCurrentEnvironment((*registers)[0]) ? 1 : 0;
-                const std::uint64_t cur_env_dbg =
-                    CurrentEnvironmentAddress().value_or(0);
+            const auto execute=[this,result,form,error](Aarch64ImportRegistry::Registers* call) {
                 const std::lock_guard lock(mutex_);
-                const auto method_dbg =
-                    method_references_.find((*registers)[2]);
-                std::fprintf(stderr,
-                             "ISOMR_JNI_SOBJECT_A_FAIL tid=%u this=%p ts=%p env=%llx env_ok=%d cur_env=%llx cls=%llx mid=%llx jargs=%llx scratch=%llx m=%s.%s\n",
-                             (unsigned)host::CurrentThreadId(),
-                             (void*)this,
-                             (void*)thread_state_,
-                             (unsigned long long)(*registers)[0],
-                             env_ok,
-                             (unsigned long long)cur_env_dbg,
-                             (unsigned long long)(*registers)[1],
-                             (unsigned long long)(*registers)[2],
-                             (unsigned long long)(*registers)[3],
-                             (unsigned long long)scratch,
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.class_type.c_str()
-                                 : "?",
-                             method_dbg != method_references_.end()
-                                 ? method_dbg->second.name.c_str()
-                                 : "?");
-                std::fflush(stderr);
-            }
-            return result;
+                if (backend_) {SetError(error,"desktop JVM nonvirtual forwarding unavailable");return false;}
+                const auto kind=result==ARMR_NONVIRTUAL_OBJECT?ARMR_JAVA_OBJECT:
+                    result==ARMR_NONVIRTUAL_BOOLEAN?ARMR_JAVA_BOOLEAN:
+                    result==ARMR_NONVIRTUAL_LONG?ARMR_JAVA_LONG:
+                    result==ARMR_NONVIRTUAL_FLOAT?ARMR_JAVA_FLOAT:
+                    result==ARMR_NONVIRTUAL_DOUBLE?ARMR_JAVA_DOUBLE:
+                    result==ARMR_NONVIRTUAL_VOID?ARMR_JAVA_VOID:ARMR_JAVA_INT;
+                const ArmrJavaRequest request{(*call)[3],(*call)[1],(*call)[4],Attachment(),result};
+                std::uint64_t bits=0;std::string type,data;
+                const int status=armr_java_nonvirtual_call(refs_.get(),method_references_.store.get(),
+                    locals_.get(),arrays_.get(),heap_->get(),address_space_->get(),
+                    files_?files_->get():nullptr,request,(*call)[2],form==2,&bits,
+                    &type,&data,ReceiveJniText);
+                return FinishJavaReplyLocked(status,kind,bits,type,data,call,error).value_or(false);
+            };
+            if (form!=0) return execute(regs);
+            ArmrJavaSavedArgs saved{};
+            std::copy_n(regs->general.begin()+4,4,saved.general);
+            static_assert(sizeof(saved.vector)==sizeof(regs->vector));
+            std::memcpy(saved.vector,regs->vector.data(),sizeof(saved.vector));
+            auto invoke=[&](std::uint64_t frame)->int {
+                auto sub=*regs;sub[4]=frame;
+                if (!execute(&sub))return 0;
+                (*regs)[0]=sub[0];regs->vector[0]=sub.vector[0];return 1;
+            };
+            const auto trampoline=[](void* user,std::uint64_t frame) noexcept ->int {
+                try{return (*static_cast<decltype(invoke)*>(user))(frame);}catch(...){return -2;}
+            };
+            const auto status=armr_java_with_args_count(heap_->get(),regs->stack_pointer,&saved,4,&invoke,trampoline);
+            if (status<0) {SetError(error,"nonvirtual JNI argument frame failed");return false;}
+            return status!=0;
         };
-    const auto call_static_boolean_method_v =
-        [this](Aarch64ImportRegistry::Registers* registers,
-               std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0]) ||
-                (*registers)[3] == 0) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodV arguments are invalid");
-                return false;
-            }
-            std::array<std::uint8_t, 32> arguments{};
-            if (!address_space_->Read((*registers)[3], arguments.data(),
-                                      arguments.size())) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodV va_list is invalid");
-                return false;
-            }
-            const std::lock_guard lock(mutex_);
-            const std::optional<std::uint64_t> class_identity =
-                ReferenceIdentityLocked((*registers)[1]);
-            const auto method = method_references_.find((*registers)[2]);
-            // A jclass re-resolved through a fresh local ref carries a new
-            // identity token for the same class; fall back to the class type
-            // so a re-resolved jclass still dispatches its static methods.
-            const std::optional<std::string_view> provenance_type =
-                ClassTypeLocked((*registers)[1]);
-            const bool class_matches =
-                method != method_references_.end() && class_identity &&
-                (method->second.class_identity == *class_identity ||
-                 (provenance_type &&
-                  method->second.class_type == *provenance_type));
-            if (!class_identity || !IsClassReferenceLocked((*registers)[1]) ||
-                !class_matches || !method->second.is_static) {
-                if (backend_ == nullptr) {
-                    std::fprintf(stderr,
-                                 "ISOMR_JNI_SBOOL_STUB mid=%llx\n",
-                                 (unsigned long long)(*registers)[2]);
-                    std::fflush(stderr);
-                    (*registers)[0] = 0;
-                    return true;
-                }
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodV provenance is invalid");
-                return false;
-            }
-            const std::optional<std::string_view> class_type =
-                ClassTypeLocked((*registers)[1]);
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/NetworkMonitorBridge" &&
-                (method->second.signature == "()Z" ||
-                 method->second.signature ==
-                     "(Landroid/content/Context;)Z") &&
-                (method->second.name == "initialize" ||
-                 method->second.name == "isOnline" ||
-                 method->second.name == "isConnected" ||
-                 method->second.name == "isNetworkAvailable")) {
-                // The compat runtime has no Android connectivity service and
-                // no HTTP transport for the remote-config fetch. Reporting
-                // "online" sends the engine down the async download path and
-                // it parks in the TitleScreen wait state (+0x138 gate) forever
-                // because no NetworkConnectionCallback ever completes. PvZ is
-                // fully playable offline, so report "offline" and let it fall
-                // back to the bundled FIRRemoteConfigDefaults.json.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/core/Device" &&
-                method->second.name == "isTablet" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV Device "
-                             "tablet query is unavailable with an active "
-                             "backend");
-                    return false;
-                }
-                // The native Win32 host is a desktop window, not an Android
-                // tablet form factor.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (backend_ == nullptr &&
-                class_type &&
-                NormalizeCompatibilityType(*class_type) ==
-                    "com/ea/game/pvzfree_row/PvZActivity" &&
-                method->second.is_static &&
-                (method->second.name == "getSafeInsetLeft" ||
-                 method->second.name == "getSafeInsetTop" ||
-                 method->second.name == "getSafeInsetRight" ||
-                 method->second.name == "getSafeInsetBottom") &&
-                method->second.signature == "()I") {
-                // The compat window has no cutout insets; report zero.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/device/DeviceImpl" &&
-                method->second.name == "isInternetReachableCached" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV DeviceImpl "
-                             "network query is unavailable with an active "
-                             "backend");
-                    return false;
-                }
-                // No native Windows network backend is wired into this JNI
-                // facade yet. Report the cached offline state rather than
-                // advertising connectivity that the host cannot provide.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/network/Network" &&
-                method->second.name == "isInternetReachable" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV Network "
-                             "reachability query is unavailable with an "
-                             "active backend");
-                    return false;
-                }
-                // The facade has no native Windows network transport. Keep
-                // the guest on its offline path until one is implemented.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/usdk/popupwebview/internal/PopupFactory" &&
-                method->second.name == "isSupportedByOs" &&
-                method->second.signature ==
-                    "(Landroid/app/Activity;)Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV "
-                             "PopupFactory support query is unavailable "
-                             "with an active backend");
-                    return false;
-                }
-                std::uint64_t activity = 0;
-                if (!ReadGuestGeneralArgument(address_space_,
-                                              (*registers)[3], &activity,
-                                              call_error))
-                    return false;
-                const std::optional<std::string_view> activity_type =
-                    ObjectTypeLocked(activity);
-                if (!activity_type ||
-                    !activity_type->ends_with("Activity;")) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV "
-                             "PopupFactory activity is invalid");
-                    return false;
-                }
-                // This host does not provide Android WebView. Report the
-                // absence so the guest selects its own supported fallback.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/core/GameLib" &&
-                method->second.name == "isInMultiWindowMode" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV GameLib multi-window query is unavailable with an active backend");
-                    return false;
-                }
-                // The native Win32 host owns one ordinary top-level window;
-                // Android multi-window mode does not apply to this profile.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type ==
-                    "com/king/usdk/identitygpgs/GooglePlayServices" &&
-                method->second.name == "isAvailable" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV Google Play Services query is unavailable with an active backend");
-                    return false;
-                }
-                // The native Windows profile does not host Android Google
-                // Play Services. Report absence so the guest can select its
-                // supported fallback instead of advertising a fake service.
-                (*registers)[0] = 0;
-                return true;
-            }
-            if (class_type == "com/king/usdk/adinfo/AdvertisingId" &&
-                method->second.name == "isAdvertisingInfoReceived" &&
-                method->second.signature == "()Z") {
-                if (backend_ != nullptr) {
-                    SetError(call_error,
-                             "guest JNI CallStaticBooleanMethodV "
-                             "AdvertisingId query is unavailable with an "
-                             "active backend");
-                    return false;
-                }
-                (*registers)[0] = 1;
-                return true;
-            }
-            if (ApplyCompatOverride("static-boolean",
-                                    method->second.class_type,
-                                    method->second.name,
-                                    method->second.signature, registers,
-                                    call_error))
-                return true;
-            if (backend_ == nullptr) {
-                if (call_error != nullptr)
-                    *call_error = "trace:jni-call-static-boolean-stub-" +
-                                  method->second.class_type + "." +
-                                  method->second.name + method->second.signature;
-                (*registers)[0] = 0;
-                return true;
-            }
-            SetError(call_error,
-                     "guest JNI CallStaticBooleanMethodV class " +
-                         std::string(class_type.value_or("<unknown>")) +
-                         " method " + method->second.name + " signature " +
-                         method->second.signature +
-                         " is not yet supported");
-            return false;
-        };
-    // CallStaticBooleanMethodA passes a jvalue[] array instead of an AArch64
-    // va_list. Synthesize a va_list whose overflow stack points at the jvalue
-    // array (general_offset == 0 selects stack reads), reuse the shared V
-    // logic, then copy the boolean result back to registers[0].
-    const auto call_static_boolean_method_a =
-        [this, call_static_boolean_method_v](
-            Aarch64ImportRegistry::Registers* registers,
-            std::string* call_error) {
-            if (registers == nullptr ||
-                !IsCurrentEnvironment((*registers)[0])) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodA environment is invalid");
-                return false;
-            }
-            Aarch64VaList synthesized{};
-            synthesized.stack = (*registers)[3];
-            synthesized.general_top = 0;
-            synthesized.vector_top = 0;
-            synthesized.general_offset = 0;
-            synthesized.vector_offset = 0;
-            const std::uint64_t scratch =
-                heap_->Callocate(1, sizeof(synthesized));
-            if (scratch == 0 ||
-                !address_space_->Write(scratch, &synthesized,
-                                       sizeof(synthesized))) {
-                SetError(call_error,
-                         "guest JNI CallStaticBooleanMethodA argument frame failed");
-                return false;
-            }
-            Aarch64ImportRegistry::Registers sub = *registers;
-            sub[3] = scratch;
-            const bool result =
-                call_static_boolean_method_v(&sub, call_error);
-            if (result) (*registers)[0] = sub[0];
-            return result;
-        };
-    // CallXxxMethodA adapters: registers[3] is a guest jvalue[] array, not a
-    // va_list. Synthesize a va_list whose overflow stack aliases the array
-    // (general_offset == 0 selects stack reads) and reuse the V logic.
-    const auto adapt_to_a =
-        [this](const auto& v_handler, std::string_view label) {
-            return [this, v_handler, label](
+    };
+    // Rust owns one scoped guest frame for A/direct calls. No JNI mutex
+    // or guest-heap guard spans the V handler: nested calls allocate their
+    // own frames and a caller's jvalue[]/overflow stack is only borrowed.
+    const auto adapt_arguments =
+        [this](const auto& v_handler, std::string_view label, bool variadic) {
+            return [this, v_handler, label, variadic](
                        Aarch64ImportRegistry::Registers* registers,
                        std::string* call_error) {
-                if (registers == nullptr ||
-                    !IsCurrentEnvironment((*registers)[0])) {
+                if (registers == nullptr || !IsCurrentEnvironment((*registers)[0])) {
                     SetError(call_error, "guest JNI " + std::string(label) +
                                              " environment is invalid");
                     return false;
                 }
-                Aarch64VaList synthesized{};
-                synthesized.stack = (*registers)[3];
-                const std::uint64_t scratch =
-                    heap_->Callocate(1, sizeof(synthesized));
-                if (scratch == 0 ||
-                    !address_space_->Write(scratch, &synthesized,
-                                           sizeof(synthesized))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument frame failed");
-                    return false;
+                ArmrJavaSavedArgs saved;
+                if (variadic) {
+                    std::copy_n(registers->general.begin() + 3, 5, saved.general);
+                    static_assert(sizeof(saved.vector) == sizeof(registers->vector));
+                    std::memcpy(saved.vector, registers->vector.data(), sizeof(saved.vector));
                 }
-                Aarch64ImportRegistry::Registers sub = *registers;
-                sub[3] = scratch;
-                const bool result = v_handler(&sub, call_error);
-                // Float/double returns land in vector[0]; integer and
-                // reference results land in general[0]. Propagate both.
-                if (result) {
+                auto invoke = [&](std::uint64_t frame) -> int {
+                    auto sub = *registers;
+                    sub[3] = frame;
+                    if (!v_handler(&sub, call_error)) return 0;
                     (*registers)[0] = sub[0];
                     registers->vector[0] = sub.vector[0];
+                    return 1;
+                };
+                const auto trampoline = [](void* user, std::uint64_t frame) noexcept -> int {
+                    try {
+                        return (*static_cast<decltype(invoke)*>(user))(frame);
+                    } catch (...) {
+                        // Do not let a C++ exception cross the Rust C ABI.
+                        return -2;
+                    }
+                };
+                const int status = armr_java_with_args(
+                    heap_->get(), variadic ? registers->stack_pointer : (*registers)[3],
+                    variadic ? &saved : nullptr, &invoke, trampoline);
+                if (status < 0) {
+                    SetError(call_error, "guest JNI " + std::string(label) +
+                                (status == -2 ? " V handler threw" : " argument frame failed"));
+                    return false;
                 }
-                return result;
+                return status != 0;
             };
         };
-    // Direct variadic CallXxxMethod adapters: trailing args arrive in x3-x7
-    // (general) and v0-v7 (vector), with overflow on the caller stack.
-    // Materialize both register tails into fake AAPCS64 save areas and point
-    // a synthesized va_list at them.
-    const auto adapt_to_direct =
-        [this](const auto& v_handler, std::string_view label) {
-            return [this, v_handler, label](
-                       Aarch64ImportRegistry::Registers* registers,
-                       std::string* call_error) {
-                if (registers == nullptr ||
-                    !IsCurrentEnvironment((*registers)[0])) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " environment is invalid");
-                    return false;
-                }
-                const std::array<std::uint64_t, 5> saved{
-                    (*registers)[3], (*registers)[4], (*registers)[5],
-                    (*registers)[6], (*registers)[7]};
-                const std::uint64_t area =
-                    heap_->Callocate(1, sizeof(saved));
-                if (area == 0 ||
-                    !address_space_->Write(area, saved.data(),
-                                           sizeof(saved))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument save area failed");
-                    return false;
-                }
-                const std::uint64_t vector_area =
-                    heap_->Callocate(1, sizeof(registers->vector));
-                if (vector_area == 0 ||
-                    !address_space_->Write(vector_area,
-                                           registers->vector.data(),
-                                           sizeof(registers->vector))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " vector save area failed");
-                    return false;
-                }
-                Aarch64VaList synthesized{};
-                synthesized.stack = registers->stack_pointer;
-                synthesized.general_top = area + sizeof(saved);
-                synthesized.vector_top =
-                    vector_area + sizeof(registers->vector);
-                synthesized.general_offset =
-                    -static_cast<std::int32_t>(sizeof(saved));
-                synthesized.vector_offset =
-                    -static_cast<std::int32_t>(sizeof(registers->vector));
-                const std::uint64_t scratch =
-                    heap_->Callocate(1, sizeof(synthesized));
-                if (scratch == 0 ||
-                    !address_space_->Write(scratch, &synthesized,
-                                           sizeof(synthesized))) {
-                    SetError(call_error, "guest JNI " + std::string(label) +
-                                             " argument frame failed");
-                    return false;
-                }
-                Aarch64ImportRegistry::Registers sub = *registers;
-                sub[3] = scratch;
-                const bool result = v_handler(&sub, call_error);
-                if (result) {
-                    (*registers)[0] = sub[0];
-                    registers->vector[0] = sub.vector[0];
-                }
-                return result;
-            };
-        };
+    const auto adapt_to_direct = [&](const auto& handler, std::string_view label) {
+        return adapt_arguments(handler, label, true);
+    };
+    const auto adapt_to_a = [&](const auto& handler, std::string_view label) {
+        return adapt_arguments(handler, label, false);
+    };
+    const auto call_static_boolean_method_a = static_scalar_handler(true, ARMR_STATIC_BOOLEAN);
+    const auto call_static_boolean_method = adapt_to_direct(call_static_boolean_method_v, "CallStaticBooleanMethod");
+    const auto call_static_byte_method_a = static_scalar_handler(true, ARMR_STATIC_BYTE);
+    const auto call_static_byte_method = adapt_to_direct(call_static_byte_method_v, "CallStaticByteMethod");
+    const auto call_static_char_method_a = static_scalar_handler(true, ARMR_STATIC_CHAR);
+    const auto call_static_char_method = adapt_to_direct(call_static_char_method_v, "CallStaticCharMethod");
+    const auto call_static_short_method_a = static_scalar_handler(true, ARMR_STATIC_SHORT);
+    const auto call_static_short_method = adapt_to_direct(call_static_short_method_v, "CallStaticShortMethod");
+    const auto call_static_int_method_a = static_scalar_handler(true, ARMR_STATIC_INT);
+    const auto call_static_int_method = adapt_to_direct(call_static_int_method_v, "CallStaticIntMethod");
+    const auto call_static_long_method_a = static_scalar_handler(true, ARMR_STATIC_LONG);
+    const auto call_static_long_method = adapt_to_direct(call_static_long_method_v, "CallStaticLongMethod");
+    const auto call_static_float_method_a = static_scalar_handler(true, ARMR_STATIC_FLOAT);
+    const auto call_static_float_method = adapt_to_direct(call_static_float_method_v, "CallStaticFloatMethod");
+    const auto call_static_double_method_a = static_scalar_handler(true, ARMR_STATIC_DOUBLE);
+    const auto call_static_double_method = adapt_to_direct(call_static_double_method_v, "CallStaticDoubleMethod");
+    const auto call_object_method_a = object_handler(true);
+    const auto call_static_object_method_a = static_object_handler(true);
+    const auto call_static_void_method_a = static_void_handler(true);
     const auto call_object_method =
         adapt_to_direct(call_object_method_v, "CallObjectMethod");
     const auto call_boolean_method =
         adapt_to_direct(call_boolean_method_v, "CallBooleanMethod");
-    const auto call_boolean_method_a =
-        adapt_to_a(call_boolean_method_v, "CallBooleanMethodA");
-    // Byte/Char/Short calls reuse the int path: jbyte/jchar/jshort results
-    // are delivered through the same general register the int handler fills.
+    const auto call_boolean_method_a = boolean_handler(true);
     const auto call_byte_method =
-        adapt_to_direct(call_int_method_v, "CallByteMethod");
-    const auto call_byte_method_a =
-        adapt_to_a(call_int_method_v, "CallByteMethodA");
+        adapt_to_direct(call_byte_method_v, "CallByteMethod");
+    const auto call_byte_method_a = integer_handler(true, ARMR_RESULT_BYTE);
     const auto call_char_method =
-        adapt_to_direct(call_int_method_v, "CallCharMethod");
-    const auto call_char_method_a =
-        adapt_to_a(call_int_method_v, "CallCharMethodA");
+        adapt_to_direct(call_char_method_v, "CallCharMethod");
+    const auto call_char_method_a = integer_handler(true, ARMR_RESULT_CHAR);
     const auto call_short_method =
-        adapt_to_direct(call_int_method_v, "CallShortMethod");
-    const auto call_short_method_a =
-        adapt_to_a(call_int_method_v, "CallShortMethodA");
+        adapt_to_direct(call_short_method_v, "CallShortMethod");
+    const auto call_short_method_a = integer_handler(true, ARMR_RESULT_SHORT);
     const auto call_int_method =
         adapt_to_direct(call_int_method_v, "CallIntMethod");
-    const auto call_int_method_a =
-        adapt_to_a(call_int_method_v, "CallIntMethodA");
+    const auto call_int_method_a = integer_handler(true, ARMR_RESULT_INT);
     const auto call_long_method =
         adapt_to_direct(call_long_method_v, "CallLongMethod");
     const auto call_long_method_a =
-        adapt_to_a(call_long_method_v, "CallLongMethodA");
+        wide_handler(true, ARMR_JAVA_LONG);
     const auto call_float_method =
         adapt_to_direct(call_float_method_v, "CallFloatMethod");
-    const auto call_float_method_a =
-        adapt_to_a(call_float_method_v, "CallFloatMethodA");
+    const auto call_float_method_a = wide_handler(true, ARMR_JAVA_FLOAT);
     const auto call_double_method =
         adapt_to_direct(call_double_method_v, "CallDoubleMethod");
     const auto call_double_method_a =
-        adapt_to_a(call_double_method_v, "CallDoubleMethodA");
+        wide_handler(true, ARMR_JAVA_DOUBLE);
     const auto call_void_method =
         adapt_to_direct(call_void_method_v, "CallVoidMethod");
-    const auto call_void_method_a =
-        adapt_to_a(call_void_method_v, "CallVoidMethodA");
+    const auto call_void_method_a = void_handler(true);
     const auto call_static_object_method =
         adapt_to_direct(call_static_object_method_v, "CallStaticObjectMethod");
-    const auto call_static_boolean_method = adapt_to_direct(
-        call_static_boolean_method_v, "CallStaticBooleanMethod");
-    const auto call_static_byte_method_a =
-        adapt_to_a(call_static_int_method_v, "CallStaticByteMethodA");
-    const auto call_static_char_method_a =
-        adapt_to_a(call_static_int_method_v, "CallStaticCharMethodA");
-    const auto call_static_short_method_a =
-        adapt_to_a(call_static_int_method_v, "CallStaticShortMethodA");
-    const auto call_static_int_method =
-        adapt_to_direct(call_static_int_method_v, "CallStaticIntMethod");
-    const auto call_static_int_method_a =
-        adapt_to_a(call_static_int_method_v, "CallStaticIntMethodA");
-    const auto call_static_long_method =
-        adapt_to_direct(call_static_long_method_v, "CallStaticLongMethod");
-    const auto call_static_long_method_a =
-        adapt_to_a(call_static_long_method_v, "CallStaticLongMethodA");
     const auto call_static_void_method =
         adapt_to_direct(call_static_void_method_v, "CallStaticVoidMethod");
     const auto fatal_error =
@@ -10595,6 +4010,74 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             (*registers)[0] = JniResult(kJniOk);
             return true;
         };
+    const auto monitor = [this](bool enter) {
+        return [this, enter](Aarch64ImportRegistry::Registers* registers,
+                            std::string* error) {
+            if (!registers || !IsCurrentEnvironment((*registers)[0])) {
+                SetError(error, "guest JNI monitor environment is invalid");
+                return false;
+            }
+            if (backend_) {
+                SetError(error, "desktop JNI monitor bridge is unavailable");
+                return false;
+            }
+            std::unique_lock lock(mutex_);
+            const auto thread = Attachment();
+            const auto fail = [&](std::string_view type, std::string_view message) {
+                if (!armr_local_throw(locals_.get(), thread, JniText(type), JniText(message), 0))
+                    return false;
+                (*registers)[0] = JniResult(kJniError);
+                return true;
+            };
+            const auto reference = (*registers)[1];
+            if (!reference)
+                return fail("java/lang/NullPointerException", "null JNI monitor");
+            const auto identity = ReferenceIdentityLocked(reference);
+            if (!thread || !identity || !*identity) {
+                SetError(error, "guest JNI monitor reference is invalid or foreign");
+                return false;
+            }
+            if (!enter) {
+                const auto result = armr_monitor_exit(monitors_.get(), *identity, thread);
+                if (result == ARMR_MONITOR_NOT_OWNER)
+                    return fail("java/lang/IllegalMonitorStateException", "JNI monitor not owned");
+                if (result != ARMR_MONITOR_ACQUIRED) return false;
+                (*registers)[0] = JniResult(kJniOk);
+                return ReclaimLocked(*identity, error);
+            }
+            if (monitor_canceled_ && monitor_canceled_()) {
+                SetError(error, "guest JNI monitor canceled for process exit");
+                return false;
+            }
+            auto result = armr_monitor_enter(monitors_.get(), *identity, thread);
+            if (result == ARMR_MONITOR_LIMIT)
+                return fail("java/lang/OutOfMemoryError", "JNI monitor limit");
+            if (result == ARMR_MONITOR_WAITING) {
+                std::fprintf(stderr, "ISOMR_JNI_MONITOR waiting\n");
+                // Enrollment retains identity while another thread changes its
+                // aliases. Never take a blocking monitor with mutex_ held.
+                lock.unlock();
+                while (result == ARMR_MONITOR_WAITING &&
+                       !(monitor_canceled_ && monitor_canceled_()))
+                    result = armr_monitor_wait(monitors_.get(), *identity, thread);
+                lock.lock();
+                if (monitor_canceled_ && monitor_canceled_()) {
+                    armr_monitor_abandon(monitors_.get(), *identity, thread);
+                    if (!ReclaimLocked(*identity, error)) return false;
+                    SetError(error, "guest JNI monitor canceled for process exit");
+                    return false;
+                }
+            }
+            if (result != ARMR_MONITOR_ACQUIRED) {
+                armr_monitor_abandon(monitors_.get(), *identity, thread);
+                if (!ReclaimLocked(*identity, error)) return false;
+                SetError(error, "guest JNI monitor acquisition failed");
+                return false;
+            }
+            (*registers)[0] = JniResult(kJniOk);
+            return true;
+        };
+    };
     const auto exception_check =
         [this](Aarch64ImportRegistry::Registers* registers,
                std::string* call_error) {
@@ -10631,13 +4114,23 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                 SetError(call_error, "guest JavaVM is invalid");
                 return false;
             }
-            if (!AttachCurrentThread(call_error)) return false;
-            const std::optional<std::uint64_t> environment =
-                CurrentEnvironmentAddress();
-            if (!environment ||
-                !WriteGuestPointer((*registers)[1], *environment,
-                                   call_error))
+            const auto out = (*registers)[1];
+            if (!out || !address_space_ || !address_space_->IsWritableRange(out, sizeof(std::uint64_t))) {
+                SetError(call_error, "guest JNI output pointer is invalid");
                 return false;
+            }
+            const auto existing = CurrentEnvironmentAddress();
+            if (!existing && !AttachCurrentThread(call_error)) return false;
+            const auto env = existing ? existing : CurrentEnvironmentAddress();
+            if (!env || !WriteGuestPointer(out, *env, call_error)) {
+                // A guest mapping can change between preflight and publication.
+                // Undo only the attachment created for this invocation.
+                if (!existing) {
+                    std::string ignored;
+                    (void)DetachCurrentThread(&ignored);
+                }
+                return false;
+            }
             (*registers)[0] = JniResult(kJniOk);
             return true;
         };
@@ -10678,8 +4171,77 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
             return true;
         };
 
-    if (!imports->Register(std::string(kGetVersion), get_version, error) ||
+    const auto android_target_sdk = [this](Aarch64ImportRegistry::Registers* regs,
+                                           std::string* error) {
+        // This is a process-level NDK function, not a Java call. No JNIEnv
+        // argument or thread attachment is required to know a target SDK.
+        if (!regs) {
+            SetError(error, "android_get_application_target_sdk_version has no registers");
+            return false;
+        }
+        const std::lock_guard lock(mutex_);
+        (*regs)[0] = static_cast<std::uint32_t>(armr_java_target_sdk(
+            refs_.get(), files_ ? files_->get() : nullptr));
+        return true;
+    };
+    if (!imports->Register("__isomr_jni_get_byte_field", instance_field_handler(ARMR_STATIC_BYTE, false), error) ||
+        !imports->Register("__isomr_jni_get_char_field", instance_field_handler(ARMR_STATIC_CHAR, false), error) ||
+        !imports->Register("__isomr_jni_get_short_field", instance_field_handler(ARMR_STATIC_SHORT, false), error) ||
+        !imports->Register("__isomr_jni_set_object_field", instance_field_handler(ARMR_STATIC_FIELD_OBJECT, true), error) ||
+        !imports->Register("__isomr_jni_set_boolean_field", instance_field_handler(ARMR_STATIC_BOOLEAN, true), error) ||
+        !imports->Register("__isomr_jni_set_byte_field", instance_field_handler(ARMR_STATIC_BYTE, true), error) ||
+        !imports->Register("__isomr_jni_set_char_field", instance_field_handler(ARMR_STATIC_CHAR, true), error) ||
+        !imports->Register("__isomr_jni_set_short_field", instance_field_handler(ARMR_STATIC_SHORT, true), error) ||
+        !imports->Register("__isomr_jni_set_long_field", instance_field_handler(ARMR_STATIC_LONG, true), error) ||
+        !imports->Register("__isomr_jni_set_double_field", instance_field_handler(ARMR_STATIC_DOUBLE, true), error) ||
+        !imports->Register("__isomr_jni_get_static_boolean_field", static_field_handler(ARMR_STATIC_BOOLEAN, false), error) ||
+        !imports->Register("__isomr_jni_set_static_object_field", static_field_handler(ARMR_STATIC_FIELD_OBJECT, true), error) ||
+        !imports->Register("__isomr_jni_set_static_boolean_field", static_field_handler(ARMR_STATIC_BOOLEAN, true), error) ||
+        !imports->Register("__isomr_jni_set_static_byte_field", static_field_handler(ARMR_STATIC_BYTE, true), error) ||
+        !imports->Register("__isomr_jni_set_static_char_field", static_field_handler(ARMR_STATIC_CHAR, true), error) ||
+        !imports->Register("__isomr_jni_set_static_short_field", static_field_handler(ARMR_STATIC_SHORT, true), error) ||
+        !imports->Register("__isomr_jni_set_static_int_field", static_field_handler(ARMR_STATIC_INT, true), error) ||
+        !imports->Register("__isomr_jni_set_static_long_field", static_field_handler(ARMR_STATIC_LONG, true), error) ||
+        !imports->Register("__isomr_jni_set_static_float_field", static_field_handler(ARMR_STATIC_FLOAT, true), error) ||
+        !imports->Register("__isomr_jni_set_static_double_field", static_field_handler(ARMR_STATIC_DOUBLE, true), error) ||
+        !imports->Register("__isomr_jni_alloc_object", alloc_object, error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_object_method", nonvirtual_handler(0, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_object_method_v", nonvirtual_handler(0, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_object_method_a", nonvirtual_handler(0, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_boolean_method", nonvirtual_handler(1, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_boolean_method_v", nonvirtual_handler(1, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_boolean_method_a", nonvirtual_handler(1, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_byte_method", nonvirtual_handler(2, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_byte_method_v", nonvirtual_handler(2, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_byte_method_a", nonvirtual_handler(2, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_char_method", nonvirtual_handler(3, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_char_method_v", nonvirtual_handler(3, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_char_method_a", nonvirtual_handler(3, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_short_method", nonvirtual_handler(4, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_short_method_v", nonvirtual_handler(4, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_short_method_a", nonvirtual_handler(4, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_int_method", nonvirtual_handler(5, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_int_method_v", nonvirtual_handler(5, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_int_method_a", nonvirtual_handler(5, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_long_method", nonvirtual_handler(6, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_long_method_v", nonvirtual_handler(6, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_long_method_a", nonvirtual_handler(6, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_float_method", nonvirtual_handler(7, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_float_method_v", nonvirtual_handler(7, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_float_method_a", nonvirtual_handler(7, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_double_method", nonvirtual_handler(8, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_double_method_v", nonvirtual_handler(8, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_double_method_a", nonvirtual_handler(8, 2), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_void_method", nonvirtual_handler(9, 0), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_void_method_v", nonvirtual_handler(9, 1), error) ||
+        !imports->Register("__isomr_jni_call_nonvirtual_void_method_a", nonvirtual_handler(9, 2), error) ||
+        !imports->Register("android_get_application_target_sdk_version", android_target_sdk, error) ||
+        !imports->Register(std::string(kGetVersion), get_version, error) ||
         !imports->Register(std::string(kFindClass), find_class, error) ||
+        !imports->Register("__isomr_jni_get_superclass", get_superclass, error) ||
+        !imports->Register("__isomr_jni_is_assignable_from", class_test(false), error) ||
+        !imports->Register("__isomr_jni_from_reflected_field", from_reflected(true), error) ||
+        !imports->Register("__isomr_jni_to_reflected_field", to_reflected(true), error) ||
         !imports->Register(std::string(kFromReflectedMethod),
                            from_reflected_method, error) ||
         !imports->Register(std::string(kToReflectedMethod),
@@ -10690,20 +4252,27 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            get_static_field_id, error) ||
         !imports->Register(std::string(kGetStaticObjectField),
                            get_static_object_field, error) ||
-        !imports->Register(std::string(kGetStaticIntField),
-                           get_static_int_field, error) ||
+        !imports->Register(std::string(kGetStaticByteField), get_static_byte_field, error) ||
+        !imports->Register(std::string(kGetStaticCharField), get_static_char_field, error) ||
+        !imports->Register(std::string(kGetStaticShortField), get_static_short_field, error) ||
+        !imports->Register(std::string(kGetStaticIntField), get_static_int_field, error) ||
+        !imports->Register(std::string(kGetStaticLongField), get_static_long_field, error) ||
+        !imports->Register(std::string(kGetStaticFloatField), get_static_float_field, error) ||
+        !imports->Register(std::string(kGetStaticDoubleField), get_static_double_field, error) ||
         !imports->Register(std::string(kGetMethodId), get_method_id,
                            error) ||
         !imports->Register(std::string(kGetFieldId), get_field_id,
                            error) ||
-        !imports->Register(std::string(kGetObjectField), get_object_field,
-                           error) ||
+        !imports->Register(std::string(kGetObjectField), get_object_field, error) ||
+        !imports->Register(std::string(kGetBooleanField), get_boolean_field, error) ||
         !imports->Register(std::string(kGetIntField), get_int_field,
                            error) ||
         !imports->Register(std::string(kGetLongField), get_long_field,
                            error) ||
         !imports->Register(std::string(kGetFloatField), get_float_field,
                            error) ||
+        !imports->Register(std::string(kSetIntField), set_int_field, error) ||
+        !imports->Register(std::string(kSetFloatField), set_float_field, error) ||
         !imports->Register(std::string(kGetDoubleField), get_double_field,
                            error) ||
         !imports->Register(std::string(kNewObject),
@@ -10712,7 +4281,14 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
         !imports->Register(std::string(kNewObjectV), new_object_v,
                            error) ||
         !imports->Register(std::string(kNewObjectA),
-                           adapt_to_a(new_object_v, "NewObjectA"), error) ||
+                           [this, compat = adapt_to_a(new_object_v, "NewObjectA"),
+                            desktop_constructor, try_modeled_constructor](auto* regs, auto* err) {
+                               // jvalue[] float bits are not C-promoted doubles.
+                               if (backend_) return desktop_constructor(regs, true, err);
+                               if (const auto geometry = try_modeled_constructor(regs, true, err))
+                                   return *geometry;
+                               return compat(regs, err);
+                           }, error) ||
         !imports->Register(std::string(kNewString), new_string, error) ||
         !imports->Register(std::string(kGetStringLength), get_string_length,
                            error) ||
@@ -10728,6 +4304,10 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            get_string_utf_chars, error) ||
         !imports->Register(std::string(kReleaseStringUtfChars),
                            release_string_utf_chars, error) ||
+        !imports->Register("__isomr_jni_get_string_region", string_slot(220), error) ||
+        !imports->Register("__isomr_jni_get_string_utf_region", string_slot(221), error) ||
+        !imports->Register("__isomr_jni_get_string_critical", string_slot(224), error) ||
+        !imports->Register("__isomr_jni_release_string_critical", string_slot(225), error) ||
         !imports->Register(std::string(kGetArrayLength), get_array_length,
                            error) ||
         !imports->Register(std::string(kNewObjectArray), new_object_array,
@@ -10736,6 +4316,31 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            get_object_array_element, error) ||
         !imports->Register(std::string(kSetObjectArrayElement),
                            set_object_array_element, error) ||
+        !imports->Register("__isomr_jni_new_boolean_array", array_handler(ARMR_ARRAY_NEW, ARMR_ARRAY_BOOLEAN), error) ||
+        !imports->Register("__isomr_jni_new_char_array", array_handler(ARMR_ARRAY_NEW, ARMR_ARRAY_CHAR), error) ||
+        !imports->Register("__isomr_jni_new_short_array", array_handler(ARMR_ARRAY_NEW, ARMR_ARRAY_SHORT), error) ||
+        !imports->Register("__isomr_jni_new_float_array", array_handler(ARMR_ARRAY_NEW, ARMR_ARRAY_FLOAT), error) ||
+        !imports->Register("__isomr_jni_new_double_array", array_handler(ARMR_ARRAY_NEW, ARMR_ARRAY_DOUBLE), error) ||
+        !imports->Register("__isomr_jni_get_boolean_array_elements", array_handler(ARMR_ARRAY_GET, ARMR_ARRAY_BOOLEAN), error) ||
+        !imports->Register("__isomr_jni_get_char_array_elements", array_handler(ARMR_ARRAY_GET, ARMR_ARRAY_CHAR), error) ||
+        !imports->Register("__isomr_jni_get_short_array_elements", array_handler(ARMR_ARRAY_GET, ARMR_ARRAY_SHORT), error) ||
+        !imports->Register("__isomr_jni_get_float_array_elements", array_handler(ARMR_ARRAY_GET, ARMR_ARRAY_FLOAT), error) ||
+        !imports->Register("__isomr_jni_get_double_array_elements", array_handler(ARMR_ARRAY_GET, ARMR_ARRAY_DOUBLE), error) ||
+        !imports->Register("__isomr_jni_release_boolean_array_elements", array_handler(ARMR_ARRAY_RELEASE, ARMR_ARRAY_BOOLEAN), error) ||
+        !imports->Register("__isomr_jni_release_char_array_elements", array_handler(ARMR_ARRAY_RELEASE, ARMR_ARRAY_CHAR), error) ||
+        !imports->Register("__isomr_jni_release_short_array_elements", array_handler(ARMR_ARRAY_RELEASE, ARMR_ARRAY_SHORT), error) ||
+        !imports->Register("__isomr_jni_release_float_array_elements", array_handler(ARMR_ARRAY_RELEASE, ARMR_ARRAY_FLOAT), error) ||
+        !imports->Register("__isomr_jni_release_double_array_elements", array_handler(ARMR_ARRAY_RELEASE, ARMR_ARRAY_DOUBLE), error) ||
+        !imports->Register("__isomr_jni_get_boolean_array_region", array_handler(ARMR_ARRAY_READ, ARMR_ARRAY_BOOLEAN), error) ||
+        !imports->Register("__isomr_jni_get_char_array_region", array_handler(ARMR_ARRAY_READ, ARMR_ARRAY_CHAR), error) ||
+        !imports->Register("__isomr_jni_get_short_array_region", array_handler(ARMR_ARRAY_READ, ARMR_ARRAY_SHORT), error) ||
+        !imports->Register("__isomr_jni_get_float_array_region", array_handler(ARMR_ARRAY_READ, ARMR_ARRAY_FLOAT), error) ||
+        !imports->Register("__isomr_jni_get_double_array_region", array_handler(ARMR_ARRAY_READ, ARMR_ARRAY_DOUBLE), error) ||
+        !imports->Register("__isomr_jni_set_boolean_array_region", array_handler(ARMR_ARRAY_WRITE, ARMR_ARRAY_BOOLEAN), error) ||
+        !imports->Register("__isomr_jni_set_char_array_region", array_handler(ARMR_ARRAY_WRITE, ARMR_ARRAY_CHAR), error) ||
+        !imports->Register("__isomr_jni_set_short_array_region", array_handler(ARMR_ARRAY_WRITE, ARMR_ARRAY_SHORT), error) ||
+        !imports->Register("__isomr_jni_set_float_array_region", array_handler(ARMR_ARRAY_WRITE, ARMR_ARRAY_FLOAT), error) ||
+        !imports->Register("__isomr_jni_set_double_array_region", array_handler(ARMR_ARRAY_WRITE, ARMR_ARRAY_DOUBLE), error) ||
         !imports->Register(std::string(kNewByteArray),
                            array_handler(ARMR_ARRAY_NEW, 1), error) ||
         !imports->Register(std::string(kNewIntArray),
@@ -10784,14 +4389,20 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            call_boolean_method_a, error) ||
         !imports->Register(std::string(kCallByteMethod),
                            call_byte_method, error) ||
+        !imports->Register(std::string(kCallByteMethodV),
+                           call_byte_method_v, error) ||
         !imports->Register(std::string(kCallByteMethodA),
                            call_byte_method_a, error) ||
         !imports->Register(std::string(kCallCharMethod),
                            call_char_method, error) ||
+        !imports->Register(std::string(kCallCharMethodV),
+                           call_char_method_v, error) ||
         !imports->Register(std::string(kCallCharMethodA),
                            call_char_method_a, error) ||
         !imports->Register(std::string(kCallShortMethod),
                            call_short_method, error) ||
+        !imports->Register(std::string(kCallShortMethodV),
+                           call_short_method_v, error) ||
         !imports->Register(std::string(kCallShortMethodA),
                            call_short_method_a, error) ||
         !imports->Register(std::string(kCallIntMethod),
@@ -10828,22 +4439,22 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            error) ||
         !imports->Register(std::string(kIsSameObject), is_same_object,
                            error) ||
-        !imports->Register(std::string(kNewLocalRef), new_local_ref,
+        !imports->Register(std::string(kNewLocalRef), new_reference(1),
                            error) ||
         !imports->Register(std::string(kGetObjectClass), get_object_class,
                            error) ||
         !imports->Register(std::string(kIsInstanceOf), is_instance_of,
                            error) ||
-        !imports->Register(std::string(kNewGlobalRef), new_global_ref,
+        !imports->Register(std::string(kNewGlobalRef), new_reference(2),
                            error) ||
-        !imports->Register(std::string(kDeleteGlobalRef), delete_global_ref,
+        !imports->Register(std::string(kDeleteGlobalRef), delete_global_ref(2),
                            error) ||
-        // A weak global ref is a global ref here: the compat runtime runs no
-        // guest GC that could clear it, so the strong tables model it.
-        !imports->Register(std::string(kNewWeakGlobalRef), new_global_ref,
-                           error) ||
-        !imports->Register(std::string(kDeleteWeakGlobalRef),
-                           delete_global_ref, error) ||
+        !imports->Register("__isomr_jni_new_direct_byte_buffer", direct_buffer(229), error) ||
+        !imports->Register("__isomr_jni_get_direct_buffer_address", direct_buffer(230), error) ||
+        !imports->Register("__isomr_jni_get_direct_buffer_capacity", direct_buffer(231), error) ||
+        !imports->Register("__isomr_jni_get_object_ref_type", get_object_ref_type, error) ||
+        !imports->Register(std::string(kNewWeakGlobalRef), new_reference(3), error) ||
+        !imports->Register(std::string(kDeleteWeakGlobalRef), delete_global_ref(3), error) ||
         !imports->Register(std::string(kCallStaticObjectMethod),
                            call_static_object_method, error) ||
         !imports->Register(std::string(kCallStaticObjectMethodV),
@@ -10856,10 +4467,22 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            call_static_boolean_method_v, error) ||
         !imports->Register(std::string(kCallStaticBooleanMethodA),
                            call_static_boolean_method_a, error) ||
+        !imports->Register(std::string(kCallStaticByteMethod),
+                           call_static_byte_method, error) ||
+        !imports->Register(std::string(kCallStaticByteMethodV),
+                           call_static_byte_method_v, error) ||
         !imports->Register(std::string(kCallStaticByteMethodA),
                            call_static_byte_method_a, error) ||
+        !imports->Register(std::string(kCallStaticCharMethod),
+                           call_static_char_method, error) ||
+        !imports->Register(std::string(kCallStaticCharMethodV),
+                           call_static_char_method_v, error) ||
         !imports->Register(std::string(kCallStaticCharMethodA),
                            call_static_char_method_a, error) ||
+        !imports->Register(std::string(kCallStaticShortMethod),
+                           call_static_short_method, error) ||
+        !imports->Register(std::string(kCallStaticShortMethodV),
+                           call_static_short_method_v, error) ||
         !imports->Register(std::string(kCallStaticShortMethodA),
                            call_static_short_method_a, error) ||
         !imports->Register(std::string(kCallStaticIntMethod),
@@ -10874,6 +4497,18 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            call_static_long_method_v, error) ||
         !imports->Register(std::string(kCallStaticLongMethodA),
                            call_static_long_method_a, error) ||
+        !imports->Register(std::string(kCallStaticFloatMethod),
+                           call_static_float_method, error) ||
+        !imports->Register(std::string(kCallStaticFloatMethodV),
+                           call_static_float_method_v, error) ||
+        !imports->Register(std::string(kCallStaticFloatMethodA),
+                           call_static_float_method_a, error) ||
+        !imports->Register(std::string(kCallStaticDoubleMethod),
+                           call_static_double_method, error) ||
+        !imports->Register(std::string(kCallStaticDoubleMethodV),
+                           call_static_double_method_v, error) ||
+        !imports->Register(std::string(kCallStaticDoubleMethodA),
+                           call_static_double_method_a, error) ||
         !imports->Register(std::string(kCallStaticVoidMethod),
                            call_static_void_method, error) ||
         !imports->Register(std::string(kCallStaticVoidMethodV),
@@ -10882,6 +4517,8 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            call_static_void_method_a, error) ||
         !imports->Register(std::string(kExceptionOccurred),
                            exception_occurred, error) ||
+        !imports->Register(std::string(kExceptionDescribe), exception_describe, error) ||
+        !imports->Register(std::string(kEnsureLocalCapacity), ensure_local_capacity, error) ||
         !imports->Register(std::string(kExceptionClear), exception_clear,
                            error) ||
         !imports->Register(std::string(kThrowNew), throw_new, error) ||
@@ -10896,6 +4533,8 @@ bool GuestJni::RegisterImports(Aarch64ImportRegistry* imports,
                            error) ||
         !imports->Register(std::string(kUnregisterNatives),
                            unregister_natives, error) ||
+        !imports->Register(std::string(kMonitorEnter), monitor(true), error) ||
+        !imports->Register(std::string(kMonitorExit), monitor(false), error) ||
         !imports->Register(std::string(kGetJavaVm), get_java_vm, error) ||
         !((backend_ == nullptr &&
            [] {
@@ -11003,19 +4642,12 @@ bool GuestJni::Initialize(const Aarch64ImportRegistry& imports,
         SetError(error, "guest JNI imports are not sealed");
         return false;
     }
-    std::unique_ptr<GuestFunctionTable> vm;
-    try {
-        vm = std::make_unique<GuestFunctionTable>(heap_, kVmSlotCount,
-                                                  error);
-    } catch (const std::bad_alloc&) {
-        SetError(error, "guest JavaVM table allocation failed");
+    vm_tables_ = armr_jni_vm_create(heap_ ? heap_->get() : nullptr, imports.get());
+    if (!vm_tables_) {
+        SetError(error, "guest JNI VM or environment table initialization failed");
         return false;
     }
-    if (!vm->valid()) return false;
-    if (!FillJniTable(vm.get(), imports, true, kVmSlotCount, error))
-        return false;
     imports_ = &imports;
-    vm_ = std::move(vm);
     initialized_ = true;
     return true;
 }
@@ -11025,7 +4657,7 @@ void GuestJni::TrackLocalReferenceLocked(std::uint64_t reference) {
     const std::optional<std::uint64_t> thread =
         thread_state_->CurrentErrnoAddress();
     if (!thread) return;
-    if (!environments_.contains(*thread)) return;
+    if (!HasEnvironmentLocked(*thread)) return;
     armr_local_op(locals_.get(), ARMR_LOCAL_TRACK, *thread, reference);
 }
 
@@ -11035,7 +4667,7 @@ void GuestJni::ForgetLocalReferenceLocked(std::uint64_t reference) {
 
 void GuestJni::EnsureStubArrayStorageLocked(std::uint64_t reference,
                                             const std::string& return_type) {
-    if (const auto width = PrimitiveWidth(return_type)) {
+    if (const auto width = PrimitiveKind(return_type)) {
         (void)armr_arrays_input(arrays_.get(), reference, width, nullptr, 0, 0);
     } else if (return_type.starts_with("[L") ||
                return_type.starts_with("[[")) {
@@ -11048,7 +4680,7 @@ void GuestJni::EnsureStubArrayStorageLocked(std::uint64_t reference,
 bool GuestJni::CurrentThreadOwnsLocalReferenceLocked(
     std::uint64_t reference) const {
     const auto thread = Attachment();
-    return thread != 0 && environments_.contains(thread) &&
+    return thread != 0 && HasEnvironmentLocked(thread) &&
            armr_local_op(locals_.get(), ARMR_LOCAL_OWNER, 0, reference) == thread;
 }
 
@@ -11119,25 +4751,8 @@ bool GuestJni::DeleteLocalReference(std::uint64_t reference,
     return DeleteLocalReferenceLocked(reference, error);
 }
 
-bool GuestJni::BuildEnvironmentLocked(std::uint64_t thread_handle,
-                                      std::string* error) {
-    if (!initialized_ || imports_ == nullptr || thread_handle == 0) {
-        SetError(error, "guest JNI environment configuration is invalid");
-        return false;
-    }
-    std::unique_ptr<GuestFunctionTable> environment;
-    try {
-        environment = std::make_unique<GuestFunctionTable>(
-            heap_, kEnvironmentSlotCount, error);
-    } catch (const std::bad_alloc&) {
-        SetError(error, "guest JNI environment table allocation failed");
-        return false;
-    }
-    if (!environment->valid()) return false;
-    if (!FillJniTable(environment.get(), *imports_, false, kEnvironmentSlotCount, error))
-        return false;
-    environments_.emplace(thread_handle, std::move(environment));
-    return true;
+bool GuestJni::HasEnvironmentLocked(std::uint64_t thread) const {
+    return thread != 0 && armr_jni_env_get(vm_tables_, thread) != 0;
 }
 
 bool GuestJni::AttachCurrentThread(std::string* error) {
@@ -11153,10 +4768,11 @@ bool GuestJni::AttachCurrentThread(std::string* error) {
         SetError(error, "guest JNI is not initialized");
         return false;
     }
-    if (environments_.contains(*handle)) return true;
+    if (HasEnvironmentLocked(*handle)) return true;
     if (backend_ != nullptr && !backend_->AttachCurrentThread(error))
         return false;
-    if (BuildEnvironmentLocked(*handle, error)) return true;
+    if (armr_jni_env_attach(vm_tables_, heap_->get(), *handle) != 0) return true;
+    SetError(error, "guest JNI environment allocation failed");
     if (backend_ != nullptr) {
         std::string ignored;
         (void)backend_->DetachCurrentThread(&ignored);
@@ -11177,9 +4793,12 @@ bool GuestJni::DetachCurrentThread(std::string* error) {
         SetError(error, "guest JNI is not initialized");
         return false;
     }
-    if (!environments_.contains(*handle)) {
+    if (!HasEnvironmentLocked(*handle)) {
         SetError(error, "guest JNI environment is not attached");
         return false;
+    }
+    while (const auto id = armr_monitor_detach_one(monitors_.get(), *handle)) {
+        if (!ReclaimLocked(id, error)) return false;
     }
     std::vector<std::uint64_t> owned_references;
     if (!armr_local_refs(locals_.get(), *handle, 0, 0, &owned_references,
@@ -11192,13 +4811,18 @@ bool GuestJni::DetachCurrentThread(std::string* error) {
     }
     if (backend_ != nullptr && !backend_->DetachCurrentThread(error))
         return false;
+    if (!armr_jni_env_detach(vm_tables_, heap_->get(), *handle)) {
+        SetError(error, "guest JNI environment release failed");
+        return false;
+    }
     armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, *handle, 0);
-    environments_.erase(*handle);
+    armr_java_thread_detach(refs_.get(), *handle);
     return true;
 }
 
 std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
-                                          std::string* error) {
+                                          std::string* error, bool offline_only) {
+    if (offline_only && backend_ != nullptr) return 0;
     char message[256]{};
     const auto count = armr_policy_load(policy_.get(), JniText(path),
                                         message, sizeof(message));
@@ -11209,6 +4833,19 @@ std::size_t GuestJni::LoadCompatOverrides(const std::string& path,
     return count;
 }
 
+bool GuestJni::CopyLocalReferenceLocked(std::uint64_t source, std::uint64_t* out,
+                                        std::string* call_error) {
+    // Only called by compatibility framework dispatch, under the same JNI lock.
+    const auto alias = armr_jni_alias(refs_.get(), locals_.get(), heap_->get(),
+                                      Attachment(), source, 1, 0);
+    if (!alias) {
+        SetError(call_error, "guest JNI compatibility alias creation failed");
+        return false;
+    }
+    *out = alias;
+    return true;
+}
+
 std::optional<bool> GuestJni::TryJavaCallLocked(
     ArmrJavaCall kind, Aarch64ImportRegistry::Registers* registers,
     std::string* error) {
@@ -11216,35 +4853,69 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
     std::uint64_t bits = 0;
     std::string text;
     std::string type;
-    const auto reply = armr_java_call(
-        refs_.get(), method_references_.store.get(), locals_.get(),
-        address_space_->get(),
-        files_ ? files_->get() : nullptr,
-        {(*registers)[2], (*registers)[1], (*registers)[3], Attachment(),
-         static_cast<std::uint32_t>(kind)},
-        &bits, &type, &text, ReceiveJniText);
+    const ArmrJavaRequest request{(*registers)[2], (*registers)[1], (*registers)[3],
+                                  Attachment(), static_cast<std::uint32_t>(kind)};
+    auto reply = armr_java_resource_call(refs_.get(), method_references_.store.get(),
+        locals_.get(), arrays_.get(), heap_->get(), address_space_->get(),
+        files_ ? files_->get() : nullptr, request, &bits, &type, &text, ReceiveJniText);
+    if (reply == ARMR_REPLY_UNMATCHED) {
+        reply = armr_java_call(refs_.get(), method_references_.store.get(), locals_.get(),
+            address_space_->get(), files_ ? files_->get() : nullptr, request,
+            &bits, &type, &text, ReceiveJniText);
+    }
+    return FinishJavaReplyLocked(reply, kind, bits, type, text, registers, error);
+}
+
+std::optional<bool> GuestJni::FinishJavaReplyLocked(int reply, ArmrJavaCall kind,
+    uint64_t bits, std::string& type, std::string& text,
+    Aarch64ImportRegistry::Registers* registers, std::string* error) {
+    // Intent replacement may release hidden strong aliases. Drain them
+    // before exposing a return value, including the failed-allocation path.
+    if (reply != ARMR_REPLY_UNMATCHED && !ReclaimLocked(0, error)) return false;
     switch (reply) {
         case 0:
             return std::nullopt;
         case 1:
             if (kind == ARMR_JAVA_FLOAT)
-                registers->SetFloatResult(std::bit_cast<float>(static_cast<std::uint32_t>(bits)));
+                registers->vector[0] = {static_cast<std::uint32_t>(bits), 0};
+            else if (kind == ARMR_JAVA_DOUBLE)
+                registers->vector[0] = {bits, 0};
             else
                 (*registers)[0] = bits;
             return true;
         case 2:
             return CreateCompatibilityStringReferenceLocked(
                 text, &(*registers)[0], error);
+        case ARMR_REPLY_LOCAL_ALIAS:
+            return CopyLocalReferenceLocked(bits, &(*registers)[0], error);
+        case ARMR_REPLY_BUNDLE_SNAPSHOT:
+        case ARMR_REPLY_PREFERENCE_OBJECT:
         case 3:
         case 4: {
             if (reply == 4) type = "[I";
-            const auto value = reply == 4 ? std::string_view{} : std::string_view(text);
+            if (reply == ARMR_REPLY_BUNDLE_SNAPSHOT) type = "Landroid/os/Bundle;";
+            if (reply == ARMR_REPLY_PREFERENCE_OBJECT && text.size() != 4) {
+                SetError(error, "invalid preference snapshot selector"); return false;
+            }
+            const auto value = (reply == 4 || reply == ARMR_REPLY_PREFERENCE_OBJECT) ?
+                std::string_view{} : std::string_view(text);
             const auto ref = AllocateCompatibilityReference(
                 heap_, CompatibilityReferenceKind::kObject, type, value, error);
             if (!ref) return false;
             object_references_.emplace(
                 ref, ObjectReference{ref, 0, type, std::string(value), 0});
             TrackLocalReferenceLocked(ref);
+            if (reply == ARMR_REPLY_PREFERENCE_OBJECT &&
+                !armr_preferences_bind(refs_.get(), bits, ref, JniText(text))) {
+                DeleteLocalReferenceLocked(ref, error);
+                SetError(error, "JNI preference snapshot binding failed");
+                return false;
+            }
+            if (reply == ARMR_REPLY_BUNDLE_SNAPSHOT && !armr_bundle_snapshot(refs_.get(), bits, ref)) {
+                DeleteLocalReferenceLocked(ref, error);
+                SetError(error, "JNI Bundle snapshot failed");
+                return false;
+            }
             if (reply == 4 && !armr_arrays_input(arrays_.get(), ref, 4,
                                                 text.data(), text.size(), 0)) {
                 DeleteLocalReferenceLocked(ref, error);
@@ -11254,6 +4925,17 @@ std::optional<bool> GuestJni::TryJavaCallLocked(
             (*registers)[0] = ref;
             return true;
         }
+        case ARMR_REPLY_THROW:
+            if (!armr_local_throw(locals_.get(), Attachment(),
+                                  JniText(type), JniText(text), 0)) {
+                SetError(error, "guest JNI pending exception creation failed");
+                return false;
+            }
+            MirrorPendingExceptionLocked();
+            (*registers)[0] = 0;
+            if (kind == ARMR_JAVA_FLOAT || kind == ARMR_JAVA_DOUBLE)
+                registers->vector[0] = {};
+            return true;
         default:
             SetError(error, text.empty() ? "JNI class dispatch failed" : text);
             return false;
@@ -11337,7 +5019,7 @@ bool GuestJni::CreateCompatibilityClassReference(
     const std::optional<std::uint64_t> thread =
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
-    if (!initialized_ || !thread || !environments_.contains(*thread) ||
+    if (!initialized_ || !thread || !HasEnvironmentLocked(*thread) ||
         reference == nullptr ||
         !IsBoundedMetadata(type, 1024)) {
         SetError(error, "compatibility class reference type is invalid");
@@ -11368,7 +5050,7 @@ bool GuestJni::CreateCompatibilityTypedObjectReference(
     const std::optional<std::uint64_t> thread =
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
-    if (!initialized_ || !thread || !environments_.contains(*thread) ||
+    if (!initialized_ || !thread || !HasEnvironmentLocked(*thread) ||
         reference == nullptr ||
         !IsBoundedMetadata(type, 1024)) {
         SetError(error, "compatibility object reference type is invalid");
@@ -11399,7 +5081,7 @@ bool GuestJni::CreateCompatibilityTypedObjectReferenceLocked(
     const std::optional<std::uint64_t> thread =
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
-    if (!initialized_ || !thread || !environments_.contains(*thread) ||
+    if (!initialized_ || !thread || !HasEnvironmentLocked(*thread) ||
         reference == nullptr || !IsBoundedMetadata(type, 1024)) {
         SetError(error, "compatibility object reference type is invalid");
         return false;
@@ -11446,6 +5128,14 @@ bool ScriptedJniContext::SetLongs(std::uint64_t ref,
 
 bool ScriptedJniContext::Arg(std::size_t index, std::uint64_t* value,
                              std::string* error) const {
+    if (typed_instance_call) {
+        if (!value || index >= typed_count) {
+            SetError(error, "scripted JNI argument is outside the validated signature");
+            return false;
+        }
+        *value = typed_arguments[index];
+        return true;
+    }
     if (jni == nullptr || args_source == 0) {
         SetError(error, "scripted jni call has no argument source");
         return false;
@@ -11476,15 +5166,17 @@ void ScriptedJniContext::SetDoubleResult(double value) {
 bool ScriptedJniContext::CreateString(std::string_view value,
                                       std::uint64_t* reference,
                                       std::string* error) {
-    return jni->CreateCompatibilityStringReferenceLocked(value, reference,
-                                                         error);
+    const bool created = jni->CreateCompatibilityStringReferenceLocked(value, reference, error);
+    if (created && typed_instance_call) last_created_reference = *reference;
+    return created;
 }
 
 bool ScriptedJniContext::CreateObject(std::string_view type,
                                       std::uint64_t* reference,
                                       std::string* error) {
-    return jni->CreateCompatibilityTypedObjectReferenceLocked(type, reference,
-                                                              error);
+    const bool created = jni->CreateCompatibilityTypedObjectReferenceLocked(type, reference, error);
+    if (created && typed_instance_call) last_created_reference = *reference;
+    return created;
 }
 
 bool ScriptedJniContext::ReadString(std::uint64_t reference,
@@ -11540,7 +5232,7 @@ bool GuestJni::CreateCompatibilityStringReferenceLocked(
     const std::optional<std::uint64_t> thread =
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
-    if (!initialized_ || !thread || !environments_.contains(*thread) ||
+    if (!initialized_ || !thread || !HasEnvironmentLocked(*thread) ||
         reference == nullptr || value.find('\0') != std::string_view::npos ||
         // Short byte strings retain the existing deferred decoding contract.
         // Larger canonical strings must fit the UTF-16 unit limit.
@@ -11585,7 +5277,7 @@ bool GuestJni::CreateCompatibilityReflectedMethodReference(
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
     if (backend_ != nullptr || !initialized_ || !thread ||
-        !environments_.contains(*thread) || reference == nullptr ||
+        !HasEnvironmentLocked(*thread) || reference == nullptr ||
         !class_identity || !class_type ||
         !IsClassReferenceLocked(declaring_class_reference) ||
         !IsBoundedMetadata(name, 1024) || !IsMethodSignature(signature)) {
@@ -11630,7 +5322,7 @@ bool GuestJni::CreateCompatibilityEmptyObjectArrayReference(
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
     if (backend_ != nullptr || !initialized_ || !thread ||
-        !environments_.contains(*thread) || reference == nullptr) {
+        !HasEnvironmentLocked(*thread) || reference == nullptr) {
         SetError(error,
                  "compatibility empty object array arguments are invalid");
         return false;
@@ -11663,7 +5355,7 @@ bool GuestJni::CreateCompatibilitySingleObjectArrayReference(
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
     if (backend_ != nullptr || !initialized_ || !thread ||
-        !environments_.contains(*thread) || reference == nullptr) {
+        !HasEnvironmentLocked(*thread) || reference == nullptr) {
         SetError(error,
                  "compatibility object array arguments are invalid");
         return false;
@@ -11719,7 +5411,7 @@ bool GuestJni::CreateCompatibilityLongReference(
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()
                                  : std::nullopt;
     if (backend_ != nullptr || !initialized_ || !thread ||
-        !environments_.contains(*thread) || reference == nullptr) {
+        !HasEnvironmentLocked(*thread) || reference == nullptr) {
         SetError(error, "compatibility Long arguments are invalid");
         return false;
     }
@@ -11859,19 +5551,6 @@ bool GuestJni::ReleaseCompatibilityLocalReference(
     return DeleteLocalReference(reference, error);
 }
 
-bool GuestJni::CloseInputStreamLocked(std::uint64_t identity,
-                                      std::string* error) {
-    const auto stream = input_streams_.find(identity);
-    if (stream == input_streams_.end()) return true;
-    if (stream->second.descriptor >= 0 &&
-        files_->Close(stream->second.descriptor) != 0) {
-        SetError(error, "guest JNI InputStream descriptor close failed");
-        return false;
-    }
-    input_streams_.erase(stream);
-    return true;
-}
-
 ArmrElement GuestJni::View(const std::optional<ObjectArrayElement>& element) {
     if (!element) return {};
     return {element->identity, element->method_reference,
@@ -11897,25 +5576,40 @@ bool GuestJni::ReadElement(std::uint64_t id, std::size_t index,
 }
 
 bool GuestJni::ReclaimLocked(std::uint64_t identity, std::string* error) {
-    // Removing an array can release its children. Drain iteratively so the
-    // guest cannot exhaust the host stack with deeply nested arrays.
-    for (; identity; identity = armr_objects_next(arrays_.get())) {
-        if (armr_objects_retained(arrays_.get(), identity) ||
-            !armr_refs_remove(refs_.get(), ARMR_RECLAIM, identity, 0) ||
-            !IdentityHasAttachmentsLocked(identity))
+    // Arrays and retained framework references can release more identities.
+    // Drain iteratively so guest object graphs cannot consume the host stack.
+    for (;;) {
+        if (identity && !armr_monitor_retains(monitors_.get(), identity) &&
+            !armr_objects_retained(arrays_.get(), identity) &&
+            armr_refs_remove(refs_.get(), ARMR_RECLAIM, identity, 0) &&
+            IdentityHasAttachmentsLocked(identity)) {
+            if (!EraseIdentityAttachmentsLocked(identity, error)) return false;
+        }
+        // A framework owner has dropped a hidden global alias. Follow the
+        // same release and identity checks as an explicit DeleteGlobalRef,
+        // but no desktop JNI ref is involved.
+        if (const auto retained = armr_refs_next_retained(refs_.get())) {
+            const auto object = global_object_references_.find(retained);
+            if (object == global_object_references_.end()) {
+                SetError(error, "guest JNI retained framework reference missing");
+                return false;
+            }
+            identity = object->second.identity;
+            if (!heap_->Release(retained, error)) return false;
+            global_object_references_.erase(object);
             continue;
-        if (!EraseIdentityAttachmentsLocked(identity, error)) return false;
+        }
+        identity = armr_objects_next(arrays_.get());
+        if (!identity) break;
     }
     return true;
 }
 
 bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
-    return input_streams_.contains(identity) ||
-           armr_arrays_length(arrays_.get(), identity, 0) != SIZE_MAX ||
+    return armr_arrays_length(arrays_.get(), identity, 0) != SIZE_MAX ||
            armr_objects_length(arrays_.get(), identity, {}) != SIZE_MAX ||
            http_tasks_.contains(identity) ||
            interface_proxies_.contains(identity) ||
-           scanners_.contains(identity) ||
            alert_dialog_builders_.contains(identity) ||
            handler_callbacks_.contains(identity) ||
            message_callbacks_.contains(identity) ||
@@ -11932,7 +5626,6 @@ bool GuestJni::IdentityHasAttachmentsLocked(std::uint64_t identity) const {
 
 bool GuestJni::EraseIdentityAttachmentsLocked(std::uint64_t identity,
                                               std::string* error) {
-    if (!CloseInputStreamLocked(identity, error)) return false;
     if (identity != 0 && !armr_arrays_remove(arrays_.get(), heap_->get(), identity)) {
         SetError(error, "guest JNI primitive array cleanup failed");
         return false;
@@ -11940,7 +5633,6 @@ bool GuestJni::EraseIdentityAttachmentsLocked(std::uint64_t identity,
     armr_objects_remove(arrays_.get(), identity);
     http_tasks_.erase(identity);
     interface_proxies_.erase(identity);
-    scanners_.erase(identity);
     alert_dialog_builders_.erase(identity);
     handler_callbacks_.erase(identity);
     message_callbacks_.erase(identity);
@@ -11960,8 +5652,12 @@ bool GuestJni::Shutdown(std::string* error) {
         SetError(error, "guest JNI is not initialized");
         return false;
     }
-    if (!environments_.empty()) {
+    if (armr_jni_env_count(vm_tables_) != 0) {
         SetError(error, "guest JNI still has attached environments");
+        return false;
+    }
+    if (!armr_monitors_empty(monitors_.get())) {
+        SetError(error, "guest JNI monitors still owned or contended");
         return false;
     }
     if (!armr_arrays_remove(arrays_.get(), heap_->get(), 0)) {
@@ -11977,12 +5673,8 @@ bool GuestJni::Shutdown(std::string* error) {
     pending_ui_tasks_.clear();
     handler_callbacks_.clear();
     message_callbacks_.clear();
-    scanners_.clear();
+    queued_message_arguments_.clear();
     alert_dialog_builders_.clear();
-    while (!input_streams_.empty()) {
-        if (!CloseInputStreamLocked(input_streams_.begin()->first, error))
-            return false;
-    }
     armr_local_op(locals_.get(), ARMR_LOCAL_DETACH, 0, 0);
     if (!armr_natives_remove(natives_.get(), {})) {
         SetError(error, "guest JNI native registry reset failed");
@@ -12008,14 +5700,18 @@ bool GuestJni::Shutdown(std::string* error) {
         !drain(global_class_references_, ARMR_GLOBAL_CLASS, true) ||
         !drain(object_references_, ARMR_LOCAL_OBJECT, false))
         return false;
+    offline_consent_error_ = 0;
     for (const auto* table : {&field_references_, &method_references_}) {
         auto* store = table->store.get();
         while (const auto id = armr_member_first(store)) {
             ArmrMemberView member{};
             if (!armr_member_get(store, id, &member)) return false;
-            if (backend_ && member.backend &&
-                !backend_->DeleteMethod(member.backend, error))
-                return false;
+            if (backend_ && member.backend) {
+                const bool deleted = table == &field_references_
+                    ? backend_->DeleteField(member.backend, error)
+                    : backend_->DeleteMethod(member.backend, error);
+                if (!deleted) return false;
+            }
             if (!armr_member_remove(store, heap_->get(), id)) {
                 SetError(error, "guest JNI member release failed");
                 return false;
@@ -12079,7 +5775,10 @@ bool GuestJni::Shutdown(std::string* error) {
     local_notification_cancel_all_requested_ = false;
     local_notification_schedule_.reset();
     ff_base_sdk_initialized_ = false;
-    vm_.reset();
+    if (!armr_jni_vm_stop(vm_tables_, heap_->get())) {
+        SetError(error, "guest JNI VM table release failed");
+        return false;
+    }
     imports_ = nullptr;
     initialized_ = false;
     return true;
@@ -12087,7 +5786,7 @@ bool GuestJni::Shutdown(std::string* error) {
 
 std::uint64_t GuestJni::vm_address() const {
     const std::lock_guard lock(mutex_);
-    return vm_ != nullptr ? vm_->object_address() : 0;
+    return armr_jni_env_get(vm_tables_, 0);
 }
 
 std::size_t GuestJni::registered_native_count() const {
@@ -12099,7 +5798,7 @@ std::vector<GuestJni::RegisteredNativeDescriptor>
 GuestJni::RegisteredNativesForClass(std::string_view class_type) const {
     auto descriptors = AllRegisteredNatives();
     std::erase_if(descriptors, [&](const auto& d) {
-        return d.class_type != class_type;
+        return !ReceiverClassMatches(d.class_type, class_type);
     });
     return descriptors;
 }
@@ -12107,17 +5806,20 @@ GuestJni::RegisteredNativesForClass(std::string_view class_type) const {
 std::vector<GuestJni::RegisteredNativeDescriptor>
 GuestJni::AllRegisteredNatives() const {
     const std::lock_guard lock(mutex_);
-    std::vector<ArmrNativeDescriptor> views(
-        armr_natives_list(natives_.get(), nullptr, 0));
-    if (armr_natives_list(natives_.get(), views.data(), views.size()) !=
+    std::vector<ArmrNativeRegistrationView> views(
+        armr_natives_list_proven(natives_.get(), nullptr, 0));
+    if (armr_natives_list_proven(natives_.get(), views.data(), views.size()) !=
         views.size()) return {};
     std::vector<RegisteredNativeDescriptor> descriptors;
     descriptors.reserve(views.size());
     for (const auto& view : views) {
+        const auto& entry = view.descriptor;
         descriptors.push_back(RegisteredNativeDescriptor{
-            std::string(view.type.data, view.type.length),
-            std::string(view.name.data, view.name.length),
-            std::string(view.signature.data, view.signature.length)});
+            std::string(entry.type.data, entry.type.length),
+            std::string(entry.name.data, entry.name.length),
+            std::string(entry.signature.data, entry.signature.length),
+            view.package.length ? std::string(view.package.data, view.package.length) : std::string{},
+            view.declared_static < 0 ? std::nullopt : std::optional<bool>{view.declared_static != 0}});
     }
     return descriptors;
 }
@@ -12158,6 +5860,11 @@ bool GuestJni::ResolveRegisteredNativeTarget(RegisteredNativeHandle handle,
                  "registered guest JNI native handle is stale or invalid");
         return false;
     }
+    if (armr_natives_dex_proven(natives_.get(), handle.id, handle.generation) &&
+        (!address_space_ || !address_space_->IsElfCodeAddress(pc))) {
+        SetError(error, "DEX-proven guest native target no longer has loaded ELF code");
+        return false;
+    }
     *function = pc;
     return true;
 }
@@ -12168,11 +5875,8 @@ std::optional<std::uint64_t> GuestJni::CurrentEnvironmentAddress() const {
                                  : std::nullopt;
     if (!handle) return std::nullopt;
     const std::lock_guard lock(mutex_);
-    const auto found = environments_.find(*handle);
-    return found != environments_.end()
-               ? std::optional<std::uint64_t>(
-                     found->second->object_address())
-               : std::nullopt;
+    const auto env = armr_jni_env_get(vm_tables_, *handle);
+    return env ? std::optional<std::uint64_t>(env) : std::nullopt;
 }
 
 void GuestJni::MirrorPendingExceptionLocked() {
@@ -12184,14 +5888,16 @@ void GuestJni::MirrorPendingExceptionLocked() {
     const std::optional<std::uint64_t> handle =
         thread_state_->CurrentErrnoAddress();
     if (!handle) return;
-    const auto found = environments_.find(*handle);
-    if (found == environments_.end() || found->second == nullptr) return;
-    found->second->SetExceptionFlagByte(has_pending_thrown_exception() ? 1 : 0);
+    const auto env = armr_jni_env_get(vm_tables_, *handle);
+    if (env != 0) {
+        const std::uint8_t flag = has_pending_thrown_exception() ? 1 : 0;
+        (void)heap_->Write(env + 8, &flag, sizeof(flag));
+    }
 }
 
 std::size_t GuestJni::environment_count() const {
     const std::lock_guard lock(mutex_);
-    return environments_.size();
+    return armr_jni_env_count(vm_tables_);
 }
 
 std::size_t GuestJni::class_reference_count() const {
@@ -12703,10 +6409,32 @@ std::size_t GuestJni::pending_ui_task_count() const {
 }
 
 std::vector<std::uint64_t> GuestJni::TakeReadyPendingUiTaskHandles() {
+    const std::lock_guard lock(mutex_);
+    const auto now=std::chrono::steady_clock::now();
     std::vector<std::uint64_t> handles;
-    for (const PendingUiTaskInfo& task : TakeReadyPendingUiTasks())
-        handles.push_back(task.native_handle);
+    // This native consumer invokes Runnable.run only. Typed tasks must
+    // remain queued for a descriptor-aware consumer instead of losing args.
+    auto task=pending_ui_tasks_.begin();
+    while(task!=pending_ui_tasks_.end()) {
+        if(task->ready_at<=now && task->dispatch_class.empty()) {
+            handles.push_back(task->native_handle);task=pending_ui_tasks_.erase(task);
+        }else ++task;
+    }
     return handles;
+}
+
+bool GuestJni::ReleaseQueuedMessageArgument(std::uint64_t reference, std::string* error) {
+    const std::lock_guard lock(mutex_);
+    if(!queued_message_arguments_.contains(reference)) return true;
+    const auto object=global_object_references_.find(reference);
+    if(object==global_object_references_.end()) {
+        queued_message_arguments_.erase(reference);return true;
+    }
+    const auto identity=object->second.identity;
+    if(!heap_->Release(reference,error)) return false;
+    global_object_references_.erase(object);
+    queued_message_arguments_.erase(reference);
+    return ReclaimLocked(identity,error);
 }
 
 std::vector<GuestJni::PendingUiTaskInfo>
@@ -12964,6 +6692,16 @@ bool GuestJni::IsCurrentEnvironment(std::uint64_t address) const {
 
 bool GuestJni::IsCurrentEnvironmentReference(std::uint64_t address) const {
     return IsCurrentEnvironment(address);
+}
+
+bool GuestJni::IsModeledAssetManager(std::uint64_t reference) const {
+    const std::lock_guard lock(mutex_);
+    if (backend_ != nullptr) return false;
+    const auto actual = ObjectTypeLocked(reference);
+    // JNI NewObject uses the canonical class name, while a modeled Context
+    // or the NativeActivity bridge may carry the descriptor spelling.
+    return actual && (*actual == "android/content/res/AssetManager" ||
+                      *actual == "Landroid/content/res/AssetManager;");
 }
 
 bool GuestJni::IsObjectReferenceOfType(std::uint64_t reference,

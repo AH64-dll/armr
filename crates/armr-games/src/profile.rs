@@ -1,6 +1,7 @@
 //! `games/<id>.profile`: flat `key = value` lines, `#` starts a comment.
 //! docs/ADDING-GAMES.md describes the keys; the game host reads the same file.
 use crate::{Context, Result};
+use armr_package::{launch_directory, load_launch_profile, GameDriver, GameProfile, ImportExtract};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
@@ -8,6 +9,7 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub driver: GameDriver,
     pub package: Option<String>,
     pub payload: PathBuf,
     pub data: PathBuf,
@@ -19,37 +21,7 @@ pub struct Profile {
     pub arguments: Option<String>,
     /// Payload archives to rewrite without compression.
     pub repack: Vec<String>,
-    pub extract: Vec<Extract>,
-}
-
-/// `import_extract = <payload zip>|<entry>|<data file>`
-#[derive(Debug)]
-pub struct Extract {
-    pub archive: String,
-    pub entry: String,
-    pub output: String,
-}
-
-/// The user's folder for application data, `{localappdata}` in a profile.
-fn application_data() -> Result<PathBuf> {
-    let variable = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    if cfg!(windows) {
-        variable("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        variable("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(variable("HOME")?).join(".local/share")))
-    }
-    .ok_or_else(|| "The user's data folder is unknown".into())
-}
-
-/// Replaces the placeholders that name folders.
-pub fn expand(root: &Path, value: &str) -> Result<String> {
-    let mut value = value.replace("{repo}", &root.to_string_lossy());
-    if value.contains("{localappdata}") {
-        value = value.replace("{localappdata}", &application_data()?.to_string_lossy());
-    }
-    Ok(value)
+    pub extract: Vec<ImportExtract>,
 }
 
 /// A relative path that stays inside the folder it is joined to.
@@ -73,53 +45,46 @@ pub fn contained(name: &str) -> Option<PathBuf> {
 impl Profile {
     pub fn load(root: &Path, id: &str) -> Result<Self> {
         let path = root.join("games").join(format!("{id}.profile"));
-        let text = std::fs::read_to_string(&path).context(path.display())?;
-        Self::parse(root, id, &text).map_err(|error| format!("games/{id}.profile: {error}"))
+        let profile = load_launch_profile(&path).context(path.display())?;
+        Self::from_typed(root, profile)
     }
     pub fn parse(root: &Path, id: &str, text: &str) -> Result<Self> {
-        let fields: Vec<(&str, &str)> = text
-            .trim_start_matches('\u{feff}') // Notepad's byte order mark
-            .lines()
-            .filter_map(|line| line.split('#').next()?.split_once('='))
-            .map(|(key, value)| (key.trim(), value.trim()))
-            .filter(|(_, value)| !value.is_empty())
-            .collect();
-        let all = |key: &'static str| fields.iter().filter(move |f| f.0 == key).map(|f| f.1);
-        let first = |key| all(key).next();
-        let need = |key| first(key).ok_or_else(|| format!("{key} is missing"));
-        let folder = |key| -> Result<PathBuf> { Ok(root.join(expand(root, need(key)?)?)) };
-        let extract = |value: &str| {
-            let parts: Vec<_> = value.split('|').map(str::trim).collect();
-            let [archive, entry, output] = parts[..] else {
-                return Err(format!(
-                    "import_extract must be <payload zip>|<entry>|<data file>: {value}"
-                ));
-            };
-            Ok(Extract {
-                archive: archive.into(),
-                entry: entry.into(),
-                output: output.into(),
-            })
-        };
+        let profile = GameProfile::for_launch(text, id).context(id)?;
+        Self::from_typed(root, profile)
+    }
+    fn from_typed(root: &Path, profile: GameProfile) -> Result<Self> {
         Ok(Self {
-            id: id.into(),
-            name: first("name").unwrap_or(id).into(),
-            description: first("desc").unwrap_or_default().into(),
-            package: first("package_name").map(String::from),
-            payload: folder("payload_dir")?,
-            data: folder("data_dir")?,
-            root_library: need("root_lib")?.into(),
-            timeout: match first("render_timeout") {
-                None => 600,
-                Some(text) => text
-                    .parse()
-                    .map_err(|_| format!("render_timeout is not a number: {text}"))?,
-            },
-            program: first("exe").map(String::from),
-            arguments: first("args").map(String::from),
-            repack: all("import_repack_stored").map(String::from).collect(),
-            extract: all("import_extract").map(extract).collect::<Result<_>>()?,
+            payload: launch_directory(root, &profile.payload_dir).context("payload_dir")?,
+            data: launch_directory(root, &profile.data_dir).context("data_dir")?,
+            id: profile.id,
+            name: profile.name,
+            description: profile.description,
+            driver: profile.driver,
+            package: Some(profile.package_name),
+            root_library: profile.root_lib,
+            timeout: profile.render_timeout,
+            program: Some(profile.exe),
+            arguments: profile
+                .additional
+                .get("args")
+                .filter(|s| !s.is_empty())
+                .cloned(),
+            repack: profile.repack,
+            extract: profile.extract,
         })
+    }
+    pub(crate) fn validate_native_payload(&self, payload: &Path) -> Result<()> {
+        if self.driver == GameDriver::NativeActivity {
+            armr_package::validate_native_activity_payload(
+                payload,
+                self.package
+                    .as_deref()
+                    .ok_or("NativeActivity needs a package")?,
+                &self.root_library,
+            )
+            .context("NativeActivity launch admission")?;
+        }
+        Ok(())
     }
     pub fn imported(&self) -> bool {
         self.payload.join(&self.root_library).is_file()
@@ -135,7 +100,7 @@ mod tests {
         let root = Path::new("/armr");
         let text = "\u{feff}name = A Game # note\npayload_dir = apps/a/payload\n\
                     data_dir={repo}/x\nroot_lib = lib/arm64-v8a/liba.so\n\
-                    import_extract = a.obb | b/c.rsb | c.raw\nunknown = 1\n";
+                    package_name=org.armr.fixture\nimport_extract = a.obb | b/c.rsb | c.raw\nunknown = 1\n";
         let profile = Profile::parse(root, "a", text).unwrap();
         assert_eq!(profile.name, "A Game");
         assert_eq!(profile.payload, root.join("apps/a/payload"));

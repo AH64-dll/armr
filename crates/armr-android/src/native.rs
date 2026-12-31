@@ -3,6 +3,26 @@
 //! No guest pointer is ever called with the host ABI.
 use super::{Activity, Event, LifecycleError, Phase};
 pub const ACTIVITY_BYTES: usize = 80;
+/// Android window decor for ARMR's private guest display. Its content surface
+/// has no system status bar. This is *not* a request to alter host desktop
+/// fullscreen, locks, output capture, focus, or power policy.
+#[derive(Default, Clone, Copy)]
+pub struct GuestWindowDecor(u32);
+impl GuestWindowDecor {
+    pub const FULLSCREEN: u32 = 0x400;
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    pub fn update(&mut self, add: u32, remove: u32) -> Result<(), &'static str> {
+        let mask = add | remove;
+        if mask & !Self::FULLSCREEN != 0 {
+            return Err("unsupported NativeActivity window decor flags");
+        }
+        // AOSP forwards values=add, mask=add|remove. A bit in both is set.
+        self.0 = (self.0 & !mask) | add;
+        Ok(())
+    }
+}
 pub const CALLBACK_BYTES: usize = 16 * 8;
 pub const MAX_SAVED_BYTES: usize = 1024 * 1024;
 
@@ -32,6 +52,8 @@ pub enum AbiError {
     StaleData,
     ChangedHeader,
     GuestFault,
+    /// Non-returning, clean guest process exit observed by the host, not a returned callback.
+    GuestProcessExit,
     Cancelled,
     State,
     Lifecycle(LifecycleError),
@@ -74,6 +96,7 @@ pub trait Host {
 pub enum Delivery {
     NotRegistered,
     Called,
+    FinalProcessExit,
     Saved(Vec<u8>),
 }
 pub struct NativeActivity {
@@ -262,6 +285,11 @@ impl NativeActivity {
                     self.terminal = true;
                 }
                 Ok(d)
+            }
+            Err(AbiError::GuestProcessExit) if event == Event::Destroy => {
+                self.state = next;
+                self.terminal = true;
+                Ok(Delivery::FinalProcessExit)
             }
             Err(e) => {
                 self.terminal = true;

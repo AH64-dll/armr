@@ -9,7 +9,7 @@
 
 use crate::format::PcmLayout;
 use crate::mixer::{Mixer, SourceId, WriteOutcome};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,7 @@ pub struct Shared {
     mixer: Mutex<Mixer>,
     space: Condvar,
     device_lost: AtomicBool,
+    period: AtomicU32,
     info: DeviceInfo,
 }
 
@@ -42,6 +43,7 @@ impl Shared {
             mixer: Mutex::new(Mixer::new()),
             space: Condvar::new(),
             device_lost: AtomicBool::new(false),
+            period: AtomicU32::new(0),
             info,
         })
     }
@@ -54,6 +56,15 @@ impl Shared {
 
     /// Renders one device period. Called from the device callback.
     pub fn render(&self, out: &mut [f32]) {
+        let channels = usize::from(self.info.channels);
+        if let Some(frames) = out
+            .len()
+            .checked_div(channels)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+        {
+            self.period.store(frames, Ordering::Relaxed);
+        }
         let consumed = self
             .lock()
             .render(out, self.info.channels as usize, self.info.sample_rate);
@@ -135,6 +146,54 @@ impl Engine {
         self.shared.lock().set_playing(id, playing);
     }
 
+    pub fn run_aaudio(&self, id: SourceId, playing: bool, expect_pcm: bool) {
+        self.shared.lock().run(id, playing, expect_pcm);
+    }
+
+    pub fn underruns(&self, id: SourceId) -> i32 {
+        self.shared.lock().underruns(id).unwrap_or(0)
+    }
+
+    /// Observed software output callback period, in device frames; unknown
+    /// before the first callback. This is not a hardware latency measurement.
+    pub(crate) fn observed_output_period(&self) -> u32 {
+        self.shared.period.load(Ordering::Relaxed)
+    }
+
+    /// Recommended source frames per write, based on the last software device
+    /// callback period. THIS is not a hardware period or a latency estimate.
+    pub fn write_burst(
+        &self,
+        source_rate: u32,
+        before_first_period: usize,
+        capacity: usize,
+    ) -> usize {
+        let frames = self.shared.period.load(Ordering::Relaxed);
+        let rate = self.info().sample_rate;
+        let scaled = if frames == 0 || rate == 0 {
+            before_first_period
+        } else {
+            (u64::from(frames) * u64::from(source_rate))
+                .div_ceil(u64::from(rate))
+                .min(usize::MAX as u64) as usize
+        };
+        scaled.clamp(1, capacity.max(1))
+    }
+
+    pub fn set_volume(&self, id: SourceId, millibels: i32, muted: bool) -> bool {
+        self.shared.lock().set_volume(id, millibels, muted)
+    }
+    pub fn set_channel_gains(&self, id: SourceId, left: f32, right: f32) -> bool {
+        !self.device_lost() && self.shared.lock().set_channel_gains(id, left, right)
+    }
+    pub fn set_stereo_position(&self, id: SourceId, enabled: bool, position: i32) -> bool {
+        !self.device_lost()
+            && self
+                .shared
+                .lock()
+                .set_stereo_position(id, enabled, position)
+    }
+
     pub fn clear(&self, id: SourceId) {
         self.shared.lock().clear(id);
         self.shared.space.notify_all();
@@ -189,6 +248,34 @@ mod tests {
 
     fn s16_mono(rate: u32) -> PcmLayout {
         PcmLayout::new(rate, 1, 16, 16, SampleKind::Signed, false).unwrap()
+    }
+
+    #[test]
+    fn output_clock_counts_source_frames_not_queue_writes_or_device_samples() {
+        let engine = Engine::manual(44_100, 1);
+        let layout = PcmLayout::new(22_050, 1, 16, 16, crate::SampleKind::Signed, false).unwrap();
+        let id = engine.open_source(layout, 0);
+        let block = [0x40u8; 200];
+        assert_eq!(
+            engine.write(id, &block, Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.played_frames(id), 0);
+        engine.set_playing(id, true);
+        assert!(engine.pump(30).iter().all(|s| *s > 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        engine.set_playing(id, false);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        engine.clear(id);
+        engine.set_playing(id, true);
+        assert!(engine.pump(20).iter().all(|s| *s == 0.0));
+        assert_eq!(engine.played_frames(id), 15);
+        assert_eq!(
+            engine.write(id, &block[..4], Duration::ZERO),
+            BlockingWrite::Accepted
+        );
+        assert_eq!(engine.pump(8).iter().filter(|s| **s > 0.0).count(), 4);
+        assert_eq!(engine.played_frames(id), 17);
     }
 
     #[test]

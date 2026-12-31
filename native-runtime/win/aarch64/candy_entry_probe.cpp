@@ -5,6 +5,7 @@
 #include <GLES2/gl2.h>
 
 #include "aarch64_profile_runtime.h"
+#include "game_session_lease.h"
 #include "bionic_runtime.h"
 #include "candy_entry_bridge.h"
 #include "candy_webp_host.h"
@@ -673,6 +674,11 @@ int wmain(int argc, wchar_t** argv) {
     }
     isomr::Aarch64ProfileRuntimeConfig config;
     config.instruction_budget = 500000000ULL;
+    const GameSessionLease lease(argv[2], argv[3]);
+    if (!lease) {
+        std::fputs("Could not reserve game payload and save directories; close the other launcher and retry.\n", stderr);
+        return 2;
+    }
     config.file_mounts = {{"/app", argv[2]}, {"/data", argv[3], true}};
     config.guest_current_directory = "/data";
     config.host_dependencies = kAndroidHostDependencies;
@@ -1041,7 +1047,7 @@ bool screen_size_set = false;
             wchar_t* fps_end = nullptr;
             const double fps = std::wcstod(fps_begin, &fps_end);
             if (fps_end == fps_begin || *fps_end != L'\0' ||
-                fps < 10.0 || fps > 360.0) {
+                !(fps >= 10.0 && fps <= 360.0)) {
                 std::fputs("invalid present pacing\n", stderr);
                 return 2;
             }

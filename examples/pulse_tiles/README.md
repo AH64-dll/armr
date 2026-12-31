@@ -1,0 +1,4 @@
+# Pulse Tiles
+A small first-party ARM64 Android NativeActivity. It requests an odd 9×7 RGB565 CPU display surface and paints four corner colors plus a center tile that pulses magenta/cyan. It uses an Android API 29 delayed Choreographer callback (180 ms), checks that it returns to the same actual guest thread, and paints through lock/unlockAndPost. A touch on a desktop requests a palette flip; actual physical pointer input is not proven by the automated headless trials. Black-boundary or all-black output is not a pass.
+
+In the Linux development distribution: ./Run-Pulse-Tiles.sh --headless; ARMR_PULSE_CAPTURE_INDEX=2 chooses the second frame. Ordinary source build: python3 build.py --ndk /path/to/ndk --aapt2 /path/to/aapt2 --android-jar /path/to/android.jar --out pulse.apk. Uses first-party sources and NDK r27d stock android_native_app_glue. This unsigned developer APK is for local ARMR import. It is not a Windows or commercial-game benchmark.

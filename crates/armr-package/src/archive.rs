@@ -1,7 +1,7 @@
 use super::relative_path_safe;
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -69,6 +69,19 @@ fn read32(v: &[u8], o: usize) -> Result<u32> {
         .ok_or_else(|| malformed("truncated ZIP field"))?;
     Ok(u32::from_le_bytes(a.try_into().unwrap()))
 }
+/// Canonical root DEX names used by ordinary APK/multidex packaging.
+/// A directory, nested asset, or renamed payload is not a root DEX file.
+pub fn is_dex_file_name(name: &str) -> bool {
+    name == "classes.dex"
+        || name
+            .strip_prefix("classes")
+            .and_then(|s| s.strip_suffix(".dex"))
+            .is_some_and(|n| {
+                !n.starts_with('0')
+                    && n.parse::<u32>().is_ok_and(|v| v >= 2)
+                    && n.bytes().all(|c| c.is_ascii_digit())
+            })
+}
 /// Inspect bounded ZIP metadata only; does not decompress, extract,
 /// validate payload CRC, trust the manifest, verify APK signature,
 /// certify extraction safety, or execute code.
@@ -94,6 +107,46 @@ pub(crate) fn parse_archive(
     f: &mut File,
     limits: InspectionLimits,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
+    let (info, entries, _) = parse_index(f, limits, false)?;
+    Ok((info, entries))
+}
+
+/// The inventory's case-sensitive fallback is metadata-only and cannot pass
+/// offsets or extraction handles to import, staging or execution.
+#[cfg(feature = "import-apk")]
+pub(crate) enum InventoryIndex {
+    Portable(ArchiveInfo, Vec<ArchiveEntry>),
+    MetadataOnly {
+        info: ArchiveInfo,
+        additional_resource_spellings: usize,
+        arm64_count: usize,
+    },
+}
+#[cfg(feature = "import-apk")]
+pub(crate) fn inventory_index(f: &mut File, limits: InspectionLimits) -> Result<InventoryIndex> {
+    let (info, entries, additional_resource_spellings) = parse_index(f, limits, true)?;
+    if additional_resource_spellings == 0 {
+        return Ok(InventoryIndex::Portable(info, entries));
+    }
+    let arm64_count = entries
+        .iter()
+        .filter(|e| {
+            e.name
+                .strip_prefix("lib/arm64-v8a/")
+                .is_some_and(|n| !n.contains('/') && n.ends_with(".so"))
+        })
+        .count();
+    Ok(InventoryIndex::MetadataOnly {
+        info,
+        additional_resource_spellings,
+        arm64_count,
+    })
+}
+fn parse_index(
+    f: &mut File,
+    limits: InspectionLimits,
+    diagnostic: bool,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, usize)> {
     let file_len = f.seek(SeekFrom::End(0))?;
     let tail_len = file_len.min(65_557) as usize;
     if tail_len < 22 {
@@ -137,7 +190,8 @@ pub(crate) fn parse_archive(
     let mut data = vec![0; sz];
     f.read_exact(&mut data)?;
     let mut cursor = 0usize;
-    let mut seen = HashMap::new();
+    let mut seen: HashMap<String, Option<usize>> = HashMap::new();
+    let mut additional_spellings = HashSet::new();
     let mut local_ranges = Vec::with_capacity(entries);
     let mut files = Vec::with_capacity(entries);
     let mut abis = BTreeSet::new();
@@ -194,9 +248,29 @@ pub(crate) fn parse_archive(
             || name.len() > 4096
             || name.split('/').count() > 256
             || !relative_path_safe(name)
-            || seen.insert(name.to_lowercase(), is_directory).is_some()
         {
             return Err(malformed("unsafe or ambiguous archive path"));
+        }
+        let lower = name.to_lowercase();
+        // aapt2 can shorten two resource filenames to distinct ASCII spellings,
+        // e.g. res/A.xml and res/a.xml. Never materialize such names on disk.
+        if let Some(first) = seen.get(&lower) {
+            let flat = |n: &str| {
+                n.is_ascii()
+                    && n.strip_prefix("res/")
+                        .is_some_and(|r| !r.is_empty() && !r.contains('/'))
+            };
+            let original: Option<&ArchiveEntry> = first.and_then(|i| files.get(i));
+            if !diagnostic
+                || is_directory
+                || !flat(name)
+                || !original.is_some_and(|entry| flat(&entry.name) && entry.name != name)
+                || !additional_spellings.insert(name.to_owned())
+            {
+                return Err(malformed("unsafe or ambiguous archive path"));
+            }
+        } else {
+            seen.insert(lower, (!is_directory).then_some(files.len()));
         }
         let local = u64::from(local);
         if local.checked_add(30).is_none_or(|v| v > off) {
@@ -252,15 +326,7 @@ pub(crate) fn parse_archive(
             crc: read32(h, 16)?,
         });
         has_manifest |= name == "AndroidManifest.xml";
-        has_dex |= name == "classes.dex"
-            || name
-                .strip_prefix("classes")
-                .and_then(|s| s.strip_suffix(".dex"))
-                .is_some_and(|n| {
-                    !n.starts_with('0')
-                        && n.parse::<u32>().is_ok_and(|v| v >= 2)
-                        && n.bytes().all(|c| c.is_ascii_digit())
-                });
+        has_dex |= is_dex_file_name(name);
         if name.ends_with(".apk") {
             nested_apks.push(name.to_owned());
         }
@@ -277,7 +343,7 @@ pub(crate) fn parse_archive(
     }
     for name in seen.keys() {
         for (index, _) in name.match_indices('/') {
-            if seen.get(&name[..index]) == Some(&false) {
+            if matches!(seen.get(&name[..index]), Some(Some(_))) {
                 return Err(malformed("archive file used as directory"));
             }
         }
@@ -309,6 +375,7 @@ pub(crate) fn parse_archive(
             advertised_unpacked_bytes: unpacked,
         },
         files,
+        additional_spellings.len(),
     ))
 }
 #[cfg(test)]

@@ -141,8 +141,6 @@ struct BionicThreads::ThreadRecord {
 #endif
     std::uint64_t execution_slice_ticks = 0;
     std::shared_ptr<WorkerExecutionTelemetry> execution_telemetry;
-    std::shared_ptr<std::atomic<bool>> process_exit_cancellation_requested =
-        std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> process_exit_cancellation_observed =
         std::make_shared<std::atomic<bool>>(false);
     std::mutex mutex;
@@ -175,8 +173,6 @@ struct BionicThreads::SharedState {
     std::atomic<bool> worker_cpu_sampling_enabled{false};
     bool worker_execution_sampling_enabled = false;
     bool worker_execution_sampling_configured = false;
-    std::atomic<bool> process_exit_requested{false};
-    std::atomic<int> process_exit_code{0};
     std::uint64_t worker_execution_slice_ticks = 0;
     std::vector<std::uint64_t> worker_pc_groups;
     std::string first_completed_worker_failure;
@@ -233,11 +229,11 @@ BionicThreads::BionicThreads(GuestHeap* heap, GuestAddressSpace* address_space,
         }
     };
     hooks.invoke = [](void* session, std::uint64_t f, std::uint64_t a,
-                      std::uint64_t b, std::uint64_t* out, char* message,
+                      std::uint64_t b, std::uint64_t c, std::uint64_t* out, char* message,
                       std::size_t n) {
         try {
             std::string error;
-            if ((*static_cast<GuestCall*>(session))(f, {a, b}, out, &error))
+            if ((*static_cast<GuestCall*>(session))(f, {a, b, c}, out, &error))
                 return 1;
             std::snprintf(message, n, "%s",
                           error.empty() ? "guest call failed" : error.c_str());
@@ -301,11 +297,7 @@ std::uint64_t BionicThreads::Prepare(void* ctx, std::uint64_t handle,
 void BionicThreads::Mark(void* ctx, std::uint64_t handle, std::uint32_t op) {
     auto* shared = static_cast<SharedState*>(ctx);
     const std::lock_guard lock(shared->mutex);
-    if (op == 3) {
-        for (const auto& entry : shared->threads)
-            entry.second->process_exit_cancellation_requested->store(
-                true, std::memory_order_release);
-    } else if (op == 0) {
+    if (op == 0) {
         shared->threads.erase(handle);
     } else {
         auto& record = shared->threads.at(handle);
@@ -360,8 +352,8 @@ int BionicThreads::WorkerMain(SharedState* shared,
         context.worker_execution = true;
         context.execution_telemetry = record->execution_telemetry;
         context.process_exit_cancellation_requested =
-            [requested = record->process_exit_cancellation_requested] {
-                return requested->load(std::memory_order_acquire);
+            [workers = shared->workers] {
+                return armr_workers_cancellation_requested_v1(workers) != 0;
             };
         context.process_exit_cancellation_observed =
             [observed = record->process_exit_cancellation_observed] {
@@ -530,23 +522,15 @@ bool BionicThreads::CancelAndReapWorkersForProcessExit(
     return true;
 }
 void BionicThreads::RequestProcessExit(int exit_code) noexcept {
-    shared_->process_exit_code.store(exit_code, std::memory_order_relaxed);
-    shared_->process_exit_requested.store(true, std::memory_order_release);
-    const std::lock_guard lock(shared_->mutex);
-    for (const auto& [handle, record] : shared_->threads) {
-        (void)handle;
-        if (record != nullptr)
-            record->process_exit_cancellation_requested->store(
-                true, std::memory_order_release);
-    }
+    armr_workers_request_exit_v1(workers_, exit_code);
 }
-
 bool BionicThreads::process_exit_requested() const noexcept {
-    return shared_->process_exit_requested.load(std::memory_order_acquire);
+    return armr_workers_exit_status_v1(workers_, nullptr) != 0;
 }
-
 int BionicThreads::process_exit_code() const noexcept {
-    return shared_->process_exit_code.load(std::memory_order_relaxed);
+    int code = 0;
+    armr_workers_exit_status_v1(workers_, &code);
+    return code;
 }
 
 bool BionicThreads::CheckCompletedWorkerFailure(std::string* error) const {

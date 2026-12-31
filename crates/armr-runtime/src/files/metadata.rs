@@ -15,14 +15,33 @@ fn stat(mode: u32, len: u64) -> [u8; 128] {
     put(&mut out, 64, len.div_ceil(512));
     out
 }
-fn disk(meta: Metadata) -> [u8; 128] {
-    let mode = if meta.is_dir() {
-        0o40555
-    } else if meta.is_symlink() {
-        0o120777
-    } else {
-        0o100444
+pub(super) fn disk(meta: Metadata, writable_mount: bool) -> Result<[u8; 128]> {
+    // Real Unix permissions matter: SQLite creates its recovery journal with
+    // its database's mode. Returning 0444 on a writable save prevents replay.
+    #[cfg(unix)]
+    let mode = cap_std::fs::MetadataExt::mode(&meta);
+    #[cfg(windows)]
+    let mode = {
+        let kind = if meta.is_dir() {
+            0o40000
+        } else if meta.is_symlink() {
+            0o120000
+        } else {
+            0o100000
+        };
+        let read = if meta.is_dir() || meta.is_symlink() {
+            0o555
+        } else {
+            0o444
+        };
+        kind | read
+            | if meta.permissions().readonly() {
+                0
+            } else {
+                0o222
+            }
     };
+    let mode = if writable_mount { mode } else { mode & !0o222 };
     let mut out = stat(mode, meta.len());
     #[cfg(unix)]
     {
@@ -32,6 +51,23 @@ fn disk(meta: Metadata) -> [u8; 128] {
         out[20..24].copy_from_slice(&(meta.nlink() as u32).to_le_bytes());
         put(&mut out, 104, meta.ctime() as u64);
         put(&mut out, 112, meta.ctime_nsec() as u64);
+    }
+    #[cfg(windows)]
+    {
+        // The cap-std metadata was obtained through the mounted directory or
+        // the already-open descriptor, not a re-opened ambient path. Its pinned
+        // handle extension is used for its optional fields: the public high-level
+        // adapter calls expect() here. Filesystems without an identity must
+        // report unsupported, not alias every SQLite DB to device 0, inode 0.
+        use cap_primitives::fs::_WindowsByHandle;
+        let volume = _WindowsByHandle::volume_serial_number(&meta).ok_or(95)?;
+        let index = _WindowsByHandle::file_index(&meta)
+            .filter(|n| *n != 0)
+            .ok_or(95)?;
+        let links = _WindowsByHandle::number_of_links(&meta).ok_or(95)?;
+        put(&mut out, 0, u64::from(volume));
+        put(&mut out, 8, index);
+        out[20..24].copy_from_slice(&links.to_le_bytes());
     }
     for (at, time) in [
         (72, meta.accessed()),
@@ -49,14 +85,15 @@ fn disk(meta: Metadata) -> [u8; 128] {
             put(&mut out, at + 8, time.subsec_nanos().into());
         }
     }
-    out
+    Ok(out)
 }
 impl Source {
-    pub(super) fn stat(&self) -> Result<[u8; 128]> {
+    pub(super) fn stat(&self, writable_mount: bool) -> Result<[u8; 128]> {
         match self {
-            Self::Disk(f) => Ok(disk(Metadata::from_file(f).map_err(errno)?)),
+            Self::Disk(f) => disk(Metadata::from_file(f).map_err(errno)?, writable_mount),
             Self::Text(t) => Ok(stat(0o100444, t.get_ref().len() as u64)),
             Self::Reader(_) | Self::Writer(_) => Ok(stat(0o10600, 0)),
+            Self::Event(_) | Self::Timer(_) | Self::Epoll(_) => Ok(stat(0o600, 0)),
             _ => Ok(stat(0o20444, 0)),
         }
     }
@@ -64,18 +101,28 @@ impl Source {
 impl Files {
     pub(super) fn stat_path(&self, host: &Host, addr: u64, follow: bool) -> Result<[u8; 128]> {
         let name = self.name(host, addr)?;
-        if let Some(source) = virtual_files::source(host, &name) {
-            return source.stat();
+        self.stat_at(host, relative::CWD, &name, follow)
+    }
+    pub(super) fn stat_at(
+        &self,
+        host: &Host,
+        fd: i32,
+        name: &str,
+        follow: bool,
+    ) -> Result<[u8; 128]> {
+        if fd == relative::CWD || name.starts_with('/') {
+            if let Some(source) = virtual_files::source(host, name) {
+                return source.stat(false);
+            }
         }
-        let path = self.route(&name);
-        let loc = self.location(&path)?;
-        let dir = &loc.mount.dir;
-        let meta = if follow {
-            dir.metadata(loc.path)
-        } else {
-            dir.symlink_metadata(loc.path)
-        };
-        Ok(disk(meta.map_err(errno)?))
+        self.at_location(fd, name, |dir, loc| {
+            let meta = if follow {
+                dir.metadata(loc.path)
+            } else {
+                dir.symlink_metadata(loc.path)
+            };
+            disk(meta.map_err(errno)?, loc.mount.writable)
+        })
     }
 }
 impl Mount {
@@ -141,12 +188,18 @@ pub(super) fn times(host: &Host, addr: u64, file: &File) -> Result<()> {
 impl Files {
     /// Resolve only absolute guest names inside a configured mount.
     pub fn mounted_size(&self, name: &str) -> Option<u64> {
+        let metadata = self.mounted_metadata(name)?;
+        metadata.is_file().then(|| metadata.len())
+    }
+
+    /// Read attributes through the same guest mount capability as native stat.
+    /// Never resolve with the ambient process CWD or interpret host paths.
+    pub(crate) fn mounted_metadata(&self, name: &str) -> Option<Metadata> {
         if !name.starts_with('/') || name.len() > self.max_path as usize || name.contains('\0') {
             return None;
         }
         let loc = self.location(name).ok()?;
-        let metadata = loc.mount.dir.metadata(loc.path).ok()?;
-        metadata.is_file().then(|| metadata.len())
+        loc.mount.dir.metadata(loc.path).ok()
     }
 }
 

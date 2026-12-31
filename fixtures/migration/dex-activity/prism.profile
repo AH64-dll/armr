@@ -1,0 +1,8 @@
+id = prism
+name = Prism Lantern
+desc = Bounded owned Android console Activity (no native game or GUI)
+driver = managed_pilot
+package_name = dev.armr.paperlantern
+root_lib = base.apk
+payload_dir = imported/prism
+data_dir = saves/prism

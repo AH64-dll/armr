@@ -1,12 +1,30 @@
 //! Per-process Android descriptors. Mounts are directory capabilities, never
 //! host paths formed by concatenating an untrusted guest string.
+pub(crate) mod audio_wave;
+mod dex_metadata;
+mod epoll;
+mod event_counter;
+mod input_signal;
+pub(crate) use input_signal::InputSignal;
+pub(crate) mod image_input;
+pub(crate) use epoll::epoll_dispatch;
+mod readiness;
+mod relative;
+mod timer_counter;
+pub(crate) use readiness::{kernel_ppoll, poll_dispatch};
+pub(crate) mod java_asset;
+mod java_data;
+mod java_mutation;
+mod java_preferences;
+pub(crate) use java_data::portable_java_component;
+pub(crate) use java_mutation::JavaFileMutation;
 pub(crate) mod locks;
 mod metadata;
 mod virtual_files;
 use crate::{Call, Host, Outcome};
 use cap_std::fs::{Dir, OpenOptions};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -83,6 +101,10 @@ enum Source {
     Error,
     Reader(os_pipe::PipeReader),
     Writer(os_pipe::PipeWriter),
+    ActivitySignal(Arc<std::sync::atomic::AtomicU8>),
+    Event(Arc<event_counter::EventCounter>),
+    Timer(Arc<timer_counter::TimerCounter>),
+    Epoll(Arc<epoll::Epoll>),
 }
 struct Open {
     source: Source,
@@ -164,6 +186,7 @@ impl Open {
             (Source::Disk(f), true) => f.write(&bytes),
             (Source::Text(f), false) => f.read(&mut bytes),
             (Source::Reader(f), false) => f.read(&mut bytes),
+            (Source::ActivitySignal(flag),false)=>input_signal::read(flag,&mut bytes),
             (Source::Writer(f), true) => f.write(&bytes),
             (Source::Random, false) => getrandom::fill(&mut bytes)
                 .map(|_| size)
@@ -196,6 +219,9 @@ struct Directory {
 #[derive(Default)]
 struct Table {
     fds: BTreeMap<i32, Record>,
+    fd_epochs: BTreeMap<i32, u64>,
+    cloexec: BTreeSet<i32>,
+    next_fd_epoch: u64,
     dirs: BTreeMap<u64, Directory>,
     retained: BTreeMap<u64, Record>,
     next: u64,
@@ -205,20 +231,131 @@ impl Table {
         let fd = (0..i32::MAX)
             .find(|i| !self.fds.contains_key(i))
             .ok_or(24)?;
-        self.fds.insert(fd, record);
+        self.install(fd, record)?;
         Ok(fd as u64)
+    }
+    fn install(&mut self, fd: i32, record: Record) -> Result<()> {
+        self.next_fd_epoch = self.next_fd_epoch.checked_add(1).ok_or(24)?;
+        self.cloexec.remove(&fd);
+        self.fds.insert(fd, record);
+        self.fd_epochs.insert(fd, self.next_fd_epoch);
+        Ok(())
+    }
+    fn remove(&mut self, fd: i32) -> Option<Record> {
+        self.cloexec.remove(&fd);
+        self.fd_epochs.remove(&fd);
+        self.fds.remove(&fd)
     }
     fn add(&mut self, file: Open) -> Result<u64> {
         self.insert(Arc::new(Mutex::new(file)))
     }
+}
+/// Registration identity belongs to a guest descriptor generation, not its
+/// numeric host handle, and retains no file or pipe endpoint across polls.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadinessWatch {
+    fd: i32,
+    epoch: u64,
+    pipe: bool,
+}
+impl ReadinessWatch {
+    pub(crate) fn is_pipe(self) -> bool {
+        self.pipe
+    }
+    pub(crate) fn fd(self) -> i32 {
+        self.fd
+    }
+}
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Readiness {
+    Pending,
+    Ready(i32), // Android ALOOPER_EVENT_{INPUT,OUTPUT,ERROR,HANGUP}
+    Stale,
+}
+#[cfg(unix)]
+fn pipe_readiness(reader: &os_pipe::PipeReader) -> Result<Readiness> {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: a single initialized pollfd and a borrowed real pipe reader.
+    // Zero timeout: this does not consume data or block the guest owner.
+    let rc = unsafe { libc::poll(&mut p, 1, 0) };
+    if rc < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(Readiness::Pending)
+        } else {
+            Err(errno(e))
+        };
+    }
+    if p.revents & libc::POLLNVAL != 0 {
+        return Ok(Readiness::Stale);
+    }
+    let mut events = 0;
+    if p.revents & libc::POLLIN != 0 {
+        events |= 1;
+    }
+    if p.revents & libc::POLLERR != 0 {
+        events |= 4;
+    }
+    if p.revents & libc::POLLHUP != 0 {
+        events |= 8;
+    }
+    Ok(if events == 0 {
+        Readiness::Pending
+    } else {
+        Readiness::Ready(events)
+    })
+}
+#[cfg(windows)]
+fn pipe_readiness(reader: &os_pipe::PipeReader) -> Result<Readiness> {
+    use std::{os::windows::io::AsRawHandle, ptr};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED},
+        System::Pipes::PeekNamedPipe,
+    };
+    let mut available = 0u32;
+    // SAFETY: an actual guest-created anonymous pipe reader, borrowed under
+    // its open-description lock. All reads use that same lock; no competing
+    // blocking read on a duplicate guest descriptor is active during peek.
+    // Peek does not consume bytes, and no raw Windows handle leaves Rust.
+    let ok = unsafe {
+        PeekNamedPipe(
+            reader.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            &mut available,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        let e = io::Error::last_os_error();
+        if e.raw_os_error().is_some_and(|code| {
+            [ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA].contains(&(code as u32))
+        }) {
+            return Ok(Readiness::Ready(8));
+        }
+        return Err(errno(e));
+    }
+    Ok(if available == 0 {
+        Readiness::Pending
+    } else {
+        Readiness::Ready(1)
+    })
 }
 pub struct Files {
     mounts: Vec<Mount>,
     cwd: String,
     transfer: u64,
     max_path: u64,
-    served: AtomicU64,
-    table: Mutex<Table>,
+    served: Arc<AtomicU64>,
+    java_opened: Arc<AtomicU64>,
+    table: Arc<Mutex<Table>>,
+    asset_index: std::sync::OnceLock<Option<armr_package::AssetIndex>>,
 }
 impl Files {
     pub fn new(transfer: u64, max_path: u64) -> Self {
@@ -227,18 +364,22 @@ impl Files {
             .into_iter()
             .enumerate()
         {
-            table.fds.insert(
-                fd as i32,
-                Arc::new(Mutex::new(Open::new(source, fd == 0, fd != 0))),
-            );
+            table
+                .install(
+                    fd as i32,
+                    Arc::new(Mutex::new(Open::new(source, fd == 0, fd != 0))),
+                )
+                .expect("three initial descriptor epochs");
         }
         Self {
             mounts: Vec::new(),
             cwd: String::new(),
             transfer: transfer.min(crate::call::TRANSFER),
             max_path: max_path.min(32767),
-            served: AtomicU64::new(0),
-            table: Mutex::new(table),
+            served: Default::default(),
+            java_opened: Default::default(),
+            table: Arc::new(Mutex::new(table)),
+            asset_index: Default::default(),
         }
     }
     pub fn mount(&mut self, prefix: &str, root: &Path, writable: bool) {
@@ -282,6 +423,14 @@ impl Files {
         .into();
         self.mounts.iter().any(|m| m.prefix == self.cwd)
     }
+    /// Virtual working directory configured by the guest launcher. Never reveal
+    /// the backing host mount (or the native process working directory) to Java.
+    pub(super) fn guest_cwd(&self) -> Option<&str> {
+        self.mounts
+            .iter()
+            .any(|m| m.prefix == self.cwd)
+            .then_some(self.cwd.as_str())
+    }
     pub fn count(&self, which: u32) -> u64 {
         match which {
             0 => self.mounts.len() as u64,
@@ -298,6 +447,7 @@ impl Files {
                         )
                     })
                     .count() as u64
+                    + self.java_opened.load(Ordering::Relaxed)
             }
             2 => lock(&self.table).dirs.len() as u64,
             _ => self.served.load(Ordering::Relaxed),
@@ -353,6 +503,9 @@ impl Files {
         Ok(Location { mount, path })
     }
     fn open(&self, host: &Host, addr: u64, flags: u64, mode: u64) -> Result<u64> {
+        self.open_at(host, relative::CWD, addr, flags, mode)
+    }
+    fn open_at(&self, host: &Host, fd: i32, addr: u64, flags: u64, mode: u64) -> Result<u64> {
         let access = flags & 3;
         let read = access != 1;
         let write = access != 0;
@@ -360,7 +513,13 @@ impl Files {
         let exclusive = flags & 128 != 0;
         let truncate = flags & 512 != 0;
         let append = flags & 1024 != 0;
-        if flags & !0xa86c3 != 0
+        // Use the Android ARM64 ABI constants, not the x86 host's: O_DIRECTORY
+        // is 0x4000, O_NOFOLLOW 0x8000 and O_LARGEFILE 0x20000.
+        const DIRECTORY: u64 = 0x4000;
+        const NOFOLLOW: u64 = 0x8000;
+        let require_dir = flags & DIRECTORY != 0;
+        if flags & !(0xa86c3 | DIRECTORY) != 0
+            || require_dir && (create || truncate)
             || access == 3
             || (create && mode & !0o777 != 0)
             || (!write && (truncate || append))
@@ -368,72 +527,114 @@ impl Files {
             return Err(22);
         }
         let name = self.name(host, addr)?;
-        let mut file = if let Some(source) = virtual_files::source(host, &name) {
+        let virtual_source = (fd == relative::CWD || name.starts_with('/'))
+            .then(|| virtual_files::source(host, &name))
+            .flatten();
+        let mut file = if let Some(source) = virtual_source {
+            if require_dir {
+                return Err(20);
+            }
             if write || create || exclusive {
                 return Err(13);
             }
             Open::new(source, true, false)
         } else {
-            let path = self.route(&name);
-            let loc = self.location(&path)?;
-            if write || create {
-                loc.writable()?;
-            }
-            if flags & 0x20000 != 0
-                && loc
-                    .mount
-                    .dir
-                    .symlink_metadata(loc.path)
-                    .is_ok_and(|s| s.is_symlink())
-            {
-                return Err(40);
-            }
-            let mut options = OpenOptions::new();
-            options
-                .read(read)
-                .write(write || create)
-                .truncate(truncate)
-                .create(create)
-                .create_new(create && exclusive);
-            #[cfg(unix)]
-            {
-                use cap_std::fs::OpenOptionsExt;
+            self.at_location(fd, &name, |dir, loc| {
+                if write || create {
+                    loc.writable()?;
+                }
+                if flags & NOFOLLOW != 0
+                    && dir.symlink_metadata(loc.path).is_ok_and(|s| s.is_symlink())
+                {
+                    return Err(40);
+                }
+                let mut options = OpenOptions::new();
                 options
-                    .mode(if mode == 0 { 0o600 } else { mode as u32 })
-                    .custom_flags(
-                        libc::O_NONBLOCK
-                            | if flags & 0x20000 != 0 {
-                                libc::O_NOFOLLOW
-                            } else {
-                                0
-                            },
+                    .read(read)
+                    .write(write || create)
+                    .truncate(truncate)
+                    .create(create)
+                    .create_new(create && exclusive);
+                #[cfg(unix)]
+                {
+                    use cap_std::fs::OpenOptionsExt;
+                    options
+                        .mode(if mode == 0 { 0o600 } else { mode as u32 })
+                        .custom_flags(
+                            libc::O_NONBLOCK
+                                | if require_dir { libc::O_DIRECTORY } else { 0 }
+                                | if flags & NOFOLLOW != 0 {
+                                    libc::O_NOFOLLOW
+                                } else {
+                                    0
+                                },
+                        );
+                }
+                #[cfg(windows)]
+                {
+                    use cap_std::fs::OpenOptionsExt;
+                    options.custom_flags(
+                        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
                     );
-            }
-            let f = loc
-                .mount
-                .dir
-                .open_with(loc.path, &options)
-                .map_err(errno)?
-                .into_std();
-            let meta = f.metadata().map_err(errno)?;
-            if meta.is_dir() {
-                return Err(21);
-            }
-            if !meta.is_file() {
-                return Err(13);
-            }
-            let mut file = Open::new(Source::Disk(f), read, write);
-            file.mount = self.mounts.iter().position(|m| std::ptr::eq(m, loc.mount));
-            file.append = append;
-            file
+                }
+                let f = dir.open_with(loc.path, &options).map_err(errno)?.into_std();
+                let meta = f.metadata().map_err(errno)?;
+                if require_dir && !meta.is_dir() {
+                    return Err(20);
+                }
+                if meta.is_dir() && write {
+                    return Err(21);
+                }
+                if !meta.is_file() && !meta.is_dir() {
+                    return Err(13);
+                }
+                let mut file = Open::new(Source::Disk(f), read, write);
+                file.mount = self.mounts.iter().position(|m| std::ptr::eq(m, loc.mount));
+                file.append = append;
+                Ok(file)
+            })?
         };
         if name.contains("catalog.json") || name.ends_with(".bundle") {
             file.content = Some((name, 0, 1469598103934665603));
         }
-        lock(&self.table).add(file)
+        let mut table = lock(&self.table);
+        let fd = table.add(file)?;
+        if flags & 0x80000 != 0 {
+            table.cloexec.insert(fd as i32);
+        }
+        Ok(fd)
     }
     fn record(&self, fd: i32) -> Result<Record> {
         lock(&self.table).fds.get(&fd).cloned().ok_or(9)
+    }
+    /// The looper retains only a guest fd/epoch. Never expose OS descriptors,
+    /// terminal handles, arbitrary files, or cyclic epoll watch graphs.
+    pub(crate) fn watch_looper(&self, fd: i32) -> Result<ReadinessWatch> {
+        let (epoch, record) = {
+            let t = lock(&self.table);
+            (
+                *t.fd_epochs.get(&fd).ok_or(9)?,
+                t.fds.get(&fd).cloned().ok_or(9)?,
+            )
+        };
+        let file = record.try_lock().map_err(|e| match e {
+            std::sync::TryLockError::WouldBlock => 11,
+            std::sync::TryLockError::Poisoned(_) => 5,
+        })?;
+        let pipe = match &file.source {
+            Source::Reader(_) => true, // native_app_glue command *reader* only
+            Source::Event(_) | Source::Timer(_) | Source::Epoll(_) | Source::ActivitySignal(_) => false,
+            #[cfg(unix)]
+            Source::Writer(_) => false,
+            #[cfg(windows)]
+            Source::Writer(_) => return Err(95), // no writable-capacity query
+            _ => return Err(22),
+        };
+        drop(file);
+        if lock(&self.table).fd_epochs.get(&fd) != Some(&epoch) {
+            return Err(9);
+        }
+        Ok(ReadinessWatch { fd, epoch, pipe })
     }
     pub fn retain(&self, fd: i32) -> u64 {
         let mut t = lock(&self.table);
@@ -535,7 +736,10 @@ impl Files {
         Ok(dir.buffer)
     }
 
-    fn pipe(&self, host: &Host, out: u64) -> Result<()> {
+    fn pipe(&self, host: &Host, out: u64, flags: u32) -> Result<()> {
+        if flags & !0x80000 != 0 {
+            return Err(95);
+        }
         if !host.writable(out, 8) {
             return Err(14);
         }
@@ -545,14 +749,17 @@ impl Files {
         let w = match table.add(Open::new(Source::Writer(writer), false, true)) {
             Ok(fd) => fd as i32,
             Err(e) => {
-                table.fds.remove(&r);
+                table.remove(r);
                 return Err(e);
             }
         };
         let result = write(host, out, &[r.to_le_bytes(), w.to_le_bytes()].concat());
         if result.is_err() {
-            table.fds.remove(&r);
-            table.fds.remove(&w);
+            table.remove(r);
+            table.remove(w);
+        } else if flags & 0x80000 != 0 {
+            table.cloexec.insert(r);
+            table.cloexec.insert(w);
         }
         result
     }
@@ -669,11 +876,23 @@ impl Files {
         let [a, b, c, d] = args;
         let fd = a as i32;
         match op {
+            "timerfd_create" => return self.open_timer(a as i32, b as u32),
+            "timerfd_settime" => return self.timer(fd)?.set(host, b as u32, c, d),
+            "timerfd_gettime" => return self.timer(fd)?.get(host, b),
+            "eventfd" => return self.open_event_counter(a as u32, b as u32),
+            "eventfd_read" => {
+                self.event_counter(fd)?.read(host, b)?;
+            }
+            "eventfd_write" => {
+                self.event_counter(fd)?.write(host, b)?;
+            }
             "open" | "open64" | "__open_2" => {
                 return self.open(host, a, b, if op == "__open_2" { 0 } else { c })
             }
+            "openat" | "openat64" | "__openat_2" | "mkdirat" | "unlinkat" | "renameat"
+            | "fstatat" | "fstatat64" | "faccessat" => return self.relative_op(host, op, args),
             "close" => {
-                let record = lock(&self.table).fds.remove(&fd).ok_or(9)?;
+                let record = lock(&self.table).remove(fd).ok_or(9)?;
                 let file = lock(&record);
                 if let Some((name, count, hash)) = &file.content {
                     crate::log(&format!(
@@ -695,7 +914,12 @@ impl Files {
                 if op == "dup3" && (fd == dest || c & !0x80000 != 0) {
                     return Err(22);
                 }
-                table.fds.insert(dest, file);
+                if fd != dest {
+                    table.install(dest, file)?;
+                    if op == "dup3" && c & u64::from(event_counter::CLOEXEC) != 0 {
+                        table.cloexec.insert(dest);
+                    }
+                }
                 return Ok(dest as u64);
             }
             "read" | "__read" | "__read_chk" | "write" | "pread" | "pread64" | "pwrite" => {
@@ -711,6 +935,19 @@ impl Files {
                 }
                 let file = self.record(fd)?;
                 let mut file = lock(&file);
+                if matches!(file.source, Source::Epoll(_)) {
+                    return Err(22);
+                }
+                if let Source::Timer(timer) = &file.source {
+                    let timer = Arc::clone(timer);
+                    drop(file);
+                    return timer.transfer(host, b, c, writing, positional);
+                }
+                if let Source::Event(event) = &file.source {
+                    let event = Arc::clone(event);
+                    drop(file);
+                    return event.transfer(host, b, c, writing, positional);
+                }
                 if c <= self.transfer {
                     return file.transfer(
                         host,
@@ -746,7 +983,12 @@ impl Files {
             }
             "fstat" | "fstat64" => {
                 let file = self.record(fd)?;
-                write(host, b, &lock(&file).source.stat()?)?;
+                let open = lock(&file);
+                let writable = open
+                    .mount
+                    .and_then(|id| self.mounts.get(id))
+                    .is_some_and(|m| m.writable);
+                write(host, b, &open.source.stat(writable)?)?;
             }
             "stat" | "stat64" | "lstat" | "lstat64" => {
                 write(host, b, &self.stat_path(host, a, !op.starts_with('l'))?)?
@@ -756,15 +998,17 @@ impl Files {
                 let index = lock(&file).mount.ok_or(9)?;
                 self.mounts[index].volume(host, b, true)?;
             }
-            "ftruncate" | "fsync" | "futimens" | "fchmod" => {
+            "ftruncate" | "fsync" | "fdatasync" | "futimens" | "fchmod" => {
                 let file = self.record(fd)?;
                 let file = lock(&file);
                 let disk = file.disk()?;
-                if op != "fsync" && !file.write {
+                if !matches!(op, "fsync" | "fdatasync") && !file.write {
                     return Err(13);
                 }
                 match op {
                     "fsync" => disk.sync_all().map_err(errno)?,
+                    // Never advertise successful persistence for an absent/invalid descriptor.
+                    "fdatasync" => disk.sync_data().map_err(errno)?,
                     "ftruncate" if b > i64::MAX as u64 => return Err(22),
                     "ftruncate" => disk.set_len(b).map_err(errno)?,
                     "futimens" => metadata::times(host, b, disk)?,
@@ -772,10 +1016,55 @@ impl Files {
                 }
             }
             "fcntl" | "fcntl64" => {
+                // These commands belong to the guest descriptor itself, not
+                // its underlying disk/pipe/counter. Dup preserves the open
+                // description while having independent close-on-exec flags.
+                match b as i32 {
+                    0 | 1030 => {
+                        let mut table = lock(&self.table);
+                        let record = table.fds.get(&fd).cloned().ok_or(9)?;
+                        let min = c as i32;
+                        if min < 0 {
+                            return Err(22);
+                        }
+                        let mut dest = min;
+                        for (&occupied, _) in table.fds.range(min..) {
+                            if occupied != dest {
+                                break;
+                            }
+                            dest = dest.checked_add(1).ok_or(24)?;
+                        }
+                        table.install(dest, record)?;
+                        if b as i32 == 1030 {
+                            table.cloexec.insert(dest);
+                        }
+                        return Ok(dest as u64);
+                    }
+                    1 | 2 => {
+                        let mut table = lock(&self.table);
+                        if !table.fds.contains_key(&fd) {
+                            return Err(9);
+                        }
+                        if b as i32 == 1 {
+                            return Ok(u64::from(table.cloexec.contains(&fd)));
+                        }
+                        if c & 1 != 0 {
+                            table.cloexec.insert(fd);
+                        } else {
+                            table.cloexec.remove(&fd);
+                        }
+                        return Ok(0);
+                    }
+                    _ => {}
+                }
+                if let Some(result) = self.special_control(fd, b as i32, c) {
+                    return result;
+                }
                 let file = self.record(fd)?;
                 lock(&file).control(host, b as i32, c)?;
             }
-            "pipe" => self.pipe(host, a)?,
+            "pipe" => self.pipe(host, a, 0)?,
+            "pipe2" => self.pipe(host, a, b as u32)?,
             "access" => {
                 if b & !4 != 0 {
                     return Err(13);
@@ -931,6 +1220,82 @@ mod tests {
         assert_eq!(g.bytes(out, 5), b"1024\n");
         assert_eq!(g.call("read", &[fd, out, 8]), 0);
         assert_eq!(g.call("close", &[fd]), 0);
+    }
+
+    #[test]
+    fn live_pipe_looper_reports_bytes_eof_and_exact_fd_generation() {
+        let g = Guest::new();
+        assert_eq!(g.call("pipe", &[g.data]), 0);
+        let raw = g.bytes(g.data, 8);
+        let reader = u32::from_le_bytes(raw[..4].try_into().unwrap()) as u64;
+        let writer = u32::from_le_bytes(raw[4..].try_into().unwrap()) as u64;
+        let looper = g.call("ALooper_prepare", &[1]);
+        let out = g.data + 64;
+        let poll = || g.call("ALooper_pollOnce", &[0, out, out + 4, out + 8]) as i32;
+        assert_ne!(looper, 0);
+        // On Unix an INPUT-only watch of a writer is legal, but it is
+        // not spontaneously readable. Replacing that interest with OUTPUT
+        // observes the actual kernel pipe capacity.
+        #[cfg(unix)]
+        {
+            assert_eq!(g.call("ALooper_addFd", &[looper, writer, 76, 1, 0, 93]), 1);
+            assert_eq!(poll(), -3);
+            assert_eq!(g.call("ALooper_addFd", &[looper, writer, 76, 2, 0, 93]), 1);
+            assert_eq!(poll(), 76);
+            assert_eq!(
+                u32::from_le_bytes(g.bytes(out + 4, 4).try_into().unwrap()),
+                2
+            );
+            assert_eq!(g.call("ALooper_removeFd", &[looper, writer]), 1);
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            g.call("ALooper_addFd", &[looper, writer, 76, 2, 0, 93]) as i32,
+            -1
+        );
+        assert_eq!(g.call("ALooper_addFd", &[looper, reader, 77, 1, 0, 93]), 1);
+        assert_eq!(poll(), -3);
+        g.write(g.data + 16, b"Q");
+        assert_eq!(g.call("write", &[writer, g.data + 16, 1]), 1);
+        assert_eq!(poll(), 77);
+        assert_eq!(
+            u32::from_le_bytes(g.bytes(out, 4).try_into().unwrap()),
+            reader as u32
+        );
+        assert_eq!(
+            u32::from_le_bytes(g.bytes(out + 4, 4).try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            u64::from_le_bytes(g.bytes(out + 8, 8).try_into().unwrap()),
+            93
+        );
+        assert_eq!(poll(), 77); // polling never consumed the real byte.
+        assert_eq!(g.call("read", &[reader, g.data + 32, 1]), 1);
+        assert_eq!(g.bytes(g.data + 32, 1), b"Q");
+        assert_eq!(poll(), -3);
+        assert_eq!(g.call("close", &[writer]), 0);
+        assert_eq!(poll(), 77);
+        assert_eq!(
+            u32::from_le_bytes(g.bytes(out + 4, 4).try_into().unwrap()) & 8,
+            8
+        );
+        assert_eq!(g.call("read", &[reader, g.data + 32, 1]), 0);
+        // Reinstall the *same* open description at the old numeric fd using
+        // an alias. Pointer identity alone cannot detect this generation.
+        let alias = g.call("dup", &[reader]);
+        assert_eq!(g.call("close", &[reader]), 0);
+        assert_eq!(g.call("dup2", &[alias, reader]), reader);
+        assert_eq!(poll(), -3);
+        assert_eq!(g.call("ALooper_addFd", &[looper, reader, 12, 1, 0, 4]), 1);
+        assert_eq!(poll(), 12);
+        assert_eq!(g.call("ALooper_removeFd", &[looper, reader]), 1);
+        assert_eq!(g.call("ALooper_removeFd", &[looper, reader]), 0);
+        assert_eq!(g.call("close", &[reader]), 0);
+        assert_eq!(g.call("close", &[alias]), 0);
+        g.call("ALooper_wake", &[looper]);
+        assert_eq!(poll(), -1);
+        assert_eq!(poll(), -3);
     }
 
     #[test]

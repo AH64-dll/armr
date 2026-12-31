@@ -75,12 +75,18 @@ def pool(strings, utf8):
     return chunk(1,pack("5I",len(strings),0,0x100 if utf8 else 0,28+4*len(strings),0),body)
 
 
-def make_manifest(utf8=True, root=None):
+def make_manifest(utf8=True, root=None, extra_integer_ids=None):
+    ids = {**ANDROID_IDS, **(extra_integer_ids or {})}
+    # Preserve historical fixture bytes unless the authored manifest actually
+    # needs the framework attribute. Each new flag is a true typed boolean.
+    if root is not None and any("{"+URI+"}required" in e.attrib for e in root.iter()):
+        ids["required"] = 0x0101028e
+    integers = INTEGER | set(extra_integer_ids or {})
     if root is None:
         root = ET.parse(HERE / "AndroidManifest.xml").getroot()
     # Resource-map string IDs are exactly the leading stable IDs, in ascending
     # resource ID order; all remaining strings are ordinary non-resource strings.
-    attrs = sorted(ANDROID_IDS, key=ANDROID_IDS.__getitem__)
+    attrs = sorted(ids, key=ids.__getitem__)
     strings = list(attrs)
     def id_for(s):
         if s not in strings:
@@ -90,7 +96,7 @@ def make_manifest(utf8=True, root=None):
         prefix = "{" + URI + "}"
         if key.startswith(prefix):
             key = key[len(prefix):]
-            if key not in ANDROID_IDS:
+            if key not in ids:
                 raise ValueError("unknown synthetic framework attribute")
             return id_for(URI), id_for(key)
         elif "{" in key:
@@ -102,11 +108,11 @@ def make_manifest(utf8=True, root=None):
         raw = id_for(v)
         ty, data = 3, raw  # TYPE_STRING
         name = strings[n]
-        if ns != ABSENT and name in BOOLEAN:
+        if ns != ABSENT and (name in BOOLEAN or name == "required"):
             if v not in {"true", "false"}:
                 raise ValueError("expected literal boolean")
             ty,data = 0x12, 0xffffffff if v == "true" else 0
-        elif ns != ABSENT and name in INTEGER:
+        elif ns != ABSENT and name in integers:
             ty,data = 0x10, int(v)
         return pack("IIIHBBI",ns,n,raw,8,0,ty,data)
     def element(el):
@@ -119,7 +125,7 @@ def make_manifest(utf8=True, root=None):
         return start + b"".join(element(child) for child in el) + end
     ns = pack("II",id_for("android"),id_for(URI))
     nodes = chunk(0x0100,line_header,ns) + element(root) + chunk(0x0101,line_header,ns)
-    resource_map = chunk(0x0180,b"",b"".join(pack("I",ANDROID_IDS[a]) for a in attrs))
+    resource_map = chunk(0x0180,b"",b"".join(pack("I",ids[a]) for a in attrs))
     return chunk(3,b"",pool(strings,utf8)+resource_map+nodes)
 
 

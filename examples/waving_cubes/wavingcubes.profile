@@ -1,0 +1,11 @@
+id=wavingcubes
+name=raylib Waving Cubes
+driver=native_activity
+package_name=dev.armr.compatibility.wavingcubes
+root_lib=lib/arm64-v8a/libwavingcubes.so
+payload_dir=payload
+data_dir=saves
+render_timeout=8
+heap_layout=compact
+heap_capacity_mib=512
+native_activity_presentation=worker

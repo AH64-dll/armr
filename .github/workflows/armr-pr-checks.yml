@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Prepare licensed font dependencies for the source-only checkpoint
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: python xtask/ci_public_inputs.py
       - name: Linux audio development headers (ALSA)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
@@ -45,6 +48,7 @@ jobs:
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
       - name: Upload the audio library
+        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-audio-host-${{ runner.os }}
@@ -65,11 +69,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Prepare licensed font dependencies for the source-only checkpoint
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: python xtask/ci_public_inputs.py
       - name: Build the runtime core, run the host tests
         run: xtask/linux_core.sh --provision
       - name: Package the actual Linux CLI, native host and audio library
         run: xtask/package_linux_ci.sh native-runtime/linux/build "$RUNNER_TEMP/armr-linux-runtime.tar.gz"
+      - name: Exercise a source-built Android app on the packaged Linux host
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          (cd "$tmp/armr-linux-runtime" && sha256sum --check SHA256SUMS)
+          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
+        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         run: |
           set -euo pipefail
           check_dir=$(mktemp -d)
@@ -82,6 +98,7 @@ jobs:
           xvfb-run -a env -u WAYLAND_DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 \
             python3 tests/game/verify_host.py --build-dir "$ARMR_BUILD_DIR"
       - name: Upload the tested Linux runtime
+        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-linux-runtime
@@ -90,7 +107,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Preserve Linux diagnostics for failed or manual runs
-        if: failure() || github.event_name == 'workflow_dispatch'
+        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231' && (failure() || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-linux-build-diagnostics
@@ -108,6 +125,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Prepare licensed font dependencies for the source-only checkpoint
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: python xtask/ci_public_inputs.py
       - name: Use the runner's own JDK for the desktop JNI checks
         shell: pwsh
         run: |
@@ -131,7 +151,12 @@ jobs:
       - name: Exercise the Windows PowerShell import frontend against the installed CLI
         shell: powershell
         run: ./windows/Test-ImportArmrGame.ps1
+      - name: Exercise a source-built Android app on the Windows host
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        timeout-minutes: 6
+        run: python xtask/ci_owned_garden.py --build-dir native-runtime/win/build/aarch64
       - name: Build and exercise the project's real ARM64 test game on Windows
+        if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         # Reuse the published runner's installed Windows NDK. No downloaded
         # game, Google account or physical input/audio device is needed.
         shell: pwsh
@@ -163,7 +188,7 @@ jobs:
             }
           }
       - name: Upload the Windows runtime build
-        if: always()
+        if: always() && github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: armr-windows-runtime

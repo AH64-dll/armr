@@ -1,6 +1,14 @@
 //! JNI invocation adapter for the desktop Java probe. The VM is loaded from
 //! the caller's absolute JDK path. No host JNI pointer is exposed to guests.
 use super::{jni_abi::Name, *};
+#[path = "desktop_class.rs"]
+mod class;
+#[path = "desktop_constructor.rs"]
+mod constructor;
+#[path = "desktop_field.rs"]
+mod field;
+#[path = "desktop_reflection.rs"]
+mod reflection;
 use crate::jni::desktop::{Method, Registry, Result, Return};
 use jni_sys::*;
 use libloading::Library;
@@ -121,6 +129,9 @@ impl Vm {
         if (16..=18).contains(&r.op) {
             return Ok(self.tokens.counts()[(r.op - 16) as usize] as u64);
         }
+        if r.op == 27 {
+            return Ok(self.tokens.field_count() as u64);
+        }
         if r.op == 2 {
             return self.detach().map(|_| 0);
         }
@@ -140,7 +151,7 @@ impl Vm {
         // descriptors and a live global reference to their declaring class.
         unsafe {
             let pending = api.ExceptionCheck.ok_or("missing ExceptionCheck")?;
-            if !matches!(r.op, 1 | 10..=15) && pending(env) != JNI_FALSE {
+            if !matches!(r.op, 1 | 10..=15 | 26) && pending(env) != JNI_FALSE {
                 return Err("desktop JVM exception pending");
             }
             match r.op {
@@ -152,7 +163,7 @@ impl Vm {
                     tokens.insert(value as usize, true, false)
                 }
                 5 => {
-                    let class = tokens.get(r.a)?;
+                    let class = tokens.strong(r.a)?;
                     if !class.class {
                         return Err("invalid desktop JVM class token");
                     }
@@ -164,12 +175,9 @@ impl Vm {
                     .ok_or("missing method lookup")?;
                     let sig = name(&r.signature)?;
                     let descriptor = sig.to_str().map_err(|_| "invalid JVM descriptor")?;
-                    let method = lookup(
-                        env,
-                        class.raw as jclass,
-                        name(&r.name)?.as_ptr(),
-                        sig.as_ptr(),
-                    );
+                    let method_name = name(&r.name)?;
+                    let method =
+                        lookup(env, class.raw as jclass, method_name.as_ptr(), sig.as_ptr());
                     if method.is_null() {
                         return Ok(0);
                     }
@@ -178,15 +186,26 @@ impl Vm {
                     if owner.is_null() {
                         return Err("cannot retain declaring class");
                     }
-                    tokens.add_method(Method::new(
-                        method as usize,
-                        owner as usize,
-                        flag,
-                        descriptor,
-                    ))
+                    let bound = Method::new(method as usize, owner as usize, flag, descriptor)
+                        .with_name(method_name.as_bytes(), descriptor);
+                    let result = tokens.add_method(bound);
+                    if result.is_err() {
+                        api.DeleteGlobalRef.ok_or("missing DeleteGlobalRef")?(env, owner);
+                    }
+                    result
                 }
+                28..=31 => reflection::execute(env, tokens, r.op, r.a, r.b, flag),
+                25 => field::lookup(
+                    env,
+                    tokens,
+                    r.a,
+                    flag,
+                    &name(&r.name)?,
+                    &name(&r.signature)?,
+                ),
+                26 => field::delete(env, tokens, r.a),
                 6 | 7 => {
-                    let receiver = tokens.get(r.a)?;
+                    let receiver = tokens.strong(r.a)?;
                     let ret = if r.op == 6 {
                         Return::Object
                     } else {
@@ -228,19 +247,77 @@ impl Vm {
                 8 => {
                     let value = api.GetObjectClass.ok_or("missing GetObjectClass")?(
                         env,
-                        tokens.get(r.a)?.raw as jobject,
+                        tokens.strong(r.a)?.raw as jobject,
                     );
                     tokens.insert(value as usize, true, false)
                 }
-                9 => {
+                22..=24 => {
+                    let class = |id| -> Result<jclass> {
+                        let reference = tokens.strong(id)?;
+                        if !reference.class {
+                            return Err("desktop JNI relationship requires a class");
+                        }
+                        Ok(reference.raw as jclass)
+                    };
+                    match r.op {
+                        22 => {
+                            let parent =
+                                api.GetSuperclass.ok_or("missing GetSuperclass")?(env, class(r.a)?);
+                            if parent.is_null() {
+                                return if pending(env) == JNI_FALSE {
+                                    Ok(0)
+                                } else {
+                                    Err("GetSuperclass failed")
+                                };
+                            }
+                            let result = tokens.insert(parent as usize, true, false);
+                            if result.is_err() {
+                                api.DeleteLocalRef.ok_or("missing DeleteLocalRef")?(env, parent);
+                            }
+                            result
+                        }
+                        23 => Ok(api.IsAssignableFrom.ok_or("missing IsAssignableFrom")?(
+                            env,
+                            class(r.a)?,
+                            class(r.b)?,
+                        ) as u64),
+                        _ => {
+                            let object = if r.a == 0 {
+                                ptr::null_mut()
+                            } else {
+                                tokens.strong(r.a)?.raw as jobject
+                            };
+                            Ok(api.IsInstanceOf.ok_or("missing IsInstanceOf")?(
+                                env,
+                                object,
+                                class(r.b)?,
+                            ) as u64)
+                        }
+                    }
+                }
+                9 | 20 | 21 => {
                     let source = tokens.get(r.a)?;
+                    let (create, delete) = match r.op {
+                        9 => (api.NewGlobalRef, api.DeleteGlobalRef),
+                        20 => (api.NewLocalRef, api.DeleteLocalRef),
+                        _ => (api.NewWeakGlobalRef, api.DeleteWeakGlobalRef),
+                    };
+                    let delete = delete.ok_or("missing reference deletion")?;
                     let value =
-                        api.NewGlobalRef.ok_or("missing NewGlobalRef")?(env, source.raw as jobject);
-                    tokens.insert(value as usize, source.class, true)
+                        create.ok_or("missing reference creation")?(env, source.raw as jobject);
+                    let result =
+                        tokens.insert_ref(value as usize, source.class, r.op != 20, r.op == 21);
+                    if result.is_err() && !value.is_null() {
+                        delete(env, value);
+                    }
+                    result
                 }
                 10 | 11 => {
+                    let token = tokens.get(r.a)?;
                     let delete = if r.op == 10 {
                         api.DeleteLocalRef
+                    } else if token.weak {
+                        api.DeleteWeakGlobalRef
                     } else {
                         api.DeleteGlobalRef
                     }

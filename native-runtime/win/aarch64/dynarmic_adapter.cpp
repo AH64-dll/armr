@@ -4,6 +4,7 @@
 
 #include "aarch64_guest_session.h"
 #include "armr_cpu.h"
+#include "../../../native/shared/guest_counter.hpp"
 
 #include "elf64_modules.h"
 #include "guest_heap.h"
@@ -364,6 +365,8 @@ public:
                                                           : "fast");
                        });
         A64::UserConfig config;
+        config.cntfrq_el0 = armr::guest_counter::hz;
+        config.wall_clock_cntpct = true; // real monotonic nanoseconds, independent of the instruction budget
         config.callbacks = this;
         config.tpidr_el0 = &thread_pointer_;
         config.processor_id = *processor_id_;
@@ -379,26 +382,12 @@ public:
         // whole heap arena [guest_base, guest_base + capacity). A high or
         // oversized arena cannot be covered and leaves the table disabled,
         // so all accesses keep the exact checked-callback behavior.
-        direct_heap_table_used_ = false;
-        static const bool no_direct_table = [] {
-            return host::EnvSet("ARMR_NO_DIRECT_TABLE");
-        }();
-        if (!forensic_memory_callbacks_ && !no_direct_table &&
-            heap_ != nullptr) {
-            const std::uint64_t arena_end =
-                heap_->guest_base() + heap_->capacity();
-            for (std::size_t bits = 32; bits <= 36; ++bits) {
-                if ((std::uint64_t{1} << bits) >= arena_end) {
-                    direct_heap_table_used_ =
-                        heap_->BuildDirectPageTable(bits);
-                    break;
-                }
-            }
-        }
-        if (direct_heap_table_used_) {
+        static const bool no_direct_table = host::EnvSet("ARMR_NO_DIRECT_TABLE");
+        const std::size_t table_bits = (!forensic_memory_callbacks_ && !no_direct_table)
+            ? heap_->SelectJitPageTable() : 0;
+        if (table_bits != 0) {
             config.page_table = heap_->direct_page_table_entries();
-            config.page_table_address_space_bits =
-                heap_->direct_page_table_address_space_bits();
+            config.page_table_address_space_bits = table_bits;
             config.silently_mirror_page_table = false;
         }
         try {
@@ -406,6 +395,21 @@ public:
         } catch (...) {
             SetError(error, "AArch64 guest JIT creation failed");
             return false;
+        }
+        // Use the existing category-level measurement on *all* local guest
+        // sessions, including actual native_app_glue render threads. Default
+        // off. No registers, pointers, call stacks, or guest data are reported.
+        const auto* report_cost=std::getenv("ARMR_REPORT_IMPORT_COST");
+        report_import_cost_=report_cost && std::string_view(report_cost)=="1";
+        if (report_import_cost_) telemetry_mode_=Aarch64CallTelemetryMode::kSvcCategory;
+        // An opt-in setup receipt; there is no branch/counter on memory accesses.
+        // "direct-eligible" does not imply that every guest load hit a mapped page.
+        static const bool report = host::EnvSet("ARMR_REPORT_MEMORY_PATH");
+        if (report) {
+            const char* path = forensic_memory_callbacks_ ? "checked-observed"
+                : (no_direct_table ? "checked-requested" : (table_bits != 0
+                    ? "direct-eligible" : "checked-unavailable"));
+            std::printf("ARMR_MEMORY_PATH mode=%s table_bits=%zu\n", path, table_bits);
         }
         return true;
     }
@@ -643,6 +647,8 @@ public:
                    const std::vector<Aarch64CallArgument>& arguments,
                    Aarch64CallResult* result, std::string* error) {
         const std::lock_guard lock(call_mutex_);
+        frame_returns_.clear(); // no pending callback can cross independent guest entries
+
         // Publish this thread's guest stack bounds so bionic's
         // pthread_getattr_np/pthread_attr_getstack report the real range for
         // the il2cpp Boehm GC's conservative stack scan.
@@ -1120,15 +1126,15 @@ public:
         std::uint32_t value = 0;
         if (address >= imports_->guest_base() &&
             address < imports_->guest_base() + imports_->code_size()) {
-            if (imports_->ReadCode(address, &value, sizeof(value))) return value;
+            if (imports_->ReadCode(address, &value, sizeof(value))) return armr::guest_counter::decoder_word(value);
         } else if (modules_->ReadCode(address, &value, sizeof(value))) {
-            return value;
+            return armr::guest_counter::decoder_word(value);
         } else if (heap_ != nullptr && heap_->IsExecutable(address) &&
                    heap_->Read(address, &value, sizeof(value))) {
             // A guest PROT_EXEC mmap/mprotect page outside any loaded module:
             // packers (pglarmor, il2cpp trampolines, VMP) decrypt code into
             // anonymous memory and jump into it, so the JIT may fetch from it.
-            return value;
+            return armr::guest_counter::decoder_word(value);
         }
         // A `blr`/`br` into the null page is a call on a never-constructed
         // vtable slot (e.g. Dac+0x198, the SL buffer-queue interface that
@@ -1311,20 +1317,30 @@ public:
                 telemetry_start = std::chrono::steady_clock::now();
         }
         Aarch64ImportRegistry::Registers registers{};
-        for (std::size_t index = 0; index < registers.size(); ++index) {
-            registers[index] = jit_->GetRegister(index);
-            registers.vector[index] = jit_->GetVector(index);
+        const auto fp_inputs=imports_->ScalarFpInputs(immediate);
+        if (fp_inputs) {
+            // Pure FP routines mutate V0 only. Still preserve the real
+            // integer arguments, platform register and LR for the journal.
+            for (std::size_t i=0;i<3;++i) registers[i]=jit_->GetRegister(i);
+            registers.platform_register=jit_->GetRegister(18);
+            registers.callee_saved_general[11]=jit_->GetRegister(30);
+            for (std::size_t i=0;i<fp_inputs;++i) registers.vector[i]=jit_->GetVector(i);
+        } else {
+            for (std::size_t index = 0; index < registers.size(); ++index) {
+                registers[index] = jit_->GetRegister(index);
+                registers.vector[index] = jit_->GetVector(index);
+            }
+            for (std::size_t index = 0;
+                 index < registers.callee_saved_general.size(); ++index)
+                registers.callee_saved_general[index] =
+                    jit_->GetRegister(index + 19);
+            registers.platform_register = jit_->GetRegister(18);
+            for (std::size_t index = 0;
+                 index < registers.callee_saved_vector.size(); ++index)
+                registers.callee_saved_vector[index] =
+                    jit_->GetVector(index + 8);
+            registers.stack_pointer = jit_->GetSP();
         }
-        for (std::size_t index = 0;
-             index < registers.callee_saved_general.size(); ++index)
-            registers.callee_saved_general[index] =
-                jit_->GetRegister(index + 19);
-        registers.platform_register = jit_->GetRegister(18);
-        for (std::size_t index = 0;
-             index < registers.callee_saved_vector.size(); ++index)
-            registers.callee_saved_vector[index] =
-                jit_->GetVector(index + 8);
-        registers.stack_pointer = jit_->GetSP();
         if (svc_category_telemetry_active_ && telemetry_import_name &&
             *telemetry_import_name == "clock_gettime") {
             const std::uint64_t clock_id = registers[0];
@@ -1346,14 +1362,12 @@ public:
         std::string error;
         bool dispatched = false;
         if (immediate == 0) {
-            // A raw `svc #0` is the real AArch64 Linux syscall instruction:
-            // the syscall number is in x8 and the arguments in x0-x5.
-            // Protected/packed loaders issue syscalls this way to bypass
-            // hooked libc, so route it to the "syscall" dispatcher rather than
-            // treating immediate 0 as an invalid import. Remap the frame to
-            // the libc-syscall convention the handler expects: slot0 = number
-            // (from x8), slots1-6 = args (x0-x5). The result lands back in x0.
+            // A real AArch64 Linux syscall uses the number in x8 and x0-x5
+            // arguments. Preserve the distinction from a named libc syscall
+            // wrapper: the raw ABI returns negative errno and does not write
+            // userspace errno. Only the modeled guest services may execute.
             Aarch64ImportRegistry::Registers sysregs = registers;
+            sysregs.raw_kernel_syscall = true;
             sysregs[0] = jit_->GetRegister(8);
             for (std::size_t arg = 0; arg < 6; ++arg)
                 sysregs[arg + 1] = registers[arg];
@@ -1401,12 +1415,49 @@ public:
                                telemetry_import_name, immediate);
             return;
         }
+        if (fp_inputs) {
+            // Follow the original Rust implementation and normal dispatch,
+            // diagnostics and process cancellation; never expose other lanes
+            // to a writer or skip an application-visible side effect.
+            jit_->SetVector(0,registers.vector[0]);
+            FinishSvcTelemetry(telemetry_start,telemetry_category,telemetry_import_name,immediate);
+            return;
+        }
         if (registers[0] == 0 &&
             registers.nanosleep_requested_duration_diagnostic.result)
             last_call_telemetry_.svc_imports.
                 AccumulateSuccessfulNanosleepRequest(
                     immediate,
                     *registers.nanosleep_requested_duration_diagnostic.result);
+        // Choreographer callbacks use the same ARM64 CPU, TLS and stack
+        // as the polling Android thread, never a host function pointer.
+        // Use the normal executable-guest validation below for the entry.
+        if (registers.frame_call.pending) {
+            if (frame_returns_.size()>=16 || !registers.frame_call.return_cell ||
+                registers.frame_call.pc%4 != 0 || registers.non_local_return.requested) {
+                Abort("invalid or excessively nested Android frame callback");return;
+            }
+            const auto& call=registers.frame_call;
+            frame_returns_.push_back({registers.callee_saved_general[11], registers.stack_pointer,
+                                      call.fd_runtime, static_cast<std::int32_t>(call.arg0), call.fd_generation});
+            registers[0]=call.arg0; registers[1]=call.arg1;
+            if (call.fd_runtime) registers[2]=call.arg2;
+            registers.callee_saved_general[11]=registers.frame_call.return_cell;
+            registers.non_local_return={true,registers.frame_call.pc,registers.stack_pointer};
+        } else if (registers.frame_call.completed) {
+            if (frame_returns_.empty() || frame_returns_.back().sp!=registers.stack_pointer) {
+                Abort("Android frame callback has no matching polling stack");return;
+            }
+            const auto& pending=frame_returns_.back();
+            if (pending.runtime && !armr_rt_finish_looper_fd_callback(pending.runtime, pending.fd,
+                    pending.generation, static_cast<std::int32_t>(registers[0]))) {
+                Abort("native looper fd callback could not be retired");return;
+            }
+            registers.callee_saved_general[11]=pending.lr;
+            frame_returns_.pop_back();
+            registers[0]=static_cast<std::uint64_t>(static_cast<std::int64_t>(-2));
+            // The private import cell's normal RET resumes the original poll.
+        }
         if (registers.non_local_return.requested) {
             std::uint32_t instruction = 0;
             const std::uint64_t resumed_sp =
@@ -1667,10 +1718,7 @@ public:
     std::uint64_t GetCNTPCT() override {
         if (full_call_telemetry_active_)
             ++last_call_telemetry_.cntpct_invocations;
-        return static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
+        return armr_cpu_host_counter_ns_v1();
     }
 
 private:
@@ -1760,6 +1808,39 @@ private:
             GuestHeap::MetadataGenerationAdvanceDelta(
                 call_heap_metadata_start_,
                 GuestHeap::GlobalMetadataGenerationAdvanceCount());
+        if (report_import_cost_ && svc_category_telemetry_active_ &&
+            last_call_telemetry_.svc_invocations>=256) {
+            // Constant storage and at most one line per rank. Avoid logging
+            // runtime addresses or contents even for nonstandard import names.
+            std::array<const Aarch64SvcImportTelemetry*,6> top{};
+            for (const auto& entry:last_call_telemetry_.svc_imports.entries()) {
+                if (!entry.invocations) continue;
+                auto* value=&entry;
+                for (auto& current:top) {
+                    if (!current || value->wall_time_ns>current->wall_time_ns) {
+                        std::swap(value,current);
+                        if (!value) break;
+                    }
+                }
+            }
+            const auto ms=[](std::uint64_t ns){return static_cast<double>(ns)/1e6;};
+            std::printf("ARMR_IMPORT_COST total_calls=%llu total_svc_ms=%.3f total_wall_ms=%.3f\n",
+                static_cast<unsigned long long>(last_call_telemetry_.svc_invocations),
+                ms(last_call_telemetry_.svc_wall_time_ns),ms(last_call_telemetry_.wall_time_ns));
+            unsigned rank=0;
+            for (const auto* row:top) {
+                if (!row) break;
+                const auto plain=[](unsigned char c){return (c>='a' && c<='z') ||
+                    (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_';};
+                const bool named=!row->name.empty() && row->name.size()<=96 &&
+                    std::all_of(row->name.begin(),row->name.end(),plain);
+                std::printf("ARMR_IMPORT_COST rank=%u name=%s calls=%llu inclusive_ms=%.3f max_ms=%.3f\n",
+                    ++rank,named?row->name.c_str():"other",
+                    static_cast<unsigned long long>(row->invocations),
+                    ms(row->wall_time_ns),ms(row->max_wall_time_ns));
+            }
+            std::fflush(stdout);
+        }
         if (!full_call_telemetry_active_) {
             call_telemetry_active_ = false;
             full_call_telemetry_active_ = false;
@@ -2403,6 +2484,7 @@ private:
     }
     bool ReadFastMemory(std::uint64_t address, void* destination,
                         std::size_t size) {
+        if (module_mapping_ && armr_cpu_mapping_read(module_mapping_.get(),modules_->get(),heap_->get(),address,destination,size)) return true;
         const auto result = armr_cpu_read(heap_->get(), modules_->get(), address,
                                           destination, size, &read_access_cache_, nullptr);
         if (full_call_telemetry_active_) {
@@ -2440,6 +2522,7 @@ private:
     }
     bool WriteFastMemory(std::uint64_t address, const void* source,
                          std::size_t size) {
+        if (module_mapping_ && armr_cpu_mapping_write(module_mapping_.get(),modules_->get(),heap_->get(),address,source,size)) return true;
         const auto result = armr_cpu_write(heap_->get(), modules_->get(), address,
                                            source, size, &write_access_cache_);
         if (full_call_telemetry_active_) {
@@ -2479,6 +2562,13 @@ private:
 
     Aarch64ExclusiveMonitor* exclusive_monitor_ = nullptr;
     Elf64ModuleSet* modules_ = nullptr;
+    struct PollReturn {
+        std::uint64_t lr, sp;
+        const ArmrRtRuntime* runtime;
+        std::int32_t fd;
+        std::uint64_t generation;
+    };
+    std::vector<PollReturn> frame_returns_;
     const Aarch64ImportRegistry* imports_ = nullptr;
     GuestHeap* heap_ = nullptr;
     std::uint64_t stack_ = 0;
@@ -2507,6 +2597,7 @@ private:
     // Recursive so an owner-thread breakpoint callback (which runs inside
     // CallEntry's locked region) may remove its own breakpoint.
     mutable std::recursive_mutex call_mutex_;
+    bool report_import_cost_ = false;
     Aarch64CallTelemetryMode telemetry_mode_ =
         Aarch64CallTelemetryMode::kOff;
     bool call_telemetry_active_ = false;
@@ -2523,8 +2614,9 @@ private:
     bool stopped_ = false;
     bool memory_capture_pending_ = false;
     bool forensic_memory_callbacks_ = false;
-    bool direct_heap_table_used_ = false;
     unsigned compatibility_logs_ = 0;
+    std::unique_ptr<ArmrSessionMapping,decltype(&armr_cpu_mapping_destroy)> module_mapping_{
+        armr_cpu_mapping_create(),armr_cpu_mapping_destroy};
     ArmrHeapCache read_access_cache_{};
     ArmrHeapCache write_access_cache_{};
     std::uint64_t memory_capture_match_count_ = 0;

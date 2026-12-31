@@ -1,0 +1,70 @@
+{
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "seconds_per_run": 10,
+  "backend": "Linux offscreen software EGL",
+  "source": "same unmodified upstream raylib Android 3D APK; no input or profiling",
+  "releases": {
+    "baseline": {
+      "host_sha256": "3e2ffe018790d815ffe19c69d458df261def0ebe08089ce5b396a14c0bae7918",
+      "cli_sha256": "0edc556bf730b427d2fdbc36a5814bbfec437400bcdc6a77469fb72c3e025bf2"
+    },
+    "candidate": {
+      "host_sha256": "9c712935f733d7cc14972b4e2843d15cafe19d2c047c93daeced2af43877ccbf",
+      "cli_sha256": "0edc556bf730b427d2fdbc36a5814bbfec437400bcdc6a77469fb72c3e025bf2"
+    }
+  },
+  "rows": [
+    {
+      "pair": 1,
+      "version": "baseline",
+      "frames": 29,
+      "process_seconds": 10.988
+    },
+    {
+      "pair": 1,
+      "version": "candidate",
+      "frames": 35,
+      "process_seconds": 10.902
+    },
+    {
+      "pair": 2,
+      "version": "candidate",
+      "frames": 36,
+      "process_seconds": 10.897
+    },
+    {
+      "pair": 2,
+      "version": "baseline",
+      "frames": 31,
+      "process_seconds": 10.822
+    },
+    {
+      "pair": 3,
+      "version": "candidate",
+      "frames": 34,
+      "process_seconds": 10.795
+    },
+    {
+      "pair": 3,
+      "version": "baseline",
+      "frames": 29,
+      "process_seconds": 10.933
+    },
+    {
+      "pair": 4,
+      "version": "baseline",
+      "frames": 31,
+      "process_seconds": 10.897
+    },
+    {
+      "pair": 4,
+      "version": "candidate",
+      "frames": 35,
+      "process_seconds": 11.112
+    }
+  ],
+  "median_frames": {
+    "baseline": 30.0,
+    "candidate": 35.0
+  }
+}

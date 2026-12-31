@@ -146,6 +146,27 @@ impl Snapshot {
         }))
     }
 }
+/// Check only the class metadata; do not copy an element payload merely to
+/// decide whether the target array can hold it.
+#[no_mangle]
+unsafe extern "C" fn armr_objects_accepts(a: &Arrays, id: u64, ty: Name, v: &Snapshot) -> i32 {
+    catch_unwind(|| {
+        let candidate = if v.identity == 0 {
+            None
+        } else {
+            Some((unsafe { v.ty.text() }?, v.class != 0))
+        };
+        let result = if id == 0 {
+            crate::jni::objects::compatibility(unsafe { ty.text() }?, candidate)
+        } else {
+            a.objects.accepts(id, candidate)
+        };
+        result.map(i32::from)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
 #[no_mangle]
 unsafe extern "C" fn armr_objects_create(
     a: &mut Arrays,

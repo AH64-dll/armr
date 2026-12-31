@@ -1,11 +1,17 @@
 //! The host stages guest reads before taking the JNI lock. The locked
 //! commit consumes the batch only after rechecking the class handle.
 use super::{jni_abi::Name, space::Space, *};
-use crate::jni::natives::Registry;
+use crate::files::Files;
+use crate::jni::{
+    dex_types,
+    natives::{NativeProof, Registry},
+    payload::Store,
+};
 use armr_jni::{
     abi::ReadGuest,
     native::{read_records, BindError},
 };
+use std::{collections::BTreeMap, sync::Arc};
 
 struct Batch(Vec<(String, String, u64)>);
 impl ReadGuest for Space {
@@ -19,6 +25,14 @@ struct Descriptor {
     name: Name,
     signature: Name,
 }
+#[repr(C)]
+struct RegistrationView {
+    descriptor: Descriptor,
+    package: Name,
+    // -1: legacy/unverified, 0: verified instance, 1: verified static.
+    declared_static: i32,
+}
+type CodeCheck = unsafe extern "C" fn(*mut c_void, u64) -> i32;
 
 #[no_mangle]
 extern "C" fn armr_natives_create() -> *mut Registry {
@@ -69,6 +83,74 @@ unsafe extern "C" fn armr_natives_commit(
             .into()
     }))
     .unwrap_or(0)
+}
+/// Validate the entire decoded batch against real DEX declarations whenever
+/// the selected mounted package proves this class. No Java invocation or new
+/// native execution authority is introduced. The trusted ELF owner validates
+/// each actual aligned guest native target; legacy native profiles keep their
+/// previous unverified registration contract.
+#[no_mangle]
+unsafe extern "C" fn armr_natives_commit_package(
+    registry: &mut Registry,
+    store: &Store,
+    files: *const Files,
+    class: Name,
+    batch: &mut Batch,
+    code_context: *mut c_void,
+    code_check: CodeCheck,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(bytes) = (unsafe { class.bytes() }) else {
+            return 0;
+        };
+        let declaration = unsafe { class.text() }
+            .and_then(|name| dex_types::registration_class(store, unsafe { files.as_ref() }, name));
+        let Some((package, class)) = declaration else {
+            return registry
+                .commit(bytes, std::mem::take(&mut batch.0))
+                .is_ok()
+                .into();
+        };
+        let package: Arc<str> = package.into();
+        // One bounded declaration index per batch, not a repeated linear
+        // search across large DEX classes for every native method.
+        let declarations: BTreeMap<_, _> = class
+            .methods
+            .iter()
+            .filter(|method| method.is_native())
+            .map(|method| {
+                (
+                    (method.name.as_str(), method.descriptor.as_str()),
+                    method.is_static(),
+                )
+            })
+            .collect();
+        let mut proofs = Vec::with_capacity(batch.0.len());
+        for (name, sig, pc) in &batch.0 {
+            let Some(&is_static) = declarations.get(&(name.as_str(), sig.as_str())) else {
+                return 0;
+            };
+            if unsafe { code_check(code_context, *pc) } == 0 {
+                return 0;
+            }
+            proofs.push(NativeProof::Dex {
+                package: package.clone(),
+                is_static,
+            });
+        }
+        // Actual declaring class spelling, exact method descriptors and proof
+        // are fixed before any registration/old generation is changed.
+        registry
+            .commit_with_proof(class.name.as_bytes(), std::mem::take(&mut batch.0), proofs)
+            .is_ok()
+            .into()
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+extern "C" fn armr_natives_dex_proven(store: &Registry, id: u64, generation: u64) -> i32 {
+    catch_unwind(|| matches!(store.proof(id, generation), Some(NativeProof::Dex { .. })).into())
+        .unwrap_or(0)
 }
 #[no_mangle]
 unsafe extern "C" fn armr_natives_remove(store: &mut Registry, class: Name) -> i32 {
@@ -137,6 +219,45 @@ unsafe extern "C" fn armr_natives_list(
             };
             // SAFETY: host reserves capacity descriptors, copying all spans before unlock.
             unsafe { out.add(i).write(d) };
+        }
+        store.len()
+    })
+    .unwrap_or(0)
+}
+
+/// Rich registry snapshot. Legacy entries retain no fabricated package or
+/// staticness; DEX proof comes from the same atomic committed entry.
+#[no_mangle]
+unsafe extern "C" fn armr_natives_list_proven(
+    store: &Registry,
+    out: *mut RegistrationView,
+    capacity: usize,
+) -> usize {
+    catch_unwind(|| {
+        if out.is_null() || capacity < store.len() {
+            return store.len();
+        }
+        let span = |b: &[u8]| Name {
+            data: b.as_ptr().cast(),
+            len: b.len(),
+        };
+        for (i, entry) in store.iter().enumerate() {
+            let (package, declared_static) = match &entry.proof {
+                NativeProof::Legacy => (span(&[]), -1),
+                NativeProof::Dex { package, is_static } => {
+                    (span(package.as_bytes()), i32::from(*is_static))
+                }
+            };
+            let view = RegistrationView {
+                descriptor: Descriptor {
+                    class: span(&entry.class),
+                    name: span(entry.name.as_bytes()),
+                    signature: span(entry.signature.as_bytes()),
+                },
+                package,
+                declared_static,
+            };
+            unsafe { out.add(i).write(view) };
         }
         store.len()
     })

@@ -1,3 +1,4 @@
+#include "../shared/guest_counter.hpp"
 // Checked same-process A64 CPU, no domain logic; all guest bytes live in Rust.
 #include "include/armr_owned.h"
 #include <algorithm>
@@ -67,7 +68,7 @@ struct armr_owned_cpu final : A64::UserCallbacks {
     std::unique_ptr<A64::Jit> jit;
     armr_owned_cpu(const armr_callbacks_v1& in,std::shared_ptr<MonitorPool> pool):cb(in),processor(std::move(pool)){
         A64::UserConfig cfg{};cfg.callbacks=this;cfg.processor_id=processor.id;cfg.global_monitor=&processor.pool->monitor;
-        cfg.tpidr_el0=&tp;cfg.cntfrq_el0=1000000000;cfg.check_halt_on_memory_access=true;
+        cfg.tpidr_el0=&tp;cfg.cntfrq_el0=armr::guest_counter::hz;cfg.wall_clock_cntpct=true;cfg.check_halt_on_memory_access=true;
         cfg.enable_cycle_counting=true; // No unchecked page table or fastmem.
         // This reference path must recheck slice fuel at indirect jumps and
         // returns as well as direct back-edges; retain arithmetic IR optimizations.
@@ -82,7 +83,7 @@ struct armr_owned_cpu final : A64::UserCallbacks {
     std::optional<uint32_t> MemoryReadCode(uint64_t at) override {
         uint32_t word=0;
         if(cb.read(cb.user,1,at,reinterpret_cast<uint8_t*>(&word),sizeof(word))) return {};
-        return word;
+        return armr::guest_counter::decoder_word(word);
     }
     template<class T>T read(uint64_t at){
         T v{};if(exit.reason)return v;

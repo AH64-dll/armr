@@ -1,0 +1,116 @@
+//! Per-Activity storage, scoped to a single launch. Fixed fields are declared
+//! by the admitted DEX, rather than allocated or guessed from opcode operands.
+use crate::{control, invalid, unsupported, Host, Value};
+use armr_package::{ManagedBody, ManagedField, ManagedFieldKind as K, ManagedProgram};
+use armr_types::Result;
+
+pub(super) fn admit(
+    p: &ManagedProgram,
+    body: &ManagedBody,
+    op: u8,
+    id: usize,
+) -> Result<ManagedField> {
+    let f = *p
+        .fields
+        .get(id)
+        .ok_or_else(|| invalid("invalid field reference index"))?;
+    let put = op >= 0x59;
+    match f {
+        ManagedField::PackageVersion if op == 0x52 => {}
+        ManagedField::Own {
+            kind,
+            private,
+            final_field,
+            ..
+        } => {
+            let get = match kind {
+                K::Int => 0x52,
+                K::Long => 0x53,
+                K::View => 0x54,
+                K::Boolean => 0x55,
+                K::Byte => 0x56,
+                K::Char => 0x57,
+                K::Short => 0x58,
+            };
+            if op != get + if put { 7 } else { 0 } {
+                return Err(invalid("field opcode does not match declared descriptor"));
+            }
+            if private && body.owner != p.class {
+                return Err(invalid(
+                    "private Activity field used outside its declaring class",
+                ));
+            }
+            if put && final_field && !std::ptr::eq(body, &p.constructor) {
+                return Err(invalid("final Activity field write outside constructor"));
+            }
+        }
+        _ => return Err(unsupported("unmodeled or read-only instance field")),
+    }
+    Ok(f)
+}
+pub(super) fn step(
+    host: &mut Host,
+    p: &ManagedProgram,
+    code: &ManagedBody,
+    op: u8,
+    w: u16,
+    id: usize,
+    regs: &mut [Value],
+) -> Result<()> {
+    let f = admit(p, code, op, id)?;
+    let src = usize::from((w >> 8) & 15);
+    let obj = regs
+        .get(usize::from(w >> 12))
+        .copied()
+        .ok_or_else(|| invalid("invalid field receiver register"))?;
+    if let ManagedField::Own { slot, kind, .. } = f {
+        if obj != Value::Activity {
+            return Err(unsupported("instance field receiver is not this Activity"));
+        }
+        let v = host
+            .fields
+            .get_mut(slot)
+            .ok_or_else(|| invalid("invalid instance field storage"))?;
+        if op >= 0x59 {
+            let raw = regs
+                .get(src)
+                .copied()
+                .ok_or_else(|| invalid("invalid field source register"))?;
+            *v = match (kind, raw) {
+                (K::Long, _) => Value::Long(control::get_long(regs, src as u16)?),
+                (K::View, Value::Int(0) | Value::NullBundle) => Value::Int(0),
+                (K::View, Value::View(i)) if host.views.is_initialized_view(i) => raw,
+                (K::Int, Value::Int(n)) => Value::Int(n),
+                (K::Boolean, Value::Int(n @ (0 | 1))) => Value::Int(n),
+                (K::Byte, Value::Int(n)) => Value::Int(i32::from(n as i8)),
+                (K::Char, Value::Int(n)) => Value::Int(i32::from(n as u16)),
+                (K::Short, Value::Int(n)) => Value::Int(i32::from(n as i16)),
+                _ => return Err(invalid("incompatible value for Activity field")),
+            };
+            return Ok(());
+        }
+        let value = if *v == Value::Unset {
+            if kind == K::Long {
+                Value::Long(0)
+            } else {
+                Value::Int(0)
+            }
+        } else {
+            *v
+        };
+        if let Value::Long(n) = value {
+            return control::put_long(regs, src as u16, n);
+        }
+        *regs
+            .get_mut(src)
+            .ok_or_else(|| invalid("invalid field result register"))? = value;
+        return Ok(());
+    }
+    if obj != Value::PackageInfo {
+        return Err(invalid("wrong PackageInfo.versionCode receiver"));
+    }
+    *regs
+        .get_mut(src)
+        .ok_or_else(|| invalid("invalid versionCode destination"))? = Value::Int(p.version as i32);
+    Ok(())
+}

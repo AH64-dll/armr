@@ -3,7 +3,7 @@
 use super::{
     arrays::Memory,
     handles::{Entry, GLOBAL_OBJECT, LOCAL_OBJECT},
-    input_device, intent, java_string,
+    input_device, java_string,
     locals::Locals,
     members::Member,
     numbers,
@@ -16,10 +16,14 @@ use armr_jni::abi::VaList;
 
 pub enum Reply {
     Unmatched,
+    Throw(&'static str, &'static str),
     Bits(u64),
     String(Vec<u8>),
     Object(&'static str, Vec<u8>),
     IntArray(Vec<u32>),
+    LocalAlias(u64),
+    ExtrasSnapshot(u64),
+    PreferenceObject(&'static str, u64, u32),
 }
 type Result<T> = std::result::Result<T, &'static str>;
 pub struct Call<'a> {
@@ -30,7 +34,7 @@ pub struct Call<'a> {
     pub receiver: u64,
     pub args: u64,
 }
-fn argument(mem: &impl Memory, base: u64, index: usize) -> Result<u64> {
+pub(super) fn argument(mem: &impl Memory, base: u64, index: usize) -> Result<u64> {
     let mut data = [0; 32];
     if base == 0 || !mem.read(base, &mut data) {
         return Err("invalid JNI argument list");
@@ -85,6 +89,17 @@ impl Call<'_> {
         Ok(self.store.text(object.identity))
     }
     pub fn run(&self, m: &Member, kind: u32, mem: &impl Memory) -> Result<Reply> {
+        self.run_with_args(m, kind, mem, |i| argument(mem, self.args, i))
+    }
+    /// Existing Java implementations can consume typed, narrowed arguments
+    /// decoded at a checked native entry point, without re-reading a va_list.
+    pub(crate) fn run_with_args(
+        &self,
+        m: &Member,
+        kind: u32,
+        mem: &impl Memory,
+        arg: impl Fn(usize) -> Result<u64> + Copy,
+    ) -> Result<Reply> {
         use Reply::*;
         fn text(s: &[u8]) -> &str {
             std::str::from_utf8(s).unwrap_or("")
@@ -97,9 +112,26 @@ impl Call<'_> {
         let Ok(sig) = std::str::from_utf8(&m.key.signature) else {
             return Ok(Unmatched);
         };
-        let arg = |i| argument(mem, self.args, i);
         if m.key.is_static != (kind == 4) {
             return Ok(Unmatched);
+        }
+        if let Some(result) = super::package_permissions::query(self, kind, class, name, sig, arg) {
+            return result;
+        }
+        if let Some(result) = super::package_info::query(self, kind, class, name, sig, arg) {
+            return result;
+        }
+        if let Some(result) = super::resources::query(self, kind, class, name, sig, arg) {
+            return result;
+        }
+        // NewObjectV used to construct every File with an empty payload.
+        // Other constructor families stay in their native dispatch path.
+        if kind == 7 {
+            return if class == "java/io/File" && name == "<init>" {
+                super::file_constructor::construct(self, sig, arg)
+            } else {
+                Ok(Unmatched)
+            };
         }
         if matches!(kind, 1..=3 | 5 | 6) && !self.store.events.is_empty() {
             if let Ok(receiver) = self.object(self.receiver) {
@@ -108,12 +140,51 @@ impl Call<'_> {
                 }
             }
         }
+        if super::bundle::class(class) {
+            return self.bundle(kind, class, name, sig, arg);
+        }
+        if class == "android/content/IntentFilter" {
+            return super::intent_filter::query(self, kind, name, sig, arg);
+        }
+
+        if let Some(reply) = self.preference_collection(kind, class, name, sig, arg) {
+            return reply;
+        }
+        if let Some(reply) = self.preferences_float(m, kind, mem, false) {
+            return reply;
+        }
         if kind != 4
             && (matches!(class, super::preferences::FILE | super::preferences::EDITOR)
                 || name == "getSharedPreferences"
                 || (class == "java/lang/Object" && name == "putString"))
         {
             return self.preferences(kind, class, name, sig, arg);
+        }
+        if kind == 0 && super::context_dir::is_context(class) {
+            if let Some(result) = super::broadcasts::register(self, name, sig, arg) {
+                return result;
+            }
+            if let Some(dir) = super::context_dir::Dir::lookup(name, sig) {
+                return super::context_dir::invoke(self, dir, arg);
+            }
+        }
+        if class == "java/io/File" {
+            let file_path = || {
+                let receiver = self.object(self.receiver)?;
+                if normalize(text(&receiver.payload.name)) != class {
+                    return Err("invalid JNI File receiver");
+                }
+                Ok(self.store.text(receiver.identity))
+            };
+            if let Some(op) = super::file_path::Op::lookup(kind, name, sig) {
+                return op.run(file_path()?, self.files.and_then(Files::guest_cwd));
+            }
+            if let Some(mutation) = super::file_mutation::Mutation::lookup(kind, name, sig) {
+                return mutation.invoke(self, file_path()?, arg);
+            }
+            if let Some(query) = super::file_query::Query::lookup(kind, name, sig) {
+                return Ok(Bits(query.get(self.files, file_path()?)));
+            }
         }
         match (kind, class, name, sig) {
             (4, input_device::DEVICE, "getDeviceIds", "()[I") => {
@@ -156,8 +227,18 @@ impl Call<'_> {
                         &*entry.payload.name,
                         b"Ljava/lang/String;" | b"java/lang/String"
                     ) && self.object(other).is_ok()
-                        && receiver == self.store.text(entry.identity),
+                        && java_string::same(receiver, self.store.text(entry.identity))
+                            .ok_or("invalid Java string equality operand")?,
                 )))
+            }
+
+            (_, "java/lang/String", _, _) => java_string::method(self, kind, name, sig, arg),
+            (0 | 1, "java/lang/CharSequence", "charAt" | "subSequence", _) => {
+                if self.string(self.receiver).is_ok() {
+                    java_string::method(self, kind, name, sig, arg)
+                } else {
+                    Ok(Unmatched)
+                }
             }
 
             (4, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")
@@ -195,6 +276,7 @@ impl Call<'_> {
                         .ok_or("invalid or oversized encoded URI")?,
                 ))
             }
+            (_, "android/net/Uri", _, _) => uri::method(self, kind, name, sig, arg),
             (0..=2, "java/lang/Integer" | "java/lang/Long" | "java/lang/Number", _, _)
                 if matches!(
                     (kind, name, sig),
@@ -217,23 +299,7 @@ impl Call<'_> {
                     _ => Bits(n as u64),
                 })
             }
-            (1..=3, "android/content/Intent", _, _)
-                if intent::default_extra(name, sig, 0).is_some()
-                    && sig.ends_with(match kind {
-                        1 => 'I',
-                        2 => 'J',
-                        _ => 'Z',
-                    }) =>
-            {
-                let receiver = self.object(self.receiver)?;
-                if normalize(text(&receiver.payload.name)) != class {
-                    return Err("invalid Intent receiver");
-                }
-                arg(0)?;
-                Ok(Bits(
-                    intent::default_extra(name, sig, arg(1)?).ok_or("invalid Intent default")?,
-                ))
-            }
+            (0..=3 | 6, "android/content/Intent", _, _) => self.intent_extras(kind, name, sig, arg),
             (1 | 2, "java/io/File" | "android/os/StatFs" | "android/os/StatFsV", _, _)
                 if sig == if kind == 1 { "()I" } else { "()J" } =>
             {

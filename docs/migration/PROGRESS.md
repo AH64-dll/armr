@@ -1,8 +1,65 @@
 # ARMR Rust migration — living progress ledger
 
+**Current local development:** [manual launch, observed rendering and remaining limits](LOCAL-HANDOFF.md). Since the workflow changed, the remote checkpoints below are historical; the integrated source is retained privately.
+
+**30 December local handoff:** [independent game, display/resource policy, native events, and the remaining acceptance gates](LOCAL-2026-12-30.md). No GitHub write or hosted CI forms part of these checkpoints.
+
 **Baseline:** `04f69c42d58ae35ebb3c7e4ce8acbda1dca6e7b5`
-**Integration** uses pull requests into `main`. The owner merges.
+**Active integration:** local code and local app runs, plus recoverable editable source checkpoints. No new PR, push or hosted CI. The historical PR workflow below is not the current workflow.
+
+**Next whole-system gate:** [JNI ownership, second native app, Windows host, measured speed and real Google prerequisites](NEXT-LOCAL-GATE.md).
+
+**28 December evidence:** [daily local receipts (including the latest hands-on gate)](LOCAL-2026-12-28.md). Windows-native gameplay, hardware, real third-party apps, and legitimate online Google services remain open; the Rust migration is partial.
 **Plan:** [RUST-MIGRATION-PLAN.md](RUST-MIGRATION-PLAN.md)
+
+## 2026-12-27: continuing from plan revision 3.0
+
+Base: `b975769920673ff494e764fac477bb9c814e005d`, the reviewed JNI stack (#11) merged into #10, not into main. The owner retains merge authority. The following pull requests are independent review checkpoints; their existence does not signify that the Rust migration or compatibility milestones are complete.
+
+| Checkpoint | Reproducible evidence | Remaining gate |
+| --- | --- | --- |
+| [#12: PCM playback](https://github.com/AH64-dll/armr/pull/12) | Old mixer dropped a one-frame buffer. With the fix, production C ABI through CPAL/virtual ALSA emitted exactly the two expected stereo samples; the owned Linux test-game job passed on initial head `1e64bb8`. | Physical audio, whole-game pacing, further audio APIs |
+| [#13: CLI paths and imports](https://github.com/AH64-dll/armr/pull/13) | The real CLI now handles relative install/build roots after changing directory. Failed forced replacement preserves the original payload and existing saves; actual CLI checked on Linux. | Full Windows game run, interrupted-process recovery remains a manual operation |
+| [#14: Play services when offline](https://github.com/AH64-dll/armr/pull/14) | Generic JNI zero is not evidence of availability: the null backend reports SERVICE_MISSING for checked signatures even without the auxiliary profiles directory. The desktop JVM and explicit profiles retain precedence. | A truthful absent-service reply is not Google sign-in, billing, certification or a Java/DEX runtime |
+| [#15: graphics](https://github.com/AH64-dll/armr/pull/15) | Reuse a completed GDI framebuffer transfer for capture/metrics instead of issuing another read. Software Mesa independently matched all RGBA bytes of 921,600 pixels including alpha. | Physical GPU/GDI presentation and commercial-game FPS on each OS |
+| [#16: Android JNI File](https://github.com/AH64-dll/armr/pull/16) | Rust handles supported path queries and constructors, guest CWD and null-parent/exception semantics. Rust unit and OpenJDK reference checks; owned native game assertions included. | Complete JNI/framework lifecycle/dispatch and arbitrary APKs are not supported by these cases |
+
+CI is specific to each exact head; see each PR’s Checks tab before merging. The live C++ engine still owns substantial parts of JNI, GLES/OpenSL, scripts and the launcher. The tested Rust changes preserve the working path. No proprietary games, SDK payloads, tokens or personal data are in these checkpoints. The next gates are an integrated owned Linux ARM64 game, Windows native checks and a reproducible owner-device/game matrix; software Mesa or a virtual audio sink cannot close the hardware gates.
+
+### Integration and continuation checkpoint
+
+The combined tree is on [astra-resume-20261227](https://github.com/AH64-dll/armr/tree/astra-resume-20261227). [#17](https://github.com/AH64-dll/armr/pull/17) adds an actual owned Android guest to the Windows gate and runs the Linux guest from an unpacked, hash-checked CI archive. This is source/CI on the owner’s fork, not a public release.
+
+- The first combined source passed 356 Linux Rust workspace tests, formatting and Clippy. The next source, including Intent extras, scoped JNI argument frames, GLES readback and the new build recipe, passed 361/361. Its API 24 Android ARM64 test ELF built with the official NDK r27d. Those figures are not a game-performance or Windows claim.
+- Integration caught an ABI-tag collision. A guest Java exception remains tag 5; fluent local aliases and Bundle snapshots have distinct tags 6 and 7. C++ consumes named tags. Tests distinguish a real exception from successful fluent calls.
+- The Linux native runtime, command and audio module build locally. On this restricted host, four of eight stock native tests passed and four stopped explicitly at `SDL could not start video: x11 not available`; standard Xvfb cannot bind a display socket here. The normal hosted Linux native job, not a substitute renderer, is the display acceptance gate. Earlier component-head jobs passed; verify the exact combined head before merging.
+- The next checks exercise the actual JNI register bridge both with and without a real desktop JVM, and the **owned** Android guest through the actual CLI/host on both operating systems. An older Windows zero-payload gate does not establish that this new guest gate or a commercial game works.
+- Further work remains on VM/thread lifetimes, more JNI and GLES method families, OpenSL/AAudio, the game script/launcher, device-specific timing and physical output. Online Google features are blocked on real compatible Java/DEX and a legitimate services provider; a missing-services answer is not a service implementation.
+
+### R5: real audio, worker ownership, GLES and timing
+
+The integrated QA pull request is [#18](https://github.com/AH64-dll/armr/pull/18). R4 (`a6de858` on GitHub) passed the actual no-display Linux/JDK JNI framework gate plus the AArch64 CPU, files, waitable timer and platform tests (5/5). On #17's separate hosted Ubuntu run [52146441587](https://github.com/AH64-dll/armr/actions/runs/52146441587), the real unpacked CLI/host ran the owned ARM64 game: 87 distinct checks, 181 frames, two touches, 146 audio-buffer callbacks, and successful detached start/stop/remove. These are exact-head results, not commercial-game or physical-device evidence.
+
+The R5 combined source passed 374 Linux workspace Rust tests. It includes the following separately exercised live paths; a green pass of an older head does not replace CI on this head.
+
+- The AAudio implementation accepts the supported standard, versioned imports for output PCM. An owned linked AArch64 library ran in Dynarmic and emitted exactly 256 expected stereo frames through the Rust mixer, CPAL and a Linux virtual PCM sink. Capture, callbacks, duplex, exclusive mode and actual hardware are not established.
+- Rust owns VM and per-thread JNI function tables. Four concurrent worker attachments were exercised through a real desktop JDK and the compatibility backend; an invalid output pointer no longer creates an attachment. Primitive Intent and Bundle transfers now preserve absent versus allocated-empty and independent copies.
+- Rust now marshals all 33 GLES 3 uniform setters. Linked shaders on software Mesa read back 33/33 GLES3 and 19/19 GLES2 setters, including real arrays/matrices. Not a Windows/physical GPU assertion.
+- Host timings now measure **successful** presents and report p50/p95/p99/max intervals without dropping the boundary frame. The [measurement instructions](MEASURING-PRESENT.md) explain how to compare two equivalent runs. The owned game checks two consecutive reports. No speedup, physical 30 FPS target, Windows visual parity or universal app compatibility is claimed.
+
+Unaffected legacy startup routes remain available. The next gates are the combined native Windows and Linux jobs on this revision, further JNI/GLES/OpenSL ownership and real host measurements. Online Google APIs remain a separate managed-runtime/provider dependency; the offline checks do not turn them on.
+
+### R6: verified scope and remaining Windows evidence
+
+Ubuntu CI for R4 [combined run 52148114861](https://github.com/AH64-dll/armr/actions/runs/52148114861) passed all nine native CTests. The extracted CLI/host ran the owned ARM64 APK through 118 distinct checks, 181 rendered frames, two touches, 145 OpenSL callbacks and a full detached-process lifecycle. R5's Linux native host and NDK-built AArch64 APK compiled and its five display-independent tests passed locally. Those are **not** Windows or commercial-game results.
+
+The Windows Server 2022 packaging gate on #17 at `b16b996` ran the actual test APK but ended with **five failed guest checks**. The old summary did not retain their IDs. Git's Windows CRLF conversion changed a fixture asset from its specified 23 bytes to 24, affecting five assertions; the corrected checkout and new named-failure reporting are in [#17](https://github.com/AH64-dll/armr/pull/17). A passing rerun on the exact new head is required before attributing *all* five to that one cause. No tests were removed.
+
+The next combined source passed 386 Linux Rust workspace tests plus strict Clippy/formatting, and the owned Android API 24 ARM64 fixture compiled. Additional production-path evidence:
+- An owned ARM64 OpenSL client played a bounded PCM/WAVE region from a mounted guest FD after closing its original descriptor. Seek, EOF, stop, mono-to-stereo and source-cursor preservation were checked at a virtual Linux PCM sink (11,025 expected OpenSL frames). The retained decoder/seek epoch and feeder are Rust-owned. No arbitrary URL, MP3/AAC, microphone or physical speaker result.
+- Rust now converts exact-width GLES uniform reflection results instead of unconditionally writing a fixed buffer. Real GLES2/3 shader array/matrix readback and surrounding canaries passed on software Mesa.
+- Rust VM reference ownership and named desktop JVM constructors distinguish local/global/weak handles and members. Real OpenJDK verified cross-worker promotion, foreign local refusal, actual constructor results and lifetime. The compatibility backend does not implement a tracing GC. Standard Android broadcast queries with no sticky producer no longer fabricate an Intent; actual receiver delivery is unsupported.
+- The exact complete Windows/Linux game matrix, host audio and frame time on representative hardware, remaining native families, arbitrary Android Java/DEX, and lawful online services are still open. Owner review/merge of the separate PR stack remains required.
 
 ## JNI (M5 step 8, in progress)
 

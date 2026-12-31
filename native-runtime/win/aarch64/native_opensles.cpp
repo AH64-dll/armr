@@ -1,15 +1,17 @@
 #include "native_opensles.h"
+#include "host_vorbis_decoder.h"
 
 #include "bionic_threads.h"
 #include "guest_address_space.h"
 #include "guest_heap.h"
 #include "host_audio.h"
+#include "rust_files.h"
+#include "armr_opensl_queue.h"
+
+#include <algorithm>
 
 #include <array>
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <string_view>
 #include <thread>
@@ -23,8 +25,14 @@ void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
 }
 
+// Managed guest callbacks may destroy their own player. A thread-local identity
+// stays meaningful even if another caller has already taken the join handle.
+thread_local const void* callback_player = nullptr;
+thread_local const NativeOpenSl* callback_runtime = nullptr;
+
 constexpr std::string_view kObjectRealize =
     "__isomr_opensl_object_realize";
+constexpr std::string_view kObjectGetState = "__isomr_opensl_object_get_state";
 constexpr std::string_view kObjectGetInterface =
     "__isomr_opensl_object_get_interface";
 constexpr std::string_view kObjectDestroy =
@@ -52,33 +60,43 @@ constexpr std::string_view kConfigurationSet =
 constexpr std::string_view kConfigurationGet =
     "__isomr_opensl_configuration_get";
 
-constexpr std::uint32_t kPlayStateStopped = 1;
-constexpr std::uint32_t kPlayStatePaused = 2;
-constexpr std::uint32_t kPlayStatePlaying = 3;
+// OpenSLES.h SLVolumeItf_ vtable order. Stereo position uses the optional
+// additive host plugin entry point, and reports unsupported on older mixers.
+constexpr std::array<std::string_view, 9> kVolumeMethods{
+    "__isomr_opensl_volume_set_level", "__isomr_opensl_volume_get_level",
+    "__isomr_opensl_volume_get_max_level", "__isomr_opensl_volume_set_mute",
+    "__isomr_opensl_volume_get_mute", "__isomr_opensl_volume_enable_stereo",
+    "__isomr_opensl_volume_get_stereo_enabled", "__isomr_opensl_volume_set_stereo_position",
+    "__isomr_opensl_volume_get_stereo_position"};
+
+constexpr std::array<std::string_view, 8> kPlayEvents{
+    "__isomr_opensl_play_register_callback",
+    "__isomr_opensl_play_set_events",
+    "__isomr_opensl_play_get_events",
+    "__isomr_opensl_play_set_marker",
+    "__isomr_opensl_play_clear_marker",
+    "__isomr_opensl_play_get_marker",
+    "__isomr_opensl_play_set_period",
+    "__isomr_opensl_play_get_period"};
+constexpr std::string_view kPlayGetDuration = "__isomr_opensl_play_get_duration";
+constexpr std::string_view kSeek = "__isomr_opensl_seek_position";
+constexpr std::string_view kLoopSet = "__isomr_opensl_seek_loop_set";
+constexpr std::string_view kLoopGet = "__isomr_opensl_seek_loop_get";
+constexpr std::uint32_t kDataLocatorUri = 1;
+constexpr std::uint32_t kDataLocatorAndroidFd = 0x800007bcU;
+constexpr std::uint32_t kSlContentUnsupported = 9;
+constexpr std::uint32_t kSlResourceLost = 5;
+struct UriLocator { std::uint32_t type, pad; std::uint64_t uri; };
+struct FdLocator { std::uint32_t type; std::int32_t fd; std::int64_t offset, length; };
+struct MimeFormat { std::uint32_t type, pad; std::uint64_t mime; std::uint32_t container, reserved; };
+std::int32_t ReadGuestPcm(void* ctx, std::uint64_t address, std::uint8_t* out, std::size_t n) noexcept {
+    try { return static_cast<GuestAddressSpace*>(ctx)->Read(address,out,n) ? 1 : 0; }
+    catch (...) { return 0; }
+}
+using Wave = std::unique_ptr<ArmrWave, decltype(&armr_wave_close_v1)>;
 constexpr std::uint32_t kDataLocatorOutputMix = 4;
-constexpr std::uint32_t kDataFormatPcm = 2;
-constexpr std::uint32_t kAndroidDataFormatPcmEx = 4;
-constexpr std::uint32_t kDataLocatorAndroidSimpleBufferQueue = 0x800007bdU;
 constexpr std::size_t kMaximumInterfaces = 16;
-constexpr std::size_t kMaximumQueueBuffers = 64;
-constexpr std::string_view kPerformanceModeKey = "androidPerformanceMode";
-constexpr std::string_view kStreamTypeKey = "androidPlaybackStreamType";
 
-struct IidDefinition {
-    std::string_view name;
-    std::uint64_t discriminator;
-};
-
-constexpr std::array<IidDefinition, 8> kIids{{
-    {"SL_IID_ENGINE", 1},
-    {"SL_IID_OUTPUTMIX", 2},
-    {"SL_IID_PLAY", 3},
-    {"SL_IID_RECORD", 4},
-    {"SL_IID_BUFFERQUEUE", 5},
-    {"SL_IID_ANDROIDSIMPLEBUFFERQUEUE", 6},
-    {"SL_IID_ANDROIDCONFIGURATION", 7},
-    {"SL_IID_VOLUME", 8},
-}};
 
 struct SlDataPointerPair {
     std::uint64_t locator = 0;
@@ -98,60 +116,43 @@ struct PlayerConfiguration {
     std::uint32_t bytes_per_frame = 0;
     bool queue_requested = false;
     bool configuration_requested = false;
+    bool volume_requested = false;
+    bool volume_required = false;
+    bool seek_requested = false;
+    Wave wave{nullptr, armr_wave_close_v1};
+    ArmrWaveInfo wave_info{};
     HostAudioFormat host_format;
 };
-
-// How long one blocked host write waits before the worker rechecks
-// stop/pause/clear. Short enough that Stop never waits noticeably.
-constexpr std::uint32_t kHostWriteSliceMs = 20;
 
 }  // namespace
 
 struct NativeOpenSl::Player {
-    struct Buffer {
-        std::uint64_t sequence = 0;
-        std::uint64_t frames = 0;
-        std::chrono::nanoseconds duration{};
-        // Copy of the guest PCM, taken at Enqueue, only when a host sink
-        // exists. The guest may reuse its buffer after the callback.
-        std::shared_ptr<const std::vector<std::uint8_t>> pcm;
-    };
-
-    std::uint32_t queue_capacity = 0;
-    std::uint32_t sample_rate_hz = 0;
-    std::uint32_t bytes_per_frame = 0;
     bool queue_requested = false;
     bool configuration_requested = false;
+    bool volume_requested = false;
+    bool seek_requested = false;
+    std::uint32_t source_channels = 0;
     std::uint64_t play_handle = 0;
     std::uint64_t queue_handle = 0;
     std::uint64_t configuration_handle = 0;
     std::mutex mutex;
-    std::condition_variable changed;
-    std::deque<Buffer> queue;
     std::thread worker;
-    std::uint64_t next_sequence = 1;
-    std::uint64_t callback = 0;
-    std::uint64_t callback_context = 0;
-    std::uint64_t completed_frames = 0;
-    std::uint32_t play_state = kPlayStateStopped;
-    std::uint32_t queue_index = 0;
-    std::uint32_t performance_mode = 1;
-    std::uint32_t stream_type = 3;
+    std::condition_variable finished;
+    bool worker_done = true;
     std::string worker_error;
     bool stop = false;
-    // Real output (crates/armr-audio-host). Null means silent timed discard.
-    // Set before the worker starts and never replaced. If the device goes
-    // away the worker sets sink_failed and playback continues silently at
-    // the right pace.
+    // Transports are destroyed before the native endpoint they reference.
     std::unique_ptr<HostAudioSource> sink;
-    bool sink_failed = false;
+    std::unique_ptr<ArmrSlQueue, decltype(&armr_slq_close_v1)> queue{nullptr, armr_slq_close_v1};
+    std::unique_ptr<ArmrWavePlay, decltype(&armr_wave_play_close_v1)> media{nullptr, armr_wave_play_close_v1};
 };
 
 NativeOpenSl::NativeOpenSl(GuestHeap* heap,
                            GuestAddressSpace* address_space,
-                           NativeOpenSlMode mode, BionicThreads* threads)
+                           NativeOpenSlMode mode, BionicThreads* threads, BionicFileSystem* files)
     : heap_(heap), address_space_(address_space), mode_(mode),
-      threads_(threads) {}
+      threads_(threads), files_(files),
+      handles_(armr_sl_handles_create_v1(), armr_sl_handles_destroy_v1) {}
 
 NativeOpenSl::~NativeOpenSl() noexcept {
     if (!shutdown_) (void)Shutdown(nullptr);
@@ -173,17 +174,16 @@ bool NativeOpenSl::RegisterHandler(
 
 bool NativeOpenSl::RegisterIids(Aarch64ImportRegistry* registry,
                                 std::string* error) {
-    for (const IidDefinition& definition : kIids) {
-        const std::array<std::uint64_t, 2> token{
-            0x49534f4d524f534cULL, definition.discriminator};
-        const std::uint64_t token_address =
-            heap_->AllocatePinned(sizeof(token));
+    for (std::uint32_t i = 0; i < armr_sl_iid_count_v1(); ++i) {
+        ArmrSlIidDefinition definition{};
+        if (armr_sl_iid_definition_v1(i, &definition) != kSlResultSuccess) return false;
+        const std::uint64_t token_address = heap_->AllocatePinned(sizeof(definition.uuid));
         if (token_address == 0) {
             SetError(error, "native OpenSL IID token allocation failed");
             return false;
         }
         iid_allocations_.push_back(token_address);
-        if (!heap_->Write(token_address, token.data(), sizeof(token))) {
+        if (!heap_->Write(token_address, definition.uuid, sizeof(definition.uuid))) {
             SetError(error, "native OpenSL IID token write failed");
             return false;
         }
@@ -196,17 +196,10 @@ bool NativeOpenSl::RegisterIids(Aarch64ImportRegistry* registry,
         iid_allocations_.push_back(symbol_address);
         if (!heap_->Write(symbol_address, &token_address,
                           sizeof(token_address)) ||
-            !registry->RegisterDataAddress(std::string(definition.name),
+            !registry->RegisterDataAddress(std::string(definition.symbol),
                                            symbol_address, error))
             return false;
-        if (definition.name == "SL_IID_ENGINE") engine_iid_ = token_address;
-        if (definition.name == "SL_IID_PLAY") play_iid_ = token_address;
-        if (definition.name == "SL_IID_BUFFERQUEUE")
-            buffer_queue_iid_ = token_address;
-        if (definition.name == "SL_IID_ANDROIDSIMPLEBUFFERQUEUE")
-            android_simple_buffer_queue_iid_ = token_address;
-        if (definition.name == "SL_IID_ANDROIDCONFIGURATION")
-            configuration_iid_ = token_address;
+
     }
     return true;
 }
@@ -219,11 +212,21 @@ bool NativeOpenSl::RegisterImports(Aarch64ImportRegistry* registry,
         SetError(error, "native OpenSL timed-discard configuration is invalid");
         return false;
     }
-    if (!RegisterIids(registry, error) ||
+    if (!registry->Register(std::string(kSeek), [this](auto* r, std::string*) {
+            return SeekMethod(0, r); }, error) ||
+        !registry->Register(std::string(kLoopSet), [this](auto* r, std::string*) {
+            return SeekMethod(1, r); }, error) ||
+        !registry->Register(std::string(kLoopGet), [this](auto* r, std::string*) {
+            return SeekMethod(2, r); }, error) ||
+        !RegisterHandler(registry, std::string(kPlayGetDuration),
+                         &NativeOpenSl::PlayGetDuration, error) ||
+        !RegisterIids(registry, error) ||
         !RegisterHandler(registry, "slCreateEngine",
                          &NativeOpenSl::SlCreateEngine, error) ||
         !RegisterHandler(registry, std::string(kObjectRealize),
                          &NativeOpenSl::ObjectRealize, error) ||
+        !RegisterHandler(registry, std::string(kObjectGetState),
+                         &NativeOpenSl::ObjectGetState, error) ||
         !RegisterHandler(registry, std::string(kObjectGetInterface),
                          &NativeOpenSl::ObjectGetInterface, error) ||
         !RegisterHandler(registry, std::string(kObjectDestroy),
@@ -253,72 +256,81 @@ bool NativeOpenSl::RegisterImports(Aarch64ImportRegistry* registry,
         (void)ReleaseIids(nullptr);
         return false;
     }
+    for (std::size_t slot = 0; slot < kVolumeMethods.size(); ++slot) {
+        if (!registry->Register(std::string(kVolumeMethods[slot]),
+                [this, slot](Aarch64ImportRegistry::Registers* r, std::string*) {
+                    return VolumeMethod(slot, r);
+                }, error)) {
+            (void)ReleaseIids(nullptr);
+            return false;
+        }
+    }
+    for (std::size_t slot = 0; slot < kPlayEvents.size(); ++slot) {
+        if (!registry->Register(std::string(kPlayEvents[slot]),
+                [this, slot](auto* r, std::string*) { return PlayEventsMethod(slot, r); }, error)) {
+            (void)ReleaseIids(nullptr);
+            return false;
+        }
+    }
     registry_ = registry;
     return true;
 }
 
-NativeOpenSl::Object* NativeOpenSl::FindInterfaceOwnerLocked(
-    std::uint64_t handle) {
-    const auto owner = interface_owners_.find(handle);
-    if (owner == interface_owners_.end()) return nullptr;
-    const auto direct = objects_.find(owner->second);
-    return direct == objects_.end() ? nullptr : &direct->second;
+SlResult NativeOpenSl::Negotiate(std::uint32_t target, std::uint64_t count, std::uint64_t ids,
+                                 std::uint64_t required, std::uint32_t* flags) const {
+    std::array<ArmrSlIidRequest, kMaximumInterfaces> requests{};
+    if (count > requests.size() || (count &&
+        (!ids || !required || ids > UINT64_MAX - count * sizeof(std::uint64_t) ||
+         required > UINT64_MAX - count * sizeof(std::uint32_t)))) return kSlResultParameterInvalid;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint64_t iid = 0;
+        if (!address_space_->Read(ids + i * sizeof(iid), &iid, sizeof(iid)) || !iid ||
+            !address_space_->Read(iid, requests[i].uuid, sizeof(requests[i].uuid)) ||
+            !address_space_->Read(required + i * sizeof(std::uint32_t), &requests[i].required,
+                                  sizeof(requests[i].required))) return kSlResultParameterInvalid;
+    }
+    return armr_sl_negotiate_v1(target, requests.data(), static_cast<std::size_t>(count), flags);
 }
 
-std::uint64_t NativeOpenSl::FindObjectInterfaceLocked(
-    const Object& object, std::uint64_t iid) const {
-    InterfaceKind wanted = InterfaceKind::kEngine;
-    if (object.kind == ObjectKind::kEngine && iid == engine_iid_) {
-        wanted = InterfaceKind::kEngine;
-    } else if (object.kind == ObjectKind::kAudioPlayer && iid == play_iid_) {
-        wanted = InterfaceKind::kPlay;
-    } else if (object.kind == ObjectKind::kAudioPlayer &&
-               (iid == buffer_queue_iid_ ||
-                iid == android_simple_buffer_queue_iid_)) {
-        if (!object.player || !object.player->queue_requested) return 0;
-        wanted = InterfaceKind::kBufferQueue;
-    } else if (object.kind == ObjectKind::kAudioPlayer &&
-               iid == configuration_iid_) {
-        if (!object.player || !object.player->configuration_requested)
-            return 0;
-        wanted = InterfaceKind::kConfiguration;
-    } else {
-        return 0;
+NativeOpenSl::ObjectResources* NativeOpenSl::FindInterfaceOwnerLocked(
+    std::uint64_t handle, InterfaceKind kind, bool require_realized,
+    SlResult* result, bool* realized) {
+    if (shutdown_ || !handles_) {
+        *result = kSlResultParameterInvalid;
+        return nullptr;
     }
-    for (const Interface& interface : object.interfaces) {
-        if (interface.kind == wanted && interface.table)
-            return interface.table->object_address();
+    ArmrSlHandleView view{};
+    *result = armr_sl_handles_owner_v1(handles_.get(), handle,
+        static_cast<std::uint32_t>(kind), require_realized ? 1U : 0U, &view);
+    if (*result != kSlResultSuccess) return nullptr;
+    const auto found = resources_.find(view.handle);
+    if (found == resources_.end()) {
+        *result = kSlResultInternalError;
+        return nullptr;
     }
-    return 0;
+    if (realized) *realized = view.realized != 0;
+    return &found->second;
 }
 
-void NativeOpenSl::RemoveObjectInterfacesLocked(const Object& object) {
-    for (const Interface& interface : object.interfaces) {
-        if (interface.table)
-            interface_owners_.erase(interface.table->object_address());
-    }
-}
-
-void NativeOpenSl::RetireObjectLocked(Object& object) {
-    // Keep every function-table allocation alive: the engine may hold
-    // SLObjectItf/interface pointers across Destroy and dereference them
-    // (reading the table's heap_ member) long after the object is gone.
-    std::fprintf(stderr, "ISOMR_OPENSL_RETIRE kind=%d ifaces=%zu\n",
-                 static_cast<int>(object.kind), object.interfaces.size());
-    std::fflush(stderr);
-    RemoveObjectInterfacesLocked(object);
-    if (object.object_table)
-        retired_tables_.push_back(std::move(object.object_table));
-    for (Interface& interface : object.interfaces) {
-        if (interface.table)
-            retired_tables_.push_back(std::move(interface.table));
-    }
+void NativeOpenSl::DiscardUnpublishedLocked(std::uint64_t object) {
+    if (armr_sl_handles_remove_v1(handles_.get(), object, 0) == kSlResultSuccess)
+        resources_.erase(object);
 }
 
 bool NativeOpenSl::CreateObjectLocked(
-    ObjectKind kind, bool realized, std::shared_ptr<Player> player,
+    ObjectKind kind, std::uint64_t engine, std::uint64_t mix,
+    std::shared_ptr<Player> player,
     const Aarch64ImportRegistry& registry, std::uint64_t* address,
     std::string* error) {
+    static_assert(static_cast<std::uint32_t>(ObjectKind::kEngine) == 0 &&
+                  static_cast<std::uint32_t>(ObjectKind::kOutputMix) == 1 &&
+                  static_cast<std::uint32_t>(ObjectKind::kAudioPlayer) == 2);
+    static_assert(static_cast<std::uint32_t>(InterfaceKind::kEngine) == 0 &&
+                  static_cast<std::uint32_t>(InterfaceKind::kPlay) == 1 &&
+                  static_cast<std::uint32_t>(InterfaceKind::kBufferQueue) == 2 &&
+                  static_cast<std::uint32_t>(InterfaceKind::kConfiguration) == 3 &&
+                  static_cast<std::uint32_t>(InterfaceKind::kVolume) == 4 &&
+                  static_cast<std::uint32_t>(InterfaceKind::kSeek) == 5);
     if (address == nullptr) {
         SetError(error, "native OpenSL object output is null");
         return false;
@@ -330,6 +342,8 @@ bool NativeOpenSl::CreateObjectLocked(
         if (slot == 0)
             assigned = object_table->AssignSlot(slot, kObjectRealize,
                                                 registry, error);
+        else if (slot == 2)
+            assigned = object_table->AssignSlot(slot, kObjectGetState, registry, error);
         else if (slot == 3)
             assigned = object_table->AssignSlot(slot, kObjectGetInterface,
                                                 registry, error);
@@ -342,9 +356,8 @@ bool NativeOpenSl::CreateObjectLocked(
     }
     if (!object_table->Seal(error)) return false;
 
-    Object new_object;
-    new_object.kind = kind;
-    new_object.realized = realized;
+    ObjectResources new_object;
+    std::vector<ArmrSlHandleBinding> bindings;
     new_object.object_table = std::move(object_table);
     new_object.player = std::move(player);
 
@@ -370,8 +383,9 @@ bool NativeOpenSl::CreateObjectLocked(
                 if (!assigned) return false;
             }
             if (!table->Seal(error)) return false;
-            new_object.interfaces.push_back(
-                Interface{interface_kind, std::move(table)});
+            bindings.push_back({table->object_address(),
+                static_cast<std::uint32_t>(interface_kind), 0});
+            new_object.interfaces.push_back(std::move(table));
             return true;
         };
 
@@ -385,13 +399,26 @@ bool NativeOpenSl::CreateObjectLocked(
             !add_interface(InterfaceKind::kPlay, 12,
                            {{0, kPlaySetState},
                             {1, kPlayGetState},
-                            {3, kPlayGetPosition}}) ||
+                            {2, kPlayGetDuration}, {3, kPlayGetPosition},
+                            {4, kPlayEvents[0]}, {5, kPlayEvents[1]}, {6, kPlayEvents[2]},
+                            {7, kPlayEvents[3]}, {8, kPlayEvents[4]}, {9, kPlayEvents[5]},
+                            {10, kPlayEvents[6]}, {11, kPlayEvents[7]}}) ||
+            (new_object.player->seek_requested &&
+             !add_interface(InterfaceKind::kSeek, 3,
+                            {{0, kSeek}, {1, kLoopSet}, {2, kLoopGet}})) ||
             (new_object.player->queue_requested &&
              !add_interface(InterfaceKind::kBufferQueue, 4,
                             {{0, kBufferQueueEnqueue},
                              {1, kBufferQueueClear},
                              {2, kBufferQueueGetState},
                              {3, kBufferQueueRegisterCallback}})) ||
+            (new_object.player->volume_requested &&
+             !add_interface(InterfaceKind::kVolume, 9,
+                            {{0, kVolumeMethods[0]}, {1, kVolumeMethods[1]},
+                             {2, kVolumeMethods[2]}, {3, kVolumeMethods[3]},
+                             {4, kVolumeMethods[4]}, {5, kVolumeMethods[5]},
+                             {6, kVolumeMethods[6]}, {7, kVolumeMethods[7]},
+                             {8, kVolumeMethods[8]}})) ||
             (new_object.player->configuration_requested &&
              !add_interface(InterfaceKind::kConfiguration, 4,
                             {{0, kConfigurationSet},
@@ -401,36 +428,31 @@ bool NativeOpenSl::CreateObjectLocked(
 
     const std::uint64_t object_handle =
         new_object.object_table->object_address();
-    if (objects_.contains(object_handle)) {
-        SetError(error, "native OpenSL object handle collision");
-        return false;
-    }
-    for (const Interface& interface : new_object.interfaces) {
-        if (interface_owners_.contains(interface.table->object_address())) {
-            SetError(error, "native OpenSL interface handle collision");
-            return false;
-        }
-    }
     if (new_object.player) {
-        for (const Interface& interface : new_object.interfaces) {
-            const std::uint64_t handle = interface.table->object_address();
-            if (interface.kind == InterfaceKind::kPlay)
-                new_object.player->play_handle = handle;
-            else if (interface.kind == InterfaceKind::kBufferQueue)
-                new_object.player->queue_handle = handle;
-            else if (interface.kind == InterfaceKind::kConfiguration)
-                new_object.player->configuration_handle = handle;
+        for (const auto& binding : bindings) {
+            const auto kind = static_cast<InterfaceKind>(binding.kind);
+            if (kind == InterfaceKind::kPlay)
+                new_object.player->play_handle = binding.handle;
+            else if (kind == InterfaceKind::kBufferQueue)
+                new_object.player->queue_handle = binding.handle;
+            else if (kind == InterfaceKind::kConfiguration)
+                new_object.player->configuration_handle = binding.handle;
         }
     }
     const auto [inserted, ok] =
-        objects_.emplace(object_handle, std::move(new_object));
+        resources_.emplace(object_handle, std::move(new_object));
     if (!ok) {
-        SetError(error, "native OpenSL object insertion failed");
+        SetError(error, "native OpenSL resource insertion failed");
         return false;
     }
-    for (const Interface& interface : inserted->second.interfaces)
-        interface_owners_.emplace(interface.table->object_address(),
-                                  object_handle);
+    const ArmrSlHandleView view{object_handle, engine, mix,
+                              static_cast<std::uint32_t>(kind), 0};
+    if (armr_sl_handles_add_v1(handles_.get(), &view, bindings.data(), bindings.size())
+        != kSlResultSuccess) {
+        resources_.erase(inserted);
+        SetError(error, "native OpenSL handle registry refused object");
+        return false;
+    }
     *address = object_handle;
     return true;
 }
@@ -450,29 +472,27 @@ bool NativeOpenSl::SlCreateEngine(Aarch64ImportRegistry::Registers* r,
                                   std::string*) {
     SlResult result = kSlResultSuccess;
     if (r == nullptr || !WriteResultPointer((*r)[0], 0, &result) ||
-        (*r)[1] != 0 || (*r)[2] != 0 || (*r)[3] != 0 || (*r)[4] != 0 ||
-        (*r)[5] != 0) {
+        (*r)[1] != 0) {
         if (r != nullptr)
             (*r)[0] = result == kSlResultSuccess
                           ? kSlResultParameterInvalid
                           : result;
         return true;
     }
+    std::uint32_t flags = 0;
+    result = Negotiate(0, (*r)[3], (*r)[4], (*r)[5], &flags);
+    if (result != kSlResultSuccess) { (*r)[0] = result; return true; }
     std::scoped_lock lock(mutex_);
     std::uint64_t object = 0;
     std::string ignored;
     if (shutdown_ || registry_ == nullptr ||
-        !CreateObjectLocked(ObjectKind::kEngine, false, nullptr, *registry_,
+        !CreateObjectLocked(ObjectKind::kEngine, 0, 0, nullptr, *registry_,
                             &object, &ignored)) {
         (*r)[0] = kSlResultMemoryFailure;
         return true;
     }
     if (!address_space_->Write((*r)[0], &object, sizeof(object))) {
-        const auto found = objects_.find(object);
-        if (found != objects_.end()) {
-            RemoveObjectInterfacesLocked(found->second);
-            objects_.erase(found);
-        }
+        DiscardUnpublishedLocked(object);
         (*r)[0] = kSlResultParameterInvalid;
         return true;
     }
@@ -483,14 +503,31 @@ bool NativeOpenSl::SlCreateEngine(Aarch64ImportRegistry::Registers* r,
 bool NativeOpenSl::ObjectRealize(Aarch64ImportRegistry::Registers* r,
                                  std::string*) {
     std::scoped_lock lock(mutex_);
-    const auto found =
-        r == nullptr ? objects_.end() : objects_.find((*r)[0]);
-    if (found == objects_.end() || shutdown_ || (*r)[1] > 1) {
-        if (r != nullptr) (*r)[0] = kSlResultParameterInvalid;
+    if (!r || shutdown_ || (*r)[1] > 1) {
+        if (r) (*r)[0] = kSlResultParameterInvalid;
         return true;
     }
-    found->second.realized = true;
-    (*r)[0] = kSlResultSuccess;
+    if ((*r)[1] == 1) {
+        // No async object worker/callback registration in this host. Don't
+        // mutate the object synchronously and report asynchronous success.
+        std::uint32_t ignored = 0;
+        const auto known = armr_sl_handles_state_v1(handles_.get(), (*r)[0], &ignored);
+        (*r)[0] = known == kSlResultSuccess ? kSlResultFeatureUnsupported : known;
+        return true;
+    }
+    (*r)[0] = armr_sl_handles_realize_v1(handles_.get(), (*r)[0]);
+    return true;
+}
+
+bool NativeOpenSl::ObjectGetState(Aarch64ImportRegistry::Registers* r, std::string*) {
+    if (!r) return false;
+    const std::scoped_lock lock(mutex_);
+    std::uint32_t state = 0;
+    SlResult rc = shutdown_ || !(*r)[1] ? kSlResultParameterInvalid :
+        armr_sl_handles_state_v1(handles_.get(), (*r)[0], &state);
+    if (rc == kSlResultSuccess && !address_space_->Write((*r)[1], &state, sizeof(state)))
+        rc = kSlResultParameterInvalid;
+    (*r)[0] = rc;
     return true;
 }
 
@@ -502,75 +539,75 @@ bool NativeOpenSl::ObjectGetInterface(
         return true;
     }
     std::scoped_lock lock(mutex_);
-    const auto found = objects_.find((*r)[0]);
-    if (found == objects_.end() || shutdown_) {
+    if (shutdown_) {
         (*r)[0] = kSlResultParameterInvalid;
         return true;
     }
-    const std::uint64_t interface_handle =
-        FindObjectInterfaceLocked(found->second, (*r)[1]);
-    // Implicit player interfaces (Play, buffer queues, configuration) are
-    // obtainable before Realize per the OpenSL ES specification; the engine
-    // binds them between CreateAudioPlayer and Object::Realize.
-    const bool implicit_before_realize =
-        found->second.kind == ObjectKind::kAudioPlayer &&
-        ((*r)[1] == play_iid_ || (*r)[1] == buffer_queue_iid_ ||
-         (*r)[1] == android_simple_buffer_queue_iid_ ||
-         (*r)[1] == configuration_iid_);
-    {
-        static std::size_t getiface_logs = 0;
-        if (getiface_logs < 20) {
-            ++getiface_logs;
-            std::uint64_t handle_target = 0;
-            bool handle_read = false;
-            if (interface_handle != 0 && heap_ != nullptr)
-                handle_read = heap_->Read(interface_handle, &handle_target,
-                                          sizeof(handle_target));
-            std::fprintf(stderr,
-                         "ISOMR_OPENSL_GETIFACE obj=%llx iid=%llx out=%llx "
-                         "handle=%llx *handle=%llx handle_rd=%d realized=%d "
-                         "implicit=%d kind=%d queue_req=%d cfg_req=%d\n",
-                         static_cast<unsigned long long>((*r)[0]),
-                         static_cast<unsigned long long>((*r)[1]),
-                         static_cast<unsigned long long>((*r)[2]),
-                         static_cast<unsigned long long>(interface_handle),
-                         static_cast<unsigned long long>(handle_target),
-                         handle_read ? 1 : 0,
-                         found->second.realized ? 1 : 0,
-                         implicit_before_realize ? 1 : 0,
-                         static_cast<int>(found->second.kind),
-                         (found->second.player &&
-                          found->second.player->queue_requested)
-                             ? 1 : 0,
-                         (found->second.player &&
-                          found->second.player->configuration_requested)
-                             ? 1 : 0);
-            std::fflush(stderr);
-        }
-    }
-    if (!found->second.realized && !implicit_before_realize) {
-        (*r)[0] = kSlResultPreconditionsViolated;
-    } else if (interface_handle == 0) {
-        (*r)[0] = kSlResultFeatureUnsupported;
-    } else if (!address_space_->Write((*r)[2], &interface_handle,
-                                      sizeof(interface_handle))) {
+    std::uint64_t interface_handle = 0;
+    std::array<std::uint8_t,16> iid{};
+    if (!(*r)[1] || !address_space_->Read((*r)[1], iid.data(), iid.size())) {
         (*r)[0] = kSlResultParameterInvalid;
-    } else {
-        (*r)[0] = kSlResultSuccess;
+        return true;
     }
+    result = armr_sl_handles_get_v1(handles_.get(), (*r)[0], armr_sl_iid_kind_v1(iid.data()), &interface_handle);
+    if (result == kSlResultSuccess &&
+        !address_space_->Write((*r)[2], &interface_handle, sizeof(interface_handle)))
+        result = kSlResultParameterInvalid;
+    (*r)[0] = result;
     return true;
+}
+
+bool NativeOpenSl::StartWorkerLocked(const std::shared_ptr<Player>& player) {
+    // Both runtime and player locks are held. Publish before releasing the
+    // runtime lock so Shutdown includes this worker in its lifetime fence.
+    if (!player->worker_done || player->worker.joinable()) return !player->stop;
+    try {
+        player->worker_done = false;
+        player->worker = std::thread([this, owner=std::shared_ptr<Player>(player)]() mutable {
+            callback_player = owner.get();
+            callback_runtime = this;
+            PlayerWorkerMain(owner);
+            callback_player = nullptr;
+            callback_runtime = nullptr;
+            {
+                const std::lock_guard lock(owner->mutex);
+                owner->worker_done = true;
+                owner->finished.notify_all();
+            }
+            owner.reset();
+            const std::lock_guard runtime_lock(mutex_);
+            --active_workers_;
+            workers_drained_.notify_all();
+        });
+        ++active_workers_;
+        return true;
+    } catch (...) {
+        player->worker_done = true;
+        return false;
+    }
 }
 
 void NativeOpenSl::StopAndJoinPlayer(
     const std::shared_ptr<Player>& player) noexcept {
     if (!player) return;
+    std::thread joining;
     {
-        const std::lock_guard lock(player->mutex);
+        std::unique_lock lock(player->mutex);
         player->stop = true;
-        player->queue.clear();
+        if (player->media)
+            armr_wave_play_command_v1(player->media.get(), ARMR_WAVE_SHUTDOWN, 0);
+        if (player->queue) armr_slq_control_v1(player->queue.get(), ARMR_SLQ_SHUTDOWN, 0, 0);
+        if (callback_player == player.get()) {
+            // A join cannot happen on this thread. The worker retains its Player
+            // until the managed guest frame unwinds; Shutdown fences even workers
+            // whose guest-visible objects have already disappeared.
+            if (player->worker.joinable()) player->worker.detach();
+            return;
+        }
+        if (player->worker.joinable()) joining = std::move(player->worker);
+        else player->finished.wait(lock, [&] { return player->worker_done; });
     }
-    player->changed.notify_all();
-    if (player->worker.joinable()) player->worker.join();
+    if (joining.joinable()) joining.join();
 }
 
 bool NativeOpenSl::ObjectDestroy(Aarch64ImportRegistry::Registers* r,
@@ -585,24 +622,31 @@ bool NativeOpenSl::ObjectDestroy(Aarch64ImportRegistry::Registers* r,
     std::shared_ptr<Player> player;
     {
         std::scoped_lock lock(mutex_);
-        const auto found = objects_.find((*r)[0]);
-        if (shutdown_ || found == objects_.end()) {
+        const auto found = resources_.find((*r)[0]);
+        if (shutdown_ || found == resources_.end()) {
             SetError(error, "native OpenSL Destroy object is invalid");
             return false;
         }
-        player = found->second.player;
-    }
-    StopAndJoinPlayer(player);
-    {
-        std::scoped_lock lock(mutex_);
-        const auto found = objects_.find((*r)[0]);
-        if (found == objects_.end()) {
-            SetError(error, "native OpenSL Destroy object disappeared");
+        // Reserve native table retention before changing the authoritative
+        // registry. The registry drops live interface ownership atomically
+        // before any potentially blocking worker stop/join.
+        const auto required = retired_tables_.size() + 1 + found->second.interfaces.size();
+        if (retired_tables_.capacity() < required)
+            retired_tables_.reserve(std::max(required, retired_tables_.capacity() * 2));
+        const auto status = armr_sl_handles_remove_v1(handles_.get(), (*r)[0], 1);
+        if (status != kSlResultSuccess) {
+            SetError(error, status == kSlResultPreconditionsViolated
+                ? "native OpenSL Destroy requires child-before-parent ownership"
+                : "native OpenSL Destroy registry refused object");
             return false;
         }
-        RetireObjectLocked(found->second);
-        objects_.erase(found);
+        player = found->second.player;
+        retired_tables_.push_back(std::move(found->second.object_table));
+        for (auto& table : found->second.interfaces)
+            retired_tables_.push_back(std::move(table));
+        resources_.erase(found);
     }
+    StopAndJoinPlayer(player);
     // SLObjectItf::Destroy has a void ABI; leave x0 unchanged.
     return true;
 }
@@ -615,28 +659,29 @@ bool NativeOpenSl::EngineCreateOutputMix(
         return true;
     }
     std::scoped_lock lock(mutex_);
-    Object* engine = FindInterfaceOwnerLocked((*r)[0]);
-    if (engine == nullptr || engine->kind != ObjectKind::kEngine || shutdown_) {
-        (*r)[0] = kSlResultParameterInvalid;
+    ArmrSlHandleView engine{};
+    result = shutdown_ ? kSlResultParameterInvalid :
+        armr_sl_handles_owner_v1(handles_.get(), (*r)[0],
+            static_cast<std::uint32_t>(InterfaceKind::kEngine), 1, &engine);
+    if (result != kSlResultSuccess) {
+        (*r)[0] = result;
         return true;
     }
-    if (!engine->realized) {
-        (*r)[0] = kSlResultPreconditionsViolated;
-        return true;
-    }
-    if ((*r)[2] != 0 || (*r)[3] != 0 || (*r)[4] != 0) {
-        (*r)[0] = kSlResultFeatureUnsupported;
+    std::uint32_t flags = 0;
+    result = Negotiate(1, (*r)[2], (*r)[3], (*r)[4], &flags);
+    if (result != kSlResultSuccess) {
+        (*r)[0] = result;
         return true;
     }
     std::uint64_t output_mix = 0;
     std::string ignored;
-    if (!CreateObjectLocked(ObjectKind::kOutputMix, false, nullptr,
+    if (!CreateObjectLocked(ObjectKind::kOutputMix, engine.handle, 0, nullptr,
                             *registry_, &output_mix, &ignored)) {
         (*r)[0] = kSlResultMemoryFailure;
         return true;
     }
     if (!address_space_->Write((*r)[1], &output_mix, sizeof(output_mix))) {
-        objects_.erase(output_mix);
+        DiscardUnpublishedLocked(output_mix);
         (*r)[0] = kSlResultParameterInvalid;
         return true;
     }
@@ -651,24 +696,21 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
         if (r != nullptr) (*r)[0] = result;
         return true;
     }
+    ArmrSlHandleView engine{};
     {
         std::scoped_lock lock(mutex_);
-        Object* engine = FindInterfaceOwnerLocked((*r)[0]);
-        if (engine == nullptr || engine->kind != ObjectKind::kEngine ||
-            shutdown_) {
-            (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=1\n"); return true;
-        }
-        if (!engine->realized) {
-            (*r)[0] = kSlResultPreconditionsViolated;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=2\n"); return true;
+        result = shutdown_ ? kSlResultParameterInvalid :
+            armr_sl_handles_owner_v1(handles_.get(), (*r)[0],
+                static_cast<std::uint32_t>(InterfaceKind::kEngine), 1, &engine);
+        if (result != kSlResultSuccess) {
+            (*r)[0] = result;
+            return true;
         }
     }
 
     PlayerConfiguration config;
     SlDataPointerPair source;
     SlDataPointerPair sink;
-    std::array<std::uint32_t, 8> format{};
     std::array<std::uint32_t, 2> queue_locator{};
     SlOutputMixLocator output_locator;
     if ((*r)[2] == 0 || (*r)[3] == 0 ||
@@ -677,120 +719,88 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
         source.locator == 0 || source.format == 0 || sink.locator == 0 ||
         !address_space_->Read(source.locator, queue_locator.data(),
                               sizeof(queue_locator)) ||
-        !address_space_->Read(source.format, format.data(),
-                              7 * sizeof(std::uint32_t)) ||
         !address_space_->Read(sink.locator, &output_locator,
                               sizeof(output_locator))) {
         (*r)[0] = kSlResultParameterInvalid;
         std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=3\n"); return true;
     }
-    // PvZ passes a compact PCM descriptor whose first word is the channel
-    // count (no SL formatType); the standard SLDataFormat_PCM layout is
-    // still accepted when it is recognized.
-    // The two layouts agree here: prefer format[1] as the channel count
-    // when it is plausible (SL layout), otherwise fall back to format[0]
-    // (compact layout whose first word is the channel count).
-    const std::uint64_t channels =
-        (format[1] >= 1 && format[1] <= 30) ? format[1] : format[0];
-    if (format[2] < 8000000U || format[2] > 384000000U ||
-        format[2] % 1000U != 0) {
-        // The engine's configured output rate can be uninitialized in the
-        // compat runtime; fall back to 44.1 kHz instead of rejecting the
-        // player outright.
-        format[2] = 44100000U;
-    }
-    if (queue_locator[0] != kDataLocatorAndroidSimpleBufferQueue ||
-        queue_locator[1] == 0 || queue_locator[1] > kMaximumQueueBuffers ||
-        channels == 0 || channels > 30 ||
-        format[3] == 0 || format[3] > format[4] ||
-        (format[4] != 8 && format[4] != 16 && format[4] != 24 &&
-         format[4] != 32) ||
-        (format[6] != 1 && format[6] != 2) ||
-        output_locator.locator_type != kDataLocatorOutputMix ||
+    if (output_locator.locator_type != kDataLocatorOutputMix ||
         output_locator.output_mix == 0 || sink.format != 0) {
         (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=4\n"); return true;
+        return true;
     }
-    if (format[0] == kAndroidDataFormatPcmEx &&
-        (!address_space_->Read(source.format, format.data(), sizeof(format)) ||
-         format[7] < 1 || format[7] > 3)) {
-        (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=5\n"); return true;
+    {
+        std::scoped_lock lock(mutex_);
+        result = shutdown_ ? kSlResultParameterInvalid :
+            armr_sl_handles_parent_v1(handles_.get(), engine.handle, output_locator.output_mix);
+        if (result != kSlResultSuccess) {
+            (*r)[0] = result;
+            return true;
+        }
     }
-    const std::uint64_t bytes_per_frame =
-        channels * (format[4] / 8U);
-    if (bytes_per_frame == 0 ||
-        bytes_per_frame > std::numeric_limits<std::uint32_t>::max()) {
-        (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=6\n"); return true;
-    }
-    config.host_format.sample_rate = format[2] / 1000U;
-    config.host_format.channels = static_cast<std::uint32_t>(channels);
-    config.host_format.container_bits = format[4];
-    config.host_format.valid_bits = format[3];
-    config.host_format.big_endian = format[6] == 1;  // SL_BYTEORDER_BIGENDIAN
-    if (format[0] == kAndroidDataFormatPcmEx) {
-        // SL_ANDROID_PCM_REPRESENTATION_{SIGNED_INT,UNSIGNED_INT,FLOAT}
-        config.host_format.kind =
-            format[7] == 3   ? HostAudioSampleKind::kFloat
-            : format[7] == 2 ? HostAudioSampleKind::kUnsigned
-                             : HostAudioSampleKind::kSigned;
+    if (queue_locator[0] == kDataLocatorAndroidFd || queue_locator[0] == kDataLocatorUri) {
+        MimeFormat mime{};
+        if (!address_space_->Read(source.format, &mime, sizeof(mime))) {
+            (*r)[0] = kSlResultParameterInvalid; return true;
+        }
+        std::string type;
+        if (mime.type != 1 || (mime.mime && !ReadGuestKey(mime.mime, &type))) {
+            (*r)[0] = kSlContentUnsupported; return true;
+        }
+        ArmrWaveSource media{mime.container, -1, 0, -1, nullptr, 0,
+            mime.mime ? reinterpret_cast<const std::uint8_t*>(type.c_str()) : nullptr,
+            type.size()};
+        std::string uri;
+        if (queue_locator[0] == kDataLocatorAndroidFd) {
+            FdLocator fd{};
+            if (!address_space_->Read(source.locator, &fd, sizeof(fd)) ||
+                fd.fd < 0 || fd.offset < 0 || fd.length < -1) {
+                (*r)[0] = kSlResultParameterInvalid; return true;
+            }
+            media.fd=fd.fd; media.offset=fd.offset; media.length=fd.length;
+        } else {
+            UriLocator locator{};
+            if (!address_space_->Read(source.locator, &locator, sizeof(locator)) ||
+                !ReadGuestKey(locator.uri, &uri, 16384)) {
+                (*r)[0] = kSlResultParameterInvalid; return true;
+            }
+            media.uri=reinterpret_cast<const std::uint8_t*>(uri.c_str()); media.uri_size=uri.size();
+        }
+        if (files_) config.wave.reset(armr_wave_open_source_v1(
+            files_->get(), &media, &native_vorbis::kApi, &config.wave_info));
+        if (!config.wave) { (*r)[0] = kSlContentUnsupported; return true; }
+        const auto& w = config.wave_info;
+        config.sample_rate_hz = config.host_format.sample_rate = w.sample_rate;
+        config.host_format.channels = w.channels;
+        config.host_format.container_bits = config.host_format.valid_bits = w.bits;
+        config.host_format.big_endian = false;
+        config.host_format.kind = w.is_float ? HostAudioSampleKind::kFloat :
+              w.bits == 8 ? HostAudioSampleKind::kUnsigned : HostAudioSampleKind::kSigned;
+        config.bytes_per_frame = w.channels * (w.bits / 8);
+        config.output_mix = output_locator.output_mix;
     } else {
-        // Android's plain PCM is unsigned at 8 bits, signed above.
-        config.host_format.kind = format[4] == 8
-                                      ? HostAudioSampleKind::kUnsigned
-                                      : HostAudioSampleKind::kSigned;
+        ArmrSlQueueFormat f{};
+        const auto rc = armr_slq_parse_pcm_v1(queue_locator[0],queue_locator[1],
+            source.format,address_space_,ReadGuestPcm,&f);
+        if (rc != kSlResultSuccess) { (*r)[0] = rc; return true; }
+        config.host_format = {f.rate,f.channels,f.container,f.valid_bits,
+            static_cast<HostAudioSampleKind>(f.kind), f.big_endian != 0};
+        config.sample_rate_hz = f.rate;
+        config.bytes_per_frame = f.bytes_per_frame;
+        config.queue_capacity = f.slots;
+        config.output_mix = output_locator.output_mix;
+
     }
-    config.output_mix = output_locator.output_mix;
-    config.queue_capacity = queue_locator[1];
-    config.sample_rate_hz = format[2] / 1000U;
-    config.bytes_per_frame = static_cast<std::uint32_t>(bytes_per_frame);
 
     const std::uint64_t interface_count = (*r)[4];
-    if (interface_count > kMaximumInterfaces ||
-        (interface_count != 0 && ((*r)[5] == 0 || (*r)[6] == 0))) {
-        (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=7\n"); return true;
-    }
-    for (std::uint64_t index = 0; index < interface_count; ++index) {
-        std::uint64_t iid = 0;
-        std::uint32_t required = 0;
-        if (!address_space_->Read((*r)[5] + index * sizeof(iid), &iid,
-                                  sizeof(iid)) ||
-            !address_space_->Read((*r)[6] + index * sizeof(required),
-                                  &required, sizeof(required)) ||
-            required > 1) {
-            (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=8\n"); return true;
-        }
-        {
-            static std::size_t iid_logs = 0;
-            if (iid_logs < 24) {
-                ++iid_logs;
-                std::fprintf(stderr,
-                             "ISOMR_OPENSL_IID index=%llu iid=%llx req=%u "
-                             "bq=%llx asbq=%llx\n",
-                             static_cast<unsigned long long>(index),
-                             static_cast<unsigned long long>(iid),
-                             required,
-                             static_cast<unsigned long long>(buffer_queue_iid_),
-                             static_cast<unsigned long long>(
-                                 android_simple_buffer_queue_iid_));
-                std::fflush(stderr);
-            }
-        }
-        if (iid == buffer_queue_iid_ ||
-            iid == android_simple_buffer_queue_iid_) {
-            config.queue_requested = true;
-        } else if (iid == configuration_iid_) {
-            config.configuration_requested = true;
-        } else if (iid == play_iid_ || iid == engine_iid_) {
-            // Satisfied implicitly by the player/engine object tables.
-        } else if (required != 0) {
-            (*r)[0] = kSlResultFeatureUnsupported;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=9\n"); return true;
-        }
-    }
+    std::uint32_t flags = 0;
+    result = Negotiate(config.wave ? 3 : 2, interface_count, (*r)[5], (*r)[6], &flags);
+    if (result != kSlResultSuccess) { (*r)[0] = result; return true; }
+    config.queue_requested = (flags & 1) != 0;
+    config.configuration_requested = (flags & 2) != 0;
+    config.volume_requested = (flags & 4) != 0;
+    config.volume_required = (flags & 8) != 0;
+    config.seek_requested = (flags & 16) != 0;
     std::fprintf(stderr,
                  "ISOMR_OPENSL_PLAYER icount=%llu queue_req=%d cfg_req=%d "
                  "qloc0=%x qcap=%llu ch=%llu rate=%u bpf=%llu\n",
@@ -799,7 +809,7 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
                  config.configuration_requested ? 1 : 0,
                  queue_locator[0],
                  static_cast<unsigned long long>(config.queue_capacity),
-                 static_cast<unsigned long long>(channels),
+                 static_cast<unsigned long long>(config.host_format.channels),
                  static_cast<unsigned>(config.sample_rate_hz),
                  static_cast<unsigned long long>(config.bytes_per_frame));
     std::fflush(stderr);
@@ -811,14 +821,38 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
         (*r)[0] = kSlResultMemoryFailure;
         std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=10\n"); return true;
     }
-    player->queue_capacity = config.queue_capacity;
-    player->sample_rate_hz = config.sample_rate_hz;
-    player->bytes_per_frame = config.bytes_per_frame;
+    player->source_channels = config.host_format.channels;
+    player->seek_requested = config.seek_requested;
     player->queue_requested = config.queue_requested;
     player->configuration_requested = config.configuration_requested;
     {
         std::string sink_error;
         player->sink = OpenHostAudioSource(config.host_format, &sink_error);
+        const ArmrWaveSink endpoint{
+                player->sink.get(),
+                [](void* s, const std::uint8_t* p, std::size_t n) noexcept -> std::int32_t {
+                    return static_cast<std::int32_t>(static_cast<HostAudioSource*>(s)->Write(p,n,0));
+                },
+                [](void* s, std::int32_t v) noexcept {static_cast<HostAudioSource*>(s)->SetPlaying(v != 0);},
+                [](void* s) noexcept {static_cast<HostAudioSource*>(s)->Clear();},
+                [](void* s) noexcept {return static_cast<HostAudioSource*>(s)->PlayedFrames();},
+                [](void* s) noexcept -> std::int32_t {return static_cast<HostAudioSource*>(s)->DeviceLost();}
+        };
+        if (config.wave) {
+            if (!player->sink || !player->sink->HasLossReport()) { (*r)[0] = kSlResourceLost; return true; }
+            player->media.reset(armr_wave_play_open_v1(config.wave.get(), &endpoint));
+            if (!player->media) { (*r)[0] = kSlResourceLost; return true; }
+        } else {
+            player->queue.reset(armr_slq_open_v1(config.sample_rate_hz, config.bytes_per_frame,
+                config.queue_capacity, player->sink ? &endpoint : nullptr));
+            if (!player->queue) { (*r)[0] = kSlResultMemoryFailure; return true; }
+        }
+        player->volume_requested = config.volume_requested &&
+            (!player->sink || player->sink->HasVolumeControl());
+        if (config.volume_required && !player->volume_requested) {
+            (*r)[0] = kSlResultFeatureUnsupported;
+            return true;
+        }
         static int sink_logs = 0;
         if (sink_logs < 8) {
             ++sink_logs;
@@ -837,48 +871,41 @@ bool NativeOpenSl::EngineCreateAudioPlayer(
     std::uint64_t player_object = 0;
     {
         std::scoped_lock lock(mutex_);
-        Object* engine = FindInterfaceOwnerLocked((*r)[0]);
-        const auto mix = objects_.find(config.output_mix);
+        ArmrSlHandleView current{};
+        result = shutdown_ ? kSlResultParameterInvalid :
+            armr_sl_handles_owner_v1(handles_.get(), (*r)[0],
+                static_cast<std::uint32_t>(InterfaceKind::kEngine), 1, &current);
+        if (result != kSlResultSuccess) {
+            (*r)[0] = result;
+            return true;
+        }
+        result = armr_sl_handles_parent_v1(handles_.get(), current.handle, config.output_mix);
+        if (result != kSlResultSuccess) {
+            (*r)[0] = result;
+            return true;
+        }
         std::string ignored;
-        if (engine == nullptr || engine->kind != ObjectKind::kEngine ||
-            !engine->realized || shutdown_) {
-            (*r)[0] = kSlResultParameterInvalid;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=11\n"); return true;
-        }
-        if (mix == objects_.end() ||
-            mix->second.kind != ObjectKind::kOutputMix ||
-            !mix->second.realized) {
-            (*r)[0] = kSlResultPreconditionsViolated;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=12\n"); return true;
-        }
-        if (!CreateObjectLocked(ObjectKind::kAudioPlayer, false, player,
+        if (!CreateObjectLocked(ObjectKind::kAudioPlayer, current.handle, config.output_mix, player,
                                 *registry_, &player_object, &ignored)) {
             (*r)[0] = kSlResultMemoryFailure;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=13\n"); return true;
+            return true;
         }
-    }
-    try {
-        player->worker =
-            std::thread(&NativeOpenSl::PlayerWorkerMain, this, player);
-    } catch (...) {
-        std::scoped_lock lock(mutex_);
-        const auto found = objects_.find(player_object);
-        if (found != objects_.end()) {
-            RemoveObjectInterfacesLocked(found->second);
-            objects_.erase(found);
+        // Queue feeding needs a worker immediately. File-backed players
+        // already have a Rust feeder; only register a guest worker on demand.
+        if (!player->media) {
+            const std::lock_guard player_lock(player->mutex);
+            if (!StartWorkerLocked(player)) {
+                DiscardUnpublishedLocked(player_object);
+                (*r)[0] = kSlResultMemoryFailure;
+                return true;
+            }
         }
-        (*r)[0] = kSlResultMemoryFailure;
-        std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=14\n"); return true;
     }
     if (!address_space_->Write((*r)[1], &player_object,
                                sizeof(player_object))) {
         StopAndJoinPlayer(player);
         std::scoped_lock lock(mutex_);
-        const auto found = objects_.find(player_object);
-        if (found != objects_.end()) {
-            RemoveObjectInterfacesLocked(found->second);
-            objects_.erase(found);
-        }
+        DiscardUnpublishedLocked(player_object);
         (*r)[0] = kSlResultParameterInvalid;
         std::fprintf(stderr, "ISOMR_OPENSL_CREATE reject=15\n"); return true;
     }
@@ -891,30 +918,12 @@ std::shared_ptr<NativeOpenSl::Player> NativeOpenSl::FindPlayerForInterface(
     SlResult* result, bool* realized) {
     if (result == nullptr) return {};
     std::scoped_lock lock(mutex_);
-    Object* object = FindInterfaceOwnerLocked(handle);
-    if (object == nullptr || object->kind != ObjectKind::kAudioPlayer ||
-        !object->player || shutdown_) {
+    auto* object = FindInterfaceOwnerLocked(handle, kind, require_realized, result, realized);
+    if (!object) return {};
+    if (!object->player) {
         *result = kSlResultParameterInvalid;
         return {};
     }
-    bool kind_matches = false;
-    for (const Interface& interface : object->interfaces) {
-        if (interface.kind == kind && interface.table &&
-            interface.table->object_address() == handle) {
-            kind_matches = true;
-            break;
-        }
-    }
-    if (!kind_matches) {
-        *result = kSlResultParameterInvalid;
-        return {};
-    }
-    if (realized != nullptr) *realized = object->realized;
-    if (require_realized && !object->realized) {
-        *result = kSlResultPreconditionsViolated;
-        return {};
-    }
-    *result = kSlResultSuccess;
     return object->player;
 }
 
@@ -924,54 +933,8 @@ bool NativeOpenSl::BufferQueueEnqueue(
     SlResult result = kSlResultSuccess;
     const std::shared_ptr<Player> player = FindPlayerForInterface(
         (*r)[0], InterfaceKind::kBufferQueue, true, &result);
-    if ((*r)[2] > std::numeric_limits<std::uint32_t>::max()) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
-        return true;
-    }
-    const std::uint32_t size = static_cast<std::uint32_t>((*r)[2]);
-    std::uint8_t probe = 0;
-    if (!player || (*r)[1] == 0 || size == 0 ||
-        (*r)[1] > std::numeric_limits<std::uint64_t>::max() - (size - 1) ||
-        !address_space_->Read((*r)[1], &probe, sizeof(probe)) ||
-        !address_space_->Read((*r)[1] + size - 1, &probe, sizeof(probe)) ||
-        size % player->bytes_per_frame != 0) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
-        return true;
-    }
-    const std::uint64_t frames = size / player->bytes_per_frame;
-    const std::uint64_t duration_ns =
-        frames * 1000000000ULL / player->sample_rate_hz;
-    std::shared_ptr<const std::vector<std::uint8_t>> pcm;
-    if (player->sink) {
-        try {
-            auto copy = std::make_shared<std::vector<std::uint8_t>>(size);
-            if (!address_space_->Read((*r)[1], copy->data(), size)) {
-                (*r)[0] = kSlResultParameterInvalid;
-                return true;
-            }
-            pcm = std::move(copy);
-        } catch (...) {
-            (*r)[0] = kSlResultMemoryFailure;
-            return true;
-        }
-    }
-    {
-        const std::lock_guard lock(player->mutex);
-        if (player->stop || !player->worker_error.empty()) {
-            (*r)[0] = kSlResultInternalError;
-            return true;
-        }
-        if (player->queue.size() >= player->queue_capacity) {
-            (*r)[0] = kSlResultBufferInsufficient;
-            return true;
-        }
-        player->queue.push_back(Player::Buffer{
-            player->next_sequence++, frames,
-            std::chrono::nanoseconds(duration_ns == 0 ? 1 : duration_ns),
-            std::move(pcm)});
-    }
-    player->changed.notify_all();
-    (*r)[0] = kSlResultSuccess;
+    if (!player) { (*r)[0] = result; return true; }
+    (*r)[0] = armr_slq_enqueue_v1(player->queue.get(), (*r)[1], (*r)[2], address_space_,ReadGuestPcm);
     return true;
 }
 
@@ -985,14 +948,7 @@ bool NativeOpenSl::BufferQueueClear(
         (*r)[0] = result;
         return true;
     }
-    {
-        const std::lock_guard lock(player->mutex);
-        player->queue.clear();
-        ++player->next_sequence;
-        if (player->sink) player->sink->Clear();
-    }
-    player->changed.notify_all();
-    (*r)[0] = kSlResultSuccess;
+    (*r)[0] = static_cast<SlResult>(-armr_slq_control_v1(player->queue.get(), ARMR_SLQ_CLEAR, 0, 0));
     return true;
 }
 
@@ -1006,12 +962,9 @@ bool NativeOpenSl::BufferQueueGetState(
         (*r)[0] = player ? kSlResultParameterInvalid : result;
         return true;
     }
-    std::array<std::uint32_t, 2> state{};
-    {
-        const std::lock_guard lock(player->mutex);
-        state[0] = static_cast<std::uint32_t>(player->queue.size());
-        state[1] = player->queue_index;
-    }
+    const auto counts = static_cast<std::uint64_t>(armr_slq_control_v1(player->queue.get(), ARMR_SLQ_COUNTS, 0, 0));
+    const std::array<std::uint32_t, 2> state{static_cast<std::uint32_t>(counts),
+                                              static_cast<std::uint32_t>(counts >> 32)};
     (*r)[0] = address_space_->Write((*r)[1], state.data(), sizeof(state))
                   ? kSlResultSuccess
                   : kSlResultParameterInvalid;
@@ -1028,13 +981,8 @@ bool NativeOpenSl::BufferQueueRegisterCallback(
         (*r)[0] = result;
         return true;
     }
-    {
-        const std::lock_guard lock(player->mutex);
-        player->callback = (*r)[1];
-        player->callback_context = (*r)[2];
-    }
-    player->changed.notify_all();
-    (*r)[0] = kSlResultSuccess;
+    (*r)[0] = static_cast<SlResult>(-armr_slq_control_v1(
+        player->queue.get(), ARMR_SLQ_CALLBACK, (*r)[1], (*r)[2]));
     return true;
 }
 
@@ -1045,8 +993,8 @@ bool NativeOpenSl::PlaySetState(Aarch64ImportRegistry::Registers* r,
     const std::shared_ptr<Player> player = FindPlayerForInterface(
         (*r)[0], InterfaceKind::kPlay, true, &result);
     const std::uint32_t state = static_cast<std::uint32_t>((*r)[1]);
-    if (!player || state < kPlayStateStopped || state > kPlayStatePlaying) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
+    if (!player) {
+        (*r)[0] = result;
         return true;
     }
     {
@@ -1055,140 +1003,240 @@ bool NativeOpenSl::PlaySetState(Aarch64ImportRegistry::Registers* r,
             (*r)[0] = kSlResultInternalError;
             return true;
         }
-        player->play_state = state;
-        if (state == kPlayStateStopped) player->completed_frames = 0;
-        if (player->sink) {
-            player->sink->SetPlaying(state == kPlayStatePlaying);
-            // Audio already handed to the device must not resume later.
-            if (state == kPlayStateStopped) player->sink->Clear();
+        if (player->media) {
+            const auto rc = armr_wave_play_command_v1(player->media.get(), ARMR_WAVE_SET_STATE, state);
+            (*r)[0] = static_cast<SlResult>(-rc);
+            return true;
+        }
+        (*r)[0] = static_cast<SlResult>(-armr_slq_control_v1(player->queue.get(), ARMR_SLQ_SET_MODE, state, 0));
+    }
+    return true;
+}
+
+bool NativeOpenSl::PlayGetScalar(Aarch64ImportRegistry::Registers* r,
+                                    std::uint32_t media_op, std::uint32_t queue_op) {
+    if (!r) return false;
+    SlResult result = kSlResultSuccess;
+    const auto player = FindPlayerForInterface((*r)[0], InterfaceKind::kPlay, true, &result);
+    if (!player || !(*r)[1]) {
+        (*r)[0] = player ? kSlResultParameterInvalid : result;
+        return true;
+    }
+    std::int64_t value=0;
+    {
+        const std::lock_guard lock(player->mutex);
+        if (player->stop || !player->worker_error.empty()) {
+            (*r)[0]=kSlResourceLost;
+            return true;
+        }
+        if (player->media)
+            value=armr_wave_play_command_v1(player->media.get(), media_op, 0);
+        else if (media_op==ARMR_WAVE_DURATION)
+            value=UINT32_MAX; // Queue has no fixed media duration.
+        else
+            value=armr_slq_control_v1(player->queue.get(), queue_op, 0, 0);
+    }
+    if (value<0) {
+        (*r)[0]=static_cast<SlResult>(-value);
+        return true;
+    }
+    if (static_cast<std::uint64_t>(value)>UINT32_MAX) {
+        (*r)[0]=kSlResultInternalError;
+        return true;
+    }
+    const auto scalar=static_cast<std::uint32_t>(value);
+    (*r)[0]=address_space_->Write((*r)[1], &scalar, sizeof(scalar))
+        ? kSlResultSuccess : kSlResultParameterInvalid;
+    return true;
+}
+
+bool NativeOpenSl::PlayGetState(Aarch64ImportRegistry::Registers* r, std::string*) {
+    return PlayGetScalar(r, ARMR_WAVE_GET_STATE, ARMR_SLQ_GET_MODE);
+}
+bool NativeOpenSl::PlayGetPosition(Aarch64ImportRegistry::Registers* r, std::string*) {
+    return PlayGetScalar(r, ARMR_WAVE_POSITION, ARMR_SLQ_POSITION_MS);
+}
+bool NativeOpenSl::PlayGetDuration(Aarch64ImportRegistry::Registers* r, std::string*) {
+    return PlayGetScalar(r, ARMR_WAVE_DURATION, 0);
+}
+
+bool NativeOpenSl::SeekMethod(std::size_t slot, Aarch64ImportRegistry::Registers* r) {
+    if (!r) return false;
+    SlResult result = kSlResultSuccess;
+    const auto p = FindPlayerForInterface((*r)[0], InterfaceKind::kSeek, true, &result);
+    if (!p) { (*r)[0]=result; return true; }
+    const std::lock_guard lock(p->mutex);
+    if (!p->media) { (*r)[0]=kSlResourceLost; return true; }
+    std::array<std::uint32_t,3> values{};
+    if (slot==2) {
+        for (std::size_t j=0;j<values.size();++j) {
+            if (!address_space_->IsWritableRange((*r)[j+1],sizeof(values[j]))) {
+                (*r)[0]=kSlResultParameterInvalid;
+                return true;
+            }
         }
     }
-    player->changed.notify_all();
-    (*r)[0] = kSlResultSuccess;
+    const auto rc=armr_wave_play_seek_v1(p->media.get(),static_cast<std::uint32_t>(slot),
+        static_cast<std::uint32_t>((*r)[1]),static_cast<std::uint32_t>((*r)[2]),
+        static_cast<std::uint32_t>((*r)[3]),values.data());
+    if (rc!=0) {
+        (*r)[0]=static_cast<SlResult>(-rc);
+        return true;
+    }
+    if (slot==2) {
+        for (std::size_t j=0;j<values.size();++j) {
+            if (!address_space_->Write((*r)[j+1],&values[j],sizeof(values[j]))) {
+                (*r)[0]=kSlResultParameterInvalid;
+                return true;
+            }
+        }
+    }
+    (*r)[0]=kSlResultSuccess;
     return true;
 }
 
-bool NativeOpenSl::PlayGetState(Aarch64ImportRegistry::Registers* r,
-                                std::string*) {
-    if (r == nullptr) return false;
+bool NativeOpenSl::PlayEventsMethod(std::size_t slot, Aarch64ImportRegistry::Registers* r) {
+    if (!r) return false;
     SlResult result = kSlResultSuccess;
-    const std::shared_ptr<Player> player = FindPlayerForInterface(
-        (*r)[0], InterfaceKind::kPlay, true, &result);
-    std::uint32_t state = 0;
-    if (!player || (*r)[1] == 0) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
+    auto player = FindPlayerForInterface((*r)[0], InterfaceKind::kPlay, true, &result);
+    if (!player) { (*r)[0] = result; return true; }
+    // A retained player alone does not prove it is still a registered object.
+    // Worker admission must be atomic against destruction and global shutdown.
+    const std::lock_guard runtime_lock(mutex_);
+    const auto* owner = FindInterfaceOwnerLocked((*r)[0], InterfaceKind::kPlay, true, &result);
+    const std::lock_guard player_lock(player->mutex);
+    if (shutdown_ || !owner || owner->player != player || player->stop) {
+        (*r)[0] = kSlResultPreconditionsViolated;
         return true;
     }
-    {
-        const std::lock_guard lock(player->mutex);
-        state = player->play_state;
+    if (!player->media) { (*r)[0] = kSlResultFeatureUnsupported; return true; }
+    auto* media = player->media.get();
+    if (slot == 0) {
+        const auto function = (*r)[1];
+        if ((function & 3) != 0) {
+            (*r)[0] = kSlResultParameterInvalid; return true;
+        }
+        if (function && !StartWorkerLocked(player)) {
+            (*r)[0] = kSlResultMemoryFailure; return true;
+        }
+        (*r)[0] = static_cast<SlResult>(-armr_wave_play_callback_v1(media, function, (*r)[2]));
+    } else {
+        constexpr std::array<std::uint32_t, 8> commands{
+            0, ARMR_WAVE_SET_EVENTS, ARMR_WAVE_GET_EVENTS,
+            ARMR_WAVE_SET_MARKER, ARMR_WAVE_CLEAR_MARKER, ARMR_WAVE_GET_MARKER,
+            ARMR_WAVE_SET_PERIOD, ARMR_WAVE_GET_PERIOD};
+        if (slot>=commands.size()) { (*r)[0]=kSlResultFeatureUnsupported; return true; }
+        const bool getter = slot==2 || slot==5 || slot==7;
+        if (getter && !(*r)[1]) { (*r)[0]=kSlResultParameterInvalid; return true; }
+        const auto value=armr_wave_play_command_v1(media,commands[slot],
+            getter ? 0 : static_cast<std::uint32_t>((*r)[1]));
+        if (value<0) { (*r)[0]=static_cast<SlResult>(-value); return true; }
+        if (!getter) { (*r)[0]=kSlResultSuccess; return true; }
+        const auto scalar=static_cast<std::uint32_t>(value);
+        (*r)[0]=address_space_->Write((*r)[1],&scalar,sizeof(scalar))
+            ? (slot==5 && scalar==UINT32_MAX ? kSlResultPreconditionsViolated : kSlResultSuccess)
+            : kSlResultParameterInvalid;
     }
-    (*r)[0] = address_space_->Write((*r)[1], &state, sizeof(state))
-                  ? kSlResultSuccess
-                  : kSlResultParameterInvalid;
-    return true;
-}
-
-bool NativeOpenSl::PlayGetPosition(Aarch64ImportRegistry::Registers* r,
-                                   std::string*) {
-    if (r == nullptr) return false;
-    SlResult result = kSlResultSuccess;
-    const std::shared_ptr<Player> player = FindPlayerForInterface(
-        (*r)[0], InterfaceKind::kPlay, true, &result);
-    std::uint32_t position = 0;
-    if (!player || (*r)[1] == 0) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
-        return true;
-    }
-    {
-        const std::lock_guard lock(player->mutex);
-        position = static_cast<std::uint32_t>(
-            player->completed_frames * 1000ULL / player->sample_rate_hz);
-    }
-    (*r)[0] = address_space_->Write((*r)[1], &position, sizeof(position))
-                  ? kSlResultSuccess
-                  : kSlResultParameterInvalid;
     return true;
 }
 
 bool NativeOpenSl::ReadGuestKey(std::uint64_t address,
-                                std::string* key) const {
+                                std::string* key, std::uint64_t max) const {
     if (address == 0 || key == nullptr) return false;
     std::uint64_t length = 0;
     std::string ignored;
-    if (!address_space_->BoundedStringLength(address, 64, &length, &ignored))
+    if (!address_space_->BoundedStringLength(address, max, &length, &ignored))
         return false;
     key->resize(static_cast<std::size_t>(length));
     return length == 0 ||
            address_space_->Read(address, key->data(), key->size());
 }
 
-bool NativeOpenSl::ConfigurationSet(
-    Aarch64ImportRegistry::Registers* r, std::string*) {
-    if (r == nullptr) return false;
+bool NativeOpenSl::VolumeMethod(std::size_t slot,
+                                Aarch64ImportRegistry::Registers* r) {
+    if (!r) return false;
     SlResult result = kSlResultSuccess;
-    bool realized = false;
-    const std::shared_ptr<Player> player = FindPlayerForInterface(
-        (*r)[0], InterfaceKind::kConfiguration, false, &result, &realized);
-    std::string key;
-    std::uint32_t value = 0;
-    if (!player || realized || (*r)[2] == 0 || (*r)[3] != sizeof(value) ||
-        !ReadGuestKey((*r)[1], &key) ||
-        !address_space_->Read((*r)[2], &value, sizeof(value))) {
-        (*r)[0] = !player ? result
-                          : realized ? kSlResultPreconditionsViolated
-                                     : kSlResultParameterInvalid;
+    const std::lock_guard runtime_lock(mutex_);
+    auto* object = FindInterfaceOwnerLocked((*r)[0], InterfaceKind::kVolume, true, &result);
+    if (!object || !object->player) {
+        (*r)[0] = object ? kSlResultParameterInvalid : result;
         return true;
     }
-    {
-        const std::lock_guard lock(player->mutex);
-        if (key == kPerformanceModeKey && value <= 3)
-            player->performance_mode = value;
-        else if (key == kStreamTypeKey && value <= 5)
-            player->stream_type = value;
-        else {
-            (*r)[0] = key == kPerformanceModeKey || key == kStreamTypeKey
-                          ? kSlResultParameterInvalid
-                          : kSlResultFeatureUnsupported;
-            return true;
+    auto& player = *object->player;
+    const std::lock_guard player_lock(player.mutex);
+    const bool stereo = player.sink && player.sink->HasStereoPositionControl() &&
+                        player.source_channels > 0 && player.source_channels <= 2;
+    const ArmrSlVolumeRequest request{(*r)[0], (*r)[1], static_cast<std::uint32_t>(slot), stereo ? 1U : 0U};
+    ArmrSlControlReply reply{};
+    // Rust owns the values and decision. This callback performs only the real
+    // native output operation while both native resource locks are held.
+    const auto apply = [](void* context, std::uint32_t mode, std::int16_t value, std::uint32_t flag) -> std::int32_t {
+        auto& p = *static_cast<Player*>(context);
+        if (mode == 0) {
+            return !p.sink || (p.queue && armr_slq_control_v1(p.queue.get(), ARMR_SLQ_SINK_FAILED, 0, 0))
+                || p.sink->SetVolume(value, flag != 0);
         }
+        if (mode == 1) return p.sink && p.sink->SetStereoPosition(flag != 0, value);
+        return 0;
+    };
+    result = armr_sl_handles_volume_v1(handles_.get(), &request, &player, apply, &reply);
+    if (result == kSlResultSuccess && reply.width != 0) {
+        if (reply.width == 2) {
+            const auto value = static_cast<std::uint16_t>(reply.value);
+            if (!(*r)[1] || !address_space_->Write((*r)[1], &value, sizeof(value)))
+                result = kSlResultParameterInvalid;
+        } else if (reply.width == 4) {
+            if (!(*r)[1] || !address_space_->Write((*r)[1], &reply.value, sizeof(reply.value)))
+                result = kSlResultParameterInvalid;
+        } else result = kSlResultInternalError;
     }
-    (*r)[0] = kSlResultSuccess;
+    (*r)[0] = result;
+    return true;
+}
+
+bool NativeOpenSl::ConfigurationSet(
+    Aarch64ImportRegistry::Registers* r, std::string*) {
+    if (!r) return false;
+    std::string key;
+    std::uint32_t value = 0;
+    if (!(*r)[2] || (*r)[3] != sizeof(value) ||
+        !ReadGuestKey((*r)[1], &key) ||
+        !address_space_->Read((*r)[2], &value, sizeof(value))) {
+        (*r)[0] = kSlResultParameterInvalid;
+        return true;
+    }
+    const std::lock_guard runtime_lock(mutex_);
+    (*r)[0] = shutdown_ ? kSlResultParameterInvalid :
+        armr_sl_handles_config_v1(handles_.get(), (*r)[0],
+            reinterpret_cast<const std::uint8_t*>(key.data()), key.size(), 1, &value);
     return true;
 }
 
 bool NativeOpenSl::ConfigurationGet(
     Aarch64ImportRegistry::Registers* r, std::string*) {
-    if (r == nullptr) return false;
-    SlResult result = kSlResultSuccess;
-    const std::shared_ptr<Player> player = FindPlayerForInterface(
-        (*r)[0], InterfaceKind::kConfiguration, false, &result);
+    if (!r) return false;
     std::string key;
     std::uint32_t available = 0;
-    if (!player || (*r)[2] == 0 || !ReadGuestKey((*r)[1], &key) ||
+    if (!(*r)[2] || !ReadGuestKey((*r)[1], &key) ||
         !address_space_->Read((*r)[2], &available, sizeof(available))) {
-        (*r)[0] = player ? kSlResultParameterInvalid : result;
+        (*r)[0] = kSlResultParameterInvalid;
         return true;
     }
+    const std::lock_guard runtime_lock(mutex_);
     std::uint32_t value = 0;
-    {
-        const std::lock_guard lock(player->mutex);
-        if (key == kPerformanceModeKey)
-            value = player->performance_mode;
-        else if (key == kStreamTypeKey)
-            value = player->stream_type;
-        else {
-            (*r)[0] = kSlResultFeatureUnsupported;
-            return true;
-        }
+    const auto result = shutdown_ ? kSlResultParameterInvalid :
+        armr_sl_handles_config_v1(handles_.get(), (*r)[0],
+            reinterpret_cast<const std::uint8_t*>(key.data()), key.size(), 0, &value);
+    if (result != kSlResultSuccess) {
+        (*r)[0] = result;
+        return true;
     }
     const std::uint32_t required = sizeof(value);
     if (!address_space_->Write((*r)[2], &required, sizeof(required))) {
         (*r)[0] = kSlResultParameterInvalid;
     } else if (available < required) {
         (*r)[0] = kSlResultBufferInsufficient;
-    } else if ((*r)[3] == 0 ||
-               !address_space_->Write((*r)[3], &value, sizeof(value))) {
+    } else if (!(*r)[3] || !address_space_->Write((*r)[3], &value, sizeof(value))) {
         (*r)[0] = kSlResultParameterInvalid;
     } else {
         (*r)[0] = kSlResultSuccess;
@@ -1203,88 +1251,18 @@ void NativeOpenSl::PlayerWorkerMain(
         [player](const BionicThreads::GuestCall& executor,
                  std::string* error) {
             for (;;) {
-                std::uint64_t callback = 0;
-                std::uint64_t callback_context = 0;
-                std::uint64_t queue_handle = 0;
-                Player::Buffer buffer;
-                {
-                    std::unique_lock lock(player->mutex);
-                    player->changed.wait(lock, [&] {
-                        return player->stop ||
-                               (player->play_state == kPlayStatePlaying &&
-                                !player->queue.empty());
-                    });
-                    if (player->stop) return true;
-                    buffer = player->queue.front();
-                    const auto still_current = [&] {
-                        return !player->stop &&
-                               player->play_state == kPlayStatePlaying &&
-                               !player->queue.empty() &&
-                               player->queue.front().sequence ==
-                                   buffer.sequence;
-                    };
-                    if (player->sink && !player->sink_failed && buffer.pcm) {
-                        // Real output: hand the PCM to the device ring. The
-                        // write blocks until the device has played enough to
-                        // make room, so completions follow the sound card's
-                        // clock. Recheck stop/pause/clear between slices.
-                        HostAudioWrite written = HostAudioWrite::kTimedOut;
-                        while (written == HostAudioWrite::kTimedOut) {
-                            lock.unlock();
-                            written = player->sink->Write(
-                                buffer.pcm->data(), buffer.pcm->size(),
-                                kHostWriteSliceMs);
-                            lock.lock();
-                            if (player->stop) return true;
-                            if (written == HostAudioWrite::kTimedOut &&
-                                !still_current())
-                                break;  // paused, stopped or cleared
-                        }
-                        if (written == HostAudioWrite::kTimedOut) continue;
-                        if (written != HostAudioWrite::kAccepted) {
-                            player->sink_failed = true;
-                            std::fprintf(stderr,
-                                         "ISOMR_OPENSL_SINK output=silent "
-                                         "reason=device-lost result=%d\n",
-                                         static_cast<int>(written));
-                            std::fflush(stderr);
-                            continue;  // replay this buffer on the timed path
-                        }
-                        if (player->queue.empty() ||
-                            player->queue.front().sequence !=
-                                buffer.sequence) {
-                            // Clear or Stop raced the write. This worker is
-                            // the only writer, so flushing drops only the
-                            // stale buffer.
-                            player->sink->Clear();
-                            continue;
-                        }
-                        // Accepted and still queued: complete it now, even
-                        // if a pause arrived meanwhile (the device ring holds
-                        // it and plays it on resume).
-                    } else {
-                        const bool interrupted = player->changed.wait_for(
-                            lock, buffer.duration, [&] {
-                                return player->stop ||
-                                       player->play_state != kPlayStatePlaying ||
-                                       player->queue.empty() ||
-                                       player->queue.front().sequence !=
-                                           buffer.sequence;
-                            });
-                        if (player->stop) return true;
-                        if (interrupted) continue;
-                    }
-                    player->queue.pop_front();
-                    ++player->queue_index;
-                    player->completed_frames += buffer.frames;
-                    callback = player->callback;
-                    callback_context = player->callback_context;
-                    queue_handle = player->queue_handle;
-                }
+                std::array<std::uint64_t, 3> completion{};
+                const bool media = player->media != nullptr;
+                const auto ready = media
+                    ? armr_wave_play_next_event_v1(player->media.get(), completion.data())
+                    : armr_slq_next_v1(player->queue.get(), completion.data());
+                if (ready <= 0) return ready == 0;
+                const auto [callback, callback_context, event] = completion;
                 if (callback != 0) {
                     std::array<std::uint64_t, 8> arguments{};
-                    arguments[0] = queue_handle;
+                    arguments[0] = media ? player->play_handle : player->queue_handle;
                     arguments[1] = callback_context;
+                    if (media) arguments[2] = event;
                     std::uint64_t ignored_result = 0;
                     if (!executor(callback, arguments, &ignored_result,
                                   error))
@@ -1301,13 +1279,15 @@ void NativeOpenSl::PlayerWorkerMain(
                                        : std::move(worker_error);
             player->stop = true;
         }
-        player->changed.notify_all();
+        if (player->media)
+            armr_wave_play_command_v1(player->media.get(), ARMR_WAVE_SHUTDOWN, 0);
+        else armr_slq_control_v1(player->queue.get(), ARMR_SLQ_SHUTDOWN, 0, 0);
     }
 }
 
 std::size_t NativeOpenSl::object_count() const {
     std::scoped_lock lock(mutex_);
-    return objects_.size();
+    return armr_sl_handles_count_v1(handles_.get());
 }
 
 bool NativeOpenSl::ReleaseIids(std::string* error) {
@@ -1316,18 +1296,14 @@ bool NativeOpenSl::ReleaseIids(std::string* error) {
         if (!heap_->ReleasePinned(allocation, error)) return false;
         iid_allocations_.pop_back();
     }
-    engine_iid_ = 0;
-    play_iid_ = 0;
-    buffer_queue_iid_ = 0;
-    android_simple_buffer_queue_iid_ = 0;
-    configuration_iid_ = 0;
     return true;
 }
 
 bool NativeOpenSl::Shutdown(std::string* error) {
-    std::fprintf(stderr, "ISOMR_OPENSL_SHUTDOWN objects=%zu\n",
-                 objects_.size());
-    std::fflush(stderr);
+    if (callback_runtime == this) {
+        SetError(error, "cannot shut down the runtime from its own OpenSL callback");
+        return false;
+    }
     std::vector<std::shared_ptr<Player>> players;
     {
         std::scoped_lock lock(mutex_);
@@ -1335,15 +1311,17 @@ bool NativeOpenSl::Shutdown(std::string* error) {
             SetError(error, "native OpenSL timed-discard is already shut down");
             return false;
         }
-        for (const auto& entry : objects_) {
+        for (const auto& entry : resources_) {
             if (entry.second.player) players.push_back(entry.second.player);
         }
+        shutdown_ = true; // No new player/worker may race this snapshot.
     }
     for (const std::shared_ptr<Player>& player : players)
         StopAndJoinPlayer(player);
-    std::scoped_lock lock(mutex_);
-    interface_owners_.clear();
-    objects_.clear();
+    std::unique_lock lock(mutex_);
+    workers_drained_.wait(lock, [&] { return active_workers_ == 0; });
+    armr_sl_handles_clear_v1(handles_.get());
+    resources_.clear();
     // Retired object/interface tables were kept alive so stale guest
     // SLObjectItf pointers stay valid mid-session; the process boundary is
     // where they are finally released back to the heap.

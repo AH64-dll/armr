@@ -1,0 +1,5 @@
+<resources>
+    <string name="garden_layout">Portrait garden</string>
+    <integer name="garden_columns">2</integer>
+    <bool name="garden_wide">false</bool>
+</resources>

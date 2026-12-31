@@ -1,7 +1,7 @@
-//! android/os/Build$VERSION
+//! Nominal legacy compatibility API profile, not an installed Android OS.
 pub(super) fn integer(name: &str) -> Option<i32> {
     Some(match name {
-        "SDK_INT" => 35,
+        "SDK_INT" => crate::properties::COMPAT_API_LEVEL,
         "PREVIEW_SDK_INT" => 0,
         _ => return None,
     })
@@ -9,8 +9,8 @@ pub(super) fn integer(name: &str) -> Option<i32> {
 pub(super) fn string(name: &str) -> Option<String> {
     Some(
         match name {
-            "RELEASE" => "15",
-            "INCREMENTAL" => "AP3A.240805.005",
+            "RELEASE" => crate::properties::COMPAT_RELEASE,
+            "INCREMENTAL" => "ARMR",
             "CODENAME" => "REL",
             _ => return None,
         }

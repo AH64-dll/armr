@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="base_title">Canal café 🌊</string>
+    <string name="alias_title">@string/base_title</string>
+    <string name="empty_title"></string>
+    <string name="styled_title">A <b>blue</b> wake</string>
+    <string name="version_display">@string/version_literal</string>
+    <string name="version_literal">1.0.7</string>
+    <integer name="sdk_min">24</integer>
+    <integer name="sdk_target">31</integer>
+    <integer name="negative_example">-37</integer>
+    <integer name="configured_example">7</integer>
+    <bool name="feature_enabled">true</bool>
+    <bool name="feature_disabled">false</bool>
+</resources>

@@ -5,7 +5,7 @@ use super::sort::Sort;
 use crate::abi::worker_abi::Native;
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex},
+    sync::{atomic::{AtomicU64,Ordering}, Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -14,7 +14,7 @@ use std::{
 struct State {
     records: HashMap<u64, Record>,
     active: usize,
-    exiting: bool,
+    cleanup_started: bool,
     cancelled: usize,
 }
 struct Record {
@@ -22,10 +22,30 @@ struct Record {
     detached: bool,
     result: Option<(u64, bool)>,
 }
+// A single atomic outcome; zero status is distinct from a still-live process.
+// Host cleanup closes admission without inventing a guest exit status.
+#[derive(Default)]
+struct Exit(AtomicU64);
+impl Exit {
+    const CLOSING:u64 = 1<<32;
+    const REQUESTED:u64 = 2<<32;
+    fn cancelled(&self)->bool { self.0.load(Ordering::Acquire)!=0 }
+    fn code(&self)->Option<i32> {
+        let word=self.0.load(Ordering::Acquire);
+        ((word & Self::REQUESTED)!=0).then_some(word as u32 as i32)
+    }
+    fn request(&self, code:i32) {
+        let _=self.0.compare_exchange(0,Self::REQUESTED | u64::from(code as u32),Ordering::AcqRel,Ordering::Acquire);
+    }
+    fn close(&self) {
+        let _=self.0.compare_exchange(0,Self::CLOSING,Ordering::AcqRel,Ordering::Acquire);
+    }
+}
 pub struct Workers {
     pub native: Native,
     pub sort: Sort,
     state: Mutex<State>,
+    exit: Exit,
     changed: Condvar,
 }
 impl Workers {
@@ -34,6 +54,7 @@ impl Workers {
             native,
             sort: Sort::default(),
             state: Mutex::default(),
+            exit: Exit::default(),
             changed: Condvar::new(),
         }
     }
@@ -54,7 +75,7 @@ impl Workers {
             return 14;
         }
         let mut state = self.state.lock().unwrap();
-        if state.exiting {
+        if self.exit.cancelled() {
             return 11;
         }
         let Some(handle) = h.allocate(64, true) else {
@@ -167,18 +188,48 @@ impl Workers {
         }
         0
     }
+    /// Prove the caller is a currently tracked guest-created worker, not
+    /// merely an arbitrary attached native thread or the Activity owner.
+    pub(crate) fn is_current_worker(&self) -> bool {
+        let Some(handle) = self.native.host().threads().and_then(|t| t.storage()) else {
+            return false;
+        };
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).records
+            .get(&handle).is_some_and(|record| record.result.is_none())
+    }
+    /// Blocking guest imports and CPU boundaries see the same cancellation.
+    pub(crate) fn is_exiting(&self) -> bool { self.exit.cancelled() }
+    pub(crate) fn exit_code(&self) -> Option<i32> { self.exit.code() }
+    /// Publish the first terminal cause under the admission lock. No
+    /// worker can be admitted after the process terminal outcome.
+    pub(crate) fn request_exit(&self, code:i32) {
+        let _guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.exit.request(code);
+        self.changed.notify_all();
+    }
+    // Keep worker admission locked while sealing the actual thread
+    // registry. A racing attachment/creation either refuses closure
+    // without changing either gate, or is rejected afterward.
+    pub(crate) fn seal_orderly(&self, threads: &crate::threads::Threads) -> Result<(),String> {
+        let state = self.state.lock().unwrap_or_else(|e|e.into_inner());
+        if state.active != 0 || !state.records.is_empty() {
+            return Err("bionic runtime still has guest workers".into());
+        }
+        threads.seal_idle()?;
+        self.exit.close();
+        Ok(())
+    }
     pub fn begin_exit(&self) -> Option<usize> {
         let mut state = self.state.lock().unwrap();
-        if state.exiting {
-            return None;
-        }
-        state.exiting = true;
-        self.native.cancel();
+        if state.cleanup_started { return None; }
+        state.cleanup_started = true;
+        self.exit.close();
         Some(state.records.len())
     }
     pub fn reap(&self, timeout: Option<Duration>) -> Option<(usize, usize)> {
         let mut state = self.state.lock().unwrap();
-        state.exiting = true;
+        state.cleanup_started = true;
+        self.exit.close();
         let busy = |s: &mut State| s.active != 0 || s.records.values().any(|r| r.join.is_none());
         if let Some(limit) = timeout {
             let (guard, wait) = self.changed.wait_timeout_while(state, limit, busy).unwrap();
@@ -199,5 +250,30 @@ impl Workers {
             self.release(handle);
         }
         Some(counts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Exit;
+    #[test]
+    fn exit_status_is_first_cause_and_zero_is_a_real_status() {
+        let exit=Exit::default();
+        assert_eq!(exit.code(),None);
+        assert!(!exit.cancelled());
+        exit.request(0);
+        exit.request(8);
+        exit.close();
+        assert_eq!(exit.code(),Some(0));
+        assert!(exit.cancelled());
+        let error=Exit::default();
+        error.request(-141);
+        error.request(0);
+        assert_eq!(error.code(),Some(-141));
+        let cleanup=Exit::default();
+        cleanup.close();
+        cleanup.request(0);
+        assert!(cleanup.cancelled());
+        assert_eq!(cleanup.code(),None);
     }
 }

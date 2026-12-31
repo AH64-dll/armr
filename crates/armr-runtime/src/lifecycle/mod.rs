@@ -1,4 +1,5 @@
 //! Guest pthread attributes and one-time initialization.
+pub(crate) mod bionic;
 pub mod sort;
 pub mod workers;
 use crate::{Call, Host, Outcome};

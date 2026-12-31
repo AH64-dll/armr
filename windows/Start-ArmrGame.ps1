@@ -66,10 +66,12 @@ if (-not $LogBase) { $LogBase = "game_$Game" }
 $rt = if ($Timeout -gt 0) { $Timeout } else { [int](Read-ManifestField $chosen.Path 'render_timeout') }
 if (-not $rt) { $rt = 600 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $repo '.runtime') | Out-Null
+# Preview and preflight are read-only. Do not erase an earlier run's
+# diagnostics or create save directories just because a game was selected.
+# LogBase names a file in .runtime, not a path.
+if ($LogBase -notmatch '^[^<>:"/\\|?*\x00-\x1f]+$') { throw 'LogBase must be a filename, not a path.' }
 $out = Join-Path $repo ".runtime\${LogBase}_run.log"
 $err = Join-Path $repo ".runtime\${LogBase}_err.log"
-Remove-Item $out, $err -Force -ErrorAction SilentlyContinue
 
 # A profile may name its own host (`exe`) and argument template (`args`), as
 # Candy Crush does; placeholders match the GUI launcher's. Otherwise the
@@ -90,9 +92,9 @@ $rootLib = Join-Path $payload (Read-ManifestField $chosen.Path 'root_lib')
 if (-not (Test-Path -LiteralPath $rootLib)) {
     throw "$($chosen.Name) is not imported. Run: windows\Import-ArmrGame.ps1 -Game $Game -Package <your .apk/.xapk>"
 }
+$data = $null
 if ($template) {
     $data = Resolve-ProfilePath (Read-ManifestField $chosen.Path 'data_dir')
-    New-Item -ItemType Directory -Force -Path $data | Out-Null
     $argLine = $template.Replace('{rootlib}', (Format-Arg $rootLib)).Replace('{payload}', (Format-Arg $payload)).
         Replace('{data}', (Format-Arg $data)).Replace('{id}', $Game).Replace('{name}', $chosen.Name).
         Replace('{localappdata}', $env:LOCALAPPDATA).Replace('{build}', $buildDir).Replace('{repo}', $repo)
@@ -106,6 +108,10 @@ Write-Host ("  args: {0}" -f $argLine)
 Write-Host ("  log : {0}" -f $out)
 
 if ($DryRun) { return }
-$p = Start-Process -FilePath $exe -ArgumentList $argLine `
+New-Item -ItemType Directory -Force -Path (Join-Path $repo '.runtime') | Out-Null
+if ($null -ne $data) { New-Item -ItemType Directory -Force -Path $data | Out-Null }
+# The host searches the working directory for games/ first; never let the
+# shell's current directory silently select a different ARMR checkout.
+$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $repo `
     -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
 Write-Output "launched PID=$($p.Id) game=$Game out=$out err=$err"

@@ -2,6 +2,8 @@
 
 
 #include <cstdio>
+#include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace isomr {
@@ -11,6 +13,28 @@ void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
 }
 
+void CopyNativeError(char* out,std::size_t capacity,const std::string& text) noexcept {
+    if(!out || !capacity) return;
+    const auto n=std::min(capacity-1,text.size());
+    std::memcpy(out,text.data(),n);
+    out[n]=0;
+}
+using Entry=int (*)(const ArmrRtRuntime*,void*,ArmrBionicOperation,char*,std::size_t);
+template<class Work>
+bool RunOwned(const ArmrRtRuntime* runtime,Entry entry,Work work,std::string* error) {
+    char message[1024]{};
+    const auto call=[](void* context,char* out,std::size_t n) -> int {
+        try {
+            std::string why;
+            if((*static_cast<Work*>(context))(&why))return 1;
+            CopyNativeError(out,n,why);
+        } catch(...) { CopyNativeError(out,n,"native Bionic operation threw"); }
+        return 0;
+    };
+    const bool ok=entry(runtime,&work,call,message,sizeof message)!=0;
+    if(!ok)SetError(error,message);
+    return ok;
+}
 }  // namespace
 
 BionicRuntime::BionicRuntime(
@@ -65,7 +89,9 @@ BionicRuntime::BionicRuntime(
                    (void)jni_.AttachCurrentThread(&ignored);
                    return false;
                }),
-      opensl_(&heap_, &address_space_, opensl_mode, &threads_) {
+      opensl_(&heap_, &address_space_, opensl_mode, &threads_, &files_),
+      aaudio_(&address_space_,&heap_,&threads_) {
+    jni_.SetMonitorCancellation([this] { return threads_.process_exit_requested(); });
     std::fprintf(stderr,
                  "ISOMR_BIONIC_RUNTIME_CTOR this=%p heap=%p space=%p "
                  "base=%llx\n",
@@ -81,14 +107,12 @@ bool BionicRuntime::Initialize(std::string* error) {
 }
 
 bool BionicRuntime::Initialize(
-    const std::vector<std::string>& fail_closed_imports,
-    std::string* error) {
-    if (initialization_attempted_) {
-        SetError(error, initialized_ ? "bionic runtime is already initialized"
-                                     : "bionic runtime initialization failed");
-        return false;
-    }
-    initialization_attempted_ = true;
+    const std::vector<std::string>& fail_closed_imports,std::string* error) {
+    return RunOwned(rust_modules_.get(),armr_rt_bionic_initialize_v1,
+        [&](std::string* why){return InitializeNative(fail_closed_imports,why);},error);
+}
+bool BionicRuntime::InitializeNative(
+    const std::vector<std::string>& fail_closed_imports,std::string* error) {
     if (!files_.configuration_valid()) {
         SetError(error, "bionic filesystem current directory is not mounted");
         return false;
@@ -100,55 +124,11 @@ bool BionicRuntime::Initialize(
         !jumps_.RegisterImports(&imports_, error) ||
         !gles_.RegisterImports(&imports_, error) ||
         !jni_.RegisterImports(&imports_, error) ||
-        !opensl_.RegisterImports(&imports_, error))
+        !opensl_.RegisterImports(&imports_, error) ||
+        !aaudio_.RegisterImports(&imports_, error) ||
+        !rust_modules_.RegisterProcessSymbols(&imports_,error))
         return false;
-    // Core libc data symbols the guest binds through undefined GLOB_DAT
-    // relocations. These are objects, not functions, so they must resolve to
-    // readable guest storage rather than the callable fail-closed code cells
-    // below (a callable cell would be dereferenced as data and fault).
-    const std::uint64_t libc_globals = heap_.Callocate(1, 0x400);
-    libc_globals_ = libc_globals;
-    if (libc_globals == 0) {
-        SetError(error, "bionic libc globals allocation failed");
-        return false;
-    }
-    // __stack_chk_guard holds the stack-protector canary: the guest loads
-    // *guard at frame entry and compares it on return. It must be a real
-    // readable word holding a nonzero value.
-    const std::uint64_t stack_chk_canary = 0x9e3779b97f4a7c15ULL;
-    if (!heap_.Write(libc_globals, &stack_chk_canary,
-                     sizeof(stack_chk_canary))) {
-        SetError(error, "bionic __stack_chk_guard write failed");
-        return false;
-    }
-    {
-        std::size_t cursor = 0x10;
-        const auto register_global =
-            [&](const char* name, std::size_t bytes) -> bool {
-                const std::uint64_t address = libc_globals + cursor;
-                cursor += (bytes + 0xf) & ~std::size_t{0xf};
-                return imports_.RegisterDataAddress(name, address, error);
-            };
-        if (!imports_.RegisterDataAddress("__stack_chk_guard", libc_globals,
-                                          error) ||
-            // Zero-initialized object storage: environ/tzname read as empty
-            // tables, optarg/opt*/__progname/in6addr_* read as null/zero.
-            !register_global("environ", sizeof(void*)) ||
-            !register_global("tzname", 2 * sizeof(void*)) ||
-            !register_global("timezone", sizeof(long)) ||
-            !register_global("daylight", sizeof(int)) ||
-            !register_global("optarg", sizeof(void*)) ||
-            !register_global("optind", sizeof(int)) ||
-            !register_global("opterr", sizeof(int)) ||
-            !register_global("optopt", sizeof(int)) ||
-            !register_global("__progname", sizeof(void*)) ||
-            !register_global("program_invocation_name", sizeof(void*)) ||
-            !register_global("program_invocation_short_name",
-                             sizeof(void*)) ||
-            !register_global("in6addr_any", 16) ||
-            !register_global("in6addr_loopback", 16))
-            return false;
-    }
+    // The Rust catalog owns the Android LP64 data objects.
     for (const std::string& name : fail_closed_imports) {
         if (imports_.Contains(name)) continue;
         // _ZTH<name> symbols are undefined-weak thread_local init helpers.
@@ -200,39 +180,23 @@ bool BionicRuntime::Initialize(
         !gles_.ResolveVaoTrampolines(&imports_, error) ||
         !jni_.Initialize(imports_, error))
         return false;
-    initialized_ = true;
     return true;
 }
 
-bool BionicRuntime::AttachModules(Elf64ModuleSet* modules,
-                                  std::string* error) {
-    const bool shutdown_in_progress =
-        shutdown_stage_ != ShutdownStage::kOpenSl &&
-        shutdown_stage_ != ShutdownStage::kComplete;
-    if (!initialized_ || shutdown_ || shutdown_in_progress) {
-        if (shutdown_in_progress) {
-            SetError(error, "bionic runtime shutdown is in progress");
-            return false;
-        }
-        SetError(error, "bionic runtime is not initialized");
-        return false;
-    }
+bool BionicRuntime::AttachModules(Elf64ModuleSet* modules, std::string* error) {
+    return RunOwned(rust_modules_.get(),armr_rt_bionic_live_v1,
+        [&](std::string* why){return AttachModulesNative(modules,why);},error);
+}
+bool BionicRuntime::AttachModulesNative(Elf64ModuleSet* modules, std::string* error) {
     if (!address_space_.AttachModules(modules, error)) return false;
     return dynamic_loader_.AttachModules(modules, error);
 }
 
 bool BionicRuntime::AttachCurrentThread(std::string* error) {
-    const bool shutdown_in_progress =
-        shutdown_stage_ != ShutdownStage::kOpenSl &&
-        shutdown_stage_ != ShutdownStage::kComplete;
-    if (!initialized_ || shutdown_ || shutdown_in_progress) {
-        if (shutdown_in_progress) {
-            SetError(error, "bionic runtime shutdown is in progress");
-            return false;
-        }
-        SetError(error, "bionic runtime is not initialized");
-        return false;
-    }
+    return RunOwned(rust_modules_.get(),armr_rt_bionic_live_v1,
+        [&](std::string* why){return AttachCurrentThreadNative(why);},error);
+}
+bool BionicRuntime::AttachCurrentThreadNative(std::string* error) {
     if (!thread_state_.AttachCurrentThread(error)) return false;
     if (!time_.AttachCurrentThread(error)) {
         std::string ignored;
@@ -247,17 +211,10 @@ bool BionicRuntime::AttachCurrentThread(std::string* error) {
 }
 
 bool BionicRuntime::DetachCurrentThread(std::string* error) {
-    const bool shutdown_in_progress =
-        shutdown_stage_ != ShutdownStage::kOpenSl &&
-        shutdown_stage_ != ShutdownStage::kComplete;
-    if (!initialized_ || shutdown_ || shutdown_in_progress) {
-        if (shutdown_in_progress) {
-            SetError(error, "bionic runtime shutdown is in progress");
-            return false;
-        }
-        SetError(error, "bionic runtime is not initialized");
-        return false;
-    }
+    return RunOwned(rust_modules_.get(),armr_rt_bionic_live_v1,
+        [&](std::string* why){return DetachCurrentThreadNative(why);},error);
+}
+bool BionicRuntime::DetachCurrentThreadNative(std::string* error) {
     if (tls_.current_thread_destructor_count() != 0) {
         SetError(error,
                  "current thread has pending guest TLS destructors");
@@ -277,102 +234,33 @@ bool BionicRuntime::DetachCurrentThread(std::string* error) {
     return false;
 }
 
+bool BionicRuntime::RunShutdownStage(std::uint32_t stage,std::string* error) {
+    switch(stage) {
+    case ARMR_BIONIC_AUDIO: aaudio_.Shutdown();return opensl_.Shutdown(error);
+    case ARMR_BIONIC_JUMPS:return jumps_.Shutdown(error);
+    case ARMR_BIONIC_TIME:return time_.Shutdown(error);
+    case ARMR_BIONIC_SYNC:return sync_.Shutdown(error);
+    case ARMR_BIONIC_MODULES:return rust_modules_.Shutdown(error);
+    case ARMR_BIONIC_JNI:return jni_.Shutdown(error);
+    case ARMR_BIONIC_GLES:return gles_.Shutdown(error);
+    case ARMR_BIONIC_DYNAMIC_LOADER:return dynamic_loader_.Shutdown(error);
+    case ARMR_BIONIC_PROCESS_SYMBOLS:return rust_modules_.ReleaseProcessSymbols(error);
+    default:SetError(error,"unknown native Bionic resource stage");return false;
+    }
+}
 bool BionicRuntime::Shutdown(std::string* error) {
-    if (!initialized_ || shutdown_) {
-        SetError(error, shutdown_ ? "bionic runtime is already shut down"
-                                  : "bionic runtime is not initialized");
-        return false;
-    }
-    // A guest _exit leaves per-thread records and cleanup state behind by
-    // definition; the ownership gate only applies to an orderly shutdown.
-    const bool guest_process_exit = threads_.process_exit_requested();
-    if (shutdown_stage_ == ShutdownStage::kOpenSl && !guest_process_exit &&
-        (threads_.thread_count() != 0 || threads_.active_count() != 0 ||
-         thread_state_.CurrentErrnoAddress() || rust_modules_.finalizer_count() != 0 ||
-         dynamic_loader_.handle_count() != 0 || time_.result_count() != 0 ||
-         files_.open_directory_count() != 0)) {
-        SetError(error,
-                 "bionic runtime ownership remains: threads=" +
-                     std::to_string(threads_.thread_count()) +
-                     " active=" + std::to_string(threads_.active_count()) +
-                     " attached=" +
-                     std::to_string(
-                         thread_state_.CurrentErrnoAddress().has_value()) +
-                     " time-results=" +
-                     std::to_string(time_.result_count()) +
-                     " directories=" +
-                     std::to_string(files_.open_directory_count()) +
-                     " finalizers=" + std::to_string(rust_modules_.finalizer_count()) +
-                     " dl-handles=" +
-                     std::to_string(dynamic_loader_.handle_count()));
-        return false;
-    }
-    const auto run_stage =
-        [&](ShutdownStage stage, bool ok) {
-            if (ok || !guest_process_exit) return ok;
-            // A worker abandoned by _exit can leave per-subsystem residue
-            // that the orderly guards reject. The process is ending, so
-            // report the residue and continue tearing down.
-            std::fprintf(stderr,
-                         "ISOMR_PROCESS_EXIT_RESIDUE stage=%d error=%s\n",
-                         static_cast<int>(stage),
-                         error != nullptr ? error->c_str() : "");
-            if (error != nullptr) error->clear();
-            return true;
-        };
-    for (;;) {
-        switch (shutdown_stage_) {
-        case ShutdownStage::kOpenSl:
-            if (!run_stage(shutdown_stage_, opensl_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kJumps;
-            break;
-        case ShutdownStage::kJumps:
-            if (!run_stage(shutdown_stage_, jumps_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kTime;
-            break;
-        case ShutdownStage::kTime:
-            if (!run_stage(shutdown_stage_, time_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kSync;
-            break;
-        case ShutdownStage::kSync:
-            if (!run_stage(shutdown_stage_, sync_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kRustModules;
-            break;
-        case ShutdownStage::kRustModules:
-            if (!run_stage(shutdown_stage_, rust_modules_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kJni;
-            break;
-        case ShutdownStage::kJni:
-            if (!run_stage(shutdown_stage_, jni_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kGles;
-            break;
-        case ShutdownStage::kGles:
-            if (!run_stage(shutdown_stage_, gles_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kDynamicLoader;
-            break;
-        case ShutdownStage::kDynamicLoader:
-            if (!run_stage(shutdown_stage_, dynamic_loader_.Shutdown(error)))
-                return false;
-            shutdown_stage_ = ShutdownStage::kComplete;
-            break;
-        case ShutdownStage::kComplete:
-            if (libc_globals_ != 0) {
-                if (!run_stage(shutdown_stage_,
-                               heap_.Release(libc_globals_, error)))
-                    return false;
-                libc_globals_ = 0;
-            }
-            shutdown_ = true;
-            return true;
-        }
-    }
+    char message[1024]{};
+    const auto stage=[](void* raw,std::uint32_t id,char* out,std::size_t n)->int{
+        try {
+            std::string why;
+            if(static_cast<BionicRuntime*>(raw)->RunShutdownStage(id,&why))return 1;
+            CopyNativeError(out,n,why);
+        } catch(...) { CopyNativeError(out,n,"native Bionic shutdown stage threw"); }
+        return 0;
+    };
+    const bool ok=armr_rt_bionic_shutdown_v1(rust_modules_.get(),this,stage,message,sizeof message)!=0;
+    if(!ok)SetError(error,message);
+    return ok;
 }
 
 }  // namespace isomr

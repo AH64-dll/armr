@@ -141,6 +141,16 @@ impl State {
             u64::MAX => services.resolve(name),
             _ => match &self.handles.get(&p).ok_or("dlsym handle is not owned")?.0 {
                 Scope::Global => self.global(tid, name, services),
+                // Declaration of a system SONAME is not an open-ended symbol
+                // namespace. For the new ES3 alias intersect the API-24 NDK
+                // guest stub exports with the actually registered bridges.
+                Scope::System(lib) if lib == "libGLESv3.so" => {
+                    include_bytes!("dl_gles3_symbols.txt")
+                        .split(|&b| b == b'\n')
+                        .any(|entry| !entry.is_empty() && entry == name)
+                        .then(|| services.resolve(name))
+                        .flatten()
+                }
                 Scope::System(_) => services.resolve(name),
                 Scope::Guest(base) => self
                     .records

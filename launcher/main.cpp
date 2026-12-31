@@ -4,9 +4,8 @@
 // the profile's probe as `<exe> --game <id> ...`, and streams the child's
 // stdout/stderr into a realtime log view inside the same window.
 //
-// Replaces the WPF Armr-Launcher.ps1: the log is no longer a TextBox pumped by
-// PowerShell events; two reader threads drain the child pipes directly into a
-// bounded ring buffer rendered every frame, so output appears as it is emitted.
+// The native UI uses Rust-owned child supervision shared with the CLI.
+// It polls bounded log chunks; no independent Win32 spawn/pipe lifetimes.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -18,17 +17,14 @@
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
+#include "profile_model.h"
 
-#include <atomic>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
-#include <fstream>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #pragma comment(lib, "d3d11.lib")
@@ -96,178 +92,7 @@ void ResizeSwapchain() {
 
 // ------------------------------------------------------------- profiles ----
 
-struct GameProfile {
-    std::string id;
-    std::string name;
-    std::string desc;
-    std::string driver;
-    std::string exe = "ArmrCtrEntryProbe.exe";
-    // Optional full argument template for probes that do not use the generic
-    // `--game <id>` form (e.g. Candy's positional ArmrCandyEntryProbe). When
-    // non-empty it is authoritative; placeholders {id} {name} {rootlib}
-    // {payload} {data} {repo} {build} {localappdata} are expanded at launch.
-    std::string args;
-    std::string payload_dir;
-    std::string data_dir;
-    std::string root_lib;
-    std::uint64_t render_timeout = 600;
-    bool staged = false;
-    // Resolved absolute host paths (placeholder-expanded), filled at load.
-    std::wstring payload_abs, data_abs, rootlib_abs;
-};
-
-std::string Trim(std::string v) {
-    const auto ws = [](unsigned char c) { return std::isspace(c) != 0; };
-    v.erase(v.begin(),
-            std::find_if(v.begin(), v.end(),
-                         [&](unsigned char c) { return !ws(c); }));
-    v.erase(std::find_if(v.rbegin(), v.rend(),
-                         [&](unsigned char c) { return !ws(c); })
-                .base(),
-            v.end());
-    return v;
-}
-
-std::wstring ToWide(const std::string& s) {
-    std::wstring w;
-    w.reserve(s.size());
-    for (char c : s) w.push_back(static_cast<wchar_t>(c));
-    return w;
-}
-
-bool PathExists(const std::wstring& p) {
-    return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
-}
-
-// Walk up from the executable directory then the cwd looking for `games/`.
-// Returns the repository root with a trailing backslash, or empty.
-std::wstring FindRepoRoot() {
-    wchar_t exe_dir[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
-    wchar_t cwd[MAX_PATH] = {};
-    GetCurrentDirectoryW(MAX_PATH, cwd);
-    for (int start = 0; start < 2; ++start) {
-        std::wstring dir =
-            start == 0 ? std::wstring(exe_dir) : std::wstring(cwd);
-        for (;;) {
-            const std::size_t slash = dir.find_last_of(L"\\/");
-            if (slash == std::wstring::npos) break;
-            dir = dir.substr(0, slash);
-            while (dir.size() > 3 && dir.back() == L'\\') dir.pop_back();
-            if (dir.size() > 3 && PathExists(dir + L"\\games"))
-                return dir + L"\\";
-            if (dir.size() <= 3) break;
-        }
-    }
-    return std::wstring();
-}
-
-// ---- placeholder + path resolution for profiles ----
-
-std::wstring GetLocalAppData() {
-    wchar_t buf[MAX_PATH] = {};
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-    return n ? std::wstring(buf, n) : std::wstring();
-}
-
-std::wstring BuildDir(const std::wstring& repo) {
-    return repo + L"native-runtime\\win\\build\\aarch64\\";
-}
-
-void ReplaceAll(std::wstring& s, const wchar_t* key, const std::wstring& val) {
-    std::wstring k = key;
-    for (std::size_t pos = 0; (pos = s.find(k, pos)) != std::wstring::npos;
-         pos += val.size())
-        s.replace(pos, k.size(), val);
-}
-
-// Expand {localappdata}/{repo}/{build} then make the result absolute against
-// the repo root if it is still relative. Returns a normalized (backslash) path.
-std::wstring ResolveDir(std::wstring p, const std::wstring& repo) {
-    ReplaceAll(p, L"{localappdata}", GetLocalAppData());
-    ReplaceAll(p, L"{repo}", repo);
-    ReplaceAll(p, L"{build}", BuildDir(repo));
-    std::replace(p.begin(), p.end(), L'/', L'\\');
-    bool abs = p.find(L':') != std::wstring::npos || p.rfind(L"\\\\", 0) == 0;
-    if (!abs) {
-        while (!p.empty() && p.front() == L'\\') p.erase(p.begin());
-        p = repo + p;
-    }
-    return p;
-}
-
-std::wstring QuoteIfSpaced(const std::wstring& p) {
-    return p.find(L' ') != std::wstring::npos ? (L"\"" + p + L"\"") : p;
-}
-
-// Expand every placeholder in a profile `args` template using the resolved
-// absolute paths. {rootlib}/{payload}/{data} are quoted when they contain
-// spaces so the child parses them as single argv entries.
-std::wstring ExpandArgs(std::wstring s, const GameProfile& g,
-                        const std::wstring& repo) {
-    ReplaceAll(s, L"{rootlib}", QuoteIfSpaced(g.rootlib_abs));
-    ReplaceAll(s, L"{payload}", QuoteIfSpaced(g.payload_abs));
-    ReplaceAll(s, L"{data}", QuoteIfSpaced(g.data_abs));
-    ReplaceAll(s, L"{id}", ToWide(g.id));
-    ReplaceAll(s, L"{name}", ToWide(g.name));
-    ReplaceAll(s, L"{localappdata}", GetLocalAppData());
-    ReplaceAll(s, L"{build}", BuildDir(repo));
-    ReplaceAll(s, L"{repo}", repo);
-    return s;
-}
-
-std::vector<GameProfile> LoadProfiles(const std::wstring& repo) {
-    std::vector<GameProfile> games;
-    const std::wstring games_dir = repo + L"games\\";
-    WIN32_FIND_DATAW fd{};
-    HANDLE find = FindFirstFileW((games_dir + L"*.profile").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) return games;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        std::ifstream in(games_dir + fd.cFileName);
-        GameProfile g;
-        std::string line;
-        while (std::getline(in, line)) {
-            const auto hash = line.find('#');
-            if (hash != std::string::npos) line.erase(hash);
-            const std::string t = Trim(line);
-            const auto eq = t.find('=');
-            if (t.empty() || eq == std::string::npos) continue;
-            const std::string k = Trim(t.substr(0, eq));
-            const std::string v = Trim(t.substr(eq + 1));
-            if (k == "id") g.id = v;
-            else if (k == "name") g.name = v;
-            else if (k == "desc") g.desc = v;
-            else if (k == "driver") g.driver = v;
-            else if (k == "exe") g.exe = v;
-            else if (k == "args") g.args = v;
-            else if (k == "payload_dir") g.payload_dir = v;
-            else if (k == "data_dir") g.data_dir = v;
-            else if (k == "root_lib") g.root_lib = v;
-            else if (k == "render_timeout") {
-                try { g.render_timeout = std::stoull(v); }
-                catch (...) {}
-            }
-        }
-        if (g.id.empty() || g.payload_dir.empty() || g.root_lib.empty())
-            continue;
-        if (g.name.empty()) g.name = g.id;
-        // Resolve payload/data/root-lib to absolute host paths (expanding
-        // {localappdata}/{repo}/{build}); default data dir is a sibling `data`.
-        g.payload_abs = ResolveDir(ToWide(g.payload_dir), repo);
-        std::wstring data_dir = g.data_dir.empty()
-                                    ? ToWide(g.payload_dir) + L"/../data"
-                                    : ToWide(g.data_dir);
-        g.data_abs = ResolveDir(data_dir, repo);
-        std::wstring rl = ToWide(g.root_lib);
-        std::replace(rl.begin(), rl.end(), L'/', L'\\');
-        g.rootlib_abs = g.payload_abs + L"\\" + rl;
-        g.staged = PathExists(g.rootlib_abs);
-        games.push_back(std::move(g));
-    } while (FindNextFileW(find, &fd) != 0);
-    FindClose(find);
-    return games;
-}
+using GameProfile = armr_launcher::Profile;
 
 // ------------------------------------------------------------ log buffer ---
 
@@ -278,139 +103,78 @@ struct LogLine {
 
 struct LogBuffer {
     void Push(std::string line, bool err) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        constexpr std::size_t kMaxLine = 4096;
+        if (line.size() > kMaxLine) {
+            line.resize(kMaxLine);
+            line += " [clipped]";
+        }
+        bytes_ += line.size();
         lines_.push_back({std::move(line), err});
-        if (lines_.size() > kMax) lines_.pop_front();
+        while (lines_.size() > kMaxLines || bytes_ > kMaxBytes) {
+            bytes_ -= lines_.front().text.size();
+            lines_.pop_front();
+        }
         ++version_;
     }
     void Clear() {
-        std::lock_guard<std::mutex> lock(mutex_);
         lines_.clear();
+        bytes_ = 0;
+        ++version_;
     }
-    std::uint64_t Version() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return version_;
-    }
+    std::uint64_t Version() const { return version_; }
     template <typename F> void ForEach(F&& fn) const {
-        std::lock_guard<std::mutex> lock(mutex_);
         for (const LogLine& l : lines_) fn(l);
     }
 
-    static constexpr std::size_t kMax = 20000;
-    mutable std::mutex mutex_;
+    static constexpr std::size_t kMaxLines = 2000;
+    static constexpr std::size_t kMaxBytes = 2 * 1024 * 1024;
     std::deque<LogLine> lines_;
+    std::size_t bytes_ = 0;
     std::uint64_t version_ = 0;
 };
 
-// ----------------------------------------------------------- child proc ----
-
+// The native UI owns an opaque Rust session, not raw process handles or pipe
+// reader threads. The CLI can observe/stop this same recorded host.
 struct ChildProcess {
-    bool Launch(const std::wstring& exe, const std::wstring& args,
-                const std::wstring& cwd, LogBuffer* log) {
-        if (running_) return false;
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE out_r = nullptr, out_w = nullptr;
-        HANDLE err_r = nullptr, err_w = nullptr;
-        if (!CreatePipe(&out_r, &out_w, &sa, 0) ||
-            !CreatePipe(&err_r, &err_w, &sa, 0))
-            return false;
-        // Keep the parent's read ends local; only the write ends are inherited.
-        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
-
-        std::wstring cmd = L"\"" + exe + L"\" " + args;
-        std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
-        cmd_buf.push_back(L'\0');
-
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdOutput = out_w;
-        si.hStdError = err_w;
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        PROCESS_INFORMATION pi{};
-        const BOOL ok = CreateProcessW(
-            exe.c_str(), cmd_buf.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi);
-        CloseHandle(out_w);
-        CloseHandle(err_w);
-        if (!ok) {
-            CloseHandle(out_r);
-            CloseHandle(err_r);
-            return false;
-        }
-        proc_ = pi.hProcess;
-        CloseHandle(pi.hThread);
-        running_ = true;
-        log_ = log;
-        exit_code_ = 0;
-        have_exit_ = false;
-        t_out_ = std::thread(&ChildProcess::Drain, this, out_r, false);
-        t_err_ = std::thread(&ChildProcess::Drain, this, err_r, true);
-        return true;
+    bool Launch(const std::string& root, const std::string& id,
+                const char* timeout, const char* extra,
+                std::string& error) {
+        if (running_) { error = "A game is already running."; return false; }
+        session_.Reset();
+        poll_error_.clear();
+        running_ = session_.Start(root, id, timeout, extra, error);
+        return running_;
     }
 
-    void Drain(HANDLE pipe, bool err) {
-        std::string pending;
-        char buf[4096];
-        for (;;) {
-            DWORD n = 0;
-            if (!ReadFile(pipe, buf, sizeof(buf), &n, nullptr) || n == 0)
-                break;
-            pending.append(buf, n);
-            for (;;) {
-                const auto nl = pending.find('\n');
-                if (nl == std::string::npos) break;
-                std::string line = pending.substr(0, nl);
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                pending.erase(0, nl + 1);
-                log_->Push(std::move(line), err);
+    bool Stop(std::string& error) {
+        return running_ && session_.Stop(error);
+    }
+
+    void Poll(LogBuffer* log, std::string& status) {
+        if (!running_) return;
+        armr_launcher::SessionPoll result;
+        std::string error;
+        if (!session_.Poll(result, error)) {
+            if (error != poll_error_) {
+                log->Push("ERROR: " + error, true);
+                poll_error_ = error;
             }
+            return;
         }
-        if (!pending.empty()) {
-            if (pending.back() == '\r') pending.pop_back();
-            log_->Push(std::move(pending), err);
+        poll_error_.clear();
+        for (auto& line : result.lines) log->Push(std::move(line.text), line.error);
+        if (!result.running) {
+            running_ = false;
+            status = "Game exited (code " + std::to_string(result.exit_code) + ").";
+            log->Push(status, result.exit_code != 0);
+            session_.Reset();
         }
-        CloseHandle(pipe);
     }
-
-    void Stop() {
-        if (proc_ != nullptr) TerminateProcess(proc_, 1);
-    }
-
-    // Reap after exit: waits the readers so their final pushes land.
-    void Poll(LogBuffer* log) {
-        if (!running_ || proc_ == nullptr) return;
-        if (WaitForSingleObject(proc_, 0) != WAIT_OBJECT_0) return;
-        GetExitCodeProcess(proc_, &exit_code_);
-        have_exit_ = true;
-        if (t_out_.joinable()) t_out_.join();
-        if (t_err_.joinable()) t_err_.join();
-        CloseHandle(proc_);
-        proc_ = nullptr;
-        running_ = false;
-        char tail[80];
-        std::snprintf(tail, sizeof(tail),
-                      "--- process exited (code %lu) ---",
-                      static_cast<unsigned long>(exit_code_));
-        log->Push(tail, true);
-    }
-
-    ~ChildProcess() {
-        Stop();
-        if (t_out_.joinable()) t_out_.join();
-        if (t_err_.joinable()) t_err_.join();
-        if (proc_ != nullptr) CloseHandle(proc_);
-    }
-
-    std::atomic<bool> running_{false};
-    bool have_exit_ = false;
-    DWORD exit_code_ = 0;
+    bool running_ = false;
 
 private:
-    HANDLE proc_ = nullptr;
-    LogBuffer* log_ = nullptr;
-    std::thread t_out_, t_err_;
+    armr_launcher::Session session_;
+    std::string poll_error_;
 };
 
 // ------------------------------------------------------------ win32 glue ---
@@ -510,18 +274,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
 
-    const std::wstring repo = FindRepoRoot();
-    std::vector<GameProfile> games =
-        repo.empty() ? std::vector<GameProfile>{}
-                     : LoadProfiles(repo + L"");
-    std::string status =
-        repo.empty() ? "games/ directory not found — run from the repo"
-                     : "Ready.";
+    armr_launcher::Library library;
+    std::string error;
+    const bool have_library = armr_launcher::ReadLibrary(library, error);
+    auto& games = library.games;
+    std::string status = have_library ? "Ready." : error;
     int selected = games.empty() ? -1 : 0;
     char timeout_buf[32] = {};
     char args_buf[512] = {};
     bool autoscroll = true;
     LogBuffer log;
+    for (const auto& diagnostic : library.diagnostics) log.Push(diagnostic, true);
     ChildProcess child;
     std::uint64_t last_log_version = 0;
 
@@ -540,7 +303,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         }
         if (done) break;
         ResizeSwapchain();
-        child.Poll(&log);
+        child.Poll(&log, status);
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -648,7 +411,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                                   ImGui::GetStyle().ItemInnerSpacing.x + 4.0f));
         ImGui::InputText("Extra probe args", args_buf, sizeof(args_buf));
 
-        const bool running = child.running_.load();
+        const bool running = child.running_;
         ImGui::BeginDisabled(running || g == nullptr || !g->staged);
         if (ImGui::Button("Launch", ImVec2(120, 30))) {
             log.Clear();
@@ -656,47 +419,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             // effect on the next launch without restarting the launcher;
             // `games` is otherwise the startup snapshot.
             const std::string want_id = g->id;
-            games = LoadProfiles(repo + L"");
-            g = nullptr;
-            selected = -1;
-            for (int index = 0; index < (int)games.size(); ++index) {
-                if (games[index].id == want_id) {
-                    selected = index;
-                    g = &games[index];
-                    break;
-                }
-            }
-            if (g == nullptr) {
-                status = "Profile removed: " + want_id;
-                log.Push("ERROR: profile not found after reload: " + want_id,
-                         true);
+            std::string why;
+            if (!armr_launcher::ReadLibrary(library, why)) {
+                status = why;
+                log.Push("ERROR: " + why, true);
             } else {
-                std::wstring exe = repo + L"native-runtime\\win\\build\\aarch64\\" +
-                                   ToWide(g->exe);
-                std::wstring args;
-                if (!g->args.empty()) {
-                    // Dedicated-probe profile: the `args` template is authoritative
-                    // (e.g. Candy's positional ArmrCandyEntryProbe invocation).
-                    args = ExpandArgs(ToWide(g->args), *g, repo);
-                } else {
-                    args = L"--game " + ToWide(g->id) +
-                           L" native-render-timeout=" + ToWide(timeout_buf);
-                    if (args_buf[0] != '\0') args += L" " + ToWide(args_buf);
+                for (const auto& diagnostic : library.diagnostics)
+                    log.Push(diagnostic, true);
+                g = nullptr;
+                selected = -1;
+                for (int index = 0; index < static_cast<int>(games.size()); ++index) {
+                    if (games[index].id == want_id) {
+                        selected = index;
+                        g = &games[index];
+                        break;
+                    }
                 }
-                // The probe mounts the data dir; make sure it exists.
-                if (!g->data_abs.empty())
-                    CreateDirectoryW(g->data_abs.c_str(), nullptr);
-                if (!PathExists(exe)) {
-                    status = "Probe not built: " + g->exe;
-                    log.Push("ERROR: probe not built: " + g->exe, true);
-                } else if (child.Launch(exe, args, repo, &log)) {
-                    status = "Running " + g->id + " ...";
-                    log.Push("--- launching " + g->id + " via " + g->exe +
-                                 " ---",
-                             false);
+                if (g == nullptr) {
+                    status = "Profile removed or invalid: " + want_id;
+                    log.Push("ERROR: " + status, true);
                 } else {
-                    status = "Launch failed (CreateProcess).";
-                    log.Push("ERROR: CreateProcess failed", true);
+                    if (child.Launch(library.root, g->id, timeout_buf, args_buf, why)) {
+                        status = "Running " + g->id + " ...";
+                        log.Push("--- launching " + g->id + " via " + g->exe +
+                                 " ---", false);
+                    } else {
+                        status = why;
+                        log.Push("ERROR: " + why, true);
+                    }
                 }
             }
         }
@@ -704,8 +454,33 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         ImGui::SameLine();
         ImGui::BeginDisabled(!running);
         if (ImGui::Button("Stop", ImVec2(90, 30))) {
-            child.Stop();
-            status = "Stopping...";
+            std::string why;
+            if (child.Stop(why)) status = "Stopping...";
+            else {
+                status = why.empty() ? "Game is not running." : why;
+                log.Push(status, true);
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(running);
+        if (ImGui::Button("Refresh games")) {
+            const std::string old_id = g ? g->id : std::string();
+            std::string why;
+            if (armr_launcher::ReadLibrary(library, why)) {
+                selected = games.empty() ? -1 : 0;
+                for (int index = 0; index < static_cast<int>(games.size()); ++index)
+                    if (games[index].id == old_id) selected = index;
+                if (selected >= 0)
+                    std::snprintf(timeout_buf, sizeof(timeout_buf), "%llu",
+                        static_cast<unsigned long long>(games[selected].render_timeout));
+                for (const auto& diagnostic : library.diagnostics)
+                    log.Push(diagnostic, true);
+                status = "Games refreshed.";
+            } else {
+                status = why;
+                log.Push("ERROR: " + why, true);
+            }
         }
         ImGui::EndDisabled();
         ImGui::SameLine();

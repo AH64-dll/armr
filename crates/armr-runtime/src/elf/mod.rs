@@ -1,5 +1,10 @@
 //! Live Android ELF images. armr-elf checks the file and computes relocations
 //! before any image becomes visible. Guest addresses never become host pointers.
+// Keep the versioned ELF allowlist and optional host helper in lockstep.
+#[path = "../../../armr-audio-host/src/aaudio/exports.rs"]
+mod aaudio_exports;
+mod session_mapping;
+pub(crate) use session_mapping::SessionMapping;
 use armr_elf::{LoadPlan, Segment, VersionRequirement, EXECUTE, READ, WRITE};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -194,6 +199,7 @@ struct Snapshot {
 }
 #[derive(Default)]
 pub struct Graph {
+    lifetime: session_mapping::Lifetime,
     pub order: Vec<Arc<Image>>,
     pub root: Option<Arc<Image>>,
     pub allowed: BTreeSet<String>,
@@ -229,6 +235,24 @@ impl Resolver for Dependencies<'_> {
             let library = std::str::from_utf8(req.library).ok()?;
             if let Some(m) = self.graph.find(library) {
                 return m.versions.get(symbol)?.get(req.version).copied();
+            }
+            if symbol.starts_with(b"AParcel_") || symbol.starts_with(b"AStatus_") {
+                return if library=="libbinder_ndk.so" && self.graph.used.contains(library) &&
+                    crate::binder_parcel::version(symbol)==Some(req.version) {
+                    (self.host)(symbol)
+                }else{None};
+            }
+            if symbol.starts_with(b"AAudio") {
+                if library == "libaaudio.so"
+                    && req.version == b"LIBAAUDIO"
+                    && self.graph.used.contains(library)
+                    && aaudio_exports::IMPORTS
+                        .iter()
+                        .any(|(_, n)| n.to_bytes() == symbol)
+                {
+                    return (self.host)(symbol);
+                }
+                return None;
             }
             // NDK libc, libm and libdl expose the LIBC symbol version.
             if self.graph.used.contains(library)
@@ -403,6 +427,36 @@ mod tests {
         assert!(!m.read(u64::MAX, &mut bytes, false));
     }
     #[test]
+    fn session_cache_checks_range_permissions_lifetime_and_live_bytes() {
+        let base=0x10000;
+        let old=image(base);
+        let graph=RwLock::new(Graph {order:vec![old.clone()],root:Some(old.clone()),..Graph::default()});
+        let mut cache=SessionMapping::default();
+        let writable=base+4096;
+        let mut b=[0;4];
+        assert!(cache.write(&graph,writable,&[1,2,3,4]));
+        assert!(old.write(writable,&[7,8,9,10]));
+        assert!(cache.read(&graph,writable,&mut b)); assert_eq!(b,[7,8,9,10]);
+        assert!(!cache.write(&graph,writable-1,&[5,6]));
+        assert!(!cache.write(&graph,base,&[9]));
+        assert!(!cache.read(&graph,u64::MAX-1,&mut b));
+        // A future session reusing the base must not see the retired bytes.
+        let replacement=image(base);
+        *graph.write().unwrap()=Graph{order:vec![replacement.clone()],root:Some(replacement.clone()),..Graph::default()};
+        assert!(cache.read(&graph,writable,&mut b));assert_eq!(b,[0;4]);
+        assert!(cache.write(&graph,writable,&[5;4]));
+        assert!(old.read(writable,&mut b,false));assert_eq!(b,[7,8,9,10]);
+        // Uncommitted dynamic libraries may be used only via the original
+        // checked route: never pin them before link/load interactions commit.
+        let extra=image(base+STRIDE);
+        {let mut g=graph.write().unwrap();g.order.push(extra.clone());
+         g.pending=Some(Snapshot {count:1,next:base+STRIDE,used:BTreeSet::new()});}
+        assert!(!cache.read(&graph,extra.base+4096,&mut b));
+        graph.write().unwrap().finish(&[extra.base],false).unwrap();
+        assert!(!cache.write(&graph,extra.base+4096,&[0]));
+    }
+
+    #[test]
     fn transaction_mismatch_keeps_pending_load_until_rollback() {
         let root = image(STRIDE);
         let mut g = Graph {
@@ -425,6 +479,68 @@ mod tests {
         assert!(g.used.is_empty());
         assert_eq!(g.next, 2 * STRIDE);
     }
+    #[test]
+    fn aaudio_versions_require_the_exact_used_provider_and_registered_symbol() {
+        let mut graph = Graph::default();
+        let mut resolve = |_: &[u8]| Some(42);
+        let lookup =
+            |g: &mut Graph, host: &mut HostResolve, name: &[u8], library: &[u8], version: &[u8]| {
+                Dependencies { graph: g, host }
+                    .resolve(name, Some(VersionRequirement { library, version }))
+            };
+        assert_eq!(
+            lookup(
+                &mut graph,
+                &mut resolve,
+                b"AAudioStream_write",
+                b"libaaudio.so",
+                b"LIBAAUDIO"
+            ),
+            None
+        );
+        for lib in ["libaaudio.so", "libc.so", "libother.so"] {
+            graph.used.insert(lib.to_owned());
+        }
+        for (name, lib, version, accepted) in [
+            (
+                &b"AAudioStream_write"[..],
+                &b"libaaudio.so"[..],
+                &b"LIBAAUDIO"[..],
+                true,
+            ),
+            (
+                b"AAudioStream_write",
+                b"libaaudio.so",
+                b"LIBAAUDIO_PRIVATE",
+                false,
+            ),
+            (b"AAudioStream_write", b"libother.so", b"LIBAAUDIO", false),
+            (b"AAudioStream_write", b"libc.so", b"LIBC", false),
+            (
+                b"AAudioStream_internalExperimental",
+                b"libaaudio.so",
+                b"LIBAAUDIO",
+                false,
+            ),
+            (b"malloc", b"libaaudio.so", b"LIBAAUDIO", false),
+        ] {
+            assert_eq!(
+                lookup(&mut graph, &mut resolve, name, lib, version),
+                accepted.then_some(42)
+            );
+        }
+        assert_eq!(
+            lookup(
+                &mut graph,
+                &mut |_| None,
+                b"AAudioStream_write",
+                b"libaaudio.so",
+                b"LIBAAUDIO"
+            ),
+            None
+        );
+    }
+
     #[test]
     fn dependencies_must_be_single_filenames() {
         for name in [

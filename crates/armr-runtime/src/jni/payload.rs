@@ -3,19 +3,68 @@
 use super::handles::{Entry, Handles, GLOBAL_OBJECT, LOCAL_OBJECT};
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub struct Payload {
     pub method: u64,
     pub name: Box<[u8]>,
 }
 #[derive(Default)]
 pub struct Store {
+    pub(crate) audio_tracks: super::audio_track::Tracks,
+    pub(crate) geometry_values: HashMap<u64, super::value_geometry::Value>,
+    pub(crate) direct: HashMap<u64, super::direct::Buffer>,
+    pub(crate) assets: super::assets::State,
     pub strings: super::strings::Copies,
     pub events: HashMap<u64, super::motion_event::Event>,
+    pub(crate) intent_data: super::intent_data::OwnedData,
+    pub(crate) intent_filters: super::intent_filter::Filters,
+    pub(crate) bundles: std::sync::Mutex<super::bundle::Bundles>,
     pub preferences: std::sync::Mutex<super::preferences::Preferences>,
+    /// Per-VM launch identity, never a host account or a global default.
+    pub(super) package: super::context_dir::Package,
+    pub(crate) manifest: super::package_info::ManifestCache,
+    pub(crate) resources: super::resources::ResourceCache,
+    /// Actual logical display geometry, scoped to an active VM owner, never
+    /// desktop monitor dimensions or a guest-selected EGL backbuffer size.
+    pub(super) resource_viewport: Option<(u32, u32)>,
+    pub(crate) dex_metadata: super::dex_types::DexCache,
+    /// Finite local singleton identities and one current Thread per live
+    /// attachment; handles are independently allocated/pinned JNI aliases.
+    pub(crate) static_objects: HashMap<&'static str, u64>,
+    pub(crate) current_threads: HashMap<u64, u64>,
     pub handles: Handles<Payload>,
     values: HashMap<u64, Vec<u8>>,
 }
 impl Store {
+    pub(crate) fn set_resource_viewport(&mut self, width: u32, height: u32) -> bool {
+        if (width, height) == (0, 0) {
+            self.resource_viewport = None;
+            return true;
+        }
+        if crate::configuration_abi::orientation(width, height).is_none() {
+            return false;
+        };
+        if self.package.name().is_none() {
+            return false;
+        }
+        self.resource_viewport = Some((width, height));
+        true
+    }
+    pub fn configure_package(&mut self, value: &[u8]) -> bool {
+        if let Err(reason) = super::resources::launch_locale() {
+            eprintln!("ARMR_RESOURCE_LOCALE unavailable: {reason}");
+            return false;
+        }
+        if !self.package.configure(value) {
+            return false;
+        }
+        self.manifest = Default::default();
+        self.resources = Default::default();
+        self.resource_viewport = None;
+        self.dex_metadata = Default::default();
+        self.preferences = Default::default();
+        true
+    }
     pub fn put(
         &mut self,
         kind: usize,
@@ -63,8 +112,15 @@ impl Store {
         if self.handles.live(id) {
             return false;
         }
+        self.audio_tracks.discard(id);
+        self.geometry_values.remove(&id);
+        self.direct.remove(&id);
+        self.assets.discard(id);
         self.values.remove(&id);
         self.events.remove(&id);
+        self.intent_data.discard(id);
+        self.intent_filters.discard(id);
+        self.bundles.get_mut().unwrap().discard(id);
         self.preferences.get_mut().unwrap().discard(id);
         true
     }
@@ -72,8 +128,22 @@ impl Store {
         if !self.handles.reset() {
             return false;
         }
+        self.package = Default::default();
+        self.manifest = Default::default();
+        self.resources = Default::default();
+        self.resource_viewport = None;
+        self.dex_metadata = Default::default();
+        self.static_objects.clear();
+        self.current_threads.clear();
+        self.audio_tracks.clear();
+        self.geometry_values.clear();
+        self.direct.clear();
+        self.assets = Default::default();
         self.values.clear();
         self.events.clear();
+        self.intent_data = Default::default();
+        self.intent_filters = Default::default();
+        self.bundles = Default::default();
         self.preferences = Default::default();
         true
     }

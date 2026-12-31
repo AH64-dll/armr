@@ -4,9 +4,13 @@
 history.
 **Order of work:** Rust first, tested on Linux. Windows is kept working by
 its CI gate and by reading the code; playing on Windows comes later.
-**Changes land by pull request into `main`; the owner merges.**
+**This local continuation (2026-12-28):** the owner switched the working copies to local integration, hands-on app use and recoverable private source checkpoints. No new pull request, push, remote merge or CI dispatch is part of this workflow. The historical milestone text below describes the original PR gates; they are not new publication instructions. Use [the local receipt](LOCAL-2026-12-28.md) for the exact current evidence. Native Windows execution, commercial games and certified Google-dependent behavior are still unverified on this source.
 
-## 0. Where things stand
+## Current private local status (DR, 30 December)
+
+The table below is the **original v3 baseline**, not the current release state. Use the [current handoff](CURRENT-LOCAL-COMPATIBILITY.md) to distinguish implemented features, evidence on Linux, and outstanding Windows, game and service checks. The local-only instruction above replaces the historic CI workflow for this continuation.
+
+## 0. Baseline when v3 was written
 
 | Part | State |
 | --- | --- |

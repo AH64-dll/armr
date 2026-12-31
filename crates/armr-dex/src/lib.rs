@@ -1,0 +1,1099 @@
+//! Explicit, bounded headless DEX pilot for an owned Activity and a few stateless companion classes.
+//! No native jumps, filesystem, network, arbitrary host lookup, or GMS bridge.
+#![forbid(unsafe_code)]
+use armr_android::{Activity, Event};
+use armr_package::{ManagedBody, ManagedProgram, ManagedRef, ResourceLocale};
+use armr_types::{ArmrError, ErrorKind, Result};
+use std::{collections::BTreeMap, path::Path};
+mod arrays;
+mod framework_text;
+mod fields;
+mod control;
+mod views;
+mod view_types;
+pub use views::Surface;
+pub const VIEW_WIDTH: u32 = 640;
+pub const VIEW_HEIGHT: u32 = 360;
+const MAIN: u64 = 1;
+const BASE: &str = "android/app/Activity";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Inflater,
+    PackageManager,
+    OwnPackage,
+    PackageInfo,
+    Exception(JavaException),
+    Unset,
+    Activity,
+    NullBundle,
+    PrimitiveArray(usize),
+    Intent,
+    Int(i32),
+    Long(i64),
+    WideHigh,
+    Str(usize),
+    Resources,
+    ResourceText(u32),
+    View(usize),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JavaException {
+    MissingPackage,
+    MissingResource,
+    ClassCast,
+    ArrayBounds, ArrayStore, NullPointer, NegativeArraySize,
+}
+impl JavaException {
+    fn class(self) -> &'static str {
+        match self {
+            Self::ClassCast=>"java/lang/ClassCastException",
+            Self::ArrayBounds=>"java/lang/ArrayIndexOutOfBoundsException",
+            Self::ArrayStore=>"java/lang/ArrayStoreException",
+            Self::NullPointer=>"java/lang/NullPointerException",
+            Self::NegativeArraySize=>"java/lang/NegativeArraySizeException",
+            Self::MissingPackage => "android/content/pm/PackageManager$NameNotFoundException",
+            Self::MissingResource => "android/content/res/Resources$NotFoundException",
+        }
+    }
+    fn is(self, ty: &str) -> bool {
+        ty == self.class()
+            || matches!(ty, "java/lang/Throwable" | "java/lang/Exception")
+            || match self {
+                Self::MissingPackage => ty == "android/util/AndroidException",
+                Self::ArrayBounds => matches!(ty,"java/lang/RuntimeException"|"java/lang/IndexOutOfBoundsException"),
+                Self::ClassCast|Self::MissingResource|Self::ArrayStore|Self::NullPointer|Self::NegativeArraySize => ty == "java/lang/RuntimeException",
+            }
+    }
+}
+fn catch_target(body: &ManagedBody, pc: usize, exception: JavaException) -> Option<usize> {
+    body.tries
+        .iter()
+        .find(|r| (r.start..r.end).contains(&pc))?
+        .handlers
+        .iter()
+        .find(|(ty, _)| ty.as_ref().is_none_or(|ty| exception.is(ty)))
+        .map(|(_, pc)| *pc)
+}
+fn invalid(msg: &str) -> ArmrError {
+    ArmrError::new(ErrorKind::InvalidInput, msg)
+}
+fn unsupported(msg: impl Into<String>) -> ArmrError {
+    ArmrError::new(ErrorKind::Unsupported, msg)
+}
+
+#[derive(Clone,Copy,Debug)]
+pub enum UserInput {Tap(i32,i32),Key(u8)}
+impl UserInput {
+    pub fn valid(self)->bool {
+        match self {Self::Tap(x,y)=>(0..VIEW_WIDTH as i32).contains(&x)&&(0..VIEW_HEIGHT as i32).contains(&y), Self::Key(k)=> k==8 || (32..127).contains(&k)}
+    }
+}
+pub struct ManagedRun {
+    pub class: String,
+    pub steps: usize,
+    pub logs: Vec<(String, String)>,
+    pub finished: bool,
+    pub surface: Option<Surface>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Frame {
+    Constructor,
+    Create,
+    Destroy,
+    StaticInt,
+    StaticVoid,
+    Foreground(usize),
+    Click,
+}
+struct Host {
+    app: Activity,
+    constructed: bool,
+    super_created: bool,
+    super_destroyed: bool,
+    super_foreground: bool,
+    finish_requested: bool,
+    steps: usize,
+    logs: Vec<(String, String)>,
+    log_bytes: usize,
+    locale: Option<ResourceLocale>,
+    extras: BTreeMap<String, i32>,
+    fields: Vec<Value>,
+    arrays: arrays::Heap,
+    views: views::Views,
+}
+// The inspector and executor share the exact external method signatures.
+// Recognition is not execution: the caller must still satisfy register,
+// lifecycle, visibility and budget rules.
+#[derive(Clone, Copy)]
+enum HostMethod {
+    FindView,
+    GetInflater, Inflate, ContentResource,
+    GetPackageManager,
+    GetPackageName,
+    LookupInfo,
+    LongVersion,
+    ViewInit,
+    TextInit,
+    SetTextId,
+    SetTextString,
+    FrameInit,
+    ParamsInit,
+    AddView,
+    RemoveView,
+    ViewBackground,
+    SetId,
+    GetId,
+    Listener,
+    SetContent,
+    Init,
+    Create,
+    Destroy,
+    Foreground(usize),
+    IsFinishing,
+    IsDestroyed,
+    GetIntent,
+    IntExtra,
+    GetResources,
+    ReadString,
+    ReadInt,
+    ReadBool,
+    Finish,
+    LogInfo,
+    WallMillis,
+    MonotonicNanos,
+    ArrayCopy,
+}
+fn host_method(op: u8, target: &ManagedRef, app: &str) -> Option<HostMethod> {
+    use HostMethod::*;
+    Some(
+        match (
+            op,
+            target.class.as_str(),
+            target.name.as_str(),
+            target.signature.as_str(),
+        ) {
+            (0x6e, owner, "findViewById", "(I)Landroid/view/View;")
+                if owner==app || owner==BASE || view_types::known(owner)=> FindView,
+            (0x6e, owner, "getPackageManager", "()Landroid/content/pm/PackageManager;")
+                if owner == app || owner == BASE || owner == "android/content/Context" =>
+            {
+                GetPackageManager
+            }
+            (0x6e, owner, "getPackageName", "()Ljava/lang/String;")
+                if owner == app || owner == BASE || owner == "android/content/Context" =>
+            {
+                GetPackageName
+            }
+            (
+                0x6e,
+                "android/content/pm/PackageManager",
+                "getPackageInfo",
+                "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+            ) => LookupInfo,
+            (0x6e, "android/content/pm/PackageInfo", "getLongVersionCode", "()J") => LongVersion,
+            (0x6e,owner,"getLayoutInflater","()Landroid/view/LayoutInflater;") if owner==BASE || owner==app => GetInflater,
+            (0x6e,"android/view/LayoutInflater","inflate","(ILandroid/view/ViewGroup;)Landroid/view/View;")=>Inflate,
+            (0x6e,owner,"setContentView","(I)V") if owner==BASE || owner==app => ContentResource,
+            (0x70, BASE, "<init>", "()V") => Init,
+            (0x70,"android/widget/TextView","<init>","(Landroid/content/Context;)V")=>TextInit,
+            (0x6e,"android/widget/TextView"|"android/widget/EditText","setText","(I)V")=>SetTextId,
+            (0x6e,"android/widget/TextView"|"android/widget/EditText","setText","(Ljava/lang/CharSequence;)V")=>SetTextString,
+            (0x70, "android/view/View", "<init>", "(Landroid/content/Context;)V") => ViewInit,
+            (0x70, "android/widget/FrameLayout", "<init>", "(Landroid/content/Context;)V") => {
+                FrameInit
+            }
+            (0x70, "android/widget/FrameLayout$LayoutParams", "<init>", "(III)V") => ParamsInit,
+            (
+                0x6e,
+                "android/view/View" | "android/widget/TextView" | "android/widget/FrameLayout" | "android/view/ViewGroup",
+                "setBackgroundColor",
+                "(I)V",
+            ) => ViewBackground,
+            (
+                0x6e,
+                "android/widget/FrameLayout" | "android/view/ViewGroup",
+                "addView",
+                "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+            ) => AddView,
+            (
+                0x6e,
+                "android/widget/FrameLayout" | "android/view/ViewGroup",
+                "removeView",
+                "(Landroid/view/View;)V",
+            ) => RemoveView,
+            (0x6e, owner, "setContentView", "(Landroid/view/View;)V")
+                if owner == BASE || owner == app =>
+            {
+                SetContent
+            }
+            (0x6e, "android/view/View" | "android/widget/TextView" | "android/widget/FrameLayout", "setId", "(I)V") => SetId,
+            (0x6e, "android/view/View" | "android/widget/TextView" | "android/widget/FrameLayout", "getId", "()I") => GetId,
+            (
+                0x6e,
+                "android/view/View" | "android/widget/TextView" | "android/widget/FrameLayout",
+                "setOnClickListener",
+                "(Landroid/view/View$OnClickListener;)V",
+            ) => Listener,
+            (0x6f, BASE, "onCreate", "(Landroid/os/Bundle;)V") => Create,
+            (0x6f, BASE, "onDestroy", "()V") => Destroy,
+            (0x6f, BASE, "onStart", "()V") => Foreground(0),
+            (0x6f, BASE, "onResume", "()V") => Foreground(1),
+            (0x6f, BASE, "onPause", "()V") => Foreground(2),
+            (0x6f, BASE, "onStop", "()V") => Foreground(3),
+            (0x6e, owner, "isFinishing", "()Z") if owner == BASE || owner == app => IsFinishing,
+            (0x6e, owner, "isDestroyed", "()Z") if owner == BASE || owner == app => IsDestroyed,
+            (0x6e, owner, "getIntent", "()Landroid/content/Intent;")
+                if owner == BASE || owner == app =>
+            {
+                GetIntent
+            }
+            (0x6e, owner, "getResources", "()Landroid/content/res/Resources;")
+                if owner == BASE || owner == app || owner == "android/content/Context" =>
+            {
+                GetResources
+            }
+            (0x6e, owner, "getString", "(I)Ljava/lang/String;")
+                if owner == BASE
+                    || owner == app
+                    || owner == "android/content/Context"
+                    || owner == "android/content/res/Resources" =>
+            {
+                ReadString
+            }
+            (0x6e, "android/content/res/Resources", "getInteger", "(I)I") => ReadInt,
+            (0x6e, "android/content/res/Resources", "getBoolean", "(I)Z") => ReadBool,
+            (0x6e, "android/content/Intent", "getIntExtra", "(Ljava/lang/String;I)I") => IntExtra,
+            (0x6e, owner, "finish", "()V") if owner == BASE || owner == app => Finish,
+            (0x71, "android/util/Log", "i", "(Ljava/lang/String;Ljava/lang/String;)I") => LogInfo,
+            (0x71, "java/lang/System", "currentTimeMillis", "()J") => WallMillis,
+            (0x71, "java/lang/System", "nanoTime", "()J") => MonotonicNanos,
+            (
+                0x71,
+                "java/lang/System",
+                "arraycopy",
+                "(Ljava/lang/Object;ILjava/lang/Object;II)V",
+            ) => ArrayCopy,
+            _ => return None,
+        },
+    )
+}
+fn missing_resource(id: u32) -> ArmrError {
+    unsupported(format!("Resources$NotFoundException: missing or incompatible resource {id:#010x} (resource not resolved)"))
+}
+fn text(p: &ManagedProgram, value: Value, locale: Option<ResourceLocale>) -> Result<&str> {
+    match value {
+        Value::OwnPackage => p
+            .manifest_package
+            .as_deref()
+            .ok_or_else(|| invalid("missing application package")),
+        Value::Str(i) => p
+            .strings
+            .get(i)
+            .map(String::as_str)
+            .ok_or_else(|| invalid("invalid DEX string")),
+        Value::ResourceText(id) if id>>24==1 => framework_text::get(id,locale).ok_or_else(||unsupported("framework string or locale not modeled")),
+        Value::ResourceText(id) => p
+            .resources
+            .as_ref()
+            .and_then(|r| r.get_for_locale(id, locale))
+            .map(|t| t.text)
+            .ok_or_else(|| missing_resource(id)),
+        _ => Err(invalid("managed argument is not a String")),
+    }
+}
+impl Host {
+    fn inflate(&mut self,p:&ManagedProgram,id:u32)->Result<usize>{
+        let resources=p.resources.as_ref().ok_or_else(||unsupported("layout needs an APK resource table"))?;
+        let path=resources.layout_path(id,self.locale).ok_or_else(||unsupported("unresolved layout resource"))?;
+        let bytes=p.layouts.get(path).ok_or_else(||unsupported("compiled layout not in same bounded APK"))?;
+        if let Some(weighted)=armr_package::read_weighted_layout(bytes,resources,self.locale,p.explicit_window_theme)?{
+            return self.views.inflate_weighted(weighted);
+        }
+        let layout=armr_package::read_text_layout(bytes,resources,self.locale)?;
+        self.views.inflated_text(layout)
+    }
+    fn invoke(
+        &mut self,
+        opcode: u8,
+        target: &ManagedRef,
+        params: &[Value],
+        program: &ManagedProgram,
+        frame: Frame,
+    ) -> Result<Option<Value>> {
+        use HostMethod::*;
+        use Value::*;
+        let constructor = frame == Frame::Constructor;
+        let host=host_method(opcode,target,&program.class);
+        // The verified virtual target exists, but the runtime receiver can be null.
+        if opcode==0x6e && host.is_some() && matches!(params.first(),Some(Int(0)|NullBundle)) {
+            return Ok(Some(Exception(JavaException::NullPointer)));
+        }
+        match (host, params) {
+            (Some(FindView),[Activity,Int(id)]) if target.class==program.class || target.class==BASE =>
+                return Ok(Some(self.views.find(None,*id)?.map_or(NullBundle,View))),
+            (Some(FindView),[View(i),Int(id)]) if self.views.class_is(*i,&target.class)? =>
+                return Ok(Some(self.views.find(Some(*i),*id)?.map_or(NullBundle,View))),
+            (Some(GetInflater),[Activity]) if self.super_created => return Ok(Some(Inflater)),
+            (Some(Inflate),[Inflater,Int(id),Int(0)]) if self.super_created => return Ok(Some(View(self.inflate(program,*id as u32)?))),
+            (Some(ContentResource),[Activity,Int(id)]) if self.super_created => {
+                let view=self.inflate(program,*id as u32)?; self.views.attach(view)?;
+            }
+            (Some(GetPackageManager), [Activity]) if self.constructed => {
+                return Ok(Some(PackageManager))
+            }
+            (Some(GetPackageName), [Activity]) if self.constructed => return Ok(Some(OwnPackage)),
+            (Some(LongVersion), [PackageInfo]) => return Ok(Some(Long(program.version as i64))),
+            (Some(LookupInfo), [PackageManager, requested, Int(0)]) => {
+                let name = text(program, *requested, self.locale)?;
+                return Ok(Some(if Some(name) == program.manifest_package.as_deref() {
+                    PackageInfo
+                } else {
+                    Exception(JavaException::MissingPackage)
+                }));
+            }
+            (Some(LookupInfo), [PackageManager, _, Int(_)]) => {
+                return Err(unsupported(
+                    "package lookup flags beyond zero are not modeled",
+                ))
+            }
+            (Some(TextInit), [View(i),Activity]) if self.constructed && self.super_created=>{
+                self.views.initialize(*i,views::Kind::Text)?;
+                self.views.text(*i,"")?;
+            }
+            (Some(SetTextId), [View(i),Int(id)])=>{
+                let id=*id as u32;
+                let label=match text(program,ResourceText(id),self.locale){Ok(s)=>s,Err(e) if id>>24==1=>return Err(e),Err(_)=>return Ok(Some(Exception(JavaException::MissingResource)))};
+                self.views.text(*i,label)?;
+            }
+            (Some(SetTextString),[View(i),value])=>{
+                let label=if *value==Int(0){""}else{text(program,*value,self.locale)?};self.views.text(*i,label)?;
+            }
+            (Some(ViewInit), [View(i), Activity]) if self.constructed && self.super_created => {
+                self.views.initialize(*i, views::Kind::Base)?;
+            }
+            (Some(FrameInit), [View(i), Activity]) if self.constructed && self.super_created => {
+                self.views.initialize(*i, views::Kind::Frame)?;
+            }
+            (Some(ParamsInit), [View(i), Int(w), Int(h), Int(g)]) => {
+                self.views.params(*i, *w, *h, *g)?;
+            }
+            (Some(AddView), [View(p), View(child), View(params)]) => {
+                self.views.add(*p, *child, *params)?;
+            }
+            (Some(RemoveView), [View(p), View(child)]) => {
+                self.views.remove(*p, *child)?;
+            }
+            (Some(ViewBackground), [View(i), Int(color)])
+                if self.views.class_is(*i,&target.class)? =>
+            {
+                self.views.background(*i, *color)?;
+            }
+            (Some(SetId), [View(i), Int(id)])
+                if self.views.class_is(*i,&target.class)? =>
+            {
+                self.views.set_id(*i, *id)?
+            }
+            (Some(GetId), [View(i)])
+                if self.views.class_is(*i,&target.class)? =>
+            {
+                return Ok(Some(Int(self.views.id(*i)?)))
+            }
+            (Some(Listener), [View(i), owner])
+                if self.views.class_is(*i,&target.class)? =>
+            {
+                let on =
+                    match owner {
+                        Activity if program.on_click.is_some() => true,
+                        Int(0) | NullBundle => false,
+                        _ => return Err(unsupported(
+                            "listener must be the Activity implementing OnClickListener or null",
+                        )),
+                    };
+                self.views.listen(*i, on)?;
+            }
+            (Some(SetContent), [Activity, View(i)])
+                if self.super_created && self.app.phase() != armr_android::Phase::Destroyed =>
+            {
+                self.views.attach(*i)?;
+            }
+            (Some(ArrayCopy), [src, Int(a), dst, Int(b), Int(count)]) => {
+                match self.arrays.copy(*src,*a,*dst,*b,*count){
+                    Ok(())=>(),Err(arrays::Fault::Java(e))=>return Ok(Some(Exception(e))),
+                    Err(arrays::Fault::Model(e))=>return Err(e),
+                }
+            }
+            (Some(WallMillis), []) => {
+                use std::time::{SystemTime, UNIX_EPOCH};
+                let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+                    Ok(d) => d.as_millis() as i64,
+                    Err(e) => -(e.duration().as_millis() as i64),
+                };
+                return Ok(Some(Long(now)));
+            }
+            (Some(MonotonicNanos), []) => {
+                use std::{sync::OnceLock, time::Instant};
+                static ORIGIN: OnceLock<Instant> = OnceLock::new();
+                return Ok(Some(Long(
+                    ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as i64,
+                )));
+            }
+            (Some(Init), [Activity]) if constructor && !self.constructed => self.constructed = true,
+            (Some(Create), [Activity, NullBundle])
+                if frame == Frame::Create && self.constructed && !self.super_created =>
+            {
+                self.app
+                    .transition(MAIN, Event::Create)
+                    .map_err(|_| invalid("invalid Activity create transition"))?;
+                self.super_created = true;
+            }
+            (Some(Destroy), [Activity]) if frame == Frame::Destroy => self.super_destroyed = true,
+            (Some(Foreground(level)), [Activity]) if frame == Frame::Foreground(level) => {
+                self.super_foreground = true;
+            }
+            (Some(IsFinishing), [Activity]) if self.constructed => {
+                return Ok(Some(Int(i32::from(self.finish_requested))));
+            }
+            (Some(IsDestroyed), [Activity]) if self.constructed => {
+                return Ok(Some(Int(i32::from(
+                    self.app.phase() == armr_android::Phase::Destroyed,
+                ))));
+            }
+            (Some(GetIntent), [Activity]) if !constructor && self.constructed => {
+                return Ok(Some(Intent))
+            }
+            (Some(GetResources), [Activity]) if self.constructed => return Ok(Some(Resources)),
+            (Some(ReadString), [receiver, Int(id)])
+                if (target.class == "android/content/res/Resources" && *receiver == Resources)
+                    || (target.class != "android/content/res/Resources"
+                        && *receiver == Activity
+                        && self.constructed) =>
+            {
+                let value = ResourceText(*id as u32);
+                if text(program, value, self.locale).is_err() {
+                    if (*id as u32) >> 24 == 1 {
+                        return Err(unsupported("framework resource not modeled"));
+                    }
+                    return Ok(Some(Exception(JavaException::MissingResource)));
+                }
+                return Ok(Some(value));
+            }
+            (Some(ReadInt), [Resources, Int(id)]) => {
+                let id = *id as u32;
+                let Some(v) = program
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.integer_for_locale(id, self.locale))
+                else {
+                    if id >> 24 == 1 {
+                        return Err(unsupported("framework resource not modeled"));
+                    }
+                    return Ok(Some(Exception(JavaException::MissingResource)));
+                };
+                return Ok(Some(Int(v as i32)));
+            }
+            (Some(ReadBool), [Resources, Int(id)]) => {
+                let id = *id as u32;
+                let Some(v) = program
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.boolean_for_locale(id, self.locale))
+                else {
+                    if id >> 24 == 1 {
+                        return Err(unsupported("framework resource not modeled"));
+                    }
+                    return Ok(Some(Exception(JavaException::MissingResource)));
+                };
+                return Ok(Some(Int(i32::from(v))));
+            }
+            (Some(IntExtra), [Intent, key, Int(fallback)]) => {
+                let value = self
+                    .extras
+                    .get(text(program, *key, self.locale)?)
+                    .copied()
+                    .unwrap_or(*fallback);
+                return Ok(Some(Int(value)));
+            }
+            (Some(Finish), [Activity]) if !constructor && self.constructed => {
+                self.finish_requested = true
+            }
+            (Some(LogInfo), [tag, message]) => {
+                let a = text(program, *tag, self.locale)?;
+                let b = text(program, *message, self.locale)?;
+                self.log_bytes += a.len() + b.len();
+                if self.logs.len() >= 32 || self.log_bytes > 32 * 1024 {
+                    return Err(unsupported("managed pilot log budget exceeded"));
+                }
+                self.logs.push((a.to_owned(), b.to_owned()));
+                // An immediately consumed Java integer result is unsupported;
+                // no invented Android log return value is exposed.
+            }
+            _ => {
+                return Err(unsupported(format!(
+                "unsupported managed invocation or register types: {}.{}{} (opcode {opcode:#x})",
+                target.class, target.name, target.signature
+            )))
+            }
+        }
+        Ok(None)
+    }
+    fn lifecycle(
+        &mut self,
+        program: &ManagedProgram,
+        idx: usize,
+        event: Event,
+        name: &str,
+    ) -> Result<()> {
+        self.app
+            .transition(MAIN, event)
+            .map_err(|_| invalid("invalid Activity foreground transition"))?;
+        if let Some(body) = program.foreground.get(idx).and_then(Option::as_ref) {
+            self.super_foreground = false;
+            self.method(program, body, Frame::Foreground(idx), &[Value::Activity], 0)?;
+            if !self.super_foreground {
+                return Err(invalid(&format!(
+                    "SuperNotCalledException: Activity.{name}() not called"
+                )));
+            }
+        }
+        Ok(())
+    }
+    fn method(
+        &mut self,
+        program: &ManagedProgram,
+        code: &ManagedBody,
+        frame: Frame,
+        params: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        let result = self.method_internal(program, code, frame, params, depth)?;
+        if let Some(Value::Exception(e)) = result {
+            return Err(unsupported(format!(
+                "uncaught Java exception: {}",
+                e.class()
+            )));
+        }
+        Ok(result)
+    }
+    fn method_internal(
+        &mut self,
+        program: &ManagedProgram,
+        code: &ManagedBody,
+        frame: Frame,
+        params: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        if depth >= 24 {
+            return Err(unsupported("managed call-depth budget exhausted"));
+        }
+        if params.len() != code.inputs || code.inputs > code.registers {
+            return Err(invalid("managed frame argument count mismatch"));
+        }
+        let mut regs = vec![Value::Unset; code.registers];
+        regs[code.registers - code.inputs..].copy_from_slice(params);
+        let layout = control::Layout::new(&code.insns)?;
+        layout.validate_tries(code)?;
+        let mut delivered: Option<JavaException> = None;
+        let mut pending: Option<Value> = None;
+        let mut pos = 0;
+        let fetch = |at: usize| {
+            code.insns
+                .get(at)
+                .copied()
+                .ok_or_else(|| invalid("truncated DEX instruction"))
+        };
+        while pos < code.insns.len() {
+            if !layout.is_instruction(pos){return Err(invalid("DEX execution entered data"));}
+            let site = pos;
+            let previous = pending.take();
+            let exceptional_entry = delivered.take();
+            let w = fetch(pos)?;
+            pos += 1;
+            self.steps += 1;
+            if self.steps > 2048 {
+                return Err(unsupported("managed execution budget exhausted"));
+            }
+            let op = w as u8;
+            if control::step(&mut regs, &code.insns, site, &mut pos, &layout)? {
+                continue;
+            }
+            match self.arrays.step(op,w,&mut regs,&code.insns,&mut pos,program,&layout) {
+                Ok(true)=>continue,Ok(false)=>(),
+                Err(arrays::Fault::Model(e))=>return Err(e),
+                Err(arrays::Fault::Java(e))=>{
+                    if let Some(target)=catch_target(code,site,e){
+                        pos=target;delivered=Some(e);continue;
+                    }
+                    return Ok(Some(Value::Exception(e)));
+                }
+            }
+            match op {
+                0x1f|0x20=>{
+                    let ty=view_types::target(program,fetch(pos)?)?;pos+=1;
+                    let src=if op==0x1f {w>>8} else {w>>12};
+                    let v=*regs.get(usize::from(src)).ok_or_else(||invalid("invalid reference type source register"))?;
+                    let is_null=matches!(v,Value::NullBundle|Value::Int(0));
+                    let matches=match v {
+                        Value::View(i)=>self.views.class_is(i,ty)?,
+                        Value::Int(0)|Value::NullBundle=>false,
+                        Value::Long(_)|Value::Int(_)|Value::Unset|Value::WideHigh=>return Err(invalid("primitive used as a View reference")),
+                        _=>false // other modeled objects are not Android Views
+                    };
+                    if op==0x20 { *regs.get_mut(usize::from((w>>8)&15)).ok_or_else(||invalid("invalid instanceof destination"))?=Value::Int(i32::from(matches)); }
+                    else if !is_null && !matches {
+                        let e=JavaException::ClassCast;
+                        if let Some(to)=catch_target(code,site,e){delivered=Some(e);pos=to;continue;}
+                        return Ok(Some(Value::Exception(e)));
+                    }
+                }
+                0x0d => {
+                    let e = exceptional_entry.ok_or_else(|| {
+                        invalid("move-exception outside exceptional handler entry")
+                    })?;
+                    *regs
+                        .get_mut(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("bad exception register"))? = Value::Exception(e);
+                }
+                0x27 => {
+                    let Some(Value::Exception(e)) = regs.get(usize::from(w >> 8)).copied() else {
+                        return Err(unsupported("throw needs a modeled Throwable"));
+                    };
+                    if let Some(target) = catch_target(code, site, e) {
+                        pos = target;
+                        delivered = Some(e);
+                    } else {
+                        return Ok(Some(Value::Exception(e)));
+                    }
+                }
+                0x52..=0x5f => {
+                    let id=usize::from(fetch(pos)?);pos+=1;
+                    fields::step(self,program,code,op,w,id,&mut regs)?;
+                }
+                0x0b => {
+                    let Some(Value::Long(v)) = previous else {
+                        return Err(invalid(
+                            "move-result-wide requires an immediately preceding long result",
+                        ));
+                    };
+                    control::put_long(&mut regs, w >> 8, v)?;
+                }
+                0x0a | 0x0c => {
+                    let value = previous.ok_or_else(|| {
+                        invalid("move-result must immediately follow a matching result")
+                    })?;
+                    if !matches!(
+                        (op, value),
+                        (0x0a, Value::Int(_))
+                            | (
+                                0x0c,
+                                Value::Inflater | Value::OwnPackage
+                                    | Value::PackageManager
+                                    | Value::PackageInfo
+                                    | Value::Intent
+                                    | Value::Activity
+                                    | Value::Resources
+                                    | Value::ResourceText(_)
+                                    | Value::Str(_)
+                                    | Value::View(_)
+                                    | Value::PrimitiveArray(_)
+                                    | Value::NullBundle
+                            )
+                    ) {
+                        return Err(invalid(
+                            "move-result kind does not match managed return type",
+                        ));
+                    }
+                    *regs
+                        .get_mut(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("invalid move-result register"))? = value;
+                }
+                0x00 if w == 0 => (), // nop
+                0x0e if w == 0x000e && frame != Frame::StaticInt => return Ok(None),
+                0x0f if frame == Frame::StaticInt => match regs.get(usize::from(w >> 8)) {
+                    Some(v @ Value::Int(_)) => return Ok(Some(*v)),
+                    _ => return Err(invalid("static helper did not return an initialized int")),
+                },
+                0x0e | 0x0f => {
+                    return Err(invalid(
+                        "managed return does not match declared method signature",
+                    ))
+                }
+                0x07 => {
+                    // move-object 12x
+                    let from = (w >> 12) as usize;
+                    let to = ((w >> 8) & 15) as usize;
+                    let value = *regs
+                        .get(from)
+                        .ok_or_else(|| invalid("invalid move source register"))?;
+                    if !matches!(
+                        value,
+                        Value::Int(0) | Value::Exception(_)
+                            | Value::Inflater | Value::OwnPackage
+                            | Value::PackageManager
+                            | Value::PackageInfo
+                            | Value::Activity
+                            | Value::Intent
+                            | Value::NullBundle
+                            | Value::View(_)
+                            | Value::PrimitiveArray(_)
+                            | Value::Resources
+                            | Value::ResourceText(_)
+                            | Value::Str(_)
+                    ) {
+                        return Err(invalid("uninitialized move source"));
+                    }
+                    *regs
+                        .get_mut(to)
+                        .ok_or_else(|| invalid("invalid move destination register"))? = value;
+                }
+                0x22 => {
+                    let kind = views::view_type(program, fetch(pos)?)?;
+                    pos += 1;
+                    *regs
+                        .get_mut(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("invalid new-instance destination"))? =
+                        Value::View(self.views.allocate(kind)?);
+                }
+                0x1a => {
+                    // const-string 21c
+                    let id = usize::from(fetch(pos)?);
+                    pos += 1;
+                    if id >= program.strings.len() {
+                        return Err(invalid("invalid DEX string reference"));
+                    }
+                    *regs
+                        .get_mut(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("invalid string destination register"))? =
+                        Value::Str(id);
+                }
+                0x6e..=0x71 => {
+                    let id = usize::from(fetch(pos)?);
+                    let target = program
+                        .refs
+                        .get(id)
+                        .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                    let packed = fetch(pos + 1)?;
+                    pos += 2;
+                    let count = usize::from(w >> 12);
+                    if count > 5 || count > code.outputs {
+                        return Err(invalid("invalid invoke argument frame"));
+                    }
+                    let slots = [
+                        packed & 15,
+                        (packed >> 4) & 15,
+                        (packed >> 8) & 15,
+                        packed >> 12,
+                        (w >> 8) & 15,
+                    ];
+                    let mut values = [Value::Unset; 5];
+                    for i in 0..count {
+                        values[i] = *regs
+                            .get(usize::from(slots[i]))
+                            .ok_or_else(|| invalid("invalid invoke register"))?;
+                    }
+                    pending = if let Some((callee, int_result)) = program.helpers.get(&id) {
+                        if callee.private && callee.owner != code.owner {
+                            return Err(invalid(
+                                "private app method cannot be called from another class",
+                            ));
+                        }
+                        if op != (if callee.is_static {0x71}else{0x70}) || count!=callee.inputs
+                            || (!callee.is_static && values.first()!=Some(&Value::Activity))
+                            || !values[usize::from(!callee.is_static)..count].iter().all(|v| matches!(v, Value::Int(_)))
+                        {
+                            return Err(invalid(
+                                "app helper called with wrong opcode, receiver, or arguments",
+                            ));
+                        }
+                        self.method_internal(
+                            program,
+                            callee,
+                            if *int_result {
+                                Frame::StaticInt
+                            } else {
+                                Frame::StaticVoid
+                            },
+                            &values[..count],
+                            depth + 1,
+                        )?
+                    } else {
+                        self.invoke(op, target, &values[..count], program, frame)?
+                    };
+                    if let Some(Value::Exception(e)) = pending {
+                        if let Some(target) = catch_target(code, site, e) {
+                            pending = None;
+                            pos = target;
+                            delivered = Some(e);
+                        } else {
+                            return Ok(Some(Value::Exception(e)));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(unsupported(format!(
+                        "unsupported managed opcode {op:#04x} at code unit {}",
+                        pos - 1
+                    )))
+                }
+            }
+        }
+        Err(invalid("managed method ended without a final return"))
+    }
+}
+/// Non-executing admission for the pilot's method layouts. This validates
+/// widths, branch boundaries and referenced call targets. Runtime register types,
+/// path reachability and lifecycle behavior still require running the Activity.
+pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
+    let (_, class, count) = inspect_owned_identity_layout(path)?;
+    Ok((class, count))
+}
+/// Reads manifest identity and bytecode from the same opened APK. DEX layout
+/// admission is strictly bounded and is not a claim about runtime success.
+pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usize)> {
+    let p = armr_package::owned_managed_activity(path)?;
+    for body in [&p.constructor, &p.on_create]
+        .into_iter()
+        .chain(p.on_destroy.as_ref())
+        .chain(p.on_click.as_ref())
+        .chain(p.foreground.iter().flatten())
+        .chain(p.helpers.values().map(|(body, _)| body))
+    {
+        control::Layout::new(&body.insns)?.validate_tries(body)?;
+        let mut at = 0;
+        while at < body.insns.len() {
+            let (width,data)=control::span(&body.insns,at)?;
+            if data {at+=width;continue;}
+            let word = body.insns[at];
+            let op = word as u8;
+            if (0x52..=0x5f).contains(&op) {
+                fields::admit(&p,body,op,usize::from(body.insns[at+1]))?;
+            }
+            if matches!(op,0x1f|0x20){view_types::target(&p,body.insns[at+1])?;}
+            if op == 0x22 {
+                views::view_type(&p, body.insns[at + 1])?;
+            }
+            if op == 0x23 {
+                arrays::array_type(&p, body.insns[at + 1])?;
+            }
+            if (0x6e..=0x71).contains(&op) {
+                let id = usize::from(body.insns[at + 1]);
+                let target = p
+                    .refs
+                    .get(id)
+                    .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                if let Some((callee, _)) = p.helpers.get(&id) {
+                    if op != (if callee.is_static {0x71}else{0x70}) || (callee.private && callee.owner != body.owner) {
+                        return Err(invalid("helper invocation or visibility is invalid"));
+                    }
+                } else if host_method(op, target, &p.class).is_none() {
+                    return Err(unsupported(format!(
+                        "method body references an unmodeled call: {}.{}{}",
+                        target.class, target.name, target.signature
+                    )));
+                }
+            }
+            at += width;
+        }
+    }
+    Ok((
+        p.manifest_package
+            .ok_or_else(|| invalid("Missing APK manifest identity"))?,
+        p.class,
+        2 + usize::from(p.on_destroy.is_some())
+            + usize::from(p.on_click.is_some())
+            + p.foreground.iter().flatten().count()
+            + p.helpers.len(),
+    ))
+}
+
+pub fn run_owned(path: &Path) -> Result<ManagedRun> {
+    run_owned_with_extras(path, &[])
+}
+pub fn run_owned_with_extras(path: &Path, launch: &[(String, i32)]) -> Result<ManagedRun> {
+    run_program(armr_package::owned_managed_activity(path)?, launch)
+}
+pub fn run_program(program: ManagedProgram, launch: &[(String, i32)]) -> Result<ManagedRun> {
+    run_program_with_taps(program, launch, &[])
+}
+pub fn run_program_with_taps(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    taps: &[(i32, i32)],
+) -> Result<ManagedRun> {
+    if taps.len() > 16
+        || taps.iter().any(|&(x, y)| {
+            !(0..VIEW_WIDTH as i32).contains(&x) || !(0..VIEW_HEIGHT as i32).contains(&y)
+        })
+    {
+        return Err(invalid(
+            "at most 16 taps inside the logical 640x360 screen are supported",
+        ));
+    }
+    let keys=taps.iter().map(|&(x,y)|UserInput::Tap(x,y)).collect::<Vec<_>>();
+    run_program_with_inputs(program,launch,&keys)
+}
+pub fn run_program_with_inputs(program:ManagedProgram,launch:&[(String,i32)],events:&[UserInput])->Result<ManagedRun>{
+    if events.len()>128 || events.iter().any(|e|!e.valid()) {return Err(invalid("invalid managed input rehearsal"));}
+    let mut supplied = events.iter().copied();
+    run_program_input(program, launch, false, |_| Ok(supplied.next()))
+}
+/// Compatibility wrapper for clients which supply only pointer taps.
+pub fn run_program_with_window<F>(program:ManagedProgram, launch:&[(String,i32)], mut input:F)->Result<ManagedRun>
+where F:FnMut(&Surface)->Result<Option<(i32,i32)>> {
+    run_program_with_window_events(program,launch,|surface| Ok(input(surface)?.map(|(x,y)|UserInput::Tap(x,y))))
+}
+pub fn run_program_with_window_events<F>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    input: F,
+) -> Result<ManagedRun>
+where
+    F: FnMut(&Surface) -> Result<Option<UserInput>>,
+{
+    run_program_input(program, launch, true, input)
+}
+fn run_program_input<F>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    window: bool,
+    mut input: F,
+) -> Result<ManagedRun>
+where
+    F: FnMut(&Surface) -> Result<Option<UserInput>>,
+{
+    if launch.len() > 16 {
+        return Err(invalid(
+            "at most 16 local integer launch extras are supported",
+        ));
+    }
+    let mut extras = BTreeMap::new();
+    for (key, value) in launch {
+        if key.is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || extras.insert(key.clone(), *value).is_some()
+        {
+            return Err(invalid(
+                "empty, oversized, control-character or duplicate launch-extra name",
+            ));
+        }
+    }
+    let locale = if program.resources.is_some() || program.used_calls.iter().any(|&i| { let r=&program.refs[i]; r.name=="getString" || (r.name=="setText" && r.signature=="(I)V") }) {
+        match std::env::var("ARMR_RESOURCE_LOCALE") {
+            Ok(value) => Some(ResourceLocale::parse(&value).ok_or_else(|| invalid("ARMR_RESOURCE_LOCALE must be a two-letter language optionally followed by an uppercase region (ar or ar-EG)"))?),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(invalid("ARMR_RESOURCE_LOCALE is not valid Unicode")),
+        }
+    } else {
+        None
+    };
+    let mut h = Host {
+        locale,
+        app: Activity::new(MAIN),
+        constructed: false,
+        super_created: false,
+        super_destroyed: false,
+        super_foreground: false,
+        finish_requested: false,
+        steps: 0,
+        logs: Vec::new(),
+        log_bytes: 0,
+        extras,
+        fields: vec![Value::Unset; program.instance_slots],
+        arrays: arrays::Heap::default(),
+        views: views::Views::default(),
+    };
+    h.method(
+        &program,
+        &program.constructor,
+        Frame::Constructor,
+        &[Value::Activity],
+        0,
+    )?;
+    if !h.constructed {
+        return Err(invalid(
+            "constructor did not initialize its Activity receiver",
+        ));
+    }
+    h.method(
+        &program,
+        &program.on_create,
+        Frame::Create,
+        &[Value::Activity, Value::NullBundle],
+        0,
+    )?;
+    if !h.super_created {
+        return Err(invalid("onCreate did not call Activity.onCreate"));
+    }
+    if !h.finish_requested {
+        h.lifecycle(&program, 0, Event::Start, "onStart")?;
+        if !h.finish_requested {
+            h.lifecycle(&program, 1, Event::Resume, "onResume")?;
+            let mut count = 0;
+            while !h.finish_requested {
+                let Some(surface) = h.views.snapshot(false) else {
+                    if window {
+                        return Err(unsupported(
+                            "the managed Activity did not attach a View for an interactive window",
+                        ));
+                    }
+                    break;
+                };
+                let Some(event) = input(&surface)? else {
+                    if window {
+                        h.finish_requested = true;
+                    }
+                    break;
+                };
+                if count>=1024 || !event.valid() {return Err(invalid("managed input exceeded event or viewport bounds"));}
+                count+=1;
+                let (x,y)=match event {
+                    UserInput::Key(k)=>{h.views.key(k)?;continue;}
+                    UserInput::Tap(x,y)=>{h.views.focus_at(x,y);(x,y)}
+                };
+                if let Some(id) = h.views.hit(x, y) {
+                    let callback = program
+                        .on_click
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing registered Activity click method"))?;
+                    h.method(
+                        &program,
+                        callback,
+                        Frame::Click,
+                        &[Value::Activity, Value::View(id)],
+                        0,
+                    )?;
+                }
+            }
+            if h.finish_requested {
+                h.lifecycle(&program, 2, Event::Pause, "onPause")?;
+            }
+        }
+        if h.finish_requested {
+            h.lifecycle(&program, 3, Event::Stop, "onStop")?;
+        }
+    }
+    if h.finish_requested {
+        h.app
+            .transition(MAIN, Event::Destroy)
+            .map_err(|_| invalid("invalid Activity finish transition"))?;
+        // Android performDestroy marks the Activity destroyed before invoking its
+        // callback. A finish requested inside onCreate runs onDestroy only after
+        // onCreate returns without running later phases. A finish in onStart
+        // or onResume instead unwinds only the phases which actually ran.
+        if let Some(body) = &program.on_destroy {
+            h.method(&program, body, Frame::Destroy, &[Value::Activity], 0)?;
+            if !h.super_destroyed {
+                return Err(invalid(
+                    "SuperNotCalledException: Activity.onDestroy() not called",
+                ));
+            }
+        }
+    }
+    Ok(ManagedRun {
+        class: program.class,
+        steps: h.steps,
+        logs: h.logs,
+        finished: h.finish_requested,
+        surface: h.views.snapshot(h.finish_requested),
+    })
+}

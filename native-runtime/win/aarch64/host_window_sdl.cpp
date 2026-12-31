@@ -6,10 +6,14 @@
 #include <SDL2/SDL_syswm.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 
 namespace isomr::host_window {
 namespace {
+
+thread_local CreatedObserver next_created=nullptr;
+void NotifyCreated(SDL_Window* window){auto observer=next_created;next_created=nullptr;if(observer)observer(SDL_GetWindowID(window));}
 
 void SetError(std::string* error, std::string message) {
     if (error != nullptr) *error = std::move(message);
@@ -41,6 +45,8 @@ bool LoadWaylandEgl(WaylandEgl* out) {
 
 }  // namespace
 
+void ObserveNextCreated(CreatedObserver observer){next_created=observer;}
+
 bool Create(const char* title, int width, int height, NativeWindow* out,
             std::string* error) {
     if (out == nullptr || width <= 0 || height <= 0) {
@@ -49,6 +55,8 @@ bool Create(const char* title, int width, int height, NativeWindow* out,
     }
     *out = {};
     const char* requested_driver = std::getenv("SDL_VIDEODRIVER");
+    const bool requested_offscreen =
+        requested_driver != nullptr && std::strcmp(requested_driver, "offscreen") == 0;
     if (requested_driver == nullptr || *requested_driver == '\0')
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
     if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
@@ -64,6 +72,22 @@ bool Create(const char* title, int width, int height, NativeWindow* out,
                             SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
         return false;
+    }
+    // SDL's offscreen driver has no native window-manager handles. Only an
+    // explicit caller request opts in; never replace a failed desktop with
+    // offscreen success. SDL still supplies the logical event/window state.
+    if (requested_offscreen) {
+        const char* driver = SDL_GetCurrentVideoDriver();
+        if (driver == nullptr || std::strcmp(driver, "offscreen") != 0) {
+            SetError(error, "requested the SDL offscreen driver but it is not active");
+            SDL_DestroyWindow(window);
+            SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
+            return false;
+        }
+        out->sdl_window = window;
+        out->egl_platform = EGL_PLATFORM_SURFACELESS_MESA;
+        out->offscreen = true;
+        NotifyCreated(window);return true;
     }
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
@@ -82,7 +106,7 @@ bool Create(const char* title, int width, int height, NativeWindow* out,
         out->egl_native_display = info.info.x11.display;
         out->egl_native_window =
             static_cast<std::uintptr_t>(info.info.x11.window);
-        return true;
+        NotifyCreated(window);return true;
 #endif
 #if defined(SDL_VIDEO_DRIVER_WAYLAND)
     case SDL_SYSWM_WAYLAND: {
@@ -102,7 +126,7 @@ bool Create(const char* title, int width, int height, NativeWindow* out,
         out->egl_native_display = info.info.wl.display;
         out->egl_native_window =
             reinterpret_cast<std::uintptr_t>(out->wayland_egl_window);
-        return true;
+        NotifyCreated(window);return true;
     }
 #endif
     default:

@@ -1,0 +1,13 @@
+id = signal_garden_egl_recreate
+name = Signal Garden - owner EGL recreation
+driver = native_activity
+native_activity_presentation = guest_owner
+native_activity_recreate_once = true
+payload_dir = build/recreate-payload
+data_dir = build/recreate-data
+root_lib = lib/arm64-v8a/libsignal_garden.so
+package_name = dev.armr.signalgarden
+package_version = 1.0
+render_timeout = 3
+heap_layout = compact
+heap_capacity_mib = 512

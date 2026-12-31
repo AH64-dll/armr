@@ -1,6 +1,9 @@
 // Per-game Lua lifecycle scripts — see game_script.h for the model.
 #include "game_script.h"
+#include "armr_frame_timing.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -30,6 +33,84 @@ extern "C" {
 namespace isomr {
 
 namespace {
+
+// LuaJIT's narrow stdio loader cannot open general UTF-8 filenames on
+// Windows. Read through the existing native Unicode file APIs, while
+// preserving Lua's @filename source (profiles derive paths from it).
+int LoadProfileChunk(lua_State* state, const std::string& path) {
+    constexpr std::uint64_t limit = 16U * 1024U * 1024U;
+    std::vector<std::uint8_t> bytes;
+    std::string reason;
+    if (!host::ReadWholeFile(path, limit, &bytes, &reason)) {
+        const std::string why = "could not open Lua source " + path + ": " + reason;
+        lua_pushlstring(state, why.data(), why.size());
+        return LUA_ERRFILE;
+    }
+    std::size_t pos = bytes.size() >= 3 && bytes[0] == 0xef &&
+        bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+    if (pos < bytes.size() && bytes[pos] == '#') {
+        // Retain the newline for source/debug line numbers.
+        while (pos < bytes.size() && bytes[pos] != '\n') ++pos;
+    }
+    const char* source = bytes.size() > pos ?
+        reinterpret_cast<const char*>(bytes.data() + pos) : "";
+    const std::string name = "@" + path;
+    return luaL_loadbuffer(state, source, bytes.size() - pos, name.c_str());
+}
+
+bool NonAscii(std::string_view text) {
+    return std::any_of(text.begin(), text.end(), [](unsigned char c) { return c >= 128; });
+}
+
+// Supplement the ordinary Lua source searcher for non-ASCII paths only.
+// Keep preload ahead of it, retain package.path order, leave the native C
+// module loaders and all original ASCII source behavior alone.
+int UnicodeModuleLoader(lua_State* state) {
+    std::size_t n = 0;
+    const char* module = lua_tolstring(state, 1, &n);
+    if (!module || std::memchr(module, 0, n)) return 0;
+    lua_getglobal(state, "package");
+    lua_getfield(state, -1, "path");
+    const char* raw = lua_tostring(state, -1);
+    if (!raw || !(NonAscii(raw) || NonAscii(std::string_view(module, n)))) {
+        lua_pop(state, 2); return 0;
+    }
+    int status = 0;
+    {
+        std::string path_list(raw), relative(module, n);
+        lua_pop(state, 2);
+        std::replace(relative.begin(), relative.end(), '.', '/');
+        for (std::size_t pos = 0; pos < path_list.size();) {
+            const auto end = path_list.find(';', pos);
+            std::string candidate = path_list.substr(pos, end - pos);
+            pos = end == std::string::npos ? path_list.size() : end + 1;
+            for (std::size_t i = 0; (i = candidate.find('?', i)) != std::string::npos; i += relative.size())
+                candidate.replace(i, 1, relative);
+            if (candidate.empty() || !host::PathExists(candidate) || host::IsDirectory(candidate)) continue;
+            if (!NonAscii(candidate)) return 0; // original loader handles the first match
+            status = LoadProfileChunk(state, candidate);
+            if (status == 0) return 1;
+            break;
+        }
+    }
+    // Cross Lua's error boundary only after local C++ storage is destroyed.
+    return status == 0 ? 0 : lua_error(state);
+}
+
+void InstallUnicodeSourceLoader(lua_State* state) {
+    lua_getglobal(state, "package");
+    lua_getfield(state, -1, "loaders"); // LuaJIT 2.x / Lua 5.1
+    if (lua_istable(state, -1)) {
+        const int n = static_cast<int>(lua_objlen(state, -1));
+        for (int i = n; i >= 2; --i) {
+            lua_rawgeti(state, -1, i);
+            lua_rawseti(state, -2, i + 1);
+        }
+        lua_pushcfunction(state, UnicodeModuleLoader);
+        lua_rawseti(state, -2, 2);
+    }
+    lua_pop(state, 2);
+}
 
 constexpr const char* kSelfKey = "armr.self";
 constexpr const char* kStateMeta = "armr.state";
@@ -297,6 +378,14 @@ int LuaRegisteredNatives(lua_State* L) {
         lua_setfield(L, -2, "name");
         lua_pushstring(L, method.signature.c_str());
         lua_setfield(L, -2, "sig");
+        lua_pushstring(L, method.declared_static.has_value() ? "dex-declaration" : "legacy-unverified");
+        lua_setfield(L, -2, "provenance");
+        if (method.declared_static.has_value()) {
+            lua_pushboolean(L, *method.declared_static);
+            lua_setfield(L, -2, "is_static");
+            lua_pushstring(L, method.proof_package.c_str());
+            lua_setfield(L, -2, "package");
+        }
         lua_rawseti(L, -2, index++);
     }
     return 1;
@@ -1117,6 +1206,15 @@ int LuaSleep(lua_State* L) {
     return 0;
 }
 
+int LuaFrameDelay(lua_State* L) {
+    const lua_Integer period = luaL_checkinteger(L, 1);
+    const lua_Integer elapsed = luaL_checkinteger(L, 2);
+    luaL_argcheck(L, period >= 0, 1, "negative frame period");
+    luaL_argcheck(L, elapsed >= 0, 2, "negative elapsed interval");
+    lua_pushinteger(L, static_cast<lua_Integer>(armr_frame_delay(period, elapsed)));
+    return 1;
+}
+
 int LuaNowMs(lua_State* L) {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     lua_pushinteger(L, static_cast<lua_Integer>(
@@ -1571,22 +1669,6 @@ int LuaTakeScheduledEvents(lua_State* L) {
     return 1;
 }
 
-int LuaTakeConsent(lua_State* L) {
-    const auto completions =
-        Bionic(L)->jni().TakePendingConsentCompletions();
-    lua_newtable(L);
-    int index = 1;
-    for (const auto& [is_form, handle] : completions) {
-        lua_newtable(L);
-        lua_pushboolean(L, is_form);
-        lua_setfield(L, -2, "form");
-        lua_pushinteger(L, static_cast<lua_Integer>(handle));
-        lua_setfield(L, -2, "handle");
-        lua_rawseti(L, -2, index++);
-    }
-    return 1;
-}
-
 int LuaTakeNetworker(lua_State* L) {
     const auto contexts =
         Bionic(L)->jni().TakePendingNetworkerCompletions();
@@ -1705,8 +1787,14 @@ int LuaInvokePeer(lua_State* L) {
         lua_gettop(L) >= 5 && !lua_isnil(L, 5)
             ? static_cast<std::uint64_t>(lua_tointeger(L, 5))
             : 0;
-    return InvokePeer(L, native_handle, interface_class, method_name,
+    const int result=InvokePeer(L, native_handle, interface_class, method_name,
                       method_signature, argument_reference);
+    if(argument_reference) {
+        std::string error;
+        if(!Bionic(L)->jni().ReleaseQueuedMessageArgument(argument_reference,&error))
+            return luaL_error(L,"queued Message release failed: %s",error.c_str());
+    }
+    return result;
 }
 
 int LuaHasException(lua_State* L) {
@@ -1876,6 +1964,33 @@ bool ApplyJniResult(lua_State* L, ScriptedJniContext& context, int index) {
         context.SetResult(0);
         return true;
     }
+    if (context.typed_instance_call && std::strncmp(context.kind,"static-",7)==0 &&
+        (k=="boolean" || k=="byte" || k=="char" || k=="short" || k=="int")) {
+        if (k=="boolean" && lua_isboolean(L,index)) {
+            context.SetResult(lua_toboolean(L,index)?1:0);return true;
+        }
+        if(lua_type(L,index)!=LUA_TNUMBER)return false;
+        const double n=lua_tonumber(L,index);
+        const double low=k=="boolean"||k=="char"?0:k=="byte"?-128:k=="short"?-32768:-2147483648.0;
+        const double high=k=="boolean"?1:k=="byte"?127:k=="char"?65535:k=="short"?32767:2147483647.0;
+        if(!std::isfinite(n)||std::trunc(n)!=n||n<low||n>high)return false;
+        context.SetResult(static_cast<std::uint32_t>(static_cast<std::int64_t>(n)));
+        return true;
+    }
+    if (context.typed_instance_call && k == "long") {
+        // Lua numbers are doubles on this runtime. Reject fractional and
+        // potentially ambiguously rounded jlong values; never coerce bools
+        // or numeric strings into a wide result.
+        if (lua_type(L,index) != LUA_TNUMBER) return false;
+        const auto n = lua_tonumber(L,index);
+        constexpr double exact = 9007199254740991.0;
+        if (!std::isfinite(n) || std::trunc(n)!=n || n < -exact || n > exact)
+            return false;
+        context.SetResult(static_cast<std::uint64_t>(static_cast<std::int64_t>(n)));
+        return true;
+    }
+    if (context.typed_instance_call && (k=="float" || k=="double") &&
+        lua_type(L,index)!=LUA_TNUMBER) return false;
     if (k == "boolean" || k == "int" || k == "long" || k == "short" ||
         k == "byte" || k == "char") {
         if (lua_isboolean(L, index)) {
@@ -2013,11 +2128,9 @@ bool GameScript::Load(const std::wstring& path, std::string* error) {
     lua_pushlightuserdata(state_, this);
     lua_setfield(state_, LUA_REGISTRYINDEX, kSelfKey);
     RegisterBindings(state_);
-    std::string narrow;
-    narrow.reserve(path.size());
-    for (const wchar_t wc : path)
-        narrow.push_back(static_cast<char>(wc));
-    if (luaL_dofile(state_, narrow.c_str()) != 0)
+    InstallUnicodeSourceLoader(state_);
+    const auto utf8 = host::PathToUtf8(path);
+    if (LoadProfileChunk(state_, utf8) != 0 || lua_pcall(state_, 0, LUA_MULTRET, 0) != 0)
         return LuaError(state_, error, "script load");
     return true;
 }
@@ -2167,6 +2280,11 @@ bool GameScript::TryJniOverride(ScriptedJniContext& context) {
             std::strncmp(handler_kind.c_str(), "static-", 7) == 0
                 ? handler_kind.c_str() + 7
                 : handler_kind.c_str();
+        if (context.typed_instance_call &&
+            (handler.kind != queried || handler.name_pattern != context.name ||
+             handler.signature_pattern != context.signature || handler.class_pattern.empty() ||
+             handler.class_pattern.find('*') != std::string::npos))
+            continue;
         if (!matches(handler_canonical, canonical)) continue;
         if (!matches(handler.class_pattern, context.class_type)) continue;
         if (!matches(handler.name_pattern, context.name)) continue;
@@ -2430,6 +2548,7 @@ void GameScript::RegisterBindings(lua_State* L) {
         {"ack_pointer", LuaAckPointer},
         {"sleep", LuaSleep},
         {"now_ms", LuaNowMs},
+        {"frame_delay", LuaFrameDelay},
         {"env_flag", LuaEnvFlag},
         {"env_int", LuaEnvInt},
         {"guest_setenv", LuaGuestSetenv},
@@ -2442,7 +2561,6 @@ void GameScript::RegisterBindings(lua_State* L) {
         {"take_ui_tasks", LuaTakeUiTasks},
         {"pending_ui_count", LuaPendingUiCount},
         {"take_scheduled_events", LuaTakeScheduledEvents},
-        {"take_consent", LuaTakeConsent},
         {"take_display_listeners", LuaTakeDisplayListeners},
         {"notify_refresh_period", LuaNotifyRefreshPeriod},
         {"notify_supported_periods", LuaNotifySupportedPeriods},

@@ -65,6 +65,15 @@ impl Drop for DeviceThread {
     }
 }
 
+/// Ask CPAL for the preferred default output rate without creating a stream.
+pub(crate) fn preferred_output_rate() -> Option<u32> {
+    cpal::default_host()
+        .default_output_device()?
+        .default_output_config()
+        .ok()
+        .map(|c| c.sample_rate().0)
+}
+
 fn open_stream(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<(cpal::Stream, Arc<Shared>), String> {
     let host = cpal::default_host();
     let device = host
@@ -75,21 +84,64 @@ fn open_stream(make: fn(DeviceInfo) -> Arc<Shared>) -> Result<(cpal::Stream, Arc
         .default_output_config()
         .map_err(|e| format!("cannot query output format of '{name}': {e}"))?;
     let format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.config();
+    // Default remains the OS's choice. A local user may explicitly ask for
+    // a smaller buffer; a device may round, reject, or replace the request.
+    // Always report the observed period through the AudioManager, never this
+    // requested value. On a rejected configuration retry the system default.
+    let defaults = supported.config();
+    if let Some(raw) = std::env::var_os("ARMR_AUDIO_BUFFER_FRAMES") {
+        let requested = raw.to_str().and_then(|v| v.parse::<u32>().ok());
+        match requested.filter(|n| (64..=8192).contains(n)) {
+            Some(n) if within_range(supported.buffer_size(), n) => {
+                let mut fixed = defaults.clone();
+                fixed.buffer_size = cpal::BufferSize::Fixed(n);
+                match open_config(&device, &name, format, &fixed, make) {
+                    Ok(result) => {
+                        eprintln!("ARMR_AUDIO requested-buffer={n} backend=fixed");
+                        return Ok(result);
+                    }
+                    Err(err) => {
+                        eprintln!("ARMR_AUDIO requested-buffer={n} fallback=system reason={err}")
+                    }
+                }
+            }
+            Some(n) => eprintln!(
+                "ARMR_AUDIO requested-buffer={n} fallback=system reason=outside-device-range"
+            ),
+            None => eprintln!("ARMR_AUDIO buffer=fallback-system reason=invalid-frame-count"),
+        }
+    }
+    open_config(&device, &name, format, &defaults, make)
+}
+fn within_range(range: &cpal::SupportedBufferSize, n: u32) -> bool {
+    match range {
+        cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(&n),
+        cpal::SupportedBufferSize::Unknown => true,
+    }
+}
+fn open_config(
+    device: &cpal::Device,
+    name: &str,
+    format: SampleFormat,
+    config: &cpal::StreamConfig,
+    make: fn(DeviceInfo) -> Arc<Shared>,
+) -> Result<(cpal::Stream, Arc<Shared>), String> {
     let shared = make(DeviceInfo {
-        name: name.clone(),
+        name: name.to_owned(),
         sample_rate: config.sample_rate.0,
         channels: config.channels,
     });
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, &config, &shared),
-        SampleFormat::F64 => build::<f64>(&device, &config, &shared),
-        SampleFormat::I16 => build::<i16>(&device, &config, &shared),
-        SampleFormat::U16 => build::<u16>(&device, &config, &shared),
-        SampleFormat::I32 => build::<i32>(&device, &config, &shared),
-        SampleFormat::U32 => build::<u32>(&device, &config, &shared),
-        SampleFormat::I8 => build::<i8>(&device, &config, &shared),
-        SampleFormat::U8 => build::<u8>(&device, &config, &shared),
+        // Render into the backend's period directly: the mixer already
+        // produces f32. No extra allocation, conversion, or copy per period.
+        SampleFormat::F32 => build_with(device, config, &shared, Shared::render),
+        SampleFormat::F64 => build::<f64>(device, config, &shared),
+        SampleFormat::I16 => build::<i16>(device, config, &shared),
+        SampleFormat::U16 => build::<u16>(device, config, &shared),
+        SampleFormat::I32 => build::<i32>(device, config, &shared),
+        SampleFormat::U32 => build::<u32>(device, config, &shared),
+        SampleFormat::I8 => build::<i8>(device, config, &shared),
+        SampleFormat::U8 => build::<u8>(device, config, &shared),
         other => Err(format!("unsupported device sample format {other:?}")),
     }?;
     stream
@@ -106,22 +158,31 @@ fn build<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
+    let mut scratch: Vec<f32> = Vec::new();
+    build_with(device, config, shared, move |render, data: &mut [T]| {
+        if scratch.len() < data.len() {
+            scratch.resize(data.len(), 0.0);
+        }
+        let buf = &mut scratch[..data.len()];
+        render.render(buf);
+        for (d, s) in data.iter_mut().zip(buf.iter()) {
+            *d = T::from_sample(*s);
+        }
+    })
+}
+
+fn build_with<T: SizedSample>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    shared: &Arc<Shared>,
+    mut fill: impl FnMut(&Shared, &mut [T]) + Send + 'static,
+) -> Result<cpal::Stream, String> {
     let render = shared.clone();
     let errors = shared.clone();
-    let mut scratch: Vec<f32> = Vec::new();
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                if scratch.len() < data.len() {
-                    scratch.resize(data.len(), 0.0);
-                }
-                let buf = &mut scratch[..data.len()];
-                render.render(buf);
-                for (d, s) in data.iter_mut().zip(buf.iter()) {
-                    *d = T::from_sample(*s);
-                }
-            },
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| fill(&render, data),
             move |err| {
                 eprintln!("ARMR_AUDIO device error: {err}");
                 if ends_stream(&err) {

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.armr.testgame"
+    android:versionName="@string/version_display" android:versionCode="1234567" android:versionCodeMajor="2">
+    <uses-sdk android:minSdkVersion="@integer/sdk_min" android:targetSdkVersion="@integer/sdk_target"/>
+    <application android:enabled="@bool/feature_enabled" android:hasCode="false"/>
+</manifest>

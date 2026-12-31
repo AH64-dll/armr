@@ -1,0 +1,6 @@
+# Native Android image decoder: mounted file descriptors
+CX adds API 30 AImageDecoder_createFromFd. For an explicitly mounted, readable regular file the Rust runtime reads at the guest descriptor’s current offset within the existing image byte budget. All duplicate handles share a locked open-file description. Decoding snapshots the file contents without transferring ownership or leaving the position changed; the decoder continues to own its private bounded input. Host file descriptors and paths are never accepted as guest inputs. Closed descriptors, pipes and other non-regular inputs fail. Failure clears a valid output pointer for FD, AAsset and Buffer inputs.
+
+The on-device-style check opens a stored resource through Android’s AAsset_openFileDescriptor64, seeks past a seven-byte prefix, duplicates the FD, decodes the PNG, compares RGBA, then reads through the caller’s still-live descriptors. The same guest got five failures under CW and passed all five in CX (437 total, Linux offscreen). The changed native host also cross-links for Windows; it has not been executed on Windows. This does not add further codecs, animated images, JPEG support or native hardware coverage.
+
+References: Android NDK r27d android/imagedecoder.h and AOSP frameworks/base/native/graphics/jni/imagedecoder.cpp.

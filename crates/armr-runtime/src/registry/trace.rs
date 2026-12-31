@@ -46,6 +46,7 @@ pub(super) struct Trace {
     global: Mutex<VecDeque<String>>,
     gl_seen: Mutex<HashSet<String>>,
     census: Option<Vec<AtomicU64>>,
+    dispatch: bool,
     gl: bool,
     jni: bool,
 }
@@ -59,6 +60,7 @@ impl Trace {
             global: Mutex::default(),
             gl_seen: Mutex::default(),
             census: flag("ISOMR_IMPORT_CENSUS").then(Vec::new),
+            dispatch: flag("ARMR_IMPORT_TRACE"),
             gl: flag("ISOMR_GLTRACE"),
             jni: flag("ISOMR_JNI_TRACE"),
         }
@@ -89,7 +91,10 @@ impl Registry {
             }
             previous
         });
-        if seq <= 20000
+        // Keep bounded recent-call history for failure diagnostics regardless;
+        // allocate, format and write per-import lines only on request.
+        if t.dispatch
+            && seq <= 20000
             && previous != Some(n)
             && !matches!(
                 name,

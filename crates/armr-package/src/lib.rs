@@ -2,18 +2,57 @@
 //! Import is intentionally separate from inspection: no APK code is loaded here.
 #![forbid(unsafe_code)]
 mod archive;
+mod asset_index;
+pub use asset_index::{AssetIndex,AssetIndexBuilder,StoredAsset,ASSET_INDEX_NAME,ASSET_INDEX_CAP,reserved_asset_index_path};
 mod compat;
 pub use compat::{inspect_compat, CompatInspection};
 mod profile;
 mod profile_edit;
-pub use archive::{inspect, Abi, ArchiveInfo, ArchiveKind, InspectionLimits};
-pub use profile::{load_profile, relative_path_safe, resolve_inside, GameDriver, GameProfile};
+pub use archive::{inspect, is_dex_file_name, Abi, ArchiveInfo, ArchiveKind, InspectionLimits};
+pub use profile::{
+    find_library_root, launch_directory, load_launch_profile, load_profile, parse_render_timeout,
+    relative_path_safe, resolve_inside, valid_render_timeout, GameDriver, GameProfile,
+    ImportExtract,
+};
 pub use profile_edit::copy_edit_profile;
 
 #[cfg(feature = "import-apk")]
 mod stage;
 #[cfg(feature = "import-apk")]
 pub use stage::{manifest_from_apk, stage_apk, StageReceipt};
+#[cfg(feature = "import-apk")]
+mod universal;
+#[cfg(feature = "import-apk")]
+pub use universal::stage_universal_apk;
+#[cfg(feature = "import-apk")]
+mod preflight;
+#[cfg(feature = "import-apk")]
+pub use preflight::{inspect_apk_preflight, ApkCodeKind, ApkPreflight, MetadataCheck};
 
 mod manifest;
-pub use manifest::{parse_binary_manifest, ManifestInfo, NativeActivityInfo};
+pub use manifest::{read_weighted_layout,WeightedLayout,WeightedChild,read_text_layout,AndroidTextLayout,parse_binary_manifest, ManifestInfo, MetadataReference, NativeActivityInfo, NativeActivityRoute};
+mod native_activity;
+pub use native_activity::validate_native_activity_payload;
+
+mod resources;
+pub use resources::{parse_package_resources, parse_string_resources, PackageResources, ResourceLocale, ResourceText, StringResources, MAX_RESOURCE_TABLE};
+
+#[cfg(feature = "import-apk")]
+mod dex_metadata;
+#[cfg(feature = "import-apk")]
+pub use dex_metadata::{ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef, parse_dex_metadata, DexClass, DexField, DexMetadata, DexMethod, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP, DEX_METADATA_FILES};
+
+#[cfg(feature = "import-apk")]
+mod managed_opcodes;
+#[cfg(feature = "import-apk")]
+pub use managed_opcodes::{managed_instruction_width,managed_item_span};
+
+#[cfg(feature = "import-apk")]
+mod managed_apk;
+#[cfg(feature = "import-apk")]
+pub use managed_apk::{owned_managed_activity,owned_managed_activity_for_package,MANAGED_APK_BYTES,MANAGED_APK_ENTRIES};
+
+#[cfg(feature = "import-apk")]
+mod native_inventory;
+#[cfg(feature = "import-apk")]
+pub use native_inventory::{inspect_native_inventory, NativeInventory, NativeInventoryItem, NativeMetadata};

@@ -38,7 +38,6 @@ return {
         mgr_states       = 0x310,  -- state manager -> eastl vector<State>
         mgr_atlas_states = 0x2d8,  -- state manager -> atlas states vector
         image_atlas_info = 0x50,   -- image -> atlas-info pointer (sanitize)
-        consent_flag     = 0x39,   -- consent object -> flow-completed flag
         nimble_finish    = 0x28,   -- nimble object -> startup-finish flag
         title_flag       = 0x126,  -- title -> progress/ready flag
         mgr_context      = 0x198,  -- state manager -> current context ptr
@@ -158,7 +157,6 @@ return {
         lifecycle = {
             { name = "attach-gles20-barrier",  rva = 0x20aeed8, sp = 0x0 },
             { name = "setctx-branch",          rva = 0x20834d0, sp = 0x0, skip = false },
-            { name = "consent-getter",         rva = 0x16a4200, sp = 0x10 },
             { name = "nimble-startup-finish",  rva = 0x1ab3a9c, sp = 0x10 },
         },
 

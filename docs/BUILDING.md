@@ -192,3 +192,11 @@ on the existing profile-driven host and consumes only the project’s
 temporary game library, checks the guest’s own JNI, graphics, scripted
 touch and sound-buffer report, then verifies detached run, stop and remove.
 A pass is not an audible-device, commercial-game, or performance result.
+
+### Local import tracing
+
+For a diagnostic launch, set `ARMR_IMPORT_TRACE=1` before starting the native
+host. This restores the first 20,000-call window of filtered per-import
+`ISOMR_DISPATCH` lines. Ordinary gameplay does not format or print those
+lines. The bounded recent-call history remains available on errors, and GL,
+JNI and census traces retain their own independent flags.

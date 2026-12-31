@@ -7,4 +7,6 @@ rust-version = "1.85"
 license = "MIT"
 
 [dependencies]
+armr-package = { path = "../armr-package", features = ["import-apk"] }
 zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+armr-platform = { path = "../armr-platform" }

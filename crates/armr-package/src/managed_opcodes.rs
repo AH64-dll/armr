@@ -1,0 +1,75 @@
+//! Widths of the explicitly supported executable DEX subset. Shared by code discovery and execution.
+use armr_types::{ArmrError, ErrorKind, Result};
+pub fn managed_instruction_width(w: u16) -> Result<usize> {
+    Ok(match w as u8 {
+        0 if w == 0 => 1,
+        0x01
+        | 0x04
+        | 0x21
+        | 0x07
+        | 0x27
+        | 0x0a..=0x0d
+        | 0x81
+        | 0x84
+        | 0x8d..=0x8f
+        | 0xbb..=0xbd
+        | 0x0e
+        | 0x0f
+        | 0x12
+        | 0x28
+        | 0xb0..=0xb2
+        | 0xb5..=0xb7 => 1,
+        0x15
+        | 0x52..=0x5f
+        | 0x16
+        | 0x19
+        | 0x1f | 0x20
+        | 0x22
+        | 0x23
+        | 0x44
+        | 0x47..=0x4b
+        | 0x4e..=0x51
+        | 0x31
+        | 0x9b..=0x9d
+        | 0x13
+        | 0x1a
+        | 0x29
+        | 0x32..=0x3d
+        | 0x90..=0x92
+        | 0x95..=0x97
+        | 0xd8..=0xda
+        | 0xdd..=0xdf => 2,
+        0x18 => 5,
+        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x6e..=0x71 => 3,
+        op => {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                format!("unsupported managed opcode {op:#04x}"),
+            ))
+        }
+    })
+}
+
+/// DEX tables are aligned *data* inside code_items, not instructions. Return
+/// their total bounded extent so admission never reads data as a method call.
+pub fn managed_item_span(code: &[u16], at: usize) -> Result<(usize, bool)> {
+    let bad = || ArmrError::new(ErrorKind::InvalidInput, "invalid DEX instruction or switch payload extent");
+    let w = *code.get(at).ok_or_else(bad)?;
+    let data = matches!(w, 0x0100 | 0x0200 | 0x0300);
+    let width = if data {
+        if at % 2 != 0 { return Err(bad()); }
+        let n = usize::from(*code.get(at+1).ok_or_else(bad)?);
+        match w {
+            0x0100=>4+2*n,0x0200=>2+4*n,
+            _=>{
+                if !matches!(n,1|2|4){return Err(bad());}
+                let count=usize::from(*code.get(at+2).ok_or_else(bad)?)|
+                    (usize::from(*code.get(at+3).ok_or_else(bad)?)<<16);
+                let bytes=n.checked_mul(count).ok_or_else(bad)?;
+                4usize.checked_add(bytes.div_ceil(2)).ok_or_else(bad)?
+            }
+        }
+    } else { managed_instruction_width(w)? };
+    if width > code.len()-at {return Err(bad());}
+    Ok((width,data))
+}

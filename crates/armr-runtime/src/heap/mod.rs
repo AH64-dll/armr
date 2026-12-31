@@ -39,8 +39,15 @@ pub struct Cache {
     write: u64,
 }
 struct Block {
+    // Logical guest extent, excluding allocator alignment/fidelity padding.
+    logical_end: usize,
+    lifetime: u64,
     end: usize,
     kind: Kind,
+    // Normal/Zero also back internal host/JNI objects. Only allocations
+    // minted by the actual guest malloc-family imports may be transferred
+    // to the Activity saved-state owner.
+    guest_malloc_owned: bool,
 }
 pub enum WritePolicy {
     Checked,
@@ -149,6 +156,96 @@ impl State {
         let (&k, b) = self.blocks.range(..=x).next_back()?;
         (x < b.end).then_some((k, b))
     }
+    /// Identity of an exact host-owned NativeActivity ABI allocation. A guest
+    /// ordinary allocation or a subrange from a different block is not valid.
+    pub(crate) fn pinned_activity_id(&self, address: u64, len: usize) -> Option<u64> {
+        let range = self.span(address, len)?;
+        let block = self.blocks.get(&range.start)?;
+        if len == 0
+            || block.kind != Kind::Pinned
+            || range.end > block.logical_end
+            || self.generation == u64::MAX
+            || !self.allowed(&range, READ)
+            || !self.allowed(&range, WRITE)
+        {
+            return None;
+        }
+        Some(block.lifetime)
+    }
+    /// A Java native buffer cannot straddle allocations. This stamp is stable
+    /// until that particular allocation goes away (unrelated allocations do not invalidate it).
+    pub(crate) fn direct_region(&self, address: u64, len: usize) -> Option<u64> {
+        let r = self.span(address, len.max(1))?;
+        let (_, b) = self.block(r.start)?;
+        if self.generation == u64::MAX
+            || b.logical_end < r.end
+            || matches!(b.kind, Kind::Pinned)
+            || !self.allowed(&r, READ)
+            || !self.allowed(&r, WRITE)
+        {
+            return None;
+        }
+        Some(b.lifetime)
+    }
+    /// Validate the allocation and use the whole byte range under one heap
+    /// lock. A racing guest free cannot replace storage during a bulk copy.
+    pub(crate) fn direct_bytes(
+        &mut self,
+        address: u64,
+        capacity: usize,
+        lifetime: u64,
+        index: usize,
+        bytes: &mut [u8],
+        to_buffer: bool,
+    ) -> bool {
+        if index > capacity
+            || bytes.len() > capacity - index
+            || self.direct_region(address, capacity) != Some(lifetime)
+        {
+            return false;
+        }
+        if bytes.is_empty() {
+            return true;
+        }
+        let Some(range) = address
+            .checked_add(index as u64)
+            .and_then(|at| self.span(at, bytes.len()))
+        else {
+            return false;
+        };
+        if to_buffer {
+            self.arena.write(range.start, bytes)
+        } else {
+            self.arena.read(range.start, bytes)
+        }
+    }
+    /// Move overlapping bytes of the same still-live direct buffer atomically
+    /// with respect to free/reuse; never stage a guest-sized host copy.
+    pub(crate) fn direct_move(
+        &mut self,
+        address: u64,
+        capacity: usize,
+        lifetime: u64,
+        to: usize,
+        from: usize,
+        len: usize,
+    ) -> bool {
+        if to > capacity
+            || from > capacity
+            || len > capacity - to
+            || len > capacity - from
+            || self.direct_region(address, capacity) != Some(lifetime)
+        {
+            return false;
+        }
+        if len == 0 || from == to {
+            return true;
+        }
+        let Some(base) = self.span(address, capacity) else {
+            return false;
+        };
+        self.arena.copy(base.start + to, base.start + from, len)
+    }
     fn covers(&self, r: &Span, mapping: bool) -> bool {
         let mut pos = r.start;
         while pos < r.end {
@@ -249,15 +346,32 @@ impl State {
             return;
         }
         for page in r.start / PAGE..r.end.div_ceil(PAGE) {
-            let end = (page + 1) * PAGE;
-            let restricted = self
-                .restricted
-                .range(..end)
-                .next_back()
-                .is_some_and(|(_, v)| v.0 > page * PAGE);
-            self.arena.publish(page, !restricted);
+            self.refresh_page(page);
         }
     }
+
+    fn refresh_page(&self, page: usize) {
+        let end = (page + 1) * PAGE;
+        let restricted = self
+            .restricted
+            .range(..end)
+            .next_back()
+            .is_some_and(|(_, v)| v.0 > page * PAGE);
+        self.arena.publish(page, !restricted);
+    }
+    /// Attempt only the smallest Dynarmic table capable of covering the whole
+    /// existing arena. Failure keeps normal checked callbacks and permissions.
+    pub fn select_jit_table(&mut self) -> u64 {
+        let Some(bits) = jit_table_bits(self.base, self.size) else {
+            return 0;
+        };
+        if self.build_table(bits) {
+            bits as u64
+        } else {
+            0
+        }
+    }
+
     pub fn build_table(&mut self, bits: usize) -> bool {
         if self.watches.config[0] != 0 {
             return false;
@@ -267,7 +381,12 @@ impl State {
             return false;
         }
         if prior == 0 {
-            self.refresh(0..self.size)
+            // The new table already contains null for uncommitted pages.
+            // Never republish those slots; live pages use the same permission
+            // checks as later mapping and protection changes.
+            for page in self.arena.committed_pages() {
+                self.refresh_page(page);
+            }
         }
         true
     }
@@ -421,8 +540,11 @@ impl State {
         self.blocks.insert(
             x,
             Block {
+                logical_end: x + size as usize,
+                lifetime: self.generation,
                 end: span.end,
                 kind,
+                guest_malloc_owned: false,
             },
         );
         if mode != RW {
@@ -435,6 +557,59 @@ impl State {
         self.changed();
         self.base + x as u64
     }
+    fn alloc_guest_malloc(&mut self, size: u64, align: u64, kind: Kind) -> u64 {
+        debug_assert!(matches!(kind, Kind::Normal | Kind::Zero));
+        let address = self.alloc(size, align, kind, 0);
+        if address != 0 {
+            let start = (address - self.base) as usize;
+            self.blocks.get_mut(&start).unwrap().guest_malloc_owned = true;
+        }
+        address
+    }
+
+    /// Take bytes and free their exact guest-malloc allocation as one
+    /// exclusive-heap operation. The caller bounds len with the Android
+    /// Activity contract. Never read allocator padding or internal objects;
+    /// a failed read/reservation/release leaves the allocation owned by the
+    /// guest and no copied value is returned.
+    pub(crate) fn take_guest_malloc(
+        &mut self,
+        address: u64,
+        len: usize,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        if address == 0 || len > limit {
+            return Err("saved state address or size is invalid");
+        }
+        let range = self
+            .span(address, len)
+            .ok_or("saved state is outside the guest heap")?;
+        let block = self
+            .blocks
+            .get(&range.start)
+            .ok_or("saved state is not a live exact allocation")?;
+        if !block.guest_malloc_owned
+            || !matches!(block.kind, Kind::Normal | Kind::Zero)
+            || range.end > block.logical_end
+            || !self.allowed(&range, READ)
+        {
+            return Err("saved state is not a readable guest-owned malloc extent");
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| "saved state copy allocation failed")?;
+        bytes.resize(len, 0);
+        // Direct safe backing read avoids reentering Host::read while this
+        // write guard owns the allocation. A returned malloc(0) is a valid
+        // free-only transfer; a NULL/0 no-state result is handled upstream.
+        if len != 0 && !self.arena.read(range.start, &mut bytes) {
+            return Err("saved state backing read failed");
+        }
+        self.release(address, false)?;
+        Ok(bytes)
+    }
+
     fn drain(&mut self, limit: usize) {
         while self.held > limit {
             let span = self.delayed.pop_front().unwrap();
@@ -497,10 +672,18 @@ impl State {
             return Err("guest realloc requires an ordinary allocation");
         }
         let old = b.end - x;
+        let guest_malloc_owned = b.guest_malloc_owned;
         let Some(n) = self.normalize(size, Kind::Normal) else {
             return Ok(self.failed(0, size, 0, 16));
         };
         if n == old {
+            let logical_end = x + size as usize;
+            if self.blocks[&x].logical_end != logical_end {
+                let resized = self.blocks.get_mut(&x).unwrap();
+                resized.logical_end = logical_end;
+                resized.lifetime = self.generation;
+                self.changed();
+            }
             return Ok(address);
         }
         if self.fault(2) {
@@ -518,12 +701,17 @@ impl State {
         } else {
             let to = self.alloc(size, 16, Kind::Normal, 0);
             if to != 0 {
-                self.arena.copy((to - self.base) as usize, x, old);
+                let target = (to - self.base) as usize;
+                self.arena.copy(target, x, old);
+                self.blocks.get_mut(&target).unwrap().guest_malloc_owned = guest_malloc_owned;
                 self.release_block(x);
             }
             return Ok(to);
         }
-        self.blocks.get_mut(&x).unwrap().end = x + n;
+        let resized = self.blocks.get_mut(&x).unwrap();
+        resized.end = x + n;
+        resized.logical_end = x + size as usize;
+        resized.lifetime = self.generation;
         self.allocated = self.allocated - old + n;
         self.watches.remove(x);
         self.watches.configure(&self.arena, x, n, Kind::Normal);
@@ -570,8 +758,11 @@ impl State {
                     self.blocks.insert(
                         k,
                         Block {
+                            logical_end: block.logical_end.min(pos),
+                            lifetime: block.lifetime,
                             end: pos,
                             kind: block.kind,
+                            guest_malloc_owned: block.guest_malloc_owned,
                         },
                     );
                 }
@@ -742,8 +933,9 @@ pub fn dispatch(c: &mut crate::Call, name: &str) -> crate::Outcome {
     let (a, b, d) = (c.x(0), c.x(1), c.x(2));
     let mut s = heap.write();
     let address = match name {
-        "malloc" => s.alloc(a, 16, Kind::Normal, 0),
-        "calloc" => s.alloc(a.saturating_mul(b), 16, Kind::Zero, 0),
+        "malloc" => s.alloc_guest_malloc(a, 16, Kind::Normal),
+        "calloc" => s.alloc_guest_malloc(a.saturating_mul(b), 16, Kind::Zero),
+        "realloc" if a == 0 => s.alloc_guest_malloc(b, 16, Kind::Normal),
         "realloc" => s.realloc(a, b)?,
         "free" => {
             if let Err(e) = s.release(a, false) {
@@ -755,14 +947,14 @@ pub fn dispatch(c: &mut crate::Call, name: &str) -> crate::Outcome {
             if b < 8 || !b.is_power_of_two() {
                 return c.ret(22);
             }
-            s.alloc(d, b, Kind::Normal, 0)
+            s.alloc_guest_malloc(d, b, Kind::Normal)
         }
         "memalign" | "aligned_alloc" if !a.is_power_of_two() => {
             drop(s);
             c.host.set_errno(22);
             return c.ret(0);
         }
-        "memalign" | "aligned_alloc" => s.alloc(b, a.max(16), Kind::Normal, 0),
+        "memalign" | "aligned_alloc" => s.alloc_guest_malloc(b, a.max(16), Kind::Normal),
         _ => return Err("unknown allocator import".into()),
     };
     if address == 0 {
@@ -882,5 +1074,107 @@ mod tests {
             ),
             0
         );
+    }
+}
+
+/// Dynarmic permits a dense x86-64-host table from 32 through 36 address bits.
+/// The end is exclusive: an arena ending exactly on a power of two fits.
+fn jit_table_bits(base: u64, bytes: usize) -> Option<usize> {
+    if bytes == 0 {
+        return None;
+    }
+    let end = base.checked_add(u64::try_from(bytes).ok()?)?;
+    (32..=36).find(|bits| end <= 1u64 << bits)
+}
+
+/// Choose the host-provided guest heap placement before loading any code.
+/// An address cannot enable fast memory on its own: table construction and
+/// page protection remain the responsibility of the existing JIT/heap code.
+#[no_mangle]
+unsafe extern "C" fn armr_profile_heap_base_v1(
+    option: *const u8,
+    len: usize,
+    legacy: u64,
+    bytes: usize,
+    first_image: u64,
+    imports: u64,
+) -> u64 {
+    if option.is_null() || len == 0 || len > 64 || bytes == 0 {
+        return 0;
+    }
+    // SAFETY: caller supplies len readable bytes for the duration of this call.
+    let raw = unsafe { std::slice::from_raw_parts(option, len) };
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return 0;
+    };
+    let base = match text {
+        "legacy" => legacy,
+        "compact" => 1 << 30,
+        _ => {
+            let (digits, radix) =
+                if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                    (hex, 16)
+                } else if text.starts_with('0') {
+                    (text, 8)
+                } else {
+                    (text, 10)
+                };
+            if digits.is_empty() || !digits.as_bytes()[0].is_ascii_hexdigit() {
+                return 0;
+            }
+            let Ok(value) = u64::from_str_radix(digits, radix) else {
+                return 0;
+            };
+            value
+        }
+    };
+    let Some(end) = base.checked_add(bytes as u64) else {
+        return 0;
+    };
+    if base == 0
+        || base & 4095 != 0
+        || end > (1u64 << 48)
+        || (base..end).contains(&first_image)
+        || (base..end).contains(&imports)
+        || (text == "compact"
+            && (end > first_image.min(imports) || jit_table_bits(base, bytes).is_none()))
+    {
+        return 0;
+    }
+    base
+}
+
+#[cfg(test)]
+mod jit_table_plan_tests {
+    use super::*;
+    #[test]
+    fn exact_power_boundaries_and_refusals() {
+        assert_eq!(jit_table_bits(1, 0), None);
+        assert_eq!(jit_table_bits(u64::MAX, 16), None);
+        for n in 32usize..=36 {
+            assert_eq!(jit_table_bits((1u64 << n) - 4096, 4096), Some(n));
+            assert_eq!(
+                jit_table_bits((1u64 << n) - 4096, 4097),
+                if n < 36 { Some(n + 1) } else { None }
+            );
+        }
+    }
+    #[test]
+    fn a_real_arena_keeps_existing_checks_and_installs_only_on_success() {
+        let heap = Heap::new(0x2000_0000, 64 * 1024, [0; 3]).unwrap();
+        let mut state = heap.write();
+        assert_eq!(state.select_jit_table(), 32);
+        assert_eq!(state.arena.table().1, 32);
+        let table = state.arena.table().0;
+        assert_ne!(table, 0);
+        assert_eq!(state.select_jit_table(), 32);
+        assert_eq!(state.arena.table().0, table);
+        drop(state);
+        let monitored = Heap::new(0x2000_0000, 64 * 1024, [16, 0, 1]).unwrap();
+        assert_eq!(monitored.write().select_jit_table(), 0);
+        assert_eq!(monitored.read().arena.table(), (0, 0));
+        let high = Heap::new(1 << 39, 64 * 1024, [0; 3]).unwrap();
+        assert_eq!(high.write().select_jit_table(), 0);
+        assert_eq!(high.read().arena.table(), (0, 0));
     }
 }

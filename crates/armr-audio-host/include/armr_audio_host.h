@@ -50,6 +50,8 @@ typedef int (*ArmrAudioSourceWriteFn)(ArmrAudioSource* source,
                                       uint32_t timeout_ms);
 typedef void (*ArmrAudioSourceSetPlayingFn)(ArmrAudioSource* source,
                                             int playing);
+typedef int (*ArmrAudioSourceSetVolumeFn)(ArmrAudioSource* source,
+                                         int32_t millibels, int muted);
 typedef void (*ArmrAudioSourceClearFn)(ArmrAudioSource* source);
 typedef uint64_t (*ArmrAudioSourcePlayedFramesFn)(ArmrAudioSource* source);
 typedef void (*ArmrAudioSourceCloseFn)(ArmrAudioSource* source);
@@ -64,11 +66,28 @@ ArmrAudioSource* armr_audio_source_open(const ArmrAudioFormat* format,
 int armr_audio_source_write(ArmrAudioSource* source, const uint8_t* data,
                             size_t len, uint32_t timeout_ms);
 void armr_audio_source_set_playing(ArmrAudioSource* source, int playing);
+/* Optional additive v1 symbol. -32768 (silence)..0 (unity), mute = 0/1.
+ * Applies before mixing; already queued audio and the playback clock remain.
+ * Returns 1 on success or 0 for invalid arguments. */
+int armr_audio_source_set_volume(ArmrAudioSource* source, int32_t millibels,
+                                 int muted);
+/* Optional ABI v1: two linear output gains for a mono/stereo input. */
+int armr_audio_source_set_channel_gains(ArmrAudioSource* source, float left, float right);
+/* Additive optional v1 symbol. Enable=0/1; position=-1000..1000.
+ * Mono/stereo sources only. Alters the mix without rewriting queued samples. */
+int armr_audio_source_set_stereo_position(ArmrAudioSource* source, int enabled,
+                                           int32_t position);
 void armr_audio_source_clear(ArmrAudioSource* source);
+/* Optional v1 extension: nonzero after terminal device loss. */
+int armr_audio_source_lost(ArmrAudioSource* source);
+/* Cumulative source-rate frames consumed by the mixer, not hardware play-out. */
 uint64_t armr_audio_source_played_frames(ArmrAudioSource* source);
 void armr_audio_source_close(ArmrAudioSource* source);
 /* "name|rate|channels" of the open device; returns 1 if one is open. */
 int armr_audio_device_info(char* buf, size_t len);
+/* Optional ABI v1 extension: 0 output Hz, 1 observed output period in frames;
+ * zero return means unavailable. Does not create a playback stream. */
+uint32_t armr_audio_output_property_v1(uint32_t selector);
 
 #ifdef __cplusplus
 }

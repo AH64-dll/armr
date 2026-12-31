@@ -81,7 +81,6 @@ void|com/ea/game/pvzfree_row/PvZActivity|DownLoadFileFromURL|*|
 boolean|com/ea/game/pvzfree_row/PvZActivity|IsUserMusicPlaying|()Z|false
 string|com.ea.nimble.ISynergyIdManager|getSynergyId|()Ljava/lang/String;|00000000-0000-0000-0000-000000000000
 void|com/ea/blast/PowerManagerAndroid|*|*|
-void|csdk/glucentralservices/util/AndroidPlatform|showConsent|(JJLandroid/app/Activity;Ljava/lang/String;)V|
 void|csdk/glucentralservices/util/AndroidPlatform|showWebView|(JLandroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V|
 
 # Nimble application configuration: no config values are provisioned in

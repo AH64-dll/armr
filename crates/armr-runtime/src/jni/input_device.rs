@@ -58,7 +58,7 @@ pub fn range(axis: &[u8], kind: u32, name: &str, sig: &str) -> Result<Reply, &'s
         (1, "getAxis", "()I") => Reply::Bits(index),
         (1, "getSource", "()I") => Reply::Bits(TOUCHSCREEN.into()),
         (5, "getMax" | "getRange", "()F") => Reply::Bits((extent as f32).to_bits().into()),
-        (5, _, "()F") => Reply::Bits(0),
+        (5, "getMin", "()F") => Reply::Bits(0),
         _ => Reply::Unmatched,
     })
 }

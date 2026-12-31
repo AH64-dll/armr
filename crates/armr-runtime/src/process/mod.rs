@@ -1,13 +1,83 @@
 //! Guest process identity, environment and scheduling.
+mod globals;
 mod syscall;
 use crate::{threads::Threads, Call, Host, Outcome};
-use std::{collections::HashMap, sync::Mutex};
+use globals::Globals;
+use std::{collections::BTreeMap, sync::Mutex};
 type Result<T> = std::result::Result<T, i32>;
 const UID: u64 = 10000;
+const MAX_ENV_ENTRIES: usize = 1024;
+struct EnvEntry {
+    base: u64,
+    value: u64,
+}
 #[derive(Default)]
 struct Identity {
-    env: HashMap<Vec<u8>, u64>,
+    env: BTreeMap<Vec<u8>, EnvEntry>,
+    globals: Option<Globals>,
+    env_vector: u64,
+    retired: Vec<u64>,
     passwd: u64,
+}
+impl Identity {
+    fn retire(&mut self, h: &Host, address: u64) {
+        if address != 0 && !h.release(address) {
+            self.retired.push(address);
+        }
+    }
+    // Publish a fully staged NUL-terminated vector in one guest pointer
+    // write; retain the prior environment until publication succeeds.
+    fn publish_environment(&mut self, h: &Host) -> Result<()> {
+        let Some(g) = self.globals.as_ref() else {
+            return Ok(());
+        };
+        let empty = g.empty_environment();
+        let global = g.environ_address();
+        let new = if self.env.is_empty() {
+            0
+        } else {
+            let mut bytes = Vec::with_capacity((self.env.len() + 1) * 8);
+            for entry in self.env.values() {
+                bytes.extend_from_slice(&entry.base.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+            let pointer = h.allocate(bytes.len() as u64, true).ok_or(12)?;
+            if !h.write(pointer, &bytes) {
+                self.retire(h, pointer);
+                return Err(14);
+            }
+            pointer
+        };
+        if !h.write_u64(global, if new == 0 { empty } else { new }) {
+            self.retire(h, new);
+            return Err(14);
+        }
+        let old = std::mem::replace(&mut self.env_vector, new);
+        self.retire(h, old);
+        Ok(())
+    }
+    fn unset(&mut self, h: &Host, key: &[u8]) -> Result<u64> {
+        let Some(old) = self.env.remove(key) else {
+            return Ok(0);
+        };
+        if let Err(e) = self.publish_environment(h) {
+            self.env.insert(key.to_vec(), old);
+            return Err(e);
+        }
+        self.retire(h, old.base);
+        Ok(0)
+    }
+    fn clear(&mut self, h: &Host) -> Result<u64> {
+        let old = std::mem::take(&mut self.env);
+        if let Err(e) = self.publish_environment(h) {
+            self.env = old;
+            return Err(e);
+        }
+        for (_, v) in old {
+            self.retire(h, v.base);
+        }
+        Ok(0)
+    }
 }
 #[derive(Default)]
 pub struct Process {
@@ -15,21 +85,89 @@ pub struct Process {
     calls: Mutex<syscall::Counts>,
 }
 impl Process {
+    pub fn symbol(
+        &self,
+        h: &Host,
+        index: usize,
+    ) -> std::result::Result<Option<(&'static str, u64)>, String> {
+        let Some(name) = Globals::name(index) else {
+            return Ok(None);
+        };
+        let mut state = self.identity.lock().unwrap_or_else(|e| e.into_inner());
+        if state.globals.is_none() {
+            state.globals = Some(Globals::create(h)?);
+            if let Err(e) = state.publish_environment(h) {
+                if let Some(g) = state.globals.as_ref() {
+                    g.release(h)?;
+                }
+                state.globals = None;
+                return Err(format!("guest environment publication failed: {e}"));
+            }
+        }
+        Ok(Some((
+            name,
+            state.globals.as_ref().expect("initialized").address(index),
+        )))
+    }
+    pub fn release_symbols(&self, h: &Host) -> Outcome {
+        let mut state = self.identity.lock().unwrap_or_else(|e| e.into_inner());
+        if state.env_vector != 0 {
+            if !h.release(state.env_vector) {
+                return Err("guest environment vector release failed".into());
+            }
+            state.env_vector = 0;
+        }
+        if let Some(g) = state.globals.as_ref() {
+            g.release(h)?;
+        }
+        state.globals = None;
+        Ok(())
+    }
     pub fn set(&self, h: &Host, key: &[u8], value: &[u8], overwrite: bool) -> Result<u64> {
-        if key.is_empty() || key.contains(&b'=') || key.len() > 4096 || value.len() > 4096 {
+        if key.is_empty()
+            || key.contains(&b'=')
+            || key.contains(&0)
+            || value.contains(&0)
+            || key.len() > 4096
+            || value.len() > 4096
+        {
             return Err(22);
         }
-        let mut identity = self.identity.lock().unwrap_or_else(|e| e.into_inner());
-        if !overwrite && identity.env.contains_key(key) {
+        let mut state = self.identity.lock().unwrap_or_else(|e| e.into_inner());
+        if !overwrite && state.env.contains_key(key) {
             return Ok(0);
         }
-        let p = h.allocate(value.len() as u64 + 1, true).ok_or(12)?;
-        if !value.is_empty() && !h.write(p, value) {
-            h.release(p);
+        if state.env.len() >= MAX_ENV_ENTRIES && !state.env.contains_key(key) {
             return Err(12);
         }
-        if let Some(old) = identity.env.insert(key.to_vec(), p) {
-            h.release(old);
+        // One guest string serves both getenv and the exported environment.
+        let mut bytes = Vec::with_capacity(key.len() + value.len() + 2);
+        bytes.extend_from_slice(key);
+        bytes.push(b'=');
+        bytes.extend_from_slice(value);
+        bytes.push(0);
+        let base = h.allocate(bytes.len() as u64, true).ok_or(12)?;
+        if !h.write(base, &bytes) {
+            state.retire(h, base);
+            return Err(14);
+        }
+        let old = state.env.insert(
+            key.to_vec(),
+            EnvEntry {
+                base,
+                value: base + key.len() as u64 + 1,
+            },
+        );
+        if let Err(e) = state.publish_environment(h) {
+            state.env.remove(key);
+            if let Some(old) = old {
+                state.env.insert(key.to_vec(), old);
+            }
+            state.retire(h, base);
+            return Err(e);
+        }
+        if let Some(old) = old {
+            state.retire(h, old.base);
         }
         Ok(0)
     }
@@ -55,9 +193,12 @@ impl Process {
     }
     pub fn shutdown(&self, h: &Host) -> Outcome {
         let mut state = self.identity.lock().unwrap_or_else(|e| e.into_inner());
-        state.env.retain(|_, p| !h.release(*p));
-        if !state.env.is_empty() {
-            return Err("guest environment cleanup failed".into());
+        state
+            .clear(h)
+            .map_err(|e| format!("guest environment cleanup failed: {e}"))?;
+        state.retired.retain(|p| !h.release(*p));
+        if !state.retired.is_empty() {
+            return Err("retired environment storage cleanup failed".into());
         }
         if state.passwd != 0 && !h.release(state.passwd) {
             return Err("guest passwd cleanup failed".into());
@@ -154,17 +295,14 @@ fn environment(c: &mut Call, name: &str) -> Result<u64> {
     let h = c.host;
     if name == "clearenv" {
         let mut s = state.identity.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, p) in s.env.drain() {
-            h.release(p);
-        }
-        return Ok(0);
+        return s.clear(h);
     }
     let key = h.string(c.x(0), 4097).ok_or(14)?;
     match name {
         "getenv" => {
             let s = state.identity.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(&p) = s.env.get(&key) {
-                return Ok(p);
+            if let Some(entry) = s.env.get(&key) {
+                return Ok(entry.value);
             }
             let category = match key.as_slice() {
                 b"HOME" | b"TMPDIR" | b"ANDROID_DATA" | b"ANDROID_ROOT" | b"EXTERNAL_STORAGE" => {
@@ -198,16 +336,11 @@ fn environment(c: &mut Call, name: &str) -> Result<u64> {
     if key.is_empty() || key.contains(&b'=') {
         return Err(22);
     }
-    if let Some(p) = state
+    state
         .identity
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .env
-        .remove(&key)
-    {
-        h.release(p);
-    }
-    Ok(0)
+        .unset(h, &key)
 }
 fn invoke(c: &mut Call, name: &str) -> Result<u64> {
     let (h, a, b, d) = (c.host, c.x(0), c.x(1), c.x(2));
@@ -256,7 +389,30 @@ fn invoke(c: &mut Call, name: &str) -> Result<u64> {
             t.nice(id, Some(d as i32)).map_err(|_| 5)?;
             Ok(0)
         }
-        "sched_get_priority_min" | "sched_get_priority_max" => Ok(0),
+        // Workers run with guest SCHED_OTHER. This reports the managed
+        // guest policy only; never query arbitrary native TIDs or grant RT.
+        "sched_getscheduler" | "sched_getparam" => {
+            let pid = a as i32;
+            if pid < 0 {
+                return Err(22);
+            }
+            let threads = h.threads().ok_or(3)?;
+            if pid as u32 == std::process::id() && pid != 0 {
+                threads.id().ok_or(3)?;
+            } else {
+                target(threads, pid as u64)?;
+            }
+            if name == "sched_getparam" {
+                write(h, b, &0i32.to_le_bytes())
+            } else {
+                Ok(0)
+            }
+        }
+        "sched_get_priority_min" | "sched_get_priority_max" => match a as i32 {
+            0 | 3 | 5 | 6 => Ok(0),
+            1 | 2 => Ok(if name.ends_with("max") { 99 } else { 1 }),
+            _ => Err(22),
+        },
         "sched_getaffinity" | "sched_setaffinity" => {
             affinity(h, a, b, d, name == "sched_setaffinity")
         }
@@ -323,6 +479,9 @@ fn invoke(c: &mut Call, name: &str) -> Result<u64> {
         _ => Err(38),
     }
 }
+pub(crate) fn raw_syscall(c: &mut Call) -> Outcome {
+    syscall::dispatch(c)
+}
 pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
     match name {
         "syscall" => return syscall::dispatch(c),
@@ -338,12 +497,13 @@ pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
                 let ra = u64::from_le_bytes(bytes[8..].try_into().unwrap());
                 chain.push_str(&format!(" ra={ra:x}"));
             }
+            // abort has no argument: an incidental zero in x0 is not success.
+            let code = if name == "abort" { 134 } else { c.x(0) as i32 };
             crate::log(&format!(
                 "ISOMR_EXIT_DIAG code={} lr={:x} fp={fp:x} chain={chain}",
-                c.x(0) as i32,
-                c.registers.saved[11]
+                code, c.registers.saved[11]
             ));
-            return c.host.request_exit(c.x(0) as i32);
+            return c.host.request_exit(code);
         }
         // No guest type metadata is available to validate an indirect call.
         "__cfi_check" | "__cfi_slowpath" | "__cfi_slowpath_diag" => {
@@ -356,12 +516,12 @@ pub fn dispatch(c: &mut Call, name: &str) -> Outcome {
         Err(_) if name == "getenv" => Err("getenv name is invalid or exceeds its bound".into()),
         Err(_) if name == "strerror_r" => Err("strerror_r output is outside guest memory".into()),
         Err(e) => {
-            c.host.set_errno(e);
-            c.ret(if matches!(name, "getauxval" | "getpwuid") {
-                0
+            if matches!(name, "getauxval" | "getpwuid") {
+                c.host.set_errno(e);
+                c.ret(0)
             } else {
-                u64::MAX
-            })
+                c.errno_failure(e)
+            }
         }
     }
 }
@@ -393,6 +553,71 @@ fn message(n: i32) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use crate::testing::Guest;
+    #[test]
+    fn scheduler_reads_are_bounded_to_the_guest_and_report_android_ranges() {
+        let g = Guest::new();
+        let h = &g.runtime.host;
+        h.threads().unwrap().attach(h, None).unwrap();
+        let id = h.threads().unwrap().id().unwrap();
+        g.write(g.data, &[0x55; 8]);
+        assert_eq!(g.call("sched_getscheduler", &[0]), 0);
+        assert_eq!(g.call("syscall", &[120, u64::from(id)]), 0);
+        assert_eq!(g.call("syscall", &[121, 0, g.data]), 0);
+        assert_eq!(g.bytes(g.data, 8), [0, 0, 0, 0, 0x55, 0x55, 0x55, 0x55]);
+        assert_eq!(g.call("sched_getparam", &[0, 0]), u64::MAX);
+        assert_eq!(g.errno(), 14);
+        assert_eq!(g.call("sched_getscheduler", &[u64::MAX]), u64::MAX);
+        assert_eq!(g.errno(), 22);
+        assert_eq!(g.call("sched_getscheduler", &[0x7fff_fffe]), u64::MAX);
+        assert_eq!(g.errno(), 3);
+        for p in [0, 3, 5, 6] {
+            assert_eq!(g.call("sched_get_priority_min", &[p]), 0);
+            assert_eq!(g.call("sched_get_priority_max", &[p]), 0);
+        }
+        for p in [1, 2] {
+            assert_eq!(g.call("syscall", &[125, p]), 99);
+            assert_eq!(g.call("syscall", &[126, p]), 1);
+        }
+        assert_eq!(g.call("sched_get_priority_max", &[42]), u64::MAX);
+        assert_eq!(g.errno(), 22);
+        h.threads().unwrap().detach(h, true).unwrap();
+    }
+    #[test]
+    fn android_data_symbols_and_environment_share_real_guest_storage() {
+        let g = Guest::new();
+        let h = &g.runtime.host;
+        let p = &g.runtime.process;
+        // A profile may set variables before exporting the data catalog.
+        p.set(h, b"ONLY_GUEST", b"first", true).unwrap();
+        let symbol = |i| p.symbol(h, i).unwrap().unwrap().1;
+        let guard = h.read_u64(symbol(0)).unwrap();
+        assert_ne!(guard, 0);
+        assert_eq!(guard, h.threads().unwrap().guard());
+        let environ = symbol(1);
+        let table = h.read_u64(environ).unwrap();
+        let entry = h.read_u64(table).unwrap();
+        assert_eq!(g.bytes(entry, 17), b"ONLY_GUEST=first\0");
+        assert_eq!(h.read_u64(table + 8), Some(0));
+        assert_eq!(g.bytes(symbol(6), 4), 1i32.to_le_bytes());
+        assert_eq!(g.bytes(symbol(7), 4), 1i32.to_le_bytes());
+        let mut loopback = [0u8; 16];
+        loopback[15] = 1;
+        assert_eq!(g.bytes(symbol(13), 16), loopback);
+        assert_eq!(g.bytes(symbol(12), 16), [0u8; 16]);
+        p.set(h, b"ONLY_GUEST", b"second", true).unwrap();
+        g.write(g.data, b"ONLY_GUEST\0");
+        let table = h.read_u64(environ).unwrap();
+        let entry = h.read_u64(table).unwrap();
+        let value = g.call("getenv", &[g.data]);
+        assert_eq!(value, entry + 11);
+        assert_eq!(g.bytes(value, 7), b"second\0");
+        assert_eq!(g.call("unsetenv", &[g.data]), 0);
+        assert_eq!(h.read_u64(h.read_u64(environ).unwrap()), Some(0));
+        assert_eq!(g.call("getenv", &[g.data]), 0);
+        p.shutdown(h).unwrap();
+        p.release_symbols(h).unwrap();
+        assert_eq!(g.live_allocations(), 0);
+    }
     #[test]
     fn guest_environment_is_private_and_reclaims_values() {
         let a = Guest::new();

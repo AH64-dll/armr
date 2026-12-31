@@ -1,4 +1,5 @@
 #include "host_audio.h"
+#include "../../../crates/armr-audio-host/include/armr_aaudio.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -37,21 +38,30 @@ using OpenFn = void* (*)(const ArmrAudioFormatV1*, char*, std::size_t);
 using WriteFn = int (*)(void*, const std::uint8_t*, std::size_t,
                         std::uint32_t);
 using SetPlayingFn = void (*)(void*, int);
+using SetVolumeFn = int (*)(void*, std::int32_t, int);
+using SetStereoPositionFn = int (*)(void*, int, std::int32_t);
 using ClearFn = void (*)(void*);
 using PlayedFramesFn = std::uint64_t (*)(void*);
+using LostFn = int (*)(void*);
 using CloseFn = void (*)(void*);
 using DeviceInfoFn = int (*)(char*, std::size_t);
 
 struct Library {
     bool loaded = false;
+    const ArmrAAudioApi* aaudio = nullptr;
     std::string failure;
     OpenFn open = nullptr;
     WriteFn write = nullptr;
     SetPlayingFn set_playing = nullptr;
+    SetVolumeFn set_volume = nullptr;
+    int (*set_channel_gains)(void*, float, float) = nullptr;
+    SetStereoPositionFn set_stereo_position = nullptr;
     ClearFn clear = nullptr;
     PlayedFramesFn played_frames = nullptr;
+    LostFn lost = nullptr;
     CloseFn close = nullptr;
     DeviceInfoFn device_info = nullptr;
+    std::uint32_t (*output_property)(std::uint32_t) = nullptr;
 };
 
 #ifdef _WIN32
@@ -150,12 +160,22 @@ Library LoadLibraryOnce() {
         LoadSymbol(module, "armr_audio_source_write"));
     lib.set_playing = reinterpret_cast<SetPlayingFn>(
         LoadSymbol(module, "armr_audio_source_set_playing"));
+    lib.set_volume = reinterpret_cast<SetVolumeFn>(
+        LoadSymbol(module, "armr_audio_source_set_volume"));
+    lib.set_channel_gains = reinterpret_cast<decltype(lib.set_channel_gains)>(
+        LoadSymbol(module, "armr_audio_source_set_channel_gains"));
+    lib.set_stereo_position = reinterpret_cast<SetStereoPositionFn>(
+        LoadSymbol(module, "armr_audio_source_set_stereo_position"));
     lib.clear = reinterpret_cast<ClearFn>(
         LoadSymbol(module, "armr_audio_source_clear"));
     lib.played_frames = reinterpret_cast<PlayedFramesFn>(
         LoadSymbol(module, "armr_audio_source_played_frames"));
+    lib.lost = reinterpret_cast<LostFn>(LoadSymbol(module, "armr_audio_source_lost"));
     lib.close = reinterpret_cast<CloseFn>(
         LoadSymbol(module, "armr_audio_source_close"));
+    // Optional: an older plugin can still play; its properties are unknown.
+    lib.output_property = reinterpret_cast<decltype(lib.output_property)>(
+        LoadSymbol(module,"armr_audio_output_property_v1"));
     lib.device_info = reinterpret_cast<DeviceInfoFn>(
         LoadSymbol(module, "armr_audio_device_info"));
     if (lib.open == nullptr || lib.write == nullptr ||
@@ -164,6 +184,14 @@ Library LoadLibraryOnce() {
         lib.device_info == nullptr) {
         lib.failure = "armr_audio_host is missing an entry point";
         return lib;
+    }
+    const auto get_aaudio = reinterpret_cast<decltype(&armr_aaudio_get_api)>(
+        LoadSymbol(module, "armr_aaudio_get_api"));
+    if (get_aaudio) {
+        const auto* a = get_aaudio(1);
+        if (a && a->size >= offsetof(ArmrAAudioApi, enable_callbacks) && a->count > 0 &&
+            a->count <= 256 && a->name && a->open && a->cancel && a->close &&
+            a->dispatch) lib.aaudio = a;
     }
     lib.loaded = true;
     return lib;
@@ -177,6 +205,10 @@ const Library& GetLibrary() {
 }
 
 }  // namespace
+
+const ArmrAAudioApi* HostAAudioApi() noexcept {
+    try { return GetLibrary().aaudio; } catch (...) { return nullptr; }
+}
 
 HostAudioSource::~HostAudioSource() noexcept {
     if (handle_ != nullptr) GetLibrary().close(handle_);
@@ -192,6 +224,34 @@ void HostAudioSource::SetPlaying(bool playing) noexcept {
     GetLibrary().set_playing(handle_, playing ? 1 : 0);
 }
 
+bool HostAudioSource::HasVolumeControl() const noexcept {
+    return GetLibrary().set_volume != nullptr;
+}
+
+bool HostAudioSource::SetVolume(std::int16_t millibels, bool muted) noexcept {
+    const auto setter = GetLibrary().set_volume;
+    return setter != nullptr && setter(handle_, millibels, muted ? 1 : 0) == 1;
+}
+
+int HostAudioSource::SetChannelGains(float left, float right) noexcept {
+    const auto set = GetLibrary().set_channel_gains;
+    return set ? set(handle_, left, right) : -1;
+}
+
+bool HostAudioSource::HasStereoPositionControl() const noexcept {
+    return GetLibrary().set_stereo_position != nullptr;
+}
+
+bool HostAudioSource::SetStereoPosition(bool enabled, std::int16_t position) noexcept {
+    const auto setter=GetLibrary().set_stereo_position;
+    return setter && setter(handle_, enabled ? 1 : 0, position) == 1;
+}
+
+bool HostAudioSource::HasLossReport() const noexcept { return GetLibrary().lost != nullptr; }
+bool HostAudioSource::DeviceLost() const noexcept {
+    const auto lost = GetLibrary().lost;
+    return lost && lost(handle_) != 0;
+}
 void HostAudioSource::Clear() noexcept { GetLibrary().clear(handle_); }
 
 std::uint64_t HostAudioSource::PlayedFrames() noexcept {
@@ -213,7 +273,7 @@ std::unique_ptr<HostAudioSource> OpenHostAudioSource(
     abi.valid_bits = format.valid_bits;
     abi.kind = static_cast<std::uint32_t>(format.kind);
     abi.big_endian = format.big_endian ? 1U : 0U;
-    abi.ring_frames_hint = 0;
+    abi.ring_frames_hint = format.ring_frames_hint;
     char message[256] = {0};
     void* handle = lib.open(&abi, message, sizeof(message));
     if (handle == nullptr) {
@@ -227,6 +287,13 @@ std::unique_ptr<HostAudioSource> OpenHostAudioSource(
         if (error != nullptr) *error = "out of memory";
         return nullptr;
     }
+}
+
+std::uint32_t HostAudioOutputProperty(std::uint32_t selector) noexcept {
+    try {
+        const Library& lib=GetLibrary();
+        return lib.loaded && lib.output_property ? lib.output_property(selector) : 0;
+    } catch (...) { return 0; }
 }
 
 std::string HostAudioDeviceInfo() {

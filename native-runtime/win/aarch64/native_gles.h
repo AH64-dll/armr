@@ -9,15 +9,28 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+struct ArmrPresentPacer;
+struct ArmrVertexTable;
+struct ArmrMappedBuffers;
+struct ArmrTextureLevels;
+struct ArmrTextures;
+struct ArmrRenderNames;
+struct ArmrShaderObjects;
+struct ArmrGlErrors;
+struct ArmrSamplers;
+struct ArmrSyncs;
 struct HDC__;
 struct HWND__;
 
+struct ArmrGlBuffers;
+struct ArmrEglState;
 namespace isomr {
 
 class Aarch64ImportRegistry;
@@ -32,6 +45,12 @@ enum class NativePointerAction : std::uint8_t {
     kCancel = 3,
 };
 
+// Earlier physical samples of this MOVE, oldest first. Legacy Lua consumers
+// still receive a single coalesced position; NativeActivity can retain the path.
+struct NativeMotionSample {
+    std::int32_t x, y, client_width, client_height;
+    std::uint64_t enqueued_ns;
+};
 struct NativePointerEvent {
     NativePointerAction action = NativePointerAction::kCancel;
     std::int32_t x = 0;
@@ -41,6 +60,12 @@ struct NativePointerEvent {
     // Address-free monotonic timestamp captured when the owner thread accepts
     // the Win32 message. Guest delivery remains queued and non-reentrant.
     std::uint64_t enqueued_ns = 0;
+    std::vector<NativeMotionSample> history{};
+    // NativeActivity only. Host device/contact IDs never enter a guest register.
+    bool touch_contact = false;
+    bool cancel_if_active = false;
+    std::int64_t device = 0, finger = 0;
+    float normalized_x = 0, normalized_y = 0, pressure = 0;
 };
 
 enum class NativeKeyAction : std::uint8_t {
@@ -56,6 +81,15 @@ struct NativeKeyEvent {
     // UTF-16 code unit for kChar; Win32 virtual-key code for key transitions.
     std::uint32_t code = 0;
     std::uint64_t enqueued_ns = 0;
+};
+
+// Opt-in actual owner-window observations, not guest callback invocations.
+enum class NativeWindowStateAction : std::uint8_t {
+    kFocusLost = 0, kFocusGained = 1, kMinimized = 2, kRestored = 3
+};
+struct NativeWindowStateEvent {
+    NativeWindowStateAction action;
+    std::uint64_t enqueued_ns;
 };
 
 class NativeGles {
@@ -76,11 +110,20 @@ public:
     // itself (eglCreateContext/eglCreateWindowSurface/eglMakeCurrent/
     // eglSwapBuffers), so each non-owner thread gets a shared host context and
     // its own surface; Present() then composites that surface to the window.
+    bool EnableGuestOwnerEgl(std::string* error);
+    bool RestoreHostOwnerEgl(std::string* error);
     bool RegisterGuestSurfaceImports(Aarch64ImportRegistry* registry,
                                      std::string* error);
     bool MakeCurrent(std::string* error);
     bool ClearCurrent(std::string* error);
     bool Show(std::string* error);
+#ifndef _WIN32
+    // Present a game-authored message, not an OS permission prompt. Success
+    // requires an actual response from a human-visible SDL desktop window.
+    bool ShowGameDialog(const std::string& title, const std::string& message,
+                        const std::string& button, bool cancelable,
+                        bool* accepted, std::string* error);
+#endif
     // Requests the normal owner-window WM_CLOSE path. This is used by
     // bounded local lifecycle tests; production close still originates from
     // the user's Win32 window action.
@@ -99,6 +142,19 @@ public:
     // consumed wholesale here. Owner thread only, non-reentrant.
     bool DrainKeyEvents(std::vector<NativeKeyEvent>* key_events,
                         std::string* error);
+    // Only the NativeActivity owner opts into this bounded ordered feed.
+    // Existing Lua profiles do not accumulate unused lifecycle events.
+    // 0 inactive, 1 actual foreground window, 2 explicitly offscreen (virtual inputs only).
+    int ControllerFocusMode() const;
+    std::uint64_t NextControllerSampleTime();
+    bool EnableWindowStateEvents(std::string* error);
+#ifndef _WIN32
+    bool EnableWorkerWindow(std::string* error);
+    bool DrainWorkerWindow(std::string* error);
+#endif
+    bool DrainWindowStateEvents(std::vector<NativeWindowStateEvent>* events,
+                                std::string* error);
+    bool DrainCpuWindow(bool* active,std::string* error);
     bool Present(std::string_view source, std::string* error);
     bool Shutdown(std::string* error);
 
@@ -156,24 +212,18 @@ public:
             if (address != 0) ++count;
         return count;
     }
-    std::size_t texture_count() const { return texture_names_.size(); }
-    std::size_t renderbuffer_count() const {
-        return renderbuffer_names_.size();
-    }
-    std::size_t framebuffer_count() const {
-        return framebuffer_names_.size();
-    }
-    std::size_t shader_count() const { return shader_names_.size(); }
-    std::size_t program_count() const { return program_names_.size(); }
-    std::size_t vertex_attribute_pointer_count() const {
-        return vertex_attribute_pointers_.size();
-    }
+    std::size_t texture_count() const;
+    std::size_t renderbuffer_count() const;
+    std::size_t framebuffer_count() const;
+    std::size_t shader_count() const;
+    std::size_t program_count() const;
+    std::size_t vertex_attribute_pointer_count() const;
     std::size_t draw_call_count() const { return draw_call_count_; }
     std::size_t draw_readback_count() const { return draw_readback_count_; }
     std::size_t inactive_enabled_attribute_skip_count() const {
         return inactive_enabled_attribute_skip_count_;
     }
-    std::uint32_t bound_framebuffer() const { return bound_framebuffer_; }
+    std::uint32_t bound_framebuffer() const;
     std::size_t last_sampled_pixel_count() const {
         return last_sampled_pixel_count_;
     }
@@ -193,8 +243,13 @@ public:
     // are unchanged.
     bool window_close_requested() const;
     std::size_t pending_pointer_event_count() const;
+    // Owner-thread configuration, before the launch loop starts.
+    void SetPeriodicPixelDiagnostics(bool enabled) { periodic_pixel_diagnostics_.store(enabled, std::memory_order_relaxed); }
     std::size_t present_count() const { return present_count_; }
     std::size_t lit_present_count() const { return lit_present_count_; }
+    // Successful full-frame transfers (including GDI presentation), not
+    // samples. A diagnostic on a GDI frame must not require two transfers.
+    std::size_t present_transfer_count() const { return present_transfer_count_; }
     std::size_t present_readback_count() const {
         return present_readback_count_;
     }
@@ -210,21 +265,12 @@ private:
                    std::string* error);
     bool GetStringIndexed(std::uint32_t name, std::uint32_t index,
                           std::uint64_t* result, std::string* error);
-    bool GetInteger(std::uint32_t name, std::uint64_t output,
-                    std::string* error);
-    bool GenerateTextures(std::uint64_t count, std::uint64_t output,
-                          std::string* error);
-    bool DeleteTextures(std::uint64_t count, std::uint64_t input,
-                        std::string* error);
+    bool DeleteCurrentTextures(std::string* error);
     bool ActiveTexture(std::uint32_t texture, std::string* error);
-    bool BindTexture(std::uint32_t target, std::uint32_t texture,
-                     std::string* error);
     // Bound texture name on the active unit for an upload target: either
     // GL_TEXTURE_2D or a cube-face target (POSITIVE_X..NEGATIVE_Z). Returns 0
     // when the target is not an upload target or nothing is bound.
     std::uint32_t BoundTextureForUploadTarget(std::uint32_t target) const;
-    bool TextureParameter(std::uint32_t target, std::uint32_t name,
-                          std::int32_t value, std::string* error);
     bool GenerateRenderbuffers(std::uint64_t count, std::uint64_t output,
                                std::string* error);
     bool BindRenderbuffer(std::uint32_t target, std::uint32_t renderbuffer,
@@ -253,54 +299,14 @@ private:
                                 std::string* error);
     bool DeleteFramebuffers(std::uint64_t count, std::uint64_t input,
                             std::string* error);
-    bool Viewport(std::int32_t x, std::int32_t y, std::int32_t width,
-                  std::int32_t height, std::string* error);
-    bool DepthRange(float near_value, float far_value, std::string* error);
-    bool ClearColor(float red, float green, float blue, float alpha,
-                    std::string* error);
-    bool ClearDepth(float depth, std::string* error);
-    bool ClearStencil(std::int32_t stencil, std::string* error);
-    bool StencilMask(std::uint32_t mask, std::string* error);
-    bool StencilFunction(std::uint32_t function, std::int32_t reference,
-                         std::uint32_t mask, std::string* error);
-    bool StencilOperation(std::uint32_t sfail, std::uint32_t dpfail,
-                          std::uint32_t dppass, std::string* error);
-    bool StencilFunctionSeparate(std::uint32_t face, std::uint32_t function,
-                                 std::int32_t reference, std::uint32_t mask,
-                                 std::string* error);
-    bool StencilOperationSeparate(std::uint32_t face, std::uint32_t sfail,
-                                  std::uint32_t dpfail, std::uint32_t dppass,
-                                  std::string* error);
-    bool Clear(std::uint32_t mask, std::string* error);
     bool SetCapability(std::uint32_t capability, bool enabled,
                        std::string* error);
-    bool ColorMask(bool red, bool green, bool blue, bool alpha,
-                   std::string* error);
-    bool DepthMask(bool enabled, std::string* error);
-    bool BlendFunction(std::uint32_t source, std::uint32_t destination,
-                       std::string* error);
-    bool BlendColor(float red, float green, float blue, float alpha,
-                    std::string* error);
-    bool BlendFunctionSeparate(std::uint32_t source_rgb,
-                               std::uint32_t destination_rgb,
-                               std::uint32_t source_alpha,
-                               std::uint32_t destination_alpha,
-                               std::string* error);
-    bool BlendEquation(std::uint32_t mode, std::string* error);
-    bool BlendEquationSeparate(std::uint32_t rgb_mode,
-                               std::uint32_t alpha_mode,
-                               std::string* error);
-    bool DepthFunction(std::uint32_t function, std::string* error);
-    bool CullFace(std::uint32_t mode, std::string* error);
-    bool FrontFace(std::uint32_t winding, std::string* error);
-    bool Scissor(std::int32_t x, std::int32_t y, std::int32_t width,
-                 std::int32_t height, std::string* error);
     bool SetVertexAttributeArray(std::uint32_t index, bool enabled,
                                  std::string* error);
     bool VertexAttributePointer(std::uint32_t index, std::int32_t size,
                                 std::uint32_t type, bool normalized,
                                 std::int32_t stride, std::uint64_t pointer,
-                                std::string* error);
+                                std::string* error, bool integer_attrib = false);
     bool VertexAttribute2fv(std::uint32_t index, std::uint64_t values,
                             std::string* error);
     bool VertexAttribute3fv(std::uint32_t index, std::uint64_t values,
@@ -330,11 +336,10 @@ private:
     bool CompileShader(std::uint32_t shader, std::string* error);
     bool GetShaderInteger(std::uint32_t shader, std::uint32_t name,
                           std::uint64_t output, std::string* error);
-    bool GetShaderInfoLog(std::uint32_t shader, std::int32_t buffer_size,
-                          std::uint64_t output_length,
-                          std::uint64_t output_log, std::string* error);
+    enum class ShaderText { Source, CompilerLog, LinkerLog };
+    bool GetShaderText(ShaderText kind, std::uint32_t object, std::int32_t size,
+                       std::uint64_t length_out, std::uint64_t text_out, std::string* error);
     bool DeleteShader(std::uint32_t shader, std::string* error);
-    void ReleaseProgramShaderAttachments(std::uint32_t program);
     bool GetProcAddress(const Aarch64ImportRegistry* registry,
                         std::uint64_t name, std::uint64_t* result,
                         std::string* error);
@@ -346,36 +351,15 @@ private:
     bool LinkProgram(std::uint32_t program, std::string* error);
     bool GetProgramInteger(std::uint32_t program, std::uint32_t name,
                            std::uint64_t output, std::string* error);
-    bool GetProgramInfoLog(std::uint32_t program, std::int32_t buffer_size,
-                           std::uint64_t output_length,
-                           std::uint64_t output_log, std::string* error);
-    bool GetActiveVariable(bool uniform, std::uint32_t program,
-                           std::uint32_t index, std::int32_t buffer_size,
-                           std::uint64_t output_length,
-                           std::uint64_t output_size,
-                           std::uint64_t output_type,
-                           std::uint64_t output_name, std::string* error);
+
     bool GetVariableLocation(bool uniform, std::uint32_t program,
                              std::uint64_t name, std::uint64_t* result,
                              std::string* error);
     bool UseProgram(std::uint32_t program, std::string* error);
-    bool Uniform1i(std::int32_t location, std::int32_t value,
-                   std::string* error);
-    bool Uniform1f(std::int32_t location, float value, std::string* error);
-    bool Uniform1fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform2fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool Uniform4f(std::int32_t location, float x, float y, float z, float w,
-                   std::string* error);
-    bool Uniform4fv(std::int32_t location, std::int32_t count,
-                    std::uint64_t values, std::string* error);
-    bool UniformMatrix4fv(std::int32_t location, std::int32_t count,
-                          bool transpose, std::uint64_t values,
-                          std::string* error);
     bool DeleteProgram(std::uint32_t program, std::string* error);
     bool DeletePrograms(std::string* error);
     bool DeleteShaders(std::string* error);
+    bool InitializeEglNamespace(std::string* error);
     bool DestroyHostObjects(std::string* error);
     void DestroyHostObjects() {
         (void)DestroyHostObjects(nullptr);
@@ -383,6 +367,8 @@ private:
 
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* memory_ = nullptr;
+    std::unique_ptr<ArmrPresentPacer,void(*)(ArmrPresentPacer*)> present_pacer_;
+    std::atomic<bool> pacing_was_active_{false};
     std::unique_ptr<NativeWindowState> window_state_;
     // Windows: the Win32 window. Linux: the SDL_Window, stored as this
     // opaque pointer type so the members and checks stay shared.
@@ -398,49 +384,47 @@ private:
     EGLContext rendering_context_ = EGL_NO_CONTEXT;
     std::int32_t surface_width_ = 0;
     std::int32_t surface_height_ = 0;
-    // A GL error the guest-visible glGetError must return before delegating to
-    // the host. Set when an unsupported pname/query is forwarded and the host
-    // error is consumed during validation; glGetError reports it once.
-    std::uint32_t pending_guest_gl_error_ = 0;
+    // Distinct guest-visible GL errors keyed by the actual EGL context.
+    // Host diagnostic errors are not inserted into this bounded Rust table.
+    std::mutex guest_gl_errors_mutex_;
+    std::unique_ptr<ArmrGlErrors,void(*)(ArmrGlErrors*)> guest_gl_errors_;
+    void LatchGuestGlError(std::uint32_t error);
+    void HarvestGuestGlErrors();
+    std::uint32_t TakeGuestGlError();
+    void ForgetGuestGlErrors(EGLContext context);
     std::array<std::uint64_t, 5> string_guest_addresses_{};
     // Guest-copied per-extension strings for glGetStringi, keyed by index.
     std::unordered_map<std::uint32_t, std::uint64_t>
         indexed_string_guest_addresses_;
-    std::unordered_set<std::uint32_t> texture_names_;
-    // 2D texture name → set of defined (target, level) image faces, packed as
-    // (target << 16) | level, whose storage was defined by
-    // glTexImage2D/glCompressedTexImage2D. Unity issues glTexSubImage2D
-    // uploads against faces it expects pre-defined; on an undefined face a
-    // real driver returns GL_INVALID_OPERATION, so the sub-upload path
-    // allocates the face first.
-    std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>>
-        texture_2d_defined_levels_;
-    std::unordered_set<std::uint32_t> vertex_array_names_;
+    // Guest textures share object names between contexts, while bindings are
+    // read from the actual current context. Rust owns exact face/level
+    // definition history used by conservative compatibility retries.
+    mutable std::mutex texture_mutex_;
+    std::unique_ptr<ArmrTextures, void(*)(ArmrTextures*)> texture_objects_;
+    std::unique_ptr<ArmrTextureLevels, void(*)(ArmrTextureLevels*)> texture_levels_;
+    bool CanDefineMissingTextureLevel(std::uint32_t texture,std::uint32_t target,
+                                      std::int32_t level);
     std::vector<std::uint64_t> vao_slots_;
-    std::uint32_t bound_array_buffer_ = 0;
     std::uint32_t screen_fbo_ = 0;
+    EGLContext screen_fbo_context_ = EGL_NO_CONTEXT;
     bool screen_fbo_attached_ = false;
-    // Mapped buffer storage: target → {guest address, size}. The guest
-    // writes vertex/index data through the mapped guest address (JIT
-    // stores land in the committed arena backing); glUnmapBufferOES
-    // flushes the block into the host GL buffer.
-    std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>
-        mapped_buffer_storage_;
-    // ES3 glMapBufferRange state, keyed by the buffer object name bound at
-    // map time. The guest-visible pointer aliases guest heap; the range is
-    // flushed into the host buffer on glUnmapBuffer /
-    // glFlushMappedBufferRange.
-    struct MappedRange {
-        std::uint32_t target = 0;
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        std::uint32_t access = 0;
-        std::uint64_t guest_address = 0;
-    };
-    std::unordered_map<std::uint32_t, MappedRange> mapped_range_buffers_;
-    // Host GLsync objects the guest currently holds, as opaque handle bits.
-    std::unordered_set<std::uint64_t> sync_objects_;
-    std::unordered_set<std::uint32_t> sampler_names_;
+    // Rust owns all guest allocation leases keyed by the shared GL object,
+    // for both the legacy OES and core ES3 mapping APIs. This lock also spans
+    // native map/copy/flush calls to prevent simultaneous lease transitions.
+    std::mutex mapped_range_mutex_;
+    std::unique_ptr<ArmrMappedBuffers, void(*)(ArmrMappedBuffers*)> mapped_range_buffers_;
+    std::unique_ptr<ArmrGlBuffers, void(*)(ArmrGlBuffers*)> guest_buffers_;
+    std::unique_ptr<ArmrEglState, void(*)(ArmrEglState*)> guest_egl_state_;
+    void ForgetMappedBufferLocked(std::uint32_t buffer);
+    void ReleaseMappedBuffersLocked();
+    // Rust virtual guest fence identities under the shared context lock.
+    std::mutex sync_mutex_;
+    std::unique_ptr<ArmrSyncs,void(*)(ArmrSyncs*)> sync_objects_;
+    bool DeleteCurrentSyncObjects(std::string* error);
+    // Rust owns guest names across the shared contexts. Lock across each
+    // native dispatch; binding and deferred object references are GL state.
+    std::mutex sampler_mutex_;
+    std::unique_ptr<ArmrSamplers,void(*)(ArmrSamplers*)> samplers_;
     std::vector<std::string> vao_trampoline_names_;
     std::vector<std::string> vao_trampoline_targets_;
 
@@ -472,28 +456,37 @@ public:
     // buffer offsets are left untouched — the host attribute already
     // references the correct buffer. Shared by the glDrawElements and
     // glDrawArrays client-array paths.
-    bool StageClientVertexAttributes(std::uint32_t maximum_vertex,
+    bool StageClientVertexAttributes(std::uint32_t program,std::uint32_t maximum_vertex,
                                      std::size_t initial_staging,
-                                     std::string* error);
+                                     std::string* error,
+                                     std::uint32_t instances = 1);
+    bool HasEnabledClientVertices();
+    bool StageIndexedClientVertices(std::uint32_t program,std::uint32_t type, const std::uint8_t* indices,
+                                    std::size_t index_bytes, std::int32_t base,
+                                    std::uint32_t instances, std::uint32_t* maximum_vertex,
+                                    std::string* error);
+    bool StageBoundElementClients(std::uint32_t program,std::uint32_t type, std::uint64_t offset,
+                                  std::size_t index_bytes, std::int32_t base,
+                                  std::uint32_t instances, std::string* error);
     // Consume a host GL error after a draw call: log it with context, latch
-    // it into pending_guest_gl_error_ so the guest's glGetError observes it,
+    // it into the current context's guest error flags so glGetError observes it,
     // and let the call succeed. A host GL error is guest-visible state (the
     // call no-ops on real GLES), not a shim failure — returning false here
     // would kill the guest thread over a recoverable driver condition.
     void LatchDrawGlError(const char* name);
-    // Latch a guest-visible GL error into pending_guest_gl_error_ (as
+    // Latch a guest-visible GL error into the current context (as
     // glGetError reports it) without failing the dispatch. ES3 handlers
     // use these for validation failures real GLES surfaces through
     // glGetError rather than a process abort.
     void LatchInvalidOperationError();
     void LatchInvalidValueError();
     // ES3 indexed-draw variants (instanced / base-vertex / ranged). Shared
-    // client-index staging and per-context program sync. instance_count > 0
+    // client-index staging and per-context program sync. A present instance count
     // selects the instanced host call; has_base_vertex selects the
     // base-vertex variant; ranged selects the glDrawRangeElements form.
     bool DrawIndexedEs3(std::uint32_t mode, std::int32_t count,
                         std::uint32_t type, std::uint64_t indices,
-                        std::int32_t instance_count,
+                        std::optional<std::int32_t> instance_count,
                         bool has_base_vertex, std::int32_t base_vertex,
                         bool ranged, std::uint32_t range_start,
                         std::uint32_t range_end, const char* name,
@@ -503,56 +496,58 @@ public:
     void EnsureStateManagerConstructed();
 
 private:
-    std::unordered_set<std::uint32_t> renderbuffer_names_;
-    std::unordered_set<std::uint32_t> framebuffer_names_;
-    std::unordered_set<std::uint32_t> shader_names_;
-    std::unordered_set<std::uint32_t> delete_pending_shader_names_;
-    std::unordered_set<std::uint32_t> program_names_;
-    std::unordered_set<std::uint32_t> delete_pending_program_names_;
-    std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>>
-        shader_program_names_;
-    struct VertexAttributePointerState {
-        std::int32_t size = 0;
-        std::uint32_t type = 0;
-        bool normalized = false;
-        std::int32_t stride = 0;
-        std::uint64_t pointer = 0;
-        // True when the pointer was recorded while an array buffer was bound:
-        // the value is a byte offset into that buffer, not a guest address.
-        bool buffer_offset = false;
-        // Set by glVertexAttribIPointer: staged repointing must use the
-        // integer-attribute host entry point, not glVertexAttribPointer.
-        bool integer_attrib = false;
+    // Names are kept in Rust: context-local framebuffer containers and
+    // share-group renderbuffers. Native GL remains the binding authority.
+    mutable std::mutex render_names_mutex_;
+    std::unique_ptr<ArmrRenderNames,void(*)(ArmrRenderNames*)> render_names_;
+    bool GenerateRenderObjects(bool framebuffer,std::uint64_t count,std::uint64_t output,std::string* error);
+    bool DeleteRenderObjects(bool framebuffer,std::uint64_t count,std::uint64_t input,std::string* error);
+    bool DeleteCurrentRenderObjects(bool framebuffer,std::string* error);
+    void ForgetFramebufferContext(EGLContext context);
+    bool ReadRenderBinding(std::uint32_t pname,std::uint32_t* output,std::string* error);
+
+    // Rust tracks shared object names with deletion-requested state. The
+    // driver alone knows whether other contexts/programs keep an object live.
+    mutable std::recursive_mutex shader_objects_mutex_;
+    std::unique_ptr<ArmrShaderObjects,void(*)(ArmrShaderObjects*)> shader_objects_;
+    bool OwnsShaderObject(std::uint32_t kind,std::uint32_t name) const;
+    bool OwnsShader(std::uint32_t name) const;
+    bool OwnsProgram(std::uint32_t name) const;
+    bool RetireShaderObjectLocked(std::uint32_t kind,std::uint32_t name) const;
+    void SweepShaderObjectsLocked(std::uint32_t kind) const;
+    std::vector<std::uint32_t> ShaderObjectNamesLocked(std::uint32_t kind,bool pending) const;
+    std::uint32_t CurrentProgram() const;
+    std::uint32_t CurrentVertexProgram() const;
+    mutable std::mutex pipeline_mutex_;
+    std::unique_ptr<ArmrRenderNames,void(*)(ArmrRenderNames*)> pipeline_names_;
+    bool DeleteCurrentPipelines(std::string* error);
+    struct VertexContext {
+        VertexContext();
+        ~VertexContext();
+        VertexContext(const VertexContext&) = delete;
+        VertexContext& operator=(const VertexContext&) = delete;
+        ArmrVertexTable* table;
+        struct MsaaWindow {unsigned fbo=0;std::size_t cost=0;};
+        std::unordered_map<std::uint64_t,MsaaWindow> msaa_windows;
+        std::uint32_t vao = 0;
+        bool used_divisor = false;
+        bool destroy_requested = false; // protected by vertex_context_mutex_
+        std::unordered_set<std::uint32_t> vao_names;
+        using Staging = std::unordered_map<std::uint32_t, std::vector<std::uint8_t>>;
+        std::unordered_map<std::uint32_t, Staging> staging_by_vao;
     };
-    std::unordered_map<std::uint32_t, VertexAttributePointerState>
-        vertex_attribute_pointers_;
-    std::unordered_map<std::uint32_t, std::vector<std::uint8_t>>
-        vertex_attribute_staging_;
-    // Bound texture name per (active texture unit, bind target), keyed
-    // (unit << 32) | target. Covers GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, and
-    // any other target the host accepts.
-    std::unordered_map<std::uint64_t, std::uint32_t>
-        bound_texture_by_unit_target_;
-    // Per-texture level image definition, keyed (texture << 32) | level.
-    // Lets glCompressedTexSubImage2D distinguish "level never defined" from
-    // a genuine format/alignment error instead of surfacing a bare
-    // GL_INVALID_OPERATION from the host.
-    struct TextureLevelImage {
-        bool compressed = false;
-        std::uint32_t format = 0;
-        std::int32_t width = 0;
-        std::int32_t height = 0;
-    };
-    std::unordered_map<std::uint64_t, TextureLevelImage> texture_level_images_;
-    std::uint32_t active_texture_unit_ = 0;
-    std::uint32_t bound_renderbuffer_ = 0;
-    std::uint32_t bound_framebuffer_ = 0;
-    std::uint32_t bound_program_ = 0;
+    // EGL permits only a single thread to own a current context. The map
+    // itself is shared across render threads and therefore locked.
+    std::shared_ptr<VertexContext> CurrentVertexContext();
+    void ReleaseVertexContext(EGLContext old_context);
+    mutable std::mutex vertex_context_mutex_;
+    std::unordered_map<EGLContext,std::shared_ptr<VertexContext>> vertex_contexts_;
     std::size_t draw_call_count_ = 0;
     std::size_t draw_readback_count_ = 0;
     std::size_t present_count_ = 0;
     std::size_t lit_present_count_ = 0;
     std::size_t present_readback_count_ = 0;
+    std::size_t present_transfer_count_ = 0;
     std::size_t last_present_draw_count_ = 0;
     std::size_t inactive_enabled_attribute_skip_count_ = 0;
     bool inactive_enabled_attribute_reported_ = false;
@@ -561,30 +556,56 @@ private:
     std::size_t last_lit_pixel_count_ = 0;
     std::size_t last_nonzero_alpha_pixel_count_ = 0;
     std::uint32_t last_max_rgb_ = 0;
-    std::int32_t unpack_alignment_ = 4;
     std::uint32_t owner_thread_id_ = 0;
     // Guest EGL surface handoff (Unity render thread). config_ is the host
     // window config chosen at init, kept so guest eglCreateContext /
     // eglCreateWindowSurface / eglCreatePbufferSurface can mint shared host
     // objects on whichever guest thread drives the EGL lifecycle.
-    // guest_render_contexts_/guest_render_surfaces_ map a host thread id to
-    // the shared context / surface it created so is_current() accepts a
-    // bound render-thread context in addition to the owner-thread pair.
-    // guest_native_window_ is the guest-side ANativeWindow struct address
-    // returned by ANativeWindow_fromSurface and handed back to
-    // eglCreateWindowSurface.
+    // Native EGL objects remain private. Rust maps all guest EGL handles
+    // and current binding lifetime; ANativeWindow itself is a guest address.
     EGLConfig config_ = nullptr;
+    EGLint guest_egl_major_=1, guest_egl_minor_=4;
+    bool egl_fence_sync_available_=false,egl_wait_sync_available_=false;
+    bool DeleteGuestEglSyncs(std::string* error);
     std::uint64_t guest_native_window_ = 0;
+    // Guest worker produces complete CPU buffers; only window owner may swap.
+    struct CpuImage { std::vector<std::uint8_t> pixels; int w=0,h=0,format=1; };
+    std::mutex cpu_window_lock_;
+    int cpu_w_=0,cpu_h_=0,cpu_format_=1;
+    std::uint64_t cpu_bits_=0; std::size_t cpu_bytes_=0;
+    unsigned long cpu_lock_owner_=0;
+    bool cpu_started_=false;
+    CpuImage cpu_pending_;
+    std::vector<std::uint8_t> cpu_spare_;
+    int cpu_texture_w_=0,cpu_texture_h_=0,cpu_texture_format_=0;
+    EGLContext cpu_context_=EGL_NO_CONTEXT;
+    unsigned int cpu_program_=0,cpu_texture_=0,cpu_vertices_=0;
+    std::size_t cpu_swaps_=0;
+    bool ShowCpuImage(const CpuImage&,std::string*);
+#ifndef _WIN32
+    // Owned exclusively by the private compositor (never shared with guest GL).
+    std::mutex worker_window_mutex_;
+    EGLContext worker_window_context_=EGL_NO_CONTEXT;
+    EGLContext worker_transfer_context_=EGL_NO_CONTEXT;
+    EGLint worker_transfer_config_id_=0,worker_root_config_id_=0;
+    std::uint32_t worker_transfer_fbo_=0,worker_root_transfer_fbo_=0;
+    unsigned int worker_window_program_=0,worker_window_tex_=0,worker_window_vertices_=0;
+    int worker_texture_w_=0,worker_texture_h_=0;
+    std::size_t worker_published_=0,worker_displayed_=0,worker_window_swaps_=0,worker_capture_index_=1;
+    bool worker_root_capture_done_=false;
+    bool SetWorkerDrawable(std::uint64_t,bool,std::string*);
+    bool PublishWorkerWindow(EGLSurface,EGLint,EGLint,std::string*);
+#endif
     mutable std::mutex guest_egl_mutex_;
-    std::unordered_map<std::uint32_t, EGLContext> guest_render_contexts_;
-    std::unordered_map<std::uint32_t, EGLSurface> guest_render_surfaces_;
     std::uint64_t guest_egl_version_string_ = 0;
     std::uint64_t guest_egl_vendor_string_ = 0;
     std::uint64_t guest_egl_apis_string_ = 0;
     std::uint64_t guest_egl_extensions_string_ = 0;
+    bool guest_owner_egl_ = false;
     bool initialized_ = false;
     bool hardware_accelerated_ = false;
-    bool lit_pixel_observed_ = false;
+    std::atomic<bool> lit_pixel_observed_{false};
+    std::atomic<bool> periodic_pixel_diagnostics_{false};
     // When true, Present blits the read-back default framebuffer to the Win32
     // window via GDI in addition to eglSwapBuffers. This is a workaround for
     // ANGLE window surfaces whose D3D11 present does not composite onto the
@@ -598,7 +619,13 @@ private:
     std::vector<std::uint8_t> present_bgra_;
     // Present cost telemetry (ISOMR_PRESENT_COST, every 120 presents): time
     // spent in the GDI readback+blit fallback versus the whole frame interval.
-    std::chrono::steady_clock::time_point present_cost_window_start_{};
+    std::mutex present_timing_mutex_;
+    std::size_t timing_framebuffer_queries_ = 0;
+    std::chrono::steady_clock::time_point last_present_cost_tick_{};
+    bool have_present_cost_tick_ = false;
+    bool saw_startup_surface_swap_ = false;
+    std::array<std::uint64_t, 120> present_intervals_ns_{};
+    std::size_t present_interval_count_ = 0;
     std::chrono::nanoseconds present_cost_gdi_{};
     std::size_t present_cost_frames_ = 0;
     // Set false once a GL_BGRA readback reports an error so the present path

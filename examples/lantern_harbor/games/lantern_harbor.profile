@@ -1,0 +1,12 @@
+id = lantern_harbor
+name = Lantern Harbor
+driver = native_activity
+native_activity_presentation = worker
+payload_dir = build/payload
+data_dir = build/data
+root_lib = lib/arm64-v8a/liblantern_harbor.so
+package_name = dev.armr.lanternharbor
+package_version = 1.0
+render_timeout = 3
+heap_layout = compact
+heap_capacity_mib = 512

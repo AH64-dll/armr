@@ -1,0 +1,24 @@
+# Multipart GLSL source through the actual Rust bridge (CE)
+
+ARMR now stages the inputs of `glShaderSource` in its Rust runtime rather than allocating a C++ buffer per source string. Signed GLES lengths are interpreted per string, using a checked NUL scan only when required. It retains the original GL string count, order, lengths and individual host pointers, not a concatenated single driver argument. A single byte arena backs these pointers only for the duration of the actual driver call. No guest address is passed to the GLES driver. Guest text and pointer access remain bounded to 1,024 strings and 16 MiB total. No shader compilation cache or frame-rate improvement is claimed.
+
+The native bridge still enforces ownership and a current context. Passing a negative count with an owned shader is a normal guest `GL_INVALID_VALUE`: it leaves the previous source alone. On CD the very same ARM64 APK first compiled its valid mixed-length source, then died (host exit 8) on this input.
+
+The normal and mixed owned Linux launchers compiled a real fragment shader composed of a NUL-terminated prefix, an explicitly empty piece and a counted final piece with ignored trailing invalid bytes. The guest checked the driver's exact returned source and length, compiler success, the one-shot error for the invalid count, and preservation of the original shader text. Both applications continued normally: 389 and 395 guest checks respectively on software EGL. Run `./Run-Demo.sh --headless` in the Linux development package to repeat the ordinary guest route.
+
+Compilation/linking, shader ownership, most other GLES imports and the driver still have native components. This is migration of the source-staging path, not a wholesale Rust GL implementation, hardware result or commercial-game benchmark. Windows execution still requires a Windows host with its documented dependencies.
+
+
+## CF: read back shader text and diagnostics without overwriting the application buffer
+
+The compiled ARM64 app filled its destination buffer with nonzero bytes and submitted the same shader on both hosts. CE omitted the source terminator. For both compiler and linker diagnostics, CE zero-filled the caller’s entire buffer rather than writing just the returned text, even for an empty log. Its process also exited 8 on a negative diagnostic size.
+
+The three first-party wrappers now share one checked Rust text-return implementation. It stages at most the smaller of the guest request and the real driver-reported size, includes a terminator when capacity is nonzero, and touches no bytes beyond it. A size of zero reports zero written without touching the destination. A negative size produces an ordinary guest GL_INVALID_VALUE and leaves both outputs untouched. Existing safety caps on staging (1 MiB for diagnostics; 16 MiB of shader source plus the terminator) are not limits on the caller’s declared buffer size when actual content fits.
+
+Real software EGL/Mesa supplied both a compiler diagnostic for deliberately invalid source and a linker diagnostic for a program using that shader. The native guest read both without assuming English text or vendor-specific wording, checked truncation and unchanged adjacent bytes, then continued. The normal/mixed actual app reported 398/404 checks. This fixes app-visible text retrieval, not shader compilation speed. Applicable specifications: [source query](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/es3.0/glGetShaderSource.xml), [shader log](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/es3.0/glGetShaderInfoLog.xml), [program log](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/es3.0/glGetProgramInfoLog.xml).
+
+## CJ: active vertex attributes share the Rust reflection implementation
+
+A real GLES2 shader declares `attribute vec2 inputPos`. The pre-CJ bridge copied the whole advertised name buffer, erasing the caller's sentinel bytes after the terminator, and aborted the native Activity on an out-of-range attribute index instead of returning the GL error. The first-party C++ duplicate has been removed. Uniform, uniform-block and attribute entry points now use a common Rust dispatch with separate real driver operations. It stages at most the available driver-reported maximum name length, publishes only the returned prefix and NUL, and retains guest size/type/index/capacity and object ownership checks. A query with no name capacity still reports the active element's metadata. GL errors remain visible through glGetError without terminating the guest.
+
+Locally verified on a real Linux software GLES context through both compiled ARM64 app variants: intact name and untouched tail, truncated name, zero capacity, bad index, negative size. Both errors preserved all original outputs. The normal/mixed app passed 403/409 checks; no physical GPU, Windows driver behavior, or broader shader conformance is claimed.

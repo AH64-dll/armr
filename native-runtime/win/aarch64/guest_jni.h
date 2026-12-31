@@ -5,6 +5,7 @@
 #include "armr_locals.h"
 #include "armr_policy.h"
 #include "armr_refs.h"
+#include "armr_monitors.h"
 #include "armr_members.h"
 #include "armr_natives.h"
 #include "armr_java.h"
@@ -36,7 +37,6 @@ class Aarch64ImportRegistry;
 class BionicFileSystem;
 class BionicThreadState;
 class GuestAddressSpace;
-class GuestFunctionTable;
 class GuestHeap;
 
 struct GuestJniCompatibilityConfig {
@@ -63,6 +63,12 @@ struct ScriptedJniContext {
     void* registers_v = nullptr;    // Aarch64ImportRegistry::Registers*
     std::string* call_error = nullptr;
     GuestJni* jni = nullptr;
+    // Object JNI validates the signature and passes already-decoded arguments.
+    const std::uint64_t* typed_arguments = nullptr;
+    std::size_t typed_count = 0;
+    bool typed_instance_call = false;
+    std::uint64_t last_created_reference = 0;
+
 
     // Reads argument `index` out of the call's va_list (registers[3]).
     bool Arg(std::size_t index, std::uint64_t* value,
@@ -172,6 +178,8 @@ public:
         std::string class_type;
         std::string name;
         std::string signature;
+        std::string proof_package;
+        std::optional<bool> declared_static;
     };
 
     enum class HttpLifecycleEventKind : std::uint8_t {
@@ -376,6 +384,10 @@ public:
 
     bool ConfigureCompatibility(GuestJniCompatibilityConfig config,
                                 std::string* error);
+    // Configured before guest threads start; observes real process-exit state.
+    void SetMonitorCancellation(std::function<bool()> canceled) {
+        monitor_canceled_ = std::move(canceled);
+    }
     bool RegisterImports(Aarch64ImportRegistry* imports,
                          std::string* error);
     bool Initialize(const Aarch64ImportRegistry& imports,
@@ -390,13 +402,14 @@ public:
     bool CreateCompatibilityClassReference(std::string_view type,
                                            std::uint64_t* reference,
                                            std::string* error);
+    bool SetResourceViewport(std::uint32_t width, std::uint32_t height);
     bool CreateCompatibilityTypedObjectReference(std::string_view type,
                                                  std::uint64_t* reference,
                                                  std::string* error);
     // Data-driven compat policy: lines `kind|class|method|sig|value` with
     // empty/'*'-wildcard fields; consulted before the fail-closed rejects.
-    std::size_t LoadCompatOverrides(const std::string& path,
-                                    std::string* error);
+    std::size_t LoadCompatOverrides(const std::string& path, std::string* error,
+                                    bool offline_only = false);
     bool CreateCompatibilityStringReference(std::string_view value,
                                             std::uint64_t* reference,
                                             std::string* error);
@@ -459,13 +472,6 @@ public:
         std::vector<std::array<std::uint64_t, 2>> events;
         events.swap(pending_scheduled_events_);
         return events;
-    }
-    std::vector<std::pair<bool, std::uint64_t>>
-    TakePendingConsentCompletions() {
-        const std::lock_guard lock(mutex_);
-        std::vector<std::pair<bool, std::uint64_t>> handles;
-        handles.swap(pending_consent_completions_);
-        return handles;
     }
     // Atomically drain NetworkerJNI.HttpGet(String,J)V captures for the
     // launcher loop to answer through the Java_*_NetworkerJNI_callback
@@ -580,6 +586,10 @@ public:
         std::uint64_t argument_reference = 0;
     };
     std::vector<PendingUiTaskInfo> TakeReadyPendingUiTasks();
+    // Release a queue-owned Message reference after actual dispatch. Other
+    // globals (including the offline consent diagnostic) are never consumed.
+    bool ReleaseQueuedMessageArgument(std::uint64_t reference, std::string* error);
+
     // Each entry pairs the DisplayListener jobject reference with the proxy's
     // native handle (the SwappyDisplayManager cookie), captured when the game
     // calls DisplayManager.registerDisplayListener.
@@ -619,12 +629,18 @@ public:
     bool ff_base_sdk_initialized() const;
     bool initialized() const;
     bool IsCurrentEnvironmentReference(std::uint64_t address) const;
+    bool IsModeledAssetManager(std::uint64_t reference) const;
     bool IsObjectReferenceOfType(std::uint64_t reference,
                                  std::string_view type) const;
 
+    bool CopyLocalReferenceLocked(std::uint64_t source, std::uint64_t* out,
+                                  std::string* error);
     std::optional<bool> TryJavaCallLocked(ArmrJavaCall kind,
                                          Aarch64ImportRegistry::Registers* registers,
                                          std::string* error);
+    std::optional<bool> FinishJavaReplyLocked(int reply, ArmrJavaCall kind, uint64_t bits,
+        std::string& type, std::string& text, Aarch64ImportRegistry::Registers* registers,
+        std::string* error);
     bool ApplyCompatOverride(const char* kind, const std::string& class_type,
                              const std::string& name,
                              const std::string& signature, void* registers,
@@ -647,8 +663,7 @@ private:
     bool ResolveRegisteredNativeTarget(RegisteredNativeHandle handle,
                                        std::uint64_t* function,
                                        std::string* error) const;
-    bool BuildEnvironmentLocked(std::uint64_t thread_handle,
-                                std::string* error);
+    bool HasEnvironmentLocked(std::uint64_t thread) const;
     bool DeleteLocalReference(std::uint64_t reference,
                               std::string* error);
     bool DeleteLocalReferenceLocked(std::uint64_t reference,
@@ -680,16 +695,15 @@ private:
     std::unique_ptr<ArmrLocals, decltype(&armr_locals_destroy)> locals_;
     std::unique_ptr<ArmrPolicy, decltype(&armr_policy_destroy)> policy_;
     std::unique_ptr<ArmrRefs, decltype(&armr_refs_destroy)> refs_;
+    std::unique_ptr<ArmrMonitors, decltype(&armr_monitors_destroy)> monitors_;
+    std::function<bool()> monitor_canceled_;
     GuestHeap* heap_ = nullptr;
     GuestAddressSpace* address_space_ = nullptr;
     BionicThreadState* thread_state_ = nullptr;
     BionicFileSystem* files_ = nullptr;
     GuestJniBackend* backend_ = nullptr;
     const Aarch64ImportRegistry* imports_ = nullptr;
-    std::unique_ptr<GuestFunctionTable> vm_;
-    std::unordered_map<std::uint64_t,
-                       std::unique_ptr<GuestFunctionTable>>
-        environments_;
+    ArmrJniVm* vm_tables_ = nullptr;
     struct ClassReference {
         std::uint64_t identity;
         std::string type;
@@ -777,11 +791,6 @@ private:
     // these and fires the matching onTimerEvent guest export, replacing the
     // Java handler thread the compat runtime does not run.
     std::vector<std::array<std::uint64_t, 2>> pending_scheduled_events_;
-    // AndroidPlatform.requestCMPConsentInfo(JLandroid/app/Activity;)V and
-    // showCMPConsentForm(JLandroid/app/Activity;ZZ)V captures: the native
-    // callback pointers the launcher loop completes through the matching
-    // *Complete export. bool selects the export (false=request, true=form).
-    std::vector<std::pair<bool, std::uint64_t>> pending_consent_completions_;
     // NetworkerJNI.HttpGet(Ljava/lang/String;J)V captures: the jlong is the
     // guest's std::function<void(int,string)> the Java side hands back through
     // Java_com_popcap_pcsp_NetworkerJNI_callback. No HTTP transport exists, so
@@ -792,6 +801,7 @@ private:
     using GlobalObjectReference = ObjectReference;
     RefTable<ClassReference, ARMR_GLOBAL_CLASS> global_class_references_{refs_.get()};
     RefTable<ObjectReference, ARMR_GLOBAL_OBJECT> global_object_references_{refs_.get()};
+    std::uint64_t offline_consent_error_ = 0;  // owned by the global reference table
     struct ObjectArrayElement {
         bool is_class = false;
         std::uint64_t identity = 0;
@@ -820,6 +830,8 @@ private:
         std::uint64_t argument_reference = 0;
     };
     std::vector<PendingUiTask> pending_ui_tasks_;
+    std::unordered_set<std::uint64_t> queued_message_arguments_;
+
     // Handler identity -> the JNIBridge native handle of the Handler.Callback
     // proxy passed to its constructor.
     std::unordered_map<std::uint64_t, std::uint64_t> handler_callbacks_;
@@ -831,8 +843,6 @@ private:
     std::vector<std::pair<std::uint64_t, std::uint64_t>> display_listeners_;
     // SDK init-listener native handles captured at registration so the
     // initialize call can deliver its completion callback.
-    std::uint64_t max_background_callback_handle_ = 0;
-    std::uint64_t adquality_init_listener_handle_ = 0;
     std::vector<PendingUnityMessage> pending_unity_messages_;
     // ChoreographerCallback objects constructed with a (J)V cookie: {object
     // ref, native handle}. Swappy feeds these to
@@ -843,16 +853,6 @@ private:
     // consumed once per post: {object ref, native handle}.
     std::vector<std::pair<std::uint64_t, std::uint64_t>>
         pending_frame_callbacks_;
-    struct InputStreamStorage {
-        int descriptor = -1;
-    };
-    std::unordered_map<std::uint64_t, InputStreamStorage> input_streams_;
-    struct ScannerStorage {
-        std::uint64_t input_stream_identity = 0;
-        std::string delimiter;
-        bool consumed = false;
-    };
-    std::unordered_map<std::uint64_t, ScannerStorage> scanners_;
     struct AlertDialogBuilderStorage {
         std::string title;
         std::string message;
@@ -978,8 +978,6 @@ private:
                                       std::string* error);
     bool QueuePopupDialogRequestLocked(PopupDialogRequest request,
                                        std::string* error);
-    bool CloseInputStreamLocked(std::uint64_t identity,
-                                std::string* error);
     mutable class TrackedJniMutex mutex_;
     bool registration_attempted_ = false;
     bool initialization_attempted_ = false;

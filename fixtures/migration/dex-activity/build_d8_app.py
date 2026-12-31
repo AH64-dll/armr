@@ -1,0 +1,203 @@
+"""Compile a second owned, headless Android Activity with genuine javac and D8.
+
+Only original app classes are supplied to D8. The tiny source declarations
+are compile-time types, not implementations shipped inside the APK. Requires
+a JDK and an external official D8 classpath (e.g. bundletool-all-1.18.3.jar).
+"""
+import argparse
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+a=argparse.ArgumentParser(description=__doc__)
+a.add_argument("--d8-classpath", type=Path, required=True)
+a.add_argument("--output", type=Path, required=True)
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk"),default="finish")
+a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
+a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
+args=a.parse_args()
+if args.output.exists(): a.error("choose a fresh output APK")
+here=Path(__file__).resolve().parent
+package="dev.armr.paperlantern"
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    files={
+        "android/content/Context.java":"package android.content; public class Context {}",
+        "android/view/ViewGroup.java":"package android.view; public class ViewGroup extends View {public ViewGroup(android.content.Context c){super(c);} public static class LayoutParams { public LayoutParams(int w,int h){} } public native void addView(View v,LayoutParams p); public native void removeView(View v);}",
+        "android/widget/FrameLayout.java":"package android.widget; public class FrameLayout extends android.view.ViewGroup {public FrameLayout(android.content.Context c){super(c);} public static class LayoutParams extends android.view.ViewGroup.LayoutParams { public LayoutParams(int w,int h,int gravity){super(w,h);} }}",
+        "android/view/View.java":"package android.view; public class View { public View(android.content.Context context) {} public native void setBackgroundColor(int color); public interface OnClickListener {void onClick(View v);} public native void setOnClickListener(OnClickListener l); public native void setId(int id); public native int getId(); }",
+        "android/content/Intent.java":"package android.content; public class Intent { public native int getIntExtra(String key,int fallback); }",
+        "android/os/Bundle.java":"package android.os; public final class Bundle {}",
+        "android/app/Activity.java":"package android.app; public class Activity extends android.content.Context { public Activity() {} public native void setContentView(android.view.View v); protected void onCreate(android.os.Bundle b) {} protected void onStart() {} protected void onResume() {} protected void onPause() {} protected void onStop() {} protected void onDestroy() {} public native boolean isFinishing(); public native boolean isDestroyed(); public void finish() {} public native String getString(int id); public native android.content.res.Resources getResources(); public android.content.Intent getIntent() { return null; } }",
+        "android/content/res/Resources.java":"package android.content.res; public class Resources { public native String getString(int id); public native int getInteger(int id); public native boolean getBoolean(int id); }",
+        "android/util/Log.java":"package android.util; public final class Log { public static native int i(String tag,String text); }",
+        "dev/armr/paperlantern/LanternActivity.java":'''package dev.armr.paperlantern;
+import android.app.Activity; import android.os.Bundle; import android.util.Log;
+public final class LanternActivity extends Activity {
+    '''+('''@Override protected void onDestroy() {
+        if (isFinishing() && isDestroyed()) Log.i("AFTERGLOW","destroy entered while finishing and destroyed");
+        super.onDestroy();
+        if (isFinishing() && isDestroyed()) Log.i("AFTERGLOW","released after parent");
+    }''' if args.variant=="lifecycle" else ('''@Override protected void onDestroy() { Log.i("AFTERGLOW","invalid no-super path"); }''' if args.variant=="missing-destroy-super" else ""))+'''
+    '''+((here/"foreground.java.inc").read_text().replace("super.onResume();","" if args.variant=="missing-resume-super" else "super.onResume();") if args.variant in ("foreground","missing-resume-super") else "")+'''
+    '''+('''private static int score(int n) { if(n <= 0) return 0; return n + score(n-1); }
+    private static int score(int a, int b) { return a*2+b; }
+    private static void record(int n) {
+        if(n==17) Log.i("HELPER","Seventeen"); else if(n==5) Log.i("HELPER","Five"); else Log.i("HELPER","Different");
+    }''' if args.variant=="helpers" else "")+'''
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Log.i("LANTERN","A paper lantern woke");
+        '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
+               "notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "offline-catalog":((here/"offline_catalog.java.inc").read_text() if args.variant=="offline-catalog" else ""),
+               "touchboard":((here/"touch_board.java.inc").read_text() if args.variant=="touchboard" else ""),
+               "foreground":'Log.i("SCENE","created"); if(getIntent().getIntExtra("close",0)==1) finish();',
+               "missing-resume-super":'Log.i("SCENE","created");',
+               "framelayout": ((here/"frame_swatches.java.inc").read_text() if args.variant=="framelayout" else ""),
+               "view":'''android.view.View first = new android.view.View(this); first.setBackgroundColor(0xffb24933); setContentView(first);
+                    android.view.View second = new android.view.View(this); second.setBackgroundColor(getIntent().getIntExtra("argb",0xff196763));
+                    int choice=getIntent().getIntExtra("choice",1);
+                    if(choice!=0) { setContentView(second); first.setBackgroundColor(0xff111111); }
+                    if(choice==2) second.setBackgroundColor(0xffeed36c);
+                    if(choice==3) finish();
+                    if(choice==4) second.setBackgroundColor(0x807baadd);
+                    Log.i("SWATCH","view selected");''',
+               "stay":'Log.i("LIGHT","Still awake");',
+               "unsupported":'System.getenv("ARMR_UNUSED_ENV"); finish();',
+               "lifecycle":'''if(!isFinishing() && !isDestroyed()) Log.i("AFTERGLOW","created");
+                   if(getIntent().getIntExtra("close",1)==1) {
+                       finish(); finish();
+                       if(isFinishing() && !isDestroyed()) Log.i("AFTERGLOW","finish requested, still creating");
+                   } else { Log.i("AFTERGLOW","kept open"); }''',
+               "missing-destroy-super":'finish();',
+               "resources":'''android.content.res.Resources res=getResources();
+                   int id=getIntent().getIntExtra("label",0x7f010001);
+                   Log.i("ATELIER",getString(id)); Log.i("ATELIER",res.getString(0x7f010002));
+                   if(res.getBoolean(0x7f030001) && res.getInteger(0x7f020001)==7) {
+                       Log.i("ATELIER","resource flags matched"); finish();
+                   }''',
+               "array":'''int n=getIntent().getIntExtra("count",5); int[] ink=new int[n];
+                   for(int i=0;i<n;i++){ ink[i]=i*3+1; }
+                   if(n>1){ System.arraycopy(ink,0,ink,1,n-1); }
+                   int[] out=new int[n]; System.arraycopy(ink,0,out,0,n);
+                   int sum=0; for(int i=0;i<out.length;i++){sum+=out[i];}
+                   if(n==5 && sum==23 && ink[1]==1 && out[4]==10){Log.i("INK","Five swatches, checksum 23");finish();}
+                   else if(n==0 && out.length==0 && sum==0){Log.i("INK","Empty palette");finish();}
+                   else{Log.i("INK","Other palette");}''',
+               "clock":'int sec=getIntent().getIntExtra("epoch",0); long t0=System.nanoTime(); long wall=System.currentTimeMillis(); long t1=System.nanoTime(); long span=t1-t0; long delta=wall-((long)sec*1000L); if(span>=0L && delta>=-10000L && delta<=10000L){Log.i("CLOCK","Wall and elapsed validated");finish();}else{Log.i("CLOCK","Outside supplied window");}',
+               "helpers":'int n=getIntent().getIntExtra("rounds",3); int s=score(score(n),5); record(s); if(s==17) finish();',
+               "family":'int n=getIntent().getIntExtra("rounds",3); int value=ColorMath.score(n); Palette.record(value); if(value==17) finish();',
+               "family-static-init":'int n=getIntent().getIntExtra("rounds",3); int value=ColorMath.score(n); Palette.record(value); if(value==17) finish();',
+               "counter":'int rounds=getIntent().getIntExtra("rounds",3); int score=0; for (int i=0;i<rounds;i++) { score+=i+1; } if(score==10) { Log.i("SCORE","Ten"); finish(); } else if(score==6) { Log.i("SCORE","Six"); } else { Log.i("SCORE","Other"); }' }[args.variant])+'''
+    }
+}''',
+    }
+    if args.variant=="view-bind":
+        for owner in ["android/app/Activity.java","android/view/View.java"]:
+            files[owner]=files[owner].replace("{", "{ public native <T extends android.view.View> T findViewById(int id);",1)
+        files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
+    if args.variant in ("view-bind","trail-map","trail-errors"): files["dev/armr/paperlantern/LanternActivity.java"]=(here/(args.variant.replace("-","_")+".java.inc")).read_text()
+    if args.variant.startswith("family"):
+        files["dev/armr/paperlantern/ColorMath.java"] = """package dev.armr.paperlantern;
+        public final class ColorMath { private ColorMath() {} public static int score(int n) {
+            if(n<0) return Palette.score(n);
+            if(n==0) return 5; return Palette.score(n)+score(n-1);
+        } }"""
+        files["dev/armr/paperlantern/Palette.java"] = """package dev.armr.paperlantern;
+        import android.util.Log; public final class Palette { private Palette() {}
+        """ + ('static { Log.i("CLASS","must not be skipped"); }' if args.variant=="family-static-init" else "") + """
+        public static int score(int n) { if(n<0) return ColorMath.score(n); return n*2; }
+        public static void record(int n) { if(n==17) Log.i("PALETTE","Amber");
+            else if(n==7) Log.i("PALETTE","Cyan"); else Log.i("PALETTE","Other"); } }"""
+    if args.variant.startswith("field-"):
+        text=(here/"field_panel.java.inc").read_text()
+        if args.variant=="field-static-control": text=text.replace("private int taps;", "private static int taps;")
+        if args.variant=="field-float-control": text=text.replace("private int taps;","private int taps; private float unsupportedFraction;")
+        files["dev/armr/paperlantern/LanternActivity.java"]=text
+    if args.variant=="station-dial":
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"station_dial.java.inc").read_text()
+    if args.variant=="notice-board":
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"notice_board.java.inc").read_text()
+        files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
+    if args.variant=="split-desk":
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text()
+        files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text()
+        files["dev/armr/paperlantern/Choices.java"]=(here/"split_choices.java.inc").read_text()
+        files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
+    paths=[]
+    if args.variant=="touchboard":
+        activity="dev/armr/paperlantern/LanternActivity.java"
+        files[activity]=files[activity].replace("extends Activity {","""extends Activity implements android.view.View.OnClickListener {
+            @Override public void onClick(android.view.View selected) {
+                int id=selected.getId();
+                if(id==73) {
+                    selected.setBackgroundColor(0xffebbc40);
+                    selected.setOnClickListener(null);
+                    Log.i("BOARD","top");
+                } else if(id==42) {
+                    selected.setBackgroundColor(0xff4a9cae);
+                    Log.i("BOARD","back");
+                    if(getIntent().getIntExtra("close",0)==1) finish();
+                } else if(id==17) {selected.setBackgroundColor(0xff75562d); Log.i("BOARD","leaf");}
+            }""")
+    if args.variant=="platform-card": files["android/app/Activity.java"]=files["android/app/Activity.java"].replace("public native void setContentView(android.view.View v);","public native void setContentView(android.view.View v);public native void setContentView(int id);")
+    if args.variant=="offline-catalog":
+        files["android/content/Context.java"]="package android.content; public class Context {public native String getPackageName(); public native android.content.pm.PackageManager getPackageManager();}"
+        files["android/util/AndroidException.java"]="package android.util; public class AndroidException extends Exception {}"
+        files["android/content/pm/PackageManager.java"]="package android.content.pm; public abstract class PackageManager {public static class NameNotFoundException extends android.util.AndroidException {} public abstract PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException;}"
+        files["android/content/pm/PackageInfo.java"]="package android.content.pm; public class PackageInfo { public int versionCode; public native long getLongVersionCode();}"
+        files["android/content/res/Resources.java"]=files["android/content/res/Resources.java"].replace("class Resources {","class Resources {public static class NotFoundException extends RuntimeException {}")
+    for name,source in files.items():
+        f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source);paths.append(f)
+    classes=root/"classes";classes.mkdir()
+    compiler = ["javac"] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
+    subprocess.run([*compiler,"-source","8","-target","8","-Xlint:-options","-g:none","-d",classes,*paths],check=True)
+    dex=root/"dex";dex.mkdir()
+    owned=classes/"dev/armr/paperlantern"
+    groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
+    dex_parts={}
+    for i,group in enumerate(groups,1):
+        folder=dex/str(i);folder.mkdir()
+        subprocess.run(["java","-cp",args.d8_classpath.resolve(),"com.android.tools.r8.D8",
+                    "--release","--min-api","21","--no-desugaring","--output",folder,*group],check=True)
+        dex_parts["classes"+("" if i==1 else str(i))+".dex"]=(folder/"classes.dex").read_bytes()
+    uri="http://schemas.android.com/apk/res/android"
+    manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
+    if args.variant=="offline-catalog": manifest.set("{"+uri+"}versionCode","41")
+    xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)
+    xml_layouts={}
+    table=None
+    if args.variant in ("resources","platform-card"):
+        if args.aapt2 is None or args.android_framework is None:
+            a.error("resource fixture requires --aapt2 and --android-framework")
+        res=root/"res"
+        texts={"values":("Night window","Workshop"),"values-ar":("شباك الليل","الورشة"),"values-ar-rEG":("شباك مصري","ورشة مصر")}
+        for folder,(label,room) in texts.items():
+            sub=res/folder;sub.mkdir(parents=True)
+            scalar='<integer name="number">7</integer><bool name="open">true</bool>' if folder=="values" else ""
+            (sub/"values.xml").write_text(f'<resources><string name="label">{label}</string><string name="room">{room}</string>{scalar}</resources>',encoding="utf-8")
+        ids=root/"ids.txt"
+        ids.write_text("".join(f"{package}:{ty}/{name} = {i}\n" for ty,name,i in (
+            ("string","label","0x7f010001"),("string","room","0x7f010002"),("integer","number","0x7f020001"),("bool","open","0x7f030001"))))
+        if args.variant=="platform-card":
+            l=res/"layout";l.mkdir()
+            for i,(name,tag,label) in enumerate([("departure","EditText","Platform seven"),("arrivals","TextView","Arrivals board")],1):
+                (l/(name+".xml")).write_text(f'<{tag} xmlns:android="{uri}" android:layout_width="match_parent" android:layout_height="match_parent" android:textSize="24sp" android:text="{label}"/>')
+                with ids.open("a") as out: out.write(f"{package}:layout/{name} = 0x7f04000{i}\n")
+        raw_manifest=root/"AndroidManifest.xml";raw_manifest.write_bytes(ET.tostring(manifest,encoding="utf-8"))
+        subprocess.run([args.aapt2,"compile","--dir",res,"-o",root/"flat.zip"],check=True)
+        subprocess.run([args.aapt2,"link","-I",args.android_framework,"--manifest",raw_manifest,"--stable-ids",ids,"--min-sdk-version","21","-o",root/"linked.apk",root/"flat.zip"],check=True)
+        with zipfile.ZipFile(root/"linked.apk") as linked:
+            xml=linked.read("AndroidManifest.xml");table=linked.read("resources.arsc")
+            xml_layouts={name:linked.read(name) for name in linked.namelist() if name.startswith("res/layout/")}
+    with zipfile.ZipFile(args.output,"x",compression=zipfile.ZIP_DEFLATED) as out:
+        for name,data in xml_layouts.items():out.writestr(name,data)
+        if table is not None:out.writestr("resources.arsc",table)
+        out.writestr("AndroidManifest.xml",xml)
+        for member,payload in dex_parts.items(): out.writestr(member,payload)
+print(args.output)

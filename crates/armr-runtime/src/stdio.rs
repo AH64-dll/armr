@@ -1,9 +1,11 @@
-//! `FILE` streams over the runtime's guest file descriptors.
+//! `FILE` streams over guest descriptors and application-owned bionic callbacks.
 //!
 //! Reads are buffered. Writes go to the file at once, so nothing is lost when
 //! the player closes the window without the game shutting down.
 use crate::call::{Call, Outcome, Stop};
 use crate::{format, scan, Host};
+#[path = "stdio_memory.rs"]
+mod memory;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,7 +39,75 @@ const O_CLOEXEC: u64 = 0x80000;
 const SEEK_SET: i32 = 0;
 const SEEK_CUR: i32 = 1;
 
+// Android bionic callback FILEs (funopen) execute their readers, writers and
+// seek/close functions inside the ARM64 guest, never as host function pointers.
+#[derive(Clone, Copy)]
+struct Cookie {
+    value: u64,
+    read: u64,
+    write: u64,
+    seek: u64,
+    close: u64,
+}
+impl Cookie {
+    fn call(self, host: &Host, pc: u64, b: u64, c: u64) -> i64 {
+        if pc == 0 {
+            host.set_errno(29);
+            return -1;
+        } // ESPIPE for missing seek
+        match host
+            .executor()
+            .and_then(|mut ex| ex.invoke3(pc, self.value, b, c))
+        {
+            Ok(raw) => raw as i64,
+            Err(_) => {
+                host.set_errno(5);
+                -1
+            } // EIO, never report a failed guest call as successful
+        }
+    }
+    fn transfer(self, host: &Host, pc: u64, buf: u64, len: u64) -> i64 {
+        if len == 0 {
+            return 0;
+        }
+        let n = self.call(host, pc, buf, len) as i32 as i64;
+        if n < -1 || n > len as i64 {
+            host.set_errno(5);
+            -1
+        } else {
+            n
+        }
+    }
+}
+// A callback can use another stream. Do not deadlock on self-reference,
+// cross-thread lock cycles, or a callback closing its current FILE.
+thread_local! {static FILE_CALLS:std::cell::RefCell<Vec<u64>>=const{std::cell::RefCell::new(Vec::new())};}
+struct StreamGuard;
+impl StreamGuard {
+    fn enter(p: u64) -> Option<(Self, bool)> {
+        FILE_CALLS.with(|s| {
+            let mut s = s.borrow_mut();
+            let nested = !s.is_empty();
+            if s.len() >= 8 || s.contains(&p) {
+                None
+            } else {
+                s.push(p);
+                Some((Self, nested))
+            }
+        })
+    }
+}
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        FILE_CALLS.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
 struct Stream {
+    closed: bool,
+    cookie: Option<Cookie>,
+    fixed: Option<memory::Fixed>,
     descriptor: i32,
     readable: bool,
     writable: bool,
@@ -57,6 +127,9 @@ impl Stream {
     fn new(descriptor: i32, flags: u64) -> Self {
         Self {
             descriptor,
+            cookie: None,
+            fixed: None,
+            closed: false,
             readable: flags & 3 != O_WRONLY,
             writable: flags & 3 != 0,
             scratch: 0,
@@ -64,6 +137,36 @@ impl Stream {
             at: 0,
             end: false,
             error: false,
+        }
+    }
+    fn read_backend(&mut self, h: &Host, to: u64, n: u64) -> i64 {
+        if let Some(f) = &mut self.fixed {
+            return f.read(h, to, n);
+        }
+        if let Some(c) = self.cookie {
+            c.transfer(h, c.read, to, n)
+        } else {
+            h.file_read(self.descriptor, to, n)
+        }
+    }
+    fn write_backend(&mut self, h: &Host, from: u64, n: u64) -> i64 {
+        if let Some(f) = &mut self.fixed {
+            return f.write(h, from, n);
+        }
+        if let Some(c) = self.cookie {
+            c.transfer(h, c.write, from, n)
+        } else {
+            h.file_write(self.descriptor, from, n)
+        }
+    }
+    fn seek_backend(&mut self, h: &Host, off: i64, whence: i32) -> i64 {
+        if let Some(f) = &mut self.fixed {
+            return f.seek(h, off, whence);
+        }
+        if let Some(c) = self.cookie {
+            c.call(h, c.seek, off as u64, whence as u64)
+        } else {
+            h.file_seek(self.descriptor, off, whence)
         }
     }
     fn pending(&self) -> &[u8] {
@@ -87,7 +190,7 @@ impl Stream {
                 None => return Err(self.fail(host, Some(ENOMEM))),
             }
         }
-        let count = host.file_read(self.descriptor, self.scratch, BUFFER as u64);
+        let count = self.read_backend(host, self.scratch, BUFFER as u64);
         if count < 0 {
             return Err(self.fail(host, None));
         }
@@ -118,9 +221,11 @@ impl Stream {
         let mut done = 0;
         while done < size {
             let left = size - done;
-            if self.pending().is_empty() && left >= BUFFER as u64 && self.readable {
-                // Large reads go straight to the guest's buffer.
-                let count = host.file_read(self.descriptor, to + done, left.min(PIECE));
+            if self.pending().is_empty() && size >= BUFFER as u64 && self.readable {
+                // Keep a bulk fread in the caller's buffer after a short
+                // callback. Staging each remaining transfer in guest scratch,
+                // a host Vec and then the caller's buffer is unnecessary.
+                let count = self.read_backend(host, to + done, left.min(PIECE));
                 if count <= 0 {
                     self.end |= count == 0;
                     self.error |= count < 0;
@@ -154,7 +259,7 @@ impl Stream {
         let mut done = 0;
         while done < size {
             let piece = (size - done).min(PIECE);
-            let count = host.file_write(self.descriptor, from + done, piece);
+            let count = self.write_backend(host, from + done, piece);
             if count <= 0 {
                 self.fail(host, None);
                 break;
@@ -165,7 +270,7 @@ impl Stream {
     }
     fn drop_unread(&mut self, host: &Host) -> Result<(), Failed> {
         let back = self.pending().len() as i64;
-        if back != 0 && host.file_seek(self.descriptor, -back, SEEK_CUR) < 0 {
+        if back != 0 && self.seek_backend(host, -back, SEEK_CUR) < 0 {
             return Err(self.fail(host, None));
         }
         self.unread.clear();
@@ -176,7 +281,7 @@ impl Stream {
         if origin == SEEK_CUR {
             offset = offset.wrapping_sub(self.pending().len() as i64);
         }
-        if host.file_seek(self.descriptor, offset, origin) < 0 {
+        if self.seek_backend(host, offset, origin) < 0 {
             return false;
         }
         self.unread.clear();
@@ -184,8 +289,8 @@ impl Stream {
         self.end = false;
         true
     }
-    fn tell(&self, host: &Host) -> i64 {
-        let position = host.file_seek(self.descriptor, 0, SEEK_CUR);
+    fn tell(&mut self, host: &Host) -> i64 {
+        let position = self.seek_backend(host, 0, SEEK_CUR);
         if position < 0 {
             return -1;
         }
@@ -219,11 +324,20 @@ impl Stream {
     }
     fn close(&mut self, host: &Host) -> bool {
         // Another descriptor may share the position (dup), as on Android.
-        let _ = self.drop_unread(host);
+        if self.cookie.is_none() && self.fixed.is_none() {
+            let _ = self.drop_unread(host);
+        }
         if self.scratch != 0 {
             host.release(self.scratch);
         }
-        host.file_close(self.descriptor) == 0
+        if let Some(f) = &self.fixed {
+            return f.close(host);
+        }
+        if let Some(c) = self.cookie {
+            c.close == 0 || c.call(host, c.close, 0, 0) as i32 == 0
+        } else {
+            host.file_close(self.descriptor) == 0
+        }
     }
 }
 
@@ -275,14 +389,21 @@ impl Stdio {
         lock(&self.0).streams.len()
     }
     pub fn shutdown(&self, host: &Host) -> Outcome {
-        let mut table = lock(&self.0);
-        for (address, stream) in table.streams.drain() {
-            let closed = lock(&stream).close(host);
+        let mut draining = std::mem::take(&mut *lock(&self.0));
+        for (address, stream) in draining.streams.drain() {
+            // Teardown may occur after the guest executor has stopped. Release
+            // all runtime-owned memory here, never invoke a destroyed guest.
+            let mut owned = lock(&stream);
+            let closed = if owned.cookie.is_some() {
+                owned.scratch == 0 || host.release(owned.scratch)
+            } else {
+                owned.close(host)
+            };
             if !closed || !host.release(address) {
                 return Err("guest stdio descriptor cleanup failed".into());
             }
         }
-        let standard = std::mem::take(&mut table.standard);
+        let standard = draining.standard;
         if standard != 0 && !host.release(standard) {
             return Err("guest stdio stream cleanup failed".into());
         }
@@ -298,13 +419,16 @@ impl Stdio {
         (table.standard != 0 && block.contains(&address)).then_some(Target::Standard)
     }
     fn insert(&self, host: &Host, stream: Stream) -> u64 {
+        let mut table = lock(&self.0);
+        if table.streams.len() >= 4096 {
+            host.set_errno(24);
+            return 0;
+        }
         let Some(address) = host.allocate(FILE, true) else {
             host.set_errno(ENOMEM);
             return 0;
         };
-        lock(&self.0)
-            .streams
-            .insert(address, Arc::new(Mutex::new(stream)));
+        table.streams.insert(address, Arc::new(Mutex::new(stream)));
         address
     }
 }
@@ -314,7 +438,29 @@ impl Call<'_> {
     /// a pointer that is no stream, when there is none.
     fn stream<R>(&self, address: u64, body: impl FnOnce(&mut Stream, &Host) -> R) -> Option<R> {
         match self.runtime.stdio.target(address) {
-            Some(Target::Open(stream)) => Some(body(&mut lock(&stream), self.host)),
+            Some(Target::Open(stream)) => {
+                let Some((_guard, nested)) = StreamGuard::enter(address) else {
+                    self.host.set_errno(35);
+                    return None;
+                };
+                let mut s = if nested {
+                    match stream.try_lock() {
+                        Ok(s) => s,
+                        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                        Err(_) => {
+                            self.host.set_errno(11);
+                            return None;
+                        }
+                    }
+                } else {
+                    lock(&stream)
+                };
+                if s.closed {
+                    self.host.set_errno(EBADF);
+                    return None;
+                }
+                Some(body(&mut s, self.host))
+            }
             Some(Target::Standard) => None,
             None => {
                 self.host.set_errno(EBADF);
@@ -387,6 +533,36 @@ pub fn fopen(c: &mut Call) -> Outcome {
     }
     c.ret(stream)
 }
+/// A fixed FILE over the guest's own memory, with no host descriptor.
+pub fn fmemopen(c: &mut Call) -> Outcome {
+    memory::open(c)
+}
+/// A callback FILE never grants access to a host path or file descriptor.
+pub fn funopen(c: &mut Call) -> Outcome {
+    let (read, write) = (c.x(1), c.x(2));
+    if read == 0 && write == 0 {
+        c.host.set_errno(EINVAL);
+        return c.ret(0);
+    }
+    let funcs = Cookie {
+        value: c.x(0),
+        read,
+        write,
+        seek: c.x(3),
+        close: c.x(4),
+    };
+    let mode = if read == 0 {
+        O_WRONLY
+    } else if write == 0 {
+        0
+    } else {
+        O_RDWR
+    };
+    let mut stream = Stream::new(-1, mode);
+    stream.cookie = Some(funcs);
+    let h = c.runtime.stdio.insert(c.host, stream);
+    c.ret(h)
+}
 pub fn fdopen(c: &mut Call) -> Outcome {
     let descriptor = c.x(0) as i32;
     let Some(flags) = mode(c.host, c.x(1)) else {
@@ -427,15 +603,49 @@ pub fn freopen(c: &mut Call) -> Outcome {
 }
 pub fn fclose(c: &mut Call) -> Outcome {
     let address = c.x(0);
-    let removed = lock(&c.runtime.stdio.0).streams.remove(&address);
-    let Some(stream) = removed else {
-        if matches!(c.runtime.stdio.target(address), Some(Target::Standard)) {
-            return c.ret_int(0);
-        }
-        c.host.set_errno(EBADF);
+    let Some((_guard, nested)) = StreamGuard::enter(address) else {
+        c.host.set_errno(35);
         return c.ret_int(EOF);
     };
-    let closed = lock(&stream).close(c.host);
+    let stream = match c.runtime.stdio.target(address) {
+        Some(Target::Open(v)) => v,
+        Some(Target::Standard) => return c.ret_int(0),
+        None => {
+            c.host.set_errno(EBADF);
+            return c.ret_int(EOF);
+        }
+    };
+    let mut state = if nested {
+        match stream.try_lock() {
+            Ok(s) => s,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(_) => {
+                c.host.set_errno(11);
+                return c.ret_int(EOF);
+            }
+        }
+    } else {
+        lock(&stream)
+    };
+    if state.closed {
+        c.host.set_errno(EBADF);
+        return c.ret_int(EOF);
+    }
+    state.closed = true;
+    {
+        let mut tab = lock(&c.runtime.stdio.0);
+        if tab
+            .streams
+            .get(&address)
+            .is_none_or(|v| !Arc::ptr_eq(&stream, v))
+        {
+            c.host.set_errno(EBADF);
+            return c.ret_int(EOF);
+        }
+        tab.streams.remove(&address);
+    }
+    let closed = state.close(c.host);
+    drop(state);
     if !c.host.release(address) {
         return Err("fclose could not release the guest FILE".into());
     }
@@ -473,7 +683,9 @@ pub fn fwrite(c: &mut Call) -> Outcome {
         return c.ret(0);
     };
     let done = match c.runtime.stdio.target(c.x(3)) {
-        Some(Target::Open(stream)) => lock(&stream).write(c.host, from, bytes),
+        Some(Target::Open(_)) => c
+            .stream(c.x(3), |stream, host| stream.write(host, from, bytes))
+            .unwrap_or(0),
         Some(Target::Standard) => {
             console(&c.host.bytes(from, bytes)?);
             bytes
@@ -704,6 +916,9 @@ pub fn fileno(c: &mut Call) -> Outcome {
         return c.ret(offset / FILE);
     }
     let descriptor = c.stream(address, |stream, _| stream.descriptor);
+    if descriptor == Some(-1) {
+        c.host.set_errno(EBADF);
+    }
     c.ret_int(descriptor.unwrap_or(-1))
 }
 /// Buffering and locking calls: every call here is already whole, and writes

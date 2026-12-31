@@ -66,7 +66,7 @@ function M.reassert_vtables(vtables, slot_off, impl)
 end
 
 -- OR a flag bit into a byte field once. Returns the flag value seen.
--- (The consent/startup-finish pattern: a completion flag the SDK path never
+-- (The startup-finish pattern: a completion flag the SDK path never
 -- sets in our environment.)
 function M.set_flag(obj, off, mask)
     if obj == 0 or obj == nil then return 0 end

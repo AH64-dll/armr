@@ -40,6 +40,34 @@ public:
         return result && Invoke(ARMR_VM_METHOD, error, result, clazz, 0,
                                 is_static, name, signature);
     }
+    bool GetFieldId(Handle clazz, std::string_view name,
+                    std::string_view signature, bool is_static, Handle* result,
+                    std::string* error) {
+        return result && Invoke(ARMR_VM_FIELD, error, result, clazz, 0,
+                                is_static, name, signature);
+    }
+    bool Field(ArmrJvmFieldRequest request, Handle* result, std::string* error) {
+        char message[256]{};
+        if (!result || !vm_ || !armr_jvm_field(vm_.get(), request, result, message, sizeof(message))) {
+            if (error) *error = message[0] ? message : "desktop JVM field unavailable";
+            return false;
+        }
+        return true;
+    }
+    bool ToReflected(Handle clazz, Handle member, bool field, bool is_static,
+                     Handle* result, std::string* error) {
+        return result && Invoke(field ? ARMR_VM_TO_FIELD : ARMR_VM_TO_METHOD,
+                                 error, result, clazz, member, is_static);
+    }
+    bool FromReflected(Handle object, Handle member, bool field,
+                       Handle* result, std::string* error) {
+        return result && Invoke(field ? ARMR_VM_FROM_FIELD : ARMR_VM_FROM_METHOD,
+                                 error, result, object, member);
+    }
+    bool DeleteField(Handle field, std::string* error) {
+        return Invoke(ARMR_VM_DELETE_FIELD, error, nullptr, field);
+    }
+    std::size_t field_count() const { return Query(ARMR_VM_FIELDS); }
     bool CallObjectMethod(Handle receiver, Handle method, bool is_static,
                           Handle* result, std::string* error) {
         return result && Invoke(ARMR_VM_CALL_OBJECT, error, result, receiver,
@@ -50,6 +78,39 @@ public:
     }
     bool GetObjectClass(Handle object, Handle* result, std::string* error) {
         return result && Invoke(ARMR_VM_GET_CLASS, error, result, object);
+    }
+    bool Superclass(Handle child, Handle* result, std::string* name,std::string* error) {
+        if (!result || !name || !Invoke(ARMR_VM_SUPER,error,result,child)) return false;
+        if (!*result) return true;
+        const auto copy=[](void* ctx,const char* data,std::size_t n)->int {
+            try { static_cast<std::string*>(ctx)->assign(data,n); return 1; }
+            catch (...) {return 0;}
+        };
+        if (armr_jvm_class_name(vm_.get(),*result,name,copy)) return true;
+        std::string ignored;
+        (void)DeleteLocalRef(*result,&ignored); *result=0;
+        if (error) *error="desktop JVM superclass name is unavailable";
+        return false;
+    }
+    bool Relationship(bool instance,Handle a,Handle b,Handle* result,std::string* error) {
+        return result && Invoke(instance ? ARMR_VM_INSTANCE : ARMR_VM_ASSIGNABLE,error,result,a,b);
+    }
+    bool Construct(ArmrRefs* refs, const ArmrLocals* locals, const ArmrHeap* heap,
+                   const ArmrSpace* space, ArmrJvmConstructor request, Handle* result,
+                   std::string* error) {
+        char message[256]{};
+        if (!result || !vm_ || !armr_jvm_construct(vm_.get(), refs, locals, heap, space,
+                                                    request, result, message, sizeof(message))) {
+            if (error) *error = message[0] ? message : "desktop JVM constructor unavailable";
+            return false;
+        }
+        return true;
+    }
+    bool NewLocalRef(Handle source, Handle* result, std::string* error) {
+        return result && Invoke(ARMR_VM_LOCAL, error, result, source);
+    }
+    bool NewWeakGlobalRef(Handle source, Handle* result, std::string* error) {
+        return result && Invoke(ARMR_VM_WEAK, error, result, source);
     }
     bool NewGlobalRef(Handle source, Handle* result, std::string* error) {
         return result && Invoke(ARMR_VM_GLOBAL, error, result, source);

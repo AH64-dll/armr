@@ -14,7 +14,8 @@ pub struct Native {
     run: unsafe extern "C" fn(*mut c_void, u64, *mut u64) -> i32,
     mark: unsafe extern "C" fn(*mut c_void, u64, u32),
     open: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    invoke: unsafe extern "C" fn(*mut c_void, u64, u64, u64, *mut u64, *mut c_char, usize) -> i32,
+    invoke:
+        unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, *mut u64, *mut c_char, usize) -> i32,
     close: unsafe extern "C" fn(*mut c_void),
 }
 // SAFETY: the native manager serializes access to its session map. Host
@@ -46,9 +47,6 @@ impl Native {
     pub fn claim(&self, id: u64, detach: bool) {
         self.mark(id, if detach { 1 } else { 2 })
     }
-    pub fn cancel(&self) {
-        self.mark(0, 3)
-    }
 }
 pub struct Executor<'a> {
     native: &'a Native,
@@ -62,11 +60,15 @@ impl Drop for Executor<'_> {
 }
 impl Executor<'_> {
     pub fn invoke(&mut self, f: u64, a: u64, b: u64) -> Result<u64, String> {
+        self.invoke3(f, a, b, 0)
+    }
+    pub fn invoke3(&mut self, f: u64, a: u64, b: u64, c: u64) -> Result<u64, String> {
         let mut out = 0;
         let mut err = [0; 1024];
         // SAFETY: the session and both output buffers are live for the call.
-        if unsafe { (self.native.invoke)(self.ptr, f, a, b, &mut out, err.as_mut_ptr(), err.len()) }
-            == 0
+        if unsafe {
+            (self.native.invoke)(self.ptr, f, a, b, c, &mut out, err.as_mut_ptr(), err.len())
+        } == 0
         {
             let bytes = err
                 .iter()
@@ -139,6 +141,24 @@ extern "C" fn armr_workers_call(w: &Arc<Workers>, op: u32, a: u64, b: u64, c: u6
         _ => u64::MAX,
     }))
     .unwrap_or(if op < 3 { 5 } else { u64::MAX })
+}
+#[no_mangle]
+extern "C" fn armr_workers_request_exit_v1(w: &Arc<Workers>, code:c_int) {
+    w.request_exit(code);
+}
+#[no_mangle]
+extern "C" fn armr_workers_cancellation_requested_v1(w: &Arc<Workers>) -> c_int {
+    w.is_exiting().into()
+}
+#[no_mangle]
+extern "C" fn armr_workers_exit_status_v1(w: &Arc<Workers>, out: Option<&mut c_int>) -> c_int {
+    match w.exit_code() {
+        Some(code) => {
+            if let Some(out)=out { *out=code; }
+            1
+        }
+        None => 0
+    }
 }
 #[no_mangle]
 extern "C" fn armr_workers_reap(

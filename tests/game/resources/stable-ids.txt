@@ -1,0 +1,13 @@
+dev.armr.testgame:string/styled_title = 0x7f010004
+dev.armr.testgame:string/localized_only = 0x7f010003
+dev.armr.testgame:string/empty_title = 0x7f010002
+dev.armr.testgame:string/base_title = 0x7f010001
+dev.armr.testgame:string/alias_title = 0x7f010000
+dev.armr.testgame:string/version_display = 0x7f010005
+dev.armr.testgame:string/version_literal = 0x7f010006
+dev.armr.testgame:integer/sdk_min = 0x7f020000
+dev.armr.testgame:integer/sdk_target = 0x7f020001
+dev.armr.testgame:integer/negative_example = 0x7f020002
+dev.armr.testgame:integer/configured_example = 0x7f020003
+dev.armr.testgame:bool/feature_enabled = 0x7f030000
+dev.armr.testgame:bool/feature_disabled = 0x7f030001

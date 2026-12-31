@@ -62,16 +62,16 @@ pub const METHODS: [Method; 14] = [
     Method::SetConfig,
     Method::GetConfig,
 ];
-pub const IIDS: [&str; 8] = [
-    "SL_IID_ENGINE",
-    "SL_IID_OUTPUTMIX",
-    "SL_IID_PLAY",
-    "SL_IID_RECORD",
-    "SL_IID_BUFFERQUEUE",
-    "SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
-    "SL_IID_ANDROIDCONFIGURATION",
-    "SL_IID_VOLUME",
-];
+/// Exported SDK data IDs; not a list of supported effects.
+pub const IIDS: [&str; crate::iid::TABLE.len()] = {
+    let mut a = [""; crate::iid::TABLE.len()];
+    let mut i = 0;
+    while i < a.len() {
+        a[i] = crate::iid::TABLE[i].name;
+        i += 1;
+    }
+    a
+};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
     Object = 0,
@@ -115,8 +115,7 @@ impl Callback {
     }
 }
 pub struct OpenSl {
-    symbols: [u64; 8],
-    iids: [u64; 8],
+    symbols: [u64; IIDS.len()],
     tables: [u64; 5],
     objects: BTreeMap<u64, Object>,
     views: BTreeMap<u64, (u64, View)>,
@@ -167,6 +166,31 @@ fn worker_err(w: WorkerError) -> Sl {
         _ => Sl::Internal,
     }
 }
+fn uuid(io: &impl GuestIo, address: u64) -> Result<[u8; 16], Sl> {
+    let mut b = [0; 16];
+    if address != 0 && io.read(address, &mut b) {
+        Ok(b)
+    } else {
+        Err(Sl::Parameter)
+    }
+}
+fn request(io: &impl GuestIo, target: u32, count: u64, ids: u64, flags: u64) -> Result<u32, Sl> {
+    if count > 16 {
+        return Err(Sl::Parameter);
+    }
+    let mut req = [crate::iid::Request::default(); 16];
+    for (i, r) in req.iter_mut().take(count as usize).enumerate() {
+        r.uuid = uuid(io, w64(io, add(ids, i * 8)?)?)?;
+        r.required = w32(io, add(flags, i * 4)?)?;
+    }
+    crate::iid::negotiate(target, &req[..count as usize]).map_err(|r| {
+        if r == 12 {
+            Sl::Unsupported
+        } else {
+            Sl::Parameter
+        }
+    })
+}
 fn key(io: &impl GuestIo, p: u64) -> Result<Vec<u8>, Sl> {
     let mut val = Vec::new();
     for i in 0..64 {
@@ -191,17 +215,23 @@ impl OpenSl {
             return Err(Sl::Parameter);
         }
         let mut s = Self {
-            symbols: [0; 8],
-            iids: [0; 8],
+            symbols: [0; IIDS.len()],
             tables: [0; 5],
             objects: BTreeMap::new(),
             views: BTreeMap::new(),
             allocated: 0,
             stopped: false,
         };
-        for i in 0..8 {
-            s.iids[i] = pin(io, &[0x41524d52534c4944, i as u64 + 1])?;
-            s.symbols[i] = pin(io, &[s.iids[i]])?;
+        for (i, entry) in crate::iid::TABLE.iter().enumerate() {
+            let words = std::array::from_fn::<u64, 2, _>(|k| {
+                u64::from_le_bytes(
+                    entry.uuid[k * 8..k * 8 + 8]
+                        .try_into()
+                        .expect("8-byte word"),
+                )
+            });
+            let iid = pin(io, &words)?;
+            s.symbols[i] = pin(io, &[iid])?;
         }
         use Method::*;
         for (idx, count, slots) in [
@@ -286,9 +316,10 @@ impl OpenSl {
     pub fn create_engine(&mut self, x: [u64; 6], io: &mut impl GuestIo) -> Sl {
         let mut f = || {
             out(io, x[0], &0u64.to_le_bytes())?;
-            if self.stopped || x[1..].iter().any(|&a| a != 0) {
+            if self.stopped || x[1] != 0 {
                 return Err(Sl::Parameter);
             }
+            request(io, 0, x[3], x[4], x[5])?;
             self.make(io, x[0], Kind::Engine, 0, None, false)
         };
         f().err().unwrap_or(Sl::Success)
@@ -315,45 +346,21 @@ impl OpenSl {
         let ql = w64(io, x[2])?;
         let fmt = w64(io, add(x[2], 8)?)?;
         let ol = w64(io, x[3])?;
-        if w32(io, ql)? != 0x800007bd || w64(io, add(x[3], 8)?)? != 0 || w32(io, ol)? != 4 {
+        if w64(io, add(x[3], 8)?)? != 0 || w32(io, ol)? != 4 {
             return Err(Sl::Parameter);
         }
-        let cap = w32(io, add(ql, 4)?)?;
-        if !(1..=64).contains(&cap) {
-            return Err(Sl::Parameter);
-        }
+        let cap =
+            super::queue_capacity(w32(io, ql)?, w32(io, add(ql, 4)?)?).ok_or(Sl::Parameter)?;
         let mix = w64(io, add(ol, 8)?)?;
         let o = self.objects.get(&mix).ok_or(Sl::Precondition)?;
         if o.kind != Kind::Mix || o.engine != engine || !o.realized {
             return Err(Sl::Precondition);
         }
-        let mut words = Vec::new();
-        for i in 0..7 {
-            words.push(w32(io, add(fmt, i * 4)?)?);
-        }
-        if words[0] == 4 {
-            words.push(w32(io, add(fmt, 28)?)?);
-        }
-        let format = PcmFormat::from_opensl(&words).map_err(|_| Sl::Parameter)?;
-        if x[4] > 16 {
-            return Err(Sl::Parameter);
-        }
-        let mut queue = false;
-        let mut config = false;
-        for i in 0..x[4] as usize {
-            let id = w64(io, add(x[5], 8 * i)?)?;
-            let required = w32(io, add(x[6], 4 * i)?)?;
-            if required > 1 {
-                return Err(Sl::Parameter);
-            }
-            match self.iids.iter().position(|p| *p == id) {
-                Some(4 | 5) => queue = true,
-                Some(6) => config = true,
-                Some(0 | 2) => (),
-                _ if required != 0 => return Err(Sl::Unsupported),
-                _ => (),
-            }
-        }
+        let format =
+            PcmFormat::read_opensl(fmt, |a, b| io.read(a, b)).map_err(|_| Sl::Parameter)?;
+        let bits = request(io, 4, x[4], x[5], x[6])?;
+        let queue = bits & 1 != 0;
+        let config = bits & 2 != 0;
         // Each realized app can request a bounded number of independent clock workers.
         if self
             .objects
@@ -401,15 +408,15 @@ impl OpenSl {
             Method::Interface => {
                 out(io, x[2], &0u64.to_le_bytes())?;
                 let o = self.objects.get(&x[0]).ok_or(Sl::Parameter)?;
-                let iid = self.iids.iter().position(|p| *p == x[1]);
-                if !(o.realized || o.kind == Kind::Player && matches!(iid, Some(2 | 4 | 5 | 6))) {
+                let iid = crate::iid::kind(&uuid(io, x[1])?);
+                if !(o.realized || o.kind == Kind::Player && matches!(iid, 1..=3)) {
                     return Err(Sl::Precondition);
                 }
                 let ty = match (o.kind, iid) {
-                    (Kind::Engine, Some(0)) => View::Engine,
-                    (Kind::Player, Some(2)) => View::Play,
-                    (Kind::Player, Some(4 | 5)) => View::Queue,
-                    (Kind::Player, Some(6)) => View::Configuration,
+                    (Kind::Engine, 0) => View::Engine,
+                    (Kind::Player, 1) => View::Play,
+                    (Kind::Player, 2) => View::Queue,
+                    (Kind::Player, 3) => View::Configuration,
                     _ => return Err(Sl::Unsupported),
                 };
                 let h = self
@@ -433,9 +440,7 @@ impl OpenSl {
                     return Err(Sl::Precondition);
                 }
                 if m == Method::Mix {
-                    if x[2..5].iter().any(|v| *v != 0) {
-                        return Err(Sl::Unsupported);
-                    }
+                    request(io, 1, x[2], x[3], x[4])?;
                     self.make(io, x[1], Kind::Mix, h, None, false)
                 } else {
                     self.make_player(x, h, io)

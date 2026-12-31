@@ -84,12 +84,15 @@ fn read_self(c: &Call) -> Result<u64> {
 }
 fn files(c: &Call) -> Option<Result<u64>> {
     let [nr, a, b, d, e, ..] = c.registers.x;
-    let mut args = [a, b, d, e];
+    let args = [a, b, d, e];
     let op = match nr {
+        19 => "eventfd",
         23 => "dup",
         24 => "dup3",
+        25 => "fcntl",
         46 => "ftruncate",
         57 => "close",
+        59 => "pipe2",
         62 => "lseek64",
         63 => "read",
         64 => "write",
@@ -97,20 +100,24 @@ fn files(c: &Call) -> Option<Result<u64>> {
         68 => "pwrite",
         78 => "readlinkat",
         80 => "fstat",
-        79 if e & 0x1000 != 0 => {
-            args = [a, d, 0, 0];
-            "fstat"
+        82 => "fsync",
+        83 => "fdatasync",
+        85 => "timerfd_create",
+        86 => "timerfd_settime",
+        87 => "timerfd_gettime",
+        34 => "mkdirat",
+        35 => "unlinkat",
+        38 => "renameat",
+        48 => {
+            return Some(
+                c.host
+                    .filesystem()
+                    .ok_or(9)
+                    .and_then(|fs| fs.operation(c.host, "faccessat", [a, b, d, 0])),
+            )
         }
-        34 | 35 | 48 | 56 | 79 => {
-            args = [b, d, e, 0];
-            match nr {
-                34 => "mkdir",
-                35 => "unlink",
-                48 => "access",
-                56 => "open",
-                _ => "stat",
-            }
-        }
+        56 => "openat",
+        79 => "fstatat",
         _ => return None,
     };
     Some(
@@ -185,17 +192,30 @@ pub(super) fn dispatch(c: &mut Call) -> Outcome {
     if let Some(result) = files(c) {
         return match result {
             Ok(n) => c.ret(n),
-            Err(e) => {
-                c.host.set_errno(e);
-                c.ret_int(-e)
-            }
+            Err(e) => c.errno_failure(e),
         };
     }
+    // ppoll's raw in/out timespec differs from the named libc wrapper.
+    if nr == 73 {
+        let saved = c.registers.x;
+        c.registers.x.copy_within(1..7, 0);
+        let result = crate::files::kernel_ppoll(c);
+        c.registers.x[1..].copy_from_slice(&saved[1..]);
+        return result;
+    }
     let name = match nr {
+        20 => "epoll_create1",
+        21 => "epoll_ctl",
+        22 => "epoll_pwait",
+        441 => "epoll_pwait2",
         222 => "mmap",
         215 => "munmap",
         226 => "mprotect",
         233 => "madvise",
+        120 => "sched_getscheduler",
+        121 => "sched_getparam",
+        125 => "sched_get_priority_max",
+        126 => "sched_get_priority_min",
         131 => "sigaltstack",
         134 => "sigaction",
         135 => "sigprocmask",
@@ -234,9 +254,6 @@ pub(super) fn dispatch(c: &mut Call) -> Outcome {
             }
             Err(format!("unsupported raw AArch64 syscall: {nr}"))
         }
-        Err(e) => {
-            c.host.set_errno(e);
-            c.ret_int(-1)
-        }
+        Err(e) => c.errno_failure(e),
     }
 }

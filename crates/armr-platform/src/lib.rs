@@ -1,4 +1,10 @@
 //! Process-local host services. Never return a host address or native handle to a guest.
+#[cfg(windows)]
+mod cli_pipes;
+#[cfg(windows)]
+pub use cli_pipes::prepare_detached_cli_pipes;
+pub mod game_lease;
+pub mod owned_process;
 use std::io;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -137,3 +143,5 @@ pub mod metadata;
 pub mod positioned;
 
 pub mod calendar;
+
+pub mod host_files;

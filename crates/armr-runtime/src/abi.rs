@@ -11,17 +11,25 @@ mod file_abi;
 mod platform;
 pub(crate) use platform::{record_lock, volume_type};
 /// Bumped whenever `Registers`, `Host` or a function signature changes.
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 25;
 #[path = "arena.rs"]
 pub(crate) mod arena;
+#[path = "bionic_lifecycle_abi.rs"]
+mod bionic_lifecycle_abi;
 #[path = "cpu_abi.rs"]
 mod cpu_abi;
 #[path = "desktop_abi.rs"]
 mod desktop_abi;
 #[path = "elf_abi.rs"]
 pub(crate) mod elf_abi;
+#[path = "gui_profile_abi.rs"]
+mod gui_profile_abi;
 #[path = "heap_abi.rs"]
 mod heap_abi;
+#[path = "host_file_abi.rs"]
+mod host_file_abi;
+#[path = "input_queue_abi.rs"]
+pub(crate) mod input_queue_abi;
 #[path = "jni_abi.rs"]
 mod jni_abi;
 #[path = "jni_arrays_abi.rs"]
@@ -34,10 +42,16 @@ mod jni_handles_abi;
 mod jni_locals_abi;
 #[path = "jni_members_abi.rs"]
 mod jni_members_abi;
+#[path = "jni_monitors_abi.rs"]
+mod jni_monitors_abi;
 #[path = "jni_natives_abi.rs"]
 mod jni_natives_abi;
 #[path = "jni_strings_abi.rs"]
 mod jni_strings_abi;
+#[path = "live_activity_abi.rs"]
+mod live_activity_abi;
+#[path = "profile_file_abi.rs"]
+mod profile_file_abi;
 #[path = "registry_abi.rs"]
 mod registry_abi;
 #[path = "space.rs"]
@@ -276,7 +290,13 @@ pub unsafe extern "C" fn armr_rt_destroy(runtime: *mut Runtime) {
     if !runtime.is_null() {
         // SAFETY: by the caller.
         let runtime = unsafe { Box::from_raw(runtime) };
+        let _ = catch_unwind(AssertUnwindSafe(|| runtime.parcels.shutdown(&runtime.host)));
+        let _ = catch_unwind(AssertUnwindSafe(|| runtime.images.shutdown(&runtime.host)));
         let _ = catch_unwind(AssertUnwindSafe(|| runtime.assets.shutdown(&runtime.host)));
+        let _ = catch_unwind(AssertUnwindSafe(|| runtime.process.shutdown(&runtime.host)));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            runtime.process.release_symbols(&runtime.host)
+        }));
     }
 }
 
@@ -306,10 +326,47 @@ pub unsafe extern "C" fn armr_rt_call(
                 registers: &mut *registers,
                 host: &runtime.host,
                 runtime,
+                raw_kernel: false,
             };
             (import.run)(&mut call)?;
             if let (Some(out), Some(ns)) = (sleep_ns.as_mut(), call.sleep_ns) {
                 *out = ns
+            }
+            if let Some(trace) = call.trace {
+                write_message(error, capacity, &trace);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Direct native bridge for an actual AArch64 SVC #0. No guest import slot
+/// or public guest pointer can select this path; the native executor supplies
+/// the syscall number and six arguments in the same borrowed register view.
+/// # Safety
+/// Same live runtime, exclusive register and output contracts as armr_rt_call.
+#[no_mangle]
+pub unsafe extern "C" fn armr_rt_raw_syscall(
+    runtime: *const Runtime,
+    registers: *mut Registers,
+    sleep_ns: *mut u64,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    unsafe {
+        guarded(error, capacity, || {
+            let runtime = &*runtime;
+            let mut call = Call {
+                trace: None,
+                sleep_ns: None,
+                registers: &mut *registers,
+                host: &runtime.host,
+                runtime,
+                raw_kernel: true,
+            };
+            crate::process::raw_syscall(&mut call)?;
+            if let (Some(out), Some(ns)) = (sleep_ns.as_mut(), call.sleep_ns) {
+                *out = ns;
             }
             if let Some(trace) = call.trace {
                 write_message(error, capacity, &trace);
@@ -336,6 +393,11 @@ pub unsafe extern "C" fn armr_rt_shutdown(
             if let Some(s) = runtime.host.signals() {
                 *s.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             }
+            runtime.activity_control.shutdown()?;
+            runtime.input_queues.shutdown()?;
+            runtime.configurations.shutdown()?;
+            runtime.parcels.shutdown(&runtime.host);
+            runtime.images.shutdown(&runtime.host);
             runtime.assets.shutdown(&runtime.host)?;
             runtime.process.shutdown(&runtime.host)?;
             runtime.stdio.shutdown(&runtime.host)?;
@@ -392,6 +454,51 @@ pub unsafe extern "C" fn armr_rt_data_symbol(
                 *address = guest;
             }
             Ok(())
+        })
+    }
+}
+
+// The full Android process opts into this catalog before sealing; standalone
+// module embeddings retain their original stdio-only symbol contract.
+#[no_mangle]
+unsafe extern "C" fn armr_rt_process_data_symbol_v1(
+    runtime: *const Runtime,
+    index: usize,
+    name: *mut *const u8,
+    size: *mut usize,
+    address: *mut u64,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    unsafe {
+        guarded(error, capacity, || {
+            let runtime = runtime.as_ref().ok_or("guest process unavailable")?;
+            if name.is_null() || size.is_null() || address.is_null() {
+                return Err("missing process symbol output".into());
+            }
+            *name = std::ptr::null();
+            *size = 0;
+            *address = 0;
+            if let Some((text, guest)) = runtime.process.symbol(&runtime.host, index)? {
+                *name = text.as_ptr();
+                *size = text.len();
+                *address = guest;
+            }
+            Ok(())
+        })
+    }
+}
+// All native users have stopped before the final teardown stage.
+#[no_mangle]
+unsafe extern "C" fn armr_rt_release_process_symbols_v1(
+    runtime: *const Runtime,
+    error: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    unsafe {
+        guarded(error, capacity, || {
+            let runtime = runtime.as_ref().ok_or("guest process unavailable")?;
+            runtime.process.release_symbols(&runtime.host)
         })
     }
 }
@@ -538,6 +645,12 @@ impl Host {
         unsafe { (self.system)(key) }
     }
     pub(crate) fn request_exit(&self, code: i32) -> crate::Outcome {
+        // Standalone embedding hosts without a worker manager retain the
+        // original callback. The production registry owns the outcome.
+        if let Ok(workers) = self.workers() {
+            workers.request_exit(code);
+            return Ok(());
+        }
         // SAFETY: callback context lives with the guest.
         if unsafe { (self.request_exit)(self.context, code) } == 0 {
             return Err("guest exit service unavailable".into());

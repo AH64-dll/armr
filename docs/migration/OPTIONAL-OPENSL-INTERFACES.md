@@ -1,0 +1,13 @@
+# BK: optional OpenSL interfaces no longer silence the dry mix
+
+An Android game can request environmental and preset reverb as *optional* when creating an output mix. These effects are not implemented by ARMR; the mix should still realize and permit normal audio playback. The same effects marked *required* must refuse creation, without returning a half-created object. Asking the realized dry mix for a reverb interface must fail, not advertise imaginary DSP.
+
+The native adapter previously rejected every nonempty mix request. It also compared private pointer identities instead of the public 16-byte interface identifier, installed invented data values and accidentally accepted a required engine interface on a player. A copied SDK identifier is valid. Both the ordinary native host and the independent Rust silent-reference session now use the same Android ARM64 UUID catalogue and Rust request policy. Only available interfaces produce a vtable. The native player may expose real volume or mounted-media seeking; the silent reference does not gain these by advertising their data names. Input flags must be boolean, lists are bounded to sixteen, invalid guest storage fails, and no endpoint or effect is synthesized.
+
+The data layout is the NDK's SLInterfaceID_ (one 32-bit integer, three 16-bit integers and six individual bytes in native little-endian order). Source of identifiers: [AOSP/Khronos OpenSLES_IID.cpp](https://android.googlesource.com/platform/frameworks/wilhelm/+/refs/heads/main/src/OpenSLES_IID.cpp), source Git blob 7da03c7fb13cee996fe6e41b9a676215fba04870. The original license is under LICENSES/OpenSL-IID-Khronos.txt.
+
+## Reproduce
+
+The owned ARM64 game compares the public engine UUID to the SDK field values, successfully queries the engine using its own stack copy, requests optional effects, confirms required unsupported effects fail and leave a null output, rejects a required engine interface on a player, then sends actual PCM through the unchanged dry queue. In a release package run ./Run-Demo.sh --headless on Linux, or execute Run-Owned-Game.cmd on a prepared Windows installation. The prior BJ executable with the very same new APK failed the public UUID, copied-ID, sound-start, sound-plays and retired-player checks (exit 8). No cross-game or speaker fidelity claim follows from these checks.
+
+A local Linux software-EGL/virtual-ALSA test is not a physical audio-device test. The Windows native host is cross-built, not independently run here. Reverb, MIDI, hardware audio latency, certification and individual commercial-game compatibility remain unverified or unsupported.

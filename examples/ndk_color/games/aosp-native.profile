@@ -1,0 +1,11 @@
+id=aosp-native
+name=AOSP NDK native-activity
+driver=native_activity
+package_name=com.example.native_activity
+root_lib=lib/arm64-v8a/libnative-activity.so
+payload_dir=payload
+data_dir=saves
+render_timeout=3
+heap_layout=compact
+heap_capacity_mib=512
+native_activity_presentation=worker

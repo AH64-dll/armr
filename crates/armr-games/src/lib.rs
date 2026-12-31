@@ -5,10 +5,14 @@
 mod import;
 mod profile;
 mod run;
+mod session_log;
 
 pub use import::import;
 pub use profile::Profile;
-pub use run::{run, status, stop, Status};
+pub use run::{
+    prepare_launch, run, split_arguments, status, stop, GuiPoll, GuiSession, LaunchSpec, Status,
+};
+pub use session_log::SessionLine;
 
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -38,19 +42,9 @@ impl Library {
     /// `ARMR_HOME`, or the nearest folder with game profiles above the
     /// current directory or this program.
     pub fn find() -> Result<Self> {
-        if let Some(root) = std::env::var_os("ARMR_HOME").filter(|v| !v.is_empty()) {
-            return Ok(Self::at(root));
-        }
-        let program = std::env::current_exe().ok();
-        let starts = [std::env::current_dir().ok(), program];
-        for start in starts.iter().flatten() {
-            for folder in start.ancestors() {
-                if Self::at(folder).ids().is_ok_and(|ids| !ids.is_empty()) {
-                    return Ok(Self::at(folder));
-                }
-            }
-        }
-        Err("No games folder found. Run armr inside the ARMR folder or set ARMR_HOME.".into())
+        armr_package::find_library_root()
+            .map(Self::at)
+            .map_err(|e| e.to_string())
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -90,19 +84,66 @@ impl Library {
     }
 }
 
+/// Quick read-only rejection before staging or deletion. A caller must still
+/// acquire the path leases before changing anything, closing the check/use gap.
+fn ensure_inactive(library: &Library, profile: &Profile) -> Result<()> {
+    match status(library, profile)? {
+        Status::Running(pid) => Err(format!(
+            "{} is running (process {pid}). Stop it first: armr stop {}",
+            profile.name, profile.id
+        )),
+        Status::InUse => Err("Game files are in use by another launcher; close it first.".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Run a named, explicitly trusted, bounded managed APK under the same payload
+/// and save lease as imports. No PID records, binaries or custom profile
+/// commands are involved. Validate the pinned manifest on each launch.
+pub fn with_owned_managed<T>(
+    library: &Library,
+    id: &str,
+    work: impl FnOnce(armr_package::ManagedProgram) -> Result<T>,
+) -> Result<T> {
+    let profile = library.profile(id)?;
+    if profile.driver != armr_package::GameDriver::ManagedPilot {
+        return Err("Not a managed_pilot profile".into());
+    }
+    ensure_inactive(library, &profile)?;
+    if !profile.imported() {
+        return Err(format!("{} is not imported", profile.name));
+    }
+    let _lease = armr_platform::game_lease::GameLease::acquire(&profile.payload, &profile.data)
+        .context("Cannot reserve managed app files")?;
+    let program = armr_package::owned_managed_activity_for_package(
+        &profile.payload.join("base.apk"),
+        profile.package.as_deref(),
+    )
+    .context("Managed app launch admission")?;
+    work(program)
+}
+
 /// Deletes an imported game. Save data stays unless `saves` is set.
 pub fn remove(library: &Library, id: &str, saves: bool) -> Result<()> {
     let profile = library.profile(id)?;
-    if let Status::Running(process) = status(library, &profile)? {
-        return Err(format!(
-            "{} is running (process {process}). Stop it first: armr stop {id}",
-            profile.name
-        ));
-    }
+    crate::ensure_inactive(library, &profile)?;
     let mut folders = vec![(&profile.payload, "game files")];
     if saves {
         folders.push((&profile.data, "save data"));
     }
+    // Validate *every* existing target before creating any marker or removing
+    // the payload. An invalid save path must not turn this into a partial delete.
+    if !folders.iter().any(|(path, _)| path.exists()) {
+        println!("{} is not imported.", profile.name);
+        return Ok(());
+    }
+    for (folder, _) in &folders {
+        if folder.exists() {
+            check_managed_folder(library, folder)?;
+        }
+    }
+    let _lease = armr_platform::game_lease::GameLease::acquire(&profile.payload, &profile.data)
+        .context("Cannot safely remove game files")?;
     let mut removed = false;
     for (folder, what) in folders {
         if folder.exists() {
@@ -120,7 +161,7 @@ pub fn remove(library: &Library, id: &str, saves: bool) -> Result<()> {
 }
 
 /// A profile names the folder, so check that it can't be ARMR itself.
-fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+fn check_managed_folder(library: &Library, folder: &Path) -> Result<()> {
     let real = folder.canonicalize().context(folder.display())?;
     let root = library
         .root
@@ -129,5 +170,10 @@ fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
     if root.starts_with(&real) || real.join("games").is_dir() && real.join("crates").is_dir() {
         return Err(format!("Refusing to delete {}", real.display()));
     }
+    Ok(())
+}
+
+fn delete_folder(library: &Library, folder: &Path) -> Result<()> {
+    check_managed_folder(library, folder)?;
     std::fs::remove_dir_all(folder).context(folder.display())
 }

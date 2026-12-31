@@ -7,14 +7,37 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #[allow(unsafe_code)]
 pub mod abi;
+mod activity_control_abi;
 mod assets;
 mod atexit;
 mod call;
+mod binder_parcel;
+mod android_image;
+mod configuration_abi;
 mod cpu;
 mod dl;
 mod elf;
 mod files;
 mod format;
+mod frame_timing;
+mod gfx_compute;
+mod gfx_compressed;
+mod gfx_pipeline;
+mod gfx_present;
+mod gfx_queries;
+mod gfx_resources;
+mod gfx_sampler;
+mod gfx_texture;
+mod gfx_draw_buffer;
+mod gfx_buffers;
+mod gfx_egl;
+mod gfx_shader_source;
+mod gfx_state;
+mod gfx_raster;
+mod gfx_sync;
+mod gfx_uniform;
+mod gfx_uniform_query;
+mod gfx_unpack;
 mod heap;
 mod inflate;
 mod jni;
@@ -25,13 +48,20 @@ mod mappings;
 mod math;
 mod memory;
 mod numbers;
+mod native_aaudio;
+mod opensl_handles;
+mod opensl_iid;
+mod opensl_queue;
 mod process;
 mod profile;
 mod properties;
 mod random;
 mod registry;
+mod saved_transfer;
 mod scan;
+mod session_lease;
 mod signals;
+mod startup_timing;
 mod stdio;
 mod sync;
 mod table;
@@ -54,8 +84,12 @@ pub struct Import {
 pub struct Runtime {
     host: Host,
     process: process::Process,
+    bionic_lifecycle: lifecycle::bionic::Lifecycle,
+    parcels: binder_parcel::Parcels,
     dl: dl::Loader,
     assets: assets::Assets,
+    images: android_image::Images,
+    configurations: configuration_abi::Configurations,
     at_exit: atexit::AtExit,
     once: lifecycle::Once,
     log: log::Log,
@@ -63,6 +97,8 @@ pub struct Runtime {
     random: random::Random,
     locales: locales::Locales,
     stdio: stdio::Stdio,
+    input_queues: abi::input_queue_abi::InputQueues,
+    activity_control: activity_control_abi::ActivityControl,
 }
 
 impl Runtime {
@@ -70,8 +106,12 @@ impl Runtime {
         Self {
             host,
             process: process::Process::default(),
+            bionic_lifecycle: lifecycle::bionic::Lifecycle::default(),
+            parcels: binder_parcel::Parcels::default(),
             dl: dl::Loader::default(),
             assets: assets::Assets::default(),
+            images: android_image::Images::default(),
+            configurations: configuration_abi::Configurations::default(),
             at_exit: atexit::AtExit::default(),
             once: lifecycle::Once::default(),
             log: log::Log::default(),
@@ -79,6 +119,8 @@ impl Runtime {
             random: random::Random::default(),
             locales: locales::Locales::default(),
             stdio: stdio::Stdio::default(),
+            input_queues: abi::input_queue_abi::InputQueues::default(),
+            activity_control: activity_control_abi::ActivityControl::default(),
         }
     }
 }

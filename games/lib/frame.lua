@@ -48,17 +48,19 @@ function M.run(opts)
         if fixed_sleep then
             armr.sleep(tick_ms)
         else
-            next_slot = next_slot + tick_ms
             local now = armr.now_ms()
-            if next_slot > now then
-                armr.sleep(next_slot - now)
+            local elapsed = math.max(0, now - next_slot)
+            -- Keep the source library usable with older hosts and scripts
+            -- that explicitly use fractional (Lua-number) frame periods.
+            local delay
+            if armr.frame_delay and tick_ms >= 0 and tick_ms == math.floor(tick_ms) then
+                delay = armr.frame_delay(tick_ms, elapsed)
             else
-                -- Behind schedule: start the next frame now and do not try
-                -- to catch up with a burst of frames. sleep(0) still releases
-                -- the script lock so other script threads get a turn.
-                next_slot = now
-                armr.sleep(0)
+                delay = math.max(0, tick_ms - elapsed)
             end
+            next_slot = now + delay
+            -- Even a zero-length sleep releases the shared script lock.
+            armr.sleep(delay)
         end
     end
     return "stopped", frames

@@ -1,0 +1,8 @@
+<resources>
+    <string name="garden_title">Signal Garden 🌱</string>
+    <string name="garden_caption">Local signal</string>
+    <string name="garden_neutral">Neutral root</string>
+    <string name="garden_reference">@string/garden_title</string>
+    <integer name="garden_strength">17</integer>
+    <bool name="garden_enabled">false</bool>
+</resources>

@@ -1,0 +1,7 @@
+<resources>
+    <string name="garden_title">Jardin des signaux</string>
+    <string name="garden_caption">Signal local</string>
+    <string name="garden_local_only">Seulement en français</string>
+    <integer name="garden_strength">29</integer>
+    <bool name="garden_enabled">true</bool>
+</resources>

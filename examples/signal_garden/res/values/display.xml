@@ -1,0 +1,6 @@
+<resources>
+    <string name="garden_layout">Unspecified garden</string>
+    <string name="garden_layout_alias">@string/garden_layout</string>
+    <integer name="garden_columns">1</integer>
+    <bool name="garden_wide">false</bool>
+</resources>

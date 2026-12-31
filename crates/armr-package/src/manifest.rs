@@ -1,6 +1,7 @@
 //! Minimal Android binary XML reader for package metadata. Bounds checked and
-//! deliberately independent of resource resolution, Java execution, and APK
-//! signature verification. Unknown chunks/attributes never grant permissions.
+//! deliberately independent of Java execution and APK
+//! signature verification. Static display/SDK resource refs are resolved only
+//! against an independently parsed, matching base package table.
 #![forbid(unsafe_code)]
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,17 +16,242 @@ const MAX_DEPTH: usize = 128;
 pub struct NativeActivityInfo {
     pub name: String,
     pub lib_name: Option<String>,
+    /// Explicit resources must resolve; only a genuinely omitted field gets Android's default.
+    pub lib_name_resource: Option<MetadataReference>,
+    pub func_name_resource: Option<MetadataReference>,
     pub func_name: Option<String>,
+    /// Only literal fixed landscape/portrait; unresolved or sensor-driven values are not guessed.
+    pub fixed_portrait: Option<bool>,
+}
+/// Preserve the compiled resource type; a dynamic reference requires Android's
+/// runtime package-ID mapping and must not be treated as a static ID.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum MetadataReference {
+    Static(u32),
+    Dynamic(u32),
+}
+impl MetadataReference {
+    pub fn id(self) -> u32 {
+        match self {
+            Self::Static(id) | Self::Dynamic(id) => id,
+        }
+    }
+    fn static_id(self) -> Option<u32> {
+        match self {
+            Self::Static(id) if id != 0 => Some(id),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ManifestInfo {
     pub package: String,
     pub version_name: Option<String>,
+    /// Explicit compiled metadata provenance, even when the value resolves.
+    pub version_name_resource: Option<MetadataReference>,
     pub version_code: Option<u32>,
+    pub version_code_major: Option<u32>,
     pub min_sdk: Option<u32>,
+    pub min_sdk_resource: Option<MetadataReference>,
     pub target_sdk: Option<u32>,
+    pub target_sdk_resource: Option<MetadataReference>,
     pub has_code: bool,
+    /// Manifest-declared application enabled state, not a device user override.
+    pub application_enabled: Option<bool>,
+    pub application_enabled_resource: Option<MetadataReference>,
     pub native_activities: Vec<NativeActivityInfo>,
+    /// Explicit, literal optional library declarations; not capability grants.
+    pub optional_shared_libraries: usize,
+    // Direct NativeActivity prerequisites, separate from ordinary metadata.
+    activity_count: usize,
+    has_activity_alias: bool,
+    managed_candidate: Option<String>,
+    resolved_managed_launcher: bool,
+    pub(crate) explicit_theme: Option<u32>,
+    native_has_code_false: bool,
+    native_route_issue: Option<&'static str>,
+}
+/// Literal contract for direct unmanaged NativeActivity only. The named
+/// symbol must still be resolved by the real checked native loader.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct NativeActivityRoute {
+    pub package: String,
+    pub root_library: String,
+    pub entry: String,
+    pub fixed_portrait: Option<bool>,
+}
+impl ManifestInfo {
+    pub(crate) fn has_native_route_resources(&self) -> bool {
+        self.native_activities
+            .iter()
+            .any(|a| a.lib_name_resource.is_some() || a.func_name_resource.is_some())
+    }
+    pub fn has_resource_metadata(&self) -> bool {
+        self.has_native_route_resources()
+            || self.version_name_resource.is_some()
+            || self.min_sdk_resource.is_some()
+            || self.target_sdk_resource.is_some()
+            || self.application_enabled_resource.is_some()
+    }
+    /// Resolve typed, static metadata only from the actual matching base table.
+    /// Keep references even on success so callers can distinguish provenance.
+    /// A declared reference that cannot be resolved is not an omitted value.
+    pub fn resolve_resource_metadata(&mut self, table: &crate::PackageResources) {
+        if table.package() != self.package {
+            return;
+        }
+        for activity in &mut self.native_activities {
+            let name = |reference: MetadataReference| {
+                reference
+                    .static_id()
+                    .and_then(|id| table.invariant_text(id))
+                    .map(str::to_owned)
+            };
+            if let Some(reference) = activity.lib_name_resource {
+                activity.lib_name = name(reference);
+            }
+            if let Some(reference) = activity.func_name_resource {
+                activity.func_name = name(reference);
+            }
+        }
+        if let Some(reference) = self.version_name_resource {
+            self.version_name = reference
+                .static_id()
+                .and_then(|id| table.invariant_text(id))
+                .map(str::to_owned);
+        }
+        let sdk = |reference: MetadataReference| {
+            reference
+                .static_id()
+                .and_then(|id| table.invariant_integer(id))
+                .filter(|&value| (1..=i32::MAX as u32).contains(&value))
+        };
+        if let Some(reference) = self.min_sdk_resource {
+            self.min_sdk = sdk(reference);
+        }
+        if let Some(reference) = self.target_sdk_resource {
+            self.target_sdk = sdk(reference);
+        }
+        if let Some(reference) = self.application_enabled_resource {
+            self.application_enabled = reference.static_id()
+                .and_then(|id| table.invariant_boolean(id));
+        }
+    }
+    pub fn effective_min_sdk(&self) -> Option<u32> {
+        self.min_sdk
+            .or_else(|| self.min_sdk_resource.is_none().then_some(1))
+            .filter(|&value| (1..=i32::MAX as u32).contains(&value))
+    }
+    pub fn effective_target_sdk(&self) -> Option<u32> {
+        self.target_sdk
+            .or_else(|| {
+                if self.target_sdk_resource.is_none() {
+                    self.effective_min_sdk()
+                } else {
+                    None
+                }
+            })
+            .filter(|&value| (1..=i32::MAX as u32).contains(&value))
+    }
+    /// One explicitly declared application-owned Activity for a headless bytecode
+    /// diagnostic. This is not a Launcher intent resolver or GMS capability.
+    #[cfg(feature = "import-apk")]
+    pub(crate) fn managed_probe_class(&self) -> Result<&str> {
+        if self.has_activity_alias && !self.resolved_managed_launcher {
+            return Err(unsupported("unresolved Android launcher alias: need one explicitly exported, enabled MAIN/LAUNCHER alias to an earlier same-app Activity without extra policy"));
+        }
+        if !self.has_code
+            || self.application_enabled != Some(true)
+            || ((self.activity_count != 1 || self.has_activity_alias) && !self.resolved_managed_launcher)
+            || self.native_route_issue.is_some()
+            || self.min_sdk_resource.is_some()
+            || self.target_sdk_resource.is_some()
+            || self.optional_shared_libraries != 0
+        {
+            return Err(unsupported("managed route requires a standalone Activity or one exported MAIN/LAUNCHER with private inactive siblings; component and provider requirements remain unsupported"));
+        }
+        let name = self.managed_candidate.as_deref().ok_or_else(|| {
+            unsupported("managed probe requires one literal managed Activity class")
+        })?;
+        let prefix = self.package.replace('.', "/") + "/";
+        if !name.starts_with(&prefix) {
+            return Err(unsupported("managed Activity must belong to the supplied application package"));
+        }
+        Ok(name)
+    }
+    pub fn native_activity_route(&self) -> Result<NativeActivityRoute> {
+        if !self.native_has_code_false {
+            return Err(unsupported(
+                "NativeActivity requires explicit android:hasCode=false",
+            ));
+        }
+        if self.has_activity_alias {
+            return Err(unsupported("direct NativeActivity does not resolve an activity-alias"));
+        }
+        if let Some(reason) = self.native_route_issue {
+            return Err(unsupported(reason));
+        }
+        // Entry names may be proven invariant; SDK admission remains literal-only.
+        // Staged files are independently revalidated before the guest starts.
+        if self.min_sdk_resource.is_some() || self.target_sdk_resource.is_some() {
+            return Err(unsupported(
+                "direct NativeActivity requires literal SDK declarations",
+            ));
+        }
+        if self.activity_count != 1 || self.native_activities.len() != 1 {
+            return Err(unsupported(
+                "NativeActivity requires exactly one unambiguous android.app.NativeActivity",
+            ));
+        }
+        let activity = &self.native_activities[0];
+        if (activity.lib_name_resource.is_some() && activity.lib_name.is_none())
+            || (activity.func_name_resource.is_some() && activity.func_name.is_none())
+        {
+            return Err(unsupported("NativeActivity entry metadata resource did not resolve to an invariant plain base string"));
+        }
+        let name = activity.lib_name.as_deref().unwrap_or("main");
+        if !valid_native_library_name(name) {
+            return Err(bad("invalid NativeActivity library name"));
+        }
+        let entry = activity
+            .func_name
+            .as_deref()
+            .unwrap_or("ANativeActivity_onCreate");
+        if entry.len() > 255
+            || !entry
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            || !entry
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(bad("invalid NativeActivity entry symbol"));
+        }
+        Ok(NativeActivityRoute {
+            package: self.package.clone(),
+            root_library: format!("lib/arm64-v8a/lib{name}.so"),
+            entry: entry.to_owned(),
+            fixed_portrait: activity.fixed_portrait,
+        })
+    }
+}
+pub(crate) fn valid_native_library_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 240
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+impl NativeActivityRoute {
+    pub fn match_profile(&self, package: &str, root_library: &str) -> Result<()> {
+        if self.package != package || self.root_library != root_library {
+            return Err(bad(
+                "NativeActivity manifest package/root library does not match the selected profile",
+            ));
+        }
+        Ok(())
+    }
 }
 fn bad(msg: &str) -> ArmrError {
     ArmrError::new(ErrorKind::InvalidInput, msg)
@@ -78,7 +304,45 @@ fn len16(d: &[u8], at: &mut usize) -> Result<usize> {
         Ok((usize::from(a & 0x7fff) << 16) | usize::from(b))
     }
 }
-fn pool(data: &[u8], header: usize) -> Result<Vec<String>> {
+// AAPT2's UTF8-flagged pool uses modified UTF-8 for supplementary
+// characters (a separately encoded UTF-16 surrogate pair). Accept ordinary
+// UTF-8 too, as older producers may write scalar UTF-8. Do not replace invalid
+// sequences or unpaired surrogates with guessed text.
+fn pool_text8(raw: &[u8]) -> Result<String> {
+    if let Ok(text) = std::str::from_utf8(raw) {
+        return Ok(text.to_owned());
+    }
+    let mut units = Vec::with_capacity(raw.len());
+    let mut iter = raw.iter().copied();
+    while let Some(head) = iter.next() {
+        let (mut code, tails, minimum) = match head {
+            0..=0x7f => (u32::from(head), 0, 0),
+            0xc0..=0xdf => (u32::from(head & 0x1f), 1, 0x80),
+            0xe0..=0xef => (u32::from(head & 0x0f), 2, 0x800),
+            0xf0..=0xf4 => (u32::from(head & 0x07), 3, 0x10000),
+            _ => return Err(bad("invalid UTF8 pool")),
+        };
+        for _ in 0..tails {
+            let next = iter
+                .next()
+                .filter(|byte| byte & 0xc0 == 0x80)
+                .ok_or_else(|| bad("invalid UTF8 pool"))?;
+            code = (code << 6) | u32::from(next & 0x3f);
+        }
+        if (code < minimum && !(head == 0xc0 && code == 0)) || code > 0x10ffff {
+            return Err(bad("invalid UTF8 pool"));
+        }
+        if code <= 0xffff {
+            units.push(code as u16);
+        } else {
+            let code = code - 0x10000;
+            units.push(0xd800 | (code >> 10) as u16);
+            units.push(0xdc00 | (code & 0x3ff) as u16);
+        }
+    }
+    String::from_utf16(&units).map_err(|_| bad("invalid UTF8 pool surrogate pair"))
+}
+pub(super) fn pool(data: &[u8], header: usize) -> Result<Vec<String>> {
     if header < 28 {
         return Err(bad("short AXML string pool header"));
     }
@@ -124,7 +388,7 @@ fn pool(data: &[u8], header: usize) -> Result<Vec<String>> {
             if sub(strings, at + len, 1)? != [0] {
                 return Err(bad("missing UTF8 pool terminator"));
             }
-            let text = std::str::from_utf8(raw).map_err(|_| bad("invalid UTF8 pool"))?;
+            let text = pool_text8(raw)?;
             if text.encode_utf16().count() != utf16_count {
                 return Err(bad("string pool length mismatch"));
             }
@@ -134,7 +398,7 @@ fn pool(data: &[u8], header: usize) -> Result<Vec<String>> {
             if decoded_total > MAX_XML {
                 return Err(bad("string pool expansion limit"));
             }
-            list.push(text.to_owned());
+            list.push(text);
         } else {
             let len = len16(strings, &mut at)?;
             let len_bytes = len
@@ -176,15 +440,20 @@ fn required_string(pool: &[String], index: u32) -> Result<&str> {
 }
 #[derive(Debug, Clone)]
 enum Value {
+    Dimension(u32),
+    FloatBits(u32),
+    Color(u32),
     Text(String),
+    RawText(String),
     Int(u32),
     Bool(bool),
+    Resource(MetadataReference),
     Unresolved,
 }
 impl Value {
     fn text(&self) -> Result<String> {
         match self {
-            Self::Text(s) => Ok(s.clone()),
+            Self::Text(s) | Self::RawText(s) => Ok(s.clone()),
             _ => Err(unsupported(
                 "manifest value needs unresolved Android resources or non-string type",
             )),
@@ -193,7 +462,7 @@ impl Value {
     fn int(&self) -> Result<u32> {
         match self {
             Self::Int(v) => Ok(*v),
-            Self::Text(s) => s
+            Self::Text(s) | Self::RawText(s) => s
                 .parse()
                 .map_err(|_| unsupported("non-integer SDK/version declaration")),
             _ => Err(unsupported("manifest value is not an integer")),
@@ -202,8 +471,8 @@ impl Value {
     fn boolean(&self) -> Result<bool> {
         match self {
             Self::Bool(v) => Ok(*v),
-            Self::Text(s) if s == "true" => Ok(true),
-            Self::Text(s) if s == "false" => Ok(false),
+            Self::Text(s) | Self::RawText(s) if s == "true" => Ok(true),
+            Self::Text(s) | Self::RawText(s) if s == "false" => Ok(false),
             _ => Err(unsupported("manifest boolean not resolved")),
         }
     }
@@ -213,13 +482,20 @@ fn attr<'a>(a: &'a Attrs, ns: &str, name: &str) -> Option<&'a Value> {
     a.get(&(ns.to_owned(), name.to_owned()))
 }
 const SUPPORTED_ANDROID_IDS: &[(&str, u32)] = &[
+    ("targetActivity",0x01010202),("exported",0x01010010),("permission",0x01010006),
+    ("theme",0x01010000),("background",0x010100d4),("orientation",0x010100c4),("layout_weight",0x01010181),
+    ("id",0x010100d0),("layout_width",0x010100f4),("layout_height",0x010100f5),
+    ("textSize",0x01010095),("autoText",0x0101016a),("capitalize",0x01010169),("text",0x0101014f),
     ("name", 0x01010003),
+    ("enabled", 0x0101000e),
     ("hasCode", 0x0101000c),
     ("value", 0x01010024),
     ("minSdkVersion", 0x0101020c),
     ("versionCode", 0x0101021b),
+    ("versionCodeMajor", 0x01010576),
     ("versionName", 0x0101021c),
     ("targetSdkVersion", 0x01010270),
+    ("required", 0x0101028e),
 ];
 fn namespace_active(p: &[String], ns: &str, stack: &[(u32, u32)]) -> bool {
     ns.is_empty()
@@ -289,12 +565,17 @@ fn attrs(
         let ty = sub(data, a + 15, 1)?[0];
         let value = u32at(data, a + 16)?;
         let value = match ty {
+            1 => Value::Resource(MetadataReference::Static(value)),
+            7 => Value::Resource(MetadataReference::Dynamic(value)),
+            5 => Value::Dimension(value),
+            4 => Value::FloatBits(value),
+            0x1c..=0x1f=>Value::Color(value),
             3 => Value::Text(required_string(p, value)?.to_owned()),
             0x10 | 0x11 => Value::Int(value),
             0x12 => Value::Bool(value != 0),
             // Do not reinterpret a resource ID or unsupported typed value as its
-            // raw text; no resource table resolution is implemented yet.
-            0 if raw.is_some() => Value::Text(raw.unwrap().to_owned()),
+            // raw text; only explicit typed metadata references are resolved.
+            0 if raw.is_some() => Value::RawText(raw.unwrap().to_owned()),
             _ => Value::Unresolved,
         };
         if out.insert((ns, name), value).is_some() {
@@ -309,7 +590,7 @@ struct Element {
     name: String,
     native: Option<usize>,
 }
-fn valid_package(s: &str) -> bool {
+pub(crate) fn valid_package(s: &str) -> bool {
     let mut count = 0;
     let valid = s.split('.').all(|part| {
         count += 1;
@@ -321,6 +602,13 @@ fn valid_package(s: &str) -> bool {
 }
 /// Parse binary (not text XML) AndroidManifest metadata only. Reject unreadable
 /// or resource-dependent values needed by the checked NativeActivity path.
+#[path="managed_layout_xml.rs"]
+mod managed_layout_xml;
+pub use managed_layout_xml::{read_text_layout,AndroidTextLayout};
+#[path="weighted_layout_xml.rs"] mod weighted_layout_xml;
+pub use weighted_layout_xml::{read_weighted_layout,WeightedLayout,WeightedChild};
+
+#[path="managed_entry.rs"] mod managed_entry;
 pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     if data.len() > MAX_XML {
         return Err(bad("manifest too large"));
@@ -340,6 +628,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     let mut meta_seen = BTreeSet::new();
     let mut sdk_seen = false;
     let mut app_seen = false;
+    let mut managed_entries=managed_entry::Entries::default();
     while at < total {
         let (kind, head, size) = chunk(&data[at..])?;
         let c = &data[at..at + size];
@@ -403,57 +692,195 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                     if !valid_package(&package) {
                         return Err(bad("invalid Android package identifier"));
                     }
+                    // A version name is display metadata. A reference to a
+                    // resource table should not erase independently parsed
+                    // package identity, version code, SDK or NativeActivity.
+                    let (version_name, version_name_resource) =
+                        match attr(&a, ANDROID_URI, "versionName") {
+                            None | Some(Value::Resource(MetadataReference::Static(0))) => {
+                                (None, None)
+                            }
+                            Some(Value::Resource(reference)) => (None, Some(*reference)),
+                            Some(val) => (Some(val.text()?), None),
+                        };
                     info = Some(ManifestInfo {
                         package,
+                        version_code_major: attr(&a, ANDROID_URI, "versionCodeMajor")
+                            .map(Value::int)
+                            .transpose()?,
                         version_code: attr(&a, ANDROID_URI, "versionCode")
                             .map(Value::int)
                             .transpose()?,
-                        version_name: attr(&a, ANDROID_URI, "versionName")
-                            .map(Value::text)
-                            .transpose()?,
+                        version_name,
+                        version_name_resource,
                         min_sdk: None,
+                        min_sdk_resource: None,
                         target_sdk: None,
+                        target_sdk_resource: None,
                         has_code: true,
+                        application_enabled: None,
+                        application_enabled_resource: None,
                         native_activities: vec![],
+                        optional_shared_libraries: 0,
+                        activity_count: 0,
+                        has_activity_alias: false,
+                        managed_candidate: None,
+                        resolved_managed_launcher:false,
+                        explicit_theme: None,
+                        native_has_code_false: false,
+                        native_route_issue: if !matches!(
+                            attr(&a, "", "package"),
+                            Some(Value::Text(_))
+                        ) {
+                            Some("NativeActivity package identifier is not a typed literal")
+                        } else if attr(&a, "", "split").is_some()
+                            || attr(&a, "", "configForSplit").is_some()
+                            || attr(&a, ANDROID_URI, "isFeatureSplit").is_some()
+                        {
+                            Some("split/feature manifests require Android package management")
+                        } else {
+                            None
+                        },
                     });
                 } else {
                     let m = info.as_mut().ok_or_else(|| bad("missing manifest root"))?;
+                    managed_entries.element(&stack, &ns, &name, &a, &m.package);
                     match (parent.unwrap().name.as_str(), name.as_str(), ns.as_str()) {
                         ("manifest", "uses-sdk", "") if stack.len() == 1 => {
                             if sdk_seen {
                                 return Err(bad("duplicate uses-sdk"));
                             }
                             sdk_seen = true;
-                            m.min_sdk = attr(&a, ANDROID_URI, "minSdkVersion")
-                                .map(Value::int)
-                                .transpose()?;
-                            m.target_sdk = attr(&a, ANDROID_URI, "targetSdkVersion")
-                                .map(Value::int)
-                                .transpose()?;
+                            let sdk = |name| -> Result<(Option<u32>, Option<MetadataReference>)> {
+                                match attr(&a, ANDROID_URI, name) {
+                                    None => Ok((None, None)),
+                                    Some(Value::Resource(reference)) => {
+                                        Ok((None, Some(*reference)))
+                                    }
+                                    Some(value) => Ok((Some(value.int()?), None)),
+                                }
+                            };
+                            (m.min_sdk, m.min_sdk_resource) = sdk("minSdkVersion")?;
+                            (m.target_sdk, m.target_sdk_resource) = sdk("targetSdkVersion")?;
                         }
                         ("manifest", "application", "") if stack.len() == 1 => {
                             if app_seen {
                                 return Err(bad("duplicate application"));
                             }
                             app_seen = true;
+                            m.explicit_theme=match attr(&a,ANDROID_URI,"theme") {
+                              Some(Value::Resource(MetadataReference::Static(id)))=>Some(*id),_=>None,
+                            };
+                            (m.application_enabled, m.application_enabled_resource) =
+                                match attr(&a, ANDROID_URI, "enabled") {
+                                    None => (Some(true), None),
+                                    Some(Value::Resource(r)) => (None, Some(*r)),
+                                    Some(v) => (Some(v.boolean()?), None),
+                                };
                             if let Some(v) = attr(&a, ANDROID_URI, "hasCode") {
                                 m.has_code = v.boolean()?;
+                                m.native_has_code_false = matches!(v, Value::Bool(false));
+                            }
+                            // Custom application classes and factories need a managed runtime.
+                            if attr(&a, ANDROID_URI, "name").is_some_and(|v| {
+                                !matches!(v, Value::Text(name) if name == "android.app.Application")
+                            }) || attr(&a, ANDROID_URI, "appComponentFactory").is_some()
+                            {
+                                m.native_route_issue = Some(
+                                    "custom application/component factory requires managed Android",
+                                );
+                            }
+                            if attr(&a, ANDROID_URI, "enabled")
+                                .is_some_and(|v| !matches!(v, Value::Bool(true)))
+                                || attr(&a, ANDROID_URI, "process").is_some()
+                            {
+                                m.native_route_issue = Some(
+                                    "disabled/unresolved application or separate Android process",
+                                );
                             }
                         }
                         ("application", "activity", "")
                             if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() =>
                         {
+                            m.activity_count += 1;
+                            if attr(&a, ANDROID_URI, "enabled")
+                                .is_some_and(|v| !matches!(v, Value::Bool(true)))
+                                || attr(&a, ANDROID_URI, "process").is_some()
+                            {
+                                m.native_route_issue = Some("disabled/unresolved NativeActivity or separate Android process");
+                            }
                             if let Some(v) = attr(&a, ANDROID_URI, "name") {
                                 let n = v.text()?;
+                                if matches!(v, Value::Text(_)) && n != "android.app.NativeActivity" {
+                                    let name = if n.starts_with('.') {
+                                        format!("{}{}", m.package, n)
+                                    } else if n.contains('.') {
+                                        n.clone()
+                                    } else {
+                                        format!("{}.{}", m.package, n)
+                                    };
+                                    if let Some(theme)=attr(&a,ANDROID_URI,"theme"){
+                                        m.explicit_theme=match theme{Value::Resource(MetadataReference::Static(id))=>Some(*id),_=>None};
+                                    }
+                                    m.managed_candidate = Some(name.replace('.', "/"));
+                                }
                                 if n == "android.app.NativeActivity" {
+                                    if !matches!(v, Value::Text(_)) {
+                                        m.native_route_issue =
+                                            Some("NativeActivity class is not a typed literal");
+                                    }
                                     native = Some(m.native_activities.len());
                                     m.native_activities.push(NativeActivityInfo {
                                         name: n,
+                                        lib_name_resource: None,
+                                        func_name_resource: None,
                                         lib_name: None,
                                         func_name: None,
+                                        fixed_portrait: match attr(&a, ANDROID_URI, "screenOrientation") {
+                                            Some(Value::Int(1)) => Some(true),
+                                            Some(Value::Int(0)) => Some(false),
+                                            Some(Value::Text(value)) if value == "portrait" => Some(true),
+                                            Some(Value::Text(value)) if value == "landscape" => Some(false),
+                                            _ => None,
+                                        },
                                     });
                                 }
                             }
+                        }
+                        ("application", "uses-library" | "uses-native-library", "")
+                            if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() =>
+                        {
+                            // Android defaults required to true. Only an explicit, typed
+                            // false on a named library is safe evidence that absence is OK.
+                            // Do not resolve a vendor library, expose a Java class, or change
+                            // DT_NEEDED admission on the basis of this declaration.
+                            let literal_name = matches!(
+                                attr(&a, ANDROID_URI, "name"),
+                                Some(Value::Text(n)) if !n.is_empty() && n.len() <= 255
+                                    && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+                            );
+                            if literal_name && matches!(attr(&a, ANDROID_URI, "required"), Some(Value::Bool(false))) {
+                                m.optional_shared_libraries += 1;
+                            } else {
+                                m.native_route_issue = Some("required, unresolved or unnamed Android shared library has no configured provider");
+                            }
+                        }
+                        ("application", "activity-alias", "") if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() => {
+                            m.has_activity_alias = true;
+                        }
+                        (
+                            "application",
+                            "service"
+                            | "receiver"
+                            | "provider"
+                            | "uses-static-library",
+                            "",
+                        ) if stack.len() == 2 && app_seen && parent.unwrap().ns.is_empty() => {
+                            m.native_route_issue = Some("Android component/alias/library declarations require a broader runtime");
+                        }
+                        ("manifest", "instrumentation" | "uses-split", "") if stack.len() == 1 => {
+                            m.native_route_issue =
+                                Some("instrumentation/split requires Android package management");
                         }
                         ("activity", "meta-data", "") => {
                             if let Some(index) = parent.unwrap().native {
@@ -466,27 +893,24 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                         if !meta_seen.insert((index, k.clone())) {
                                             return Err(bad("duplicate NativeActivity metadata"));
                                         }
-                                        let v = attr(&a, ANDROID_URI, "value")
-                                            .ok_or_else(|| {
-                                                unsupported(
-                                                    "NativeActivity resource metadata unresolved",
-                                                )
-                                            })?
-                                            .text()?;
-                                        if v.len() > 255
-                                            || v.is_empty()
-                                            || !v.bytes().all(|b| {
-                                                b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-                                            })
-                                        {
-                                            return Err(bad(
-                                                "invalid NativeActivity metadata identifier",
-                                            ));
+                                        if !matches!(v, Value::Text(_)) {
+                                            m.native_route_issue = Some("NativeActivity metadata name is not a typed literal");
                                         }
-                                        if k == "android.app.lib_name" {
-                                            m.native_activities[index].lib_name = Some(v)
-                                        } else {
-                                            m.native_activities[index].func_name = Some(v)
+                                        if attr(&a, ANDROID_URI, "resource").is_some() {
+                                            return Err(unsupported("NativeActivity entry metadata must contain a string value, not a resource-ID argument"));
+                                        }
+                                        let field = &mut m.native_activities[index];
+                                        match attr(&a,ANDROID_URI,"value"){
+                                            Some(Value::Text(v)) => {
+                                                if v.is_empty() || v.len()>255 || !v.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_' || b==b'-'){
+                                                    return Err(bad("invalid NativeActivity metadata identifier"));
+                                                }
+                                                if k=="android.app.lib_name"{field.lib_name=Some(v.clone());}else{field.func_name=Some(v.clone());}
+                                            }
+                                            Some(Value::Resource(v))=>{
+                                                if k=="android.app.lib_name"{field.lib_name_resource=Some(*v);}else{field.func_name_resource=Some(*v);}
+                                            }
+                                            _=>return Err(unsupported("NativeActivity entry metadata requires an explicit typed string value")),
                                         }
                                     }
                                 }
@@ -522,7 +946,9 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     if !root_closed || !stack.is_empty() || !namespace_stack.is_empty() {
         return Err(bad("incomplete binary manifest"));
     }
-    info.ok_or_else(|| bad("manifest not found"))
+    let mut result=info.ok_or_else(|| bad("manifest not found"))?;
+    managed_entries.finish(&mut result);
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {

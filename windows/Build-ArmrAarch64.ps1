@@ -370,6 +370,11 @@ Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr_audio_host.dll"
     -Destination $audioHostOutput -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot "target\release\armr.exe") `
     -Destination $armrOutput -Force
+# The legacy-compatible importer accepts only this repository's built CLI,
+# verified against its colocated builder-generated receipt.
+$armrDigest = (Get-FileHash -LiteralPath $armrOutput -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText("$armrOutput.sha256", $armrDigest + [Environment]::NewLine, [Text.Encoding]::ASCII)
+
 
 [pscustomobject]@{
     Build = "ok"

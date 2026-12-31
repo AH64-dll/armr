@@ -1,16 +1,18 @@
 //! Copy-on-write legacy launch profile editing; no runtime/command execution.
 //! The caller supplies a trusted local source and explicit fresh destination.
 //! This is not a same-user adversarial filesystem sandbox.
-use crate::{profile::relative_path_safe, GameProfile};
+use crate::{
+    profile::{read_profile, relative_path_safe, MAX_PROFILE},
+    GameProfile,
+};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const MAX: u64 = 256 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 fn invalid(msg: impl Into<String>) -> ArmrError {
     ArmrError::new(ErrorKind::InvalidInput, msg)
@@ -31,13 +33,7 @@ fn check_metadata(path: &Path, directory: bool) -> Result<()> {
 }
 fn read_source(path: &Path) -> Result<String> {
     check_metadata(path, false)?;
-    let mut content = String::new();
-    File::open(path)?
-        .take(MAX + 1)
-        .read_to_string(&mut content)?;
-    if content.len() as u64 > MAX {
-        return Err(invalid("profile exceeds size limit"));
-    }
+    let content = read_profile(path)?;
     GameProfile::parse(&content)?;
     Ok(content)
 }
@@ -55,7 +51,7 @@ fn edit(content: &str, key: &str, value: &str) -> Result<String> {
     match key {
         "name" if !value.is_empty() => {}
         "desc" => {}
-        "render_timeout" if value.parse::<u64>().is_ok_and(|n| (1..=86400).contains(&n)) => {}
+        "render_timeout" if crate::parse_render_timeout(value).is_some() => {}
         "host_inflate" if matches!(value, "true" | "false") => {}
         _ => return Err(invalid("unsupported launcher field or invalid value")),
     }
@@ -68,7 +64,7 @@ fn edit(content: &str, key: &str, value: &str) -> Result<String> {
     // The legacy parser selects the last matching field. Retain all unknown
     // fields, earlier duplicates, non-target comments and line-ending bytes.
     let selected = lines.iter().rposition(|line| line_key(line) == Some(key));
-    let mut out = String::with_capacity(content.len().min(MAX as usize) + value.len() + 32);
+    let mut out = String::with_capacity(content.len().min(MAX_PROFILE as usize) + value.len() + 32);
     out.push_str(bom);
     for (i, line) in lines.into_iter().enumerate() {
         if Some(i) != selected {
@@ -105,7 +101,7 @@ fn edit(content: &str, key: &str, value: &str) -> Result<String> {
         out.push_str(value);
         out.push_str(newline);
     }
-    if out.len() as u64 > MAX {
+    if out.len() as u64 > MAX_PROFILE {
         return Err(invalid("edited profile exceeds size limit"));
     }
     GameProfile::parse(&out)?;

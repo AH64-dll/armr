@@ -15,6 +15,10 @@ enum Phase {
     Loaded,
     Initializing,
     Ready,
+    Closing {
+        process_exit: bool,
+        stage: u32,
+    },
     Closed,
 }
 #[derive(Default)]
@@ -105,6 +109,38 @@ impl Profile {
         *self.phase.lock().unwrap() = Phase::Ready;
         Ok(())
     }
+    /// Query (advance=0) or commit the next completed native shutdown stage.
+    /// Do not hold this lock across arbitrary guest or host callbacks. A retry
+    /// must come from the same owner and retain the original shutdown mode.
+    pub fn shutdown_stage(&self, process_exit: bool, advance: u32) -> Option<u32> {
+        if !self.owner() {
+            return None;
+        }
+        let mut phase = self.phase.lock().ok()?;
+        let current = match *phase {
+            Phase::Loaded | Phase::Initializing | Phase::Ready => 0,
+            Phase::Closing {
+                process_exit: mode,
+                stage,
+            } if mode == process_exit => stage,
+            _ => return None,
+        };
+        if advance == 0 {
+            return Some(current);
+        }
+        if advance != current + 1 || advance > 4 {
+            return None;
+        }
+        *phase = if advance == 4 {
+            Phase::Closed
+        } else {
+            Phase::Closing {
+                process_exit,
+                stage: advance,
+            }
+        };
+        Some(advance)
+    }
     pub fn close(&self) {
         *self.phase.lock().unwrap() = Phase::Closed
     }
@@ -176,5 +212,32 @@ mod tests {
         assert_eq!(calls, [9, 12]);
         assert!(p.initialize(|_, _| unreachable!()).is_err());
         assert!(p.main().is_err());
+    }
+}
+
+#[cfg(test)]
+mod close_stage_tests {
+    use super::Profile;
+
+    #[test]
+    fn only_the_owner_can_commit_ordered_stages_in_one_mode() {
+        let p = Profile::default();
+        assert_eq!(p.shutdown_stage(false, 0), None);
+        p.begin([1, 1, 1, 4096, 1, 0, 0, 0]).unwrap();
+        p.loaded(&[]).unwrap();
+        p.initialize(|_, _| Ok(())).unwrap();
+        assert_eq!(p.shutdown_stage(false, 2), None);
+        assert_eq!(p.shutdown_stage(false, 1), Some(1));
+        assert!(!p.is_loaded() && !p.ready());
+        assert_eq!(p.shutdown_stage(true, 0), None);
+        std::thread::scope(|s| {
+            assert_eq!(s.spawn(|| p.shutdown_stage(false, 2)).join().unwrap(), None);
+        });
+        assert_eq!(p.shutdown_stage(false, 0), Some(1));
+        for step in [2, 3, 4] {
+            assert_eq!(p.shutdown_stage(false, step), Some(step));
+            assert_eq!(p.shutdown_stage(false, step), None);
+        }
+        assert_eq!(p.shutdown_stage(false, 0), None);
     }
 }

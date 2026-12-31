@@ -80,10 +80,12 @@ pub(super) fn string(name: &str) -> Option<String> {
     )
 }
 
-pub(super) fn property(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "android.media.property.OUTPUT_SAMPLE_RATE" => "48000",
-        "android.media.property.OUTPUT_FRAMES_PER_BUFFER" => "256",
+pub(super) fn property(key: &str, query: Option<extern "C" fn(u32) -> u32>) -> Option<String> {
+    let kind = match key {
+        "android.media.property.OUTPUT_SAMPLE_RATE" => 0,
+        "android.media.property.OUTPUT_FRAMES_PER_BUFFER" => 1,
         _ => return None,
-    })
+    };
+    let value = (query?)(kind);
+    (value != 0).then(|| value.to_string())
 }

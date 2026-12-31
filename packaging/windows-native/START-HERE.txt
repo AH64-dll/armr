@@ -1,0 +1,39 @@
+Run-Waving-Cubes.cmd --quick: an 8-second independent Android 3D scene. The APK plays under Linux software EGL; the Windows launcher still needs to be run on actual Windows with the dependencies below.
+
+ARMR | Windows x64 native Android game host | development candidate
+This is the full profile-driven ArmrCtrEntryProbe, not the managed-only console pilot. Built from local source; not executed on a Windows machine. It is not production-ready, a universal Android emulator, or evidence of commercial-game or Google Play compatibility.
+
+Setup, once:
+1. Extract this entire ZIP to a new folder. Do not overwrite an existing ARMR installation.
+2. Supply the original armr-windows-runtime ZIP from your fork (Actions run 52149214831, artifact 17993400093; https://github.com/AH64-dll/armr/actions/runs/52149214831). In PowerShell run:
+   .\Prepare-Dependencies.ps1 -ArtifactZip "C:\path\to\armr-windows-runtime.zip"
+   Seven version-checked ANGLE, LuaJIT, zlib and Ogg/Vorbis DLLs are copied into this package's bin. Nothing is installed system-wide. Do not turn off execution policies; if you cannot run a local script, manually extract just the seven named DLLs and verify them against DEPENDENCY-SHA256.txt.
+3. Use a supported x64 Windows 10/11 desktop with D3D11 graphics drivers and Microsoft's official Visual C++ x64 runtime. No SDK or JDK is needed for these included runs.
+4. Run Run-NDK-Colors.cmd. The licensed Google NDK sample should display changing solid colors. Close the window to stop. Then run Run-Owned-Game.cmd for the native test game, rendered frames, input and audio. In case of failure, launch from an already open Command Prompt and keep the printed error and files in the app's local runtime folder.
+
+The archive deliberately excludes old executable programs, the earlier audio plugin, commercial APKs, accounts, Google components and the third-party SDK DLLs. The included native host, CLI and WASAPI plugin are built afresh. Presence of a PE file does not prove launch or playback. Open the supplied editable source for build instructions and verify the Windows results before relying on the package.
+
+Offline APK compatibility report (does not require the optional graphics DLLs):
+  Drag a locally owned APK onto Inspect-APK.cmd, or in a terminal use
+  bin\armr.exe inspect-routes "C:\path to\game.apk" --imports
+Nothing is uploaded, installed or executed. External native libraries may come
+from Android or ARMR. A structurally admitted managed app is not proven playable.
+
+No graphics setup is needed for Run-Clock-Lantern.cmd. This launches the
+included headless Java Activity through ARMR with the current epoch-seconds
+extra and prints the app's result. It does not test D3D, speakers, or games.
+
+Touch input: after staging the same native dependencies, open Run-Signal-Garden.cmd and drag across the garden, then release. Signal Garden reads real historical positions for the latest accepted drag samples. The Windows package was cross-built, not run on physical Windows.
+
+5. To try an actual game after setup, double-click Run-Raylib-Snake.cmd. Turn
+   with the arrow keys, then close the game window. For a four-second startup
+   and shutdown check from Command Prompt, use Run-Raylib-Snake.cmd --quick.
+   The script checks the required files first. No network or Google account
+   is needed for the game. Expected on a working host: white grid, dark blue
+   snake, light blue food. The identical APK was verified on Linux; this is
+   not evidence that the Windows display, input or exit succeeded on your PC.
+
+Try your own trusted, native-only ARM64 NativeActivity APK (no handwritten profile):
+  .\Try-Local-APK.ps1 -Apk '.\your-app.apk' -NewLibrary '.\MyNewApp'
+  .\Try-Local-APK.ps1 -Library '.\MyNewApp' -RunTrustedApp -Quick
+The first command only prepares a new library, never launches the app or signs into a service. The second explicitly runs native code; use only APKs you trust. Worker presentation is a default, not automatic detection; -Presentation owner or guest_owner is available during preparation. Java/Dex-required APKs, nested splits and missing libraries are not admitted by this path. The native Windows GUI has not been tested on a real Windows machine.

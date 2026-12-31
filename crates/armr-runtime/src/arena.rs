@@ -69,6 +69,15 @@ impl Arena {
     pub fn committed(&self) -> usize {
         self.committed
     }
+    /// Only these pages could need publication in a new, all-null JIT table.
+    pub fn committed_pages(&self) -> impl Iterator<Item = usize> + '_ {
+        let live = if self.committed == 0 {
+            &[]
+        } else {
+            &self.live[..]
+        };
+        live.iter().enumerate().filter_map(|(p, &v)| v.then_some(p))
+    }
     fn valid(&self, r: &Range<usize>) -> bool {
         r.start <= r.end && r.end <= self.live.len() * PAGE
     }

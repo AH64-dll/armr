@@ -17,6 +17,7 @@ namespace isomr {
 enum class GameDriver {
     kUnity,  // UnityPlayer.nativeRender loop (CTR / il2cpp titles).
     kPvz,    // PopCap Sexy/Lawn + Nimble lifecycle (PvZ Free and PvZ2-era).
+    kNativeActivity, // Direct checked native-only Android application.
 };
 
 struct GameProfile {
@@ -37,7 +38,14 @@ struct GameProfile {
     // Optional games/-relative Lua lifecycle script (e.g. "pvz1.lua").
     // When present it owns everything after the generic bootstrap.
     std::string script;
+    // Literal manifest entry, checked against the selected native-only ELF.
+    std::string native_activity_entry;
+    bool native_activity_worker_render = false;
+    bool native_activity_guest_owner_render = false;
+    bool native_activity_recreate_once = false;
     std::string desc;
+    std::uint32_t heap_capacity_mib = 32768;
+    bool compact_heap = false;  // Explicit only for validated profiles.
     bool host_inflate = false;    // Route guest zlib inflate through the host decoder.
     std::uint64_t render_timeout = 600;
 };
@@ -46,6 +54,9 @@ struct GameProfile {
 // input or a missing required field.
 bool LoadGameProfile(const std::wstring& path, GameProfile* profile,
                      std::string* error);
+// Call after acquiring this profile's native GameSessionLease, before loading
+// libraries. Refuse a new manifest entry that differs from the preflight.
+bool ValidateNativeActivityEntry(GameProfile& profile, std::uint32_t* fixed_orientation, std::string* error);
 
 // Locates the repository `games/` directory by walking up from the probe
 // working directory and the executable's directory. Returns an empty path

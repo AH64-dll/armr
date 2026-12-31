@@ -1,0 +1,32 @@
+Prism Lantern (BG): Double-click Run-Prism-Lantern.cmd to import and run an owned three-class Android Activity. Expected results: Amber/finished then Cyan/created. Text console only; this Windows executable is cross-built and has not been run on Windows. No native Windows game host is included.
+
+ARMR: Windows x64 managed-activity pilot
+
+Extract this entire ZIP (do not start it from inside the ZIP).
+Double-click Run-Paper-Lantern.cmd. A console should show the app's messages.
+Run-Counter-Four.cmd should instead report Ten, then destroyed_after_finish.
+Run-Paper-Helpers.cmd should report Seventeen after app-defined recursive calls.
+Run-Paper-Library.cmd imports that bundled app once into the extracted folder
+and launches the installed copy. Its files and saves stay local to that folder.
+Nothing needs installing system-wide. There is no service, account login, audio or GUI
+in this pilot. It runs the three small included, developer-owned Android Java
+activities. It is not a general Android app or game installer. No native-game
+host is included in this Windows package.
+
+From a terminal inside the extracted directory:
+  .\bin\armr.exe run-owned-dex --trusted-owned-apk ".\examples\paper-counter.apk"
+  .\bin\armr.exe run-owned-dex --trusted-owned-apk ".\examples\paper-counter.apk" --int-extra rounds 4
+Without an extra, the APK should print Six and stay in "created"; four should
+print Ten and finish. Input comes from the command line; no APK rebuild.
+The interpreter is limited and is not a security sandbox for untrusted apps.
+The .cmd files pause to keep results visible; set ARMR_NO_PAUSE=1 to automate.
+Run commands from a terminal to capture full output. No administrator rights
+are required by ARMR. This is an unsigned development build.
+
+Verification boundary: cross-linked release console PE for 64-bit Windows;
+package files and dependencies verified. The matching Linux runtime exercised
+the guest code. Execution of this PE on native Windows has not been verified.
+No Windows gaming, graphics drivers, speakers, or Google services are implied.
+
+Rebuild details and scope: docs/WINDOWS-MANAGED-PILOT.md.
+The source/history archive accompanies the pilot separately.

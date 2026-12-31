@@ -58,10 +58,11 @@ int main() {
     if (!profile.Load(fixture.path(), &error) ||
         !profile.RunInitializers(&error) || profile.bionic() == nullptr)
         return Fail("runtime-load", error);
-    if (profile.import_count() != isomr::test::kRuntimeImports) {
+    if (profile.import_count() != isomr::test::ExpectedRuntimeImports() ||
+        !isomr::test::ImportNamesMatch(profile.bionic()->imports())) {
         std::fprintf(stderr,
                      "ISOMR_BIONIC_JUMPS imports=%zu expected=%zu\n",
-                     profile.import_count(), isomr::test::kRuntimeImports);
+                     profile.import_count(), isomr::test::ExpectedRuntimeImports());
         for (std::size_t i = 1; i <= profile.bionic()->imports().size();
              ++i) {
             const auto name =

@@ -85,6 +85,8 @@ public:
     bool CopyBufferLocalOnly(std::uint64_t asset, std::size_t maximum_size,
                              std::vector<std::uint8_t>* output,
                              std::string* error);
+    bool RegisterProcessSymbols(Aarch64ImportRegistry*, std::string* error);
+    bool ReleaseProcessSymbols(std::string* error);
     bool Shutdown(std::string* error);
     std::size_t locale_count() const;
     // Open guest FILE streams, without stdin, stdout and stderr.
