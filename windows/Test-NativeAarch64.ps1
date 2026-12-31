@@ -1820,7 +1820,8 @@ $desktopJniResult = & $desktopJniOutput $jdk.Jvm $probeClasses 2>&1
 $desktopJniExitCode = $LASTEXITCODE
 $desktopJniResult | Write-Output
 if ($desktopJniExitCode -ne 0 -or
-    $desktopJniResult -notcontains "ISOMR_GUEST_JNI_DESKTOP class=pass methods=pass void-method=slot62-backend-pass-refusal-pass static-field=refused static-int-field=refused local-ref=pass weak-global=pass ref-types=pass constructor=typed-ADirectV string=refused string-utf16=refused string-length-chars=refused identity=pass exception-object=refused exception=pass threads=pass cleanup=pass" -or
+    $desktopJniResult -notcontains "ISOMR_DESKTOP_FIELDS actual=pass type=pass public=pass final=refused wrong-receiver=refused object-alias=pass null=pass missing=exception" -or
+    $desktopJniResult -notcontains "ISOMR_GUEST_JNI_DESKTOP class=pass methods=pass void-method=slot62-backend-pass-refusal-pass static-field=actual-public static-int-field=actual-public local-ref=pass weak-global=pass ref-types=pass constructor=typed-ADirectV string=refused string-utf16=refused string-length-chars=refused identity=pass exception-object=refused exception=pass threads=pass cleanup=pass" -or
     $desktopJniResult -notcontains "ISOMR_NATIVE_GUEST_JNI_DESKTOP=pass") {
     throw "Native desktop GuestJni evidence is incomplete (exit $desktopJniExitCode)."
 }
