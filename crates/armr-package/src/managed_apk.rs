@@ -1,7 +1,7 @@
 //! Read-only admission for one explicitly requested, locally owned diagnostic.
 //! No staging, networking or native library loading on this path.
 use crate::{
-    archive::{parse_archive, ArchiveKind},
+    archive::{managed_read_only_index, ArchiveKind},
     dex_metadata::{managed_program_parts, ManagedProgram},
     parse_binary_manifest,
     stage::extract,
@@ -26,7 +26,7 @@ pub fn owned_managed_activity_for_package(
     if size as u64 > MANAGED_APK_BYTES {
         return Err(fail("managed APK exceeds the 8 MiB file budget"));
     }
-    let (info, items) = parse_archive(
+    let (info, items) = managed_read_only_index(
         &mut f,
         InspectionLimits {
             max_entries: MANAGED_APK_ENTRIES,
@@ -66,7 +66,7 @@ pub fn owned_managed_activity_for_package(
         } else {
             1024 * 1024
         };
-        if e.plain > limit {
+        if e.plain > limit || e.packed > limit {
             return Err(fail("managed APK member exceeds diagnostic size limit"));
         }
         let mut out = Vec::with_capacity(e.plain as usize);
@@ -126,27 +126,34 @@ pub fn owned_managed_activity_for_package(
         .any(|r| {
             r.name == "getLayoutInflater" || (r.name == "setContentView" && r.signature == "(I)V")
         });
-    if needs_layout {
-        let mut total = 0u64;
-        for e in items
-            .iter()
-            .filter(|e| e.name.starts_with("res/layout") && e.name.ends_with(".xml"))
-        {
-            total += e.plain;
-            if program.layouts.len() >= 32 || e.plain > 64 * 1024 || total > 512 * 1024 {
-                return Err(fail("managed layout pool exceeds budget"));
-            }
-            program.layouts.insert(e.name.clone(), read(&e.name)?);
-        }
-    }
     if (uses_table || needs_layout || uses_widget_resource)
         && items.iter().any(|e| e.name == "resources.arsc")
     {
-        program.resources = Some(crate::resources::parse_resources_with_layouts(
+        let resources = crate::resources::parse_resources_with_layouts(
             &read("resources.arsc")?,
             &m.package,
             needs_layout,
-        )?);
+        )?;
+        if needs_layout {
+            let mut total = 0u64;
+            for name in resources.layout_files() {
+                let Some(entry) = items.iter().find(|entry| entry.name == name) else {
+                    // The actual selected resource still fails explicitly if
+                    // its exact entry is missing; never fall back by case.
+                    continue;
+                };
+                total += entry.plain;
+                if program.layouts.len() >= 32
+                    || entry.plain > 64 * 1024
+                    || entry.packed > 64 * 1024
+                    || total > 512 * 1024
+                {
+                    return Err(fail("managed layout pool exceeds budget"));
+                }
+                program.layouts.insert(name.to_owned(), read(name)?);
+            }
+        }
+        program.resources = Some(resources);
     }
     program.version = (u64::from(m.version_code_major.unwrap_or(0)) << 32)
         | u64::from(m.version_code.unwrap_or(0));

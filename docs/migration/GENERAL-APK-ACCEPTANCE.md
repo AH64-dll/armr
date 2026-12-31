@@ -101,6 +101,44 @@ declarations are not fabricated or considered registered. This is a tested
 shared JNI-resolution foundation, still to be connected to the combined real
 Java Activity plus ARM64 session and argument/reference-lifetime bridge.
 
+## EI.16 exact-case managed resource execution
+
+The latest isolated Rust CLI (built from the tracked EI.15 CLI/dependency
+source, strict Clippy passed; no native host) repeated the actual
+manifest/inspect-routes/prepare-native/prepare-managed commands on all
+four official unchanged APKs. The new manifest and native inventory
+succeed; both execution preparation choices still refuse, and none
+creates an app library. The separate headless Java route explicitly
+refuses each at the 8 MiB *pilot* APK budget. A general mixed runtime must
+bound components independently and mount resources instead of simply
+increasing this diagnostic route's limits.
+
+As a positive native preparation control, the same CLI imported the
+checksum-verified owned Signal Garden APK without a supplied profile,
+reported Ready, and reimported that identical APK with a disposable
+save marker kept exactly. That is neither a launch nor a version upgrade.
+
+For the managed route, the underlying import already retains base.apk.
+Read layouts from exact, resource-table-authorized APK member names
+rather than assuming res/layout/ prefixes. Preserve case variants only in
+the read-only memory path; no host filename is built from a resource.
+Follow local layout reference chains and keep existing bounded size/
+count limits; all strict host extraction checks stay unchanged.
+
+Actual controlled execution: the unchanged owned Platform Card APK
+(SHA256 184f1d1782bf52b3c9c774d403fc79c432a7aaaa056622daadf120767d6a5aab)
+prepared through the default managed CLI and rendered a 640x360 frame.
+A disposable **owned** APK variant renamed its compiled
+res/layout/arrivals.xml to the equal-length flat res/AAAAAAAAAAAAAAA.xml
+in the resource table and ZIP, with a deliberately invalid lowercase
+sibling ZIP member. Old CLI refused preparation. New source CLI prepared
+the variant from its original archive and executed its managed Activity.
+The 640x360 BMP was byte-identical to the untouched control (SHA256
+fd1745a75e228bd05a070a45fe45867d5e8aa01f7d951e82216d0e1a5fc0ca7a).
+Native/host extraction still explicitly refused that variant. No
+publisher APK was edited. Pinned strict Clippy and 17/17 focused package
+checks passed; managed runtime remains a bounded pilot.
+
 ## Remaining execution acceptance
 
 The actual shared import/Activity/JNI backend is the gate, not a manual

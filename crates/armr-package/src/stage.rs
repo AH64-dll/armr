@@ -323,6 +323,14 @@ mod tests {
         let info = crate::inspect_native_inventory(&apk, true).unwrap();
         assert_eq!((info.additional_case_resource_names, info.entries), (2, 5));
         assert!(info.dex_only_candidate && info.modules.is_empty());
+        let (_, members) = crate::archive::managed_read_only_index(
+            &mut File::open(&apk).unwrap(),
+            InspectionLimits::default(),
+        )
+        .unwrap();
+        for exact in ["res/AAA.xml", "res/aaa.xml", "res/AaA.xml"] {
+            assert!(members.iter().any(|member| member.name == exact));
+        }
         // The read-only manifest route actually reaches the requested root
         // bytes; this fixture intentionally is not valid Android binary XML.
         let expected = crate::parse_binary_manifest(b"fixture").unwrap_err();

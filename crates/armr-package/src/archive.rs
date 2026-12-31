@@ -137,6 +137,25 @@ pub(crate) fn read_only_index(f: &mut File, limits: InspectionLimits) -> Result<
         additional_resource_spellings,
     })
 }
+/// The managed interpreter consumes the retained APK only as in-memory
+/// bytes. Its import transaction copies base.apk, never materializes these
+/// member paths. Allow the same narrowly validated exact-case res/ names as
+/// the read-only inspector, but preserve all structural checks and budgets.
+#[cfg(feature = "import-apk")]
+pub(crate) fn managed_read_only_index(
+    f: &mut File,
+    limits: InspectionLimits,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
+    let (info, mut entries, _) = parse_index(f, limits, true)?;
+    entries.retain(|entry| {
+        matches!(
+            entry.name.as_str(),
+            "AndroidManifest.xml" | "resources.arsc"
+        ) || entry.name.to_ascii_lowercase().ends_with(".dex")
+            || entry.name.starts_with("res/")
+    });
+    Ok((info, entries))
+}
 fn parse_index(
     f: &mut File,
     limits: InspectionLimits,

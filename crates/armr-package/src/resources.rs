@@ -195,6 +195,55 @@ impl PackageResources {
             .filter(|s| !s.styled)
             .map(|s| s.text)
     }
+    /// The resource table, not an assumed res/layout filename convention,
+    /// determines which exact-case ZIP members contain compiled layouts.
+    /// Follow only local static references; gather variants without choosing
+    /// or inventing an Android configuration. The caller still bounds reads.
+    pub(crate) fn layout_files(&self) -> BTreeSet<&str> {
+        let Some(layout_type) = self.layout_type else {
+            return BTreeSet::new();
+        };
+        let mut options: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
+        for (&id, &value) in &self.values {
+            options.entry(id).or_default().push(value);
+        }
+        for (&(id, _), &value) in &self.variants {
+            options.entry(id).or_default().push(value);
+        }
+        let mut pending: Vec<u32> = options
+            .keys()
+            .copied()
+            .filter(|id| ((id >> 16) & 255) == layout_type)
+            .collect();
+        let mut visited = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            for &value in options.get(&id).into_iter().flatten() {
+                match value {
+                    Value::String(index) => {
+                        let index = index as usize;
+                        if let Some(path) = self.strings.get(index).filter(|path| {
+                            self.styled.get(index) == Some(&false)
+                                && path.starts_with("res/")
+                                && path.ends_with(".xml")
+                                && crate::relative_path_safe(path)
+                        }) {
+                            files.insert(path.as_str());
+                        }
+                    }
+                    Value::Reference(target) if target >> 24 == id >> 24 => {
+                        pending.push(target);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        files
+    }
+
     pub(crate) fn solid_color(&self, id: u32, locale: Option<ResourceLocale>) -> Option<u32> {
         if !self.paint_types.contains(&((id >> 16) & 255)) {
             return None;
@@ -728,4 +777,40 @@ pub(crate) fn parse_resources_with_layouts(
 
 pub fn parse_string_resources(data: &[u8], expected_package: &str) -> Result<StringResources> {
     parse_package_resources(data, expected_package)
+}
+
+#[cfg(test)]
+mod exact_layout_files_tests {
+    use super::*;
+
+    #[test]
+    fn layout_paths_preserve_exact_names_and_follow_local_aliases() {
+        let aliases = BTreeMap::from([
+            (0x7f010001, Value::String(0)),
+            (0x7f010002, Value::Reference(0x7f020001)),
+            (0x7f010003, Value::String(2)),
+            (0x7f020001, Value::String(1)),
+            (0x7f020002, Value::String(3)),
+        ]);
+        let resources = PackageResources {
+            layout_type: Some(1),
+            style_type: None,
+            paint_types: BTreeSet::new(),
+            package: "owned.fixture".into(),
+            strings: vec![
+                "res/A.xml".into(),
+                "res/a.xml".into(),
+                "res/../escape.xml".into(),
+                "res/unrelated.xml".into(),
+            ],
+            styled: vec![false; 4],
+            values: aliases,
+            variants: BTreeMap::new(),
+            configured: BTreeSet::new(),
+        };
+        assert_eq!(
+            resources.layout_files(),
+            BTreeSet::from(["res/A.xml", "res/a.xml"])
+        );
+    }
 }
