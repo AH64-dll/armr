@@ -1,1 +1,1 @@
-EI.2: compile the Rust AAudio worker lifecycle, run workspace gates independently, then launch the source-built Android guest.
+EI.3 integration verification: Rust AAudio callback worker and PCM ticket loop, 96 named ABI assertions, strict Activity fixture, staged audio helper, and independent real Android guest check.
