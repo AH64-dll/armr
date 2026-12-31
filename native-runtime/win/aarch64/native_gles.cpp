@@ -8964,7 +8964,7 @@ bool NativeGles::TexImage2d(std::uint32_t target, std::int32_t level,
     ClearGlErrors();
     std::uint32_t operation_error=0;
     const auto status=RunTextureUpload(memory_,shape,false,true,guest,operation_error,
-        [&](const void* pixels,const std::uint8_t* data,std::size_t n,bool pbo) {
+        [&](const void* pixels,const std::uint8_t*,std::size_t n,bool pbo) {
             LogTextureUpload("teximage",texture,level,width,height,format,type,n,pbo);
             glTexImage2D(target,level,armr_gles_internal_format_v1(internal_format),
                          width,height,border,format,type,pixels);

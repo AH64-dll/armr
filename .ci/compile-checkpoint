@@ -1,1 +1,1 @@
-EI.10: production stackful AAudio callback verification, exact nested re-entry/PCM and strict MSVC graphics/OpenSL portability.
+EI.11: verify strict Windows GLES upload compilation; retain exact native, Rust, owned-app and audio gates on both hosts where supported.
