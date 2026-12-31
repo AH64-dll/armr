@@ -513,6 +513,7 @@ impl Host {
             (Some(GetPackageName), [_]) if self.constructed && context_receiver => {
                 return Ok(Some(OwnPackage));
             }
+            (Some(LongVersion), [PackageInfo]) => return Ok(Some(Long(program.version as i64))),
             (Some(LookupInfo), [PackageManager, requested, Int(0)]) => {
                 let name = text(program, *requested, self.locale)?;
                 return Ok(Some(if Some(name) == program.manifest_package.as_deref() {
