@@ -10,8 +10,13 @@ if(app==null || app!=again || app==this) {
     android.content.pm.PackageManager pm=app.getPackageManager();
     try {
         android.content.pm.PackageInfo me = pm.getPackageInfo(packageName,0);
-        if(me.versionCode==41 && me.getLongVersionCode()==41L) Log.i("CATALOG","my manifest version is 41");
-        else Log.i("CATALOG","wrong app version");
+        String resolved=me.packageName;
+        android.content.pm.PackageInfo verified=pm.getPackageInfo(resolved,0);
+        if(me.versionCode==41 && me.getLongVersionCode()==41L
+                && verified.versionCode==41 && verified.getLongVersionCode()==41L) {
+            Log.i("identity",resolved);
+            Log.i("CATALOG","my manifest version is 41");
+        } else { Log.i("CATALOG","wrong app version"); }
         if(mode==1 || mode==3) {
             int id=mode==1 ? 0x7f010bad : 0x0104000a;
             try { getResources().getString(id); Log.i("CATALOG","unexpected resource"); }

@@ -159,6 +159,7 @@ public final class LanternActivity extends Activity {
         files["android/content/res/Resources.java"]=files["android/content/res/Resources.java"].replace("class Resources {","class Resources {public static class NotFoundException extends RuntimeException {}")
     if args.variant=="context-catalog":
         files["android/content/Context.java"]=files["android/content/Context.java"].replace("class Context {","class Context { public native android.content.Context getApplicationContext();")
+        files["android/content/pm/PackageInfo.java"]=files["android/content/pm/PackageInfo.java"].replace("public int versionCode;","public int versionCode; public String packageName;")
     for name,source in files.items():
         f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source);paths.append(f)
     classes=root/"classes";classes.mkdir()

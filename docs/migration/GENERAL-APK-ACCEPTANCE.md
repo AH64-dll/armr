@@ -212,3 +212,9 @@ The final argument is the application's Android logical library name, not a host
 For repeatable Linux acceptance, build both the original and alternate fixtures with `fixtures/migration/dex-activity/build_fixture.py --mixed-call --out FRESH_DIR`, adding `--mixed-identity alternate` for the second. This changes package, Activity, Java method, log tag, ELF SONAME, JNI export and Android logical name. Also build the independent control using `--mixed-call --mixed-addend 18`: its manifest and DEX are byte-identical to the original and one ARM64 instruction byte changes. The packaged host must run both correctly named originals, and changing only guest code must change the actual DEX log/call behavior, not its exit status through an unrelated failure.
 
 EI.30 source does not itself establish a successful packaged launch, Windows support or acceptance of the F-Droid apps above.
+
+#### EI.36 source: let a supported single-library APK supply its own library name
+
+For trusted local inputs, the development runner also accepts `./owned_mixed_run --trusted-owned-apk ./owned-test.apk` without a library argument. It indexes one opened archive and requires exactly one canonically named direct ARM64 shared library; zero or multiple candidates and anomalous ARM64 casing are refusals. Other ABIs are not selected. Discovery alone never runs native code: the guest must request that same name via its own `System.loadLibrary` call, and the existing declaration, DEX, ARM64 ELF and execution checks still apply. The explicit-name command above remains available. This is still an opt-in, single-library runner, not support for ordinary multiple-library Android games.
+
+The same release should run `python3 tests/migration/auto_mixed_library.py /absolute/path/to/owned_mixed_run` on Linux for both identities, the changed-instruction control, and cold refusals for ambiguous and missing libraries. Do not assume a pass from source.

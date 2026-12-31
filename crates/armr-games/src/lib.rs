@@ -97,13 +97,14 @@ fn ensure_inactive(library: &Library, profile: &Profile) -> Result<()> {
     }
 }
 
-/// Run a named, explicitly trusted, bounded managed APK under the same payload
-/// and save lease as imports. No PID records, binaries or custom profile
-/// commands are involved. Validate the pinned manifest on each launch.
-pub fn with_owned_managed<T>(
+/// Serialize read-only access to an imported managed app's `base.apk`. The
+/// callback runs while the payload/save lease is held, so the caller must not
+/// acquire the same lease again. Admission of the APK for a particular engine
+/// remains with the callback; this helper never accepts an arbitrary path.
+fn with_installed_managed<T>(
     library: &Library,
     id: &str,
-    work: impl FnOnce(armr_package::ManagedProgram) -> Result<T>,
+    work: impl FnOnce(&Path, &str) -> Result<T>,
 ) -> Result<T> {
     let profile = library.profile(id)?;
     if profile.driver != armr_package::GameDriver::ManagedPilot {
@@ -113,14 +114,29 @@ pub fn with_owned_managed<T>(
     if !profile.imported() {
         return Err(format!("{} is not imported", profile.name));
     }
+    let package = profile
+        .package
+        .as_deref()
+        .ok_or("Managed app profile has no package")?;
+    let base = profile.payload.join("base.apk");
     let _lease = armr_platform::game_lease::GameLease::acquire(&profile.payload, &profile.data)
         .context("Cannot reserve managed app files")?;
-    let program = armr_package::owned_managed_activity_for_package(
-        &profile.payload.join("base.apk"),
-        profile.package.as_deref(),
-    )
-    .context("Managed app launch admission")?;
-    work(program)
+    work(&base, package)
+}
+
+/// Run a named, explicitly trusted, bounded managed APK under the same payload
+/// and save lease as imports. No PID records, binaries or custom profile
+/// commands are involved. Validate the pinned manifest on each launch.
+pub fn with_owned_managed<T>(
+    library: &Library,
+    id: &str,
+    work: impl FnOnce(armr_package::ManagedProgram) -> Result<T>,
+) -> Result<T> {
+    with_installed_managed(library, id, |base, package| {
+        let program = armr_package::owned_managed_activity_for_package(base, Some(package))
+            .context("Managed app launch admission")?;
+        work(program)
+    })
 }
 
 /// Deletes an imported game. Save data stays unless `saves` is set.

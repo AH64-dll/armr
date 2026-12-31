@@ -142,21 +142,82 @@ pub(crate) fn read_only_index(f: &mut File, limits: InspectionLimits) -> Result<
 /// member paths. Allow the same narrowly validated exact-case res/ names as
 /// the read-only inspector, but preserve all structural checks and budgets.
 #[cfg(feature = "import-apk")]
+fn canonical_managed_library(name: &str) -> bool {
+    name.strip_prefix("lib/arm64-v8a/lib")
+        .and_then(|name| name.strip_suffix(".so"))
+        .and_then(crate::managed_apk::managed_library_member)
+        .as_deref()
+        == Some(name)
+}
+
+/// Discover one and only one canonical direct ARM64 library from the already
+/// validated central index. Other ABIs are ignored; any ARM64 ambiguity or
+/// noncanonical ARM64 member fails rather than using a guessed candidate.
+#[cfg(feature = "import-apk")]
+pub(crate) fn discover_managed_library(entries: &[ArchiveEntry]) -> Result<String> {
+    const ARM64_PREFIX: &str = "lib/arm64-v8a/";
+    let mut found: Option<&str> = None;
+    for entry in entries {
+        let name = entry.name.as_str();
+        let bytes = name.as_bytes();
+        if !bytes
+            .get(..ARM64_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ARM64_PREFIX.as_bytes()))
+        {
+            continue;
+        }
+        if !name.starts_with(ARM64_PREFIX) {
+            return Err(unsupported(
+                "managed APK ARM64 library path has anomalous casing",
+            ));
+        }
+        if !canonical_managed_library(name) {
+            return Err(unsupported(
+                "managed APK has a noncanonical ARM64 library member",
+            ));
+        }
+        if found.replace(name).is_some() {
+            return Err(unsupported(
+                "managed APK has multiple ARM64 library candidates",
+            ));
+        }
+    }
+    found
+        .map(str::to_owned)
+        .ok_or_else(|| unsupported("managed APK has no canonical ARM64 library candidate"))
+}
+
+#[cfg(feature = "import-apk")]
+fn retain_managed_entries(entries: &mut Vec<ArchiveEntry>, selected_library: Option<&str>) {
+    entries.retain(|entry| {
+        matches!(
+            entry.name.as_str(),
+            "AndroidManifest.xml" | "resources.arsc"
+        ) || ascii_case_insensitive_ends_with(entry.name.as_str(), ".dex")
+            || entry.name.starts_with("res/")
+            || selected_library.is_some_and(|library| entry.name == library)
+    });
+}
+
+#[cfg(feature = "import-apk")]
 fn managed_read_only_index_selected(
     f: &mut File,
     limits: InspectionLimits,
     selected_library: Option<&str>,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
     let (info, mut entries, _) = parse_index(f, limits, true)?;
-    entries.retain(|entry| {
-        matches!(
-            entry.name.as_str(),
-            "AndroidManifest.xml" | "resources.arsc"
-        ) || entry.name.to_ascii_lowercase().ends_with(".dex")
-            || entry.name.starts_with("res/")
-            || selected_library.is_some_and(|library| entry.name == library)
-    });
+    retain_managed_entries(&mut entries, selected_library);
     Ok((info, entries))
+}
+
+/// Allocation-free ASCII-case-insensitive suffix test for archive member names.
+/// Non-ASCII bytes are compared exactly. For a lowercase ASCII suffix such
+/// as `.dex`, this matches folding the whole name then calling `ends_with`.
+#[cfg(feature = "import-apk")]
+pub(crate) fn ascii_case_insensitive_ends_with(name: &str, suffix: &str) -> bool {
+    let name = name.as_bytes();
+    let suffix = suffix.as_bytes();
+    name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 /// Default managed admission: native library entries remain entirely inert.
@@ -176,16 +237,24 @@ pub(crate) fn managed_read_only_index_with_library(
     limits: InspectionLimits,
     selected_library: &str,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
-    let valid = selected_library
-        .strip_prefix("lib/arm64-v8a/lib")
-        .and_then(|name| name.strip_suffix(".so"))
-        .and_then(crate::managed_apk::managed_library_member)
-        .as_deref()
-        == Some(selected_library);
-    if !valid {
+    if !canonical_managed_library(selected_library) {
         return Err(malformed("invalid selected ARM64 library member"));
     }
     managed_read_only_index_selected(f, limits, Some(selected_library))
+}
+
+/// Opt-in auto discovery from one validated central index. The chosen exact
+/// member is the only library retained, and extraction still uses the caller's
+/// already-open file handle.
+#[cfg(feature = "import-apk")]
+pub(crate) fn managed_read_only_index_auto_library(
+    f: &mut File,
+    limits: InspectionLimits,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, String)> {
+    let (info, mut entries, _) = parse_index(f, limits, true)?;
+    let selected = discover_managed_library(&entries)?;
+    retain_managed_entries(&mut entries, Some(&selected));
+    Ok((info, entries, selected))
 }
 fn parse_index(
     f: &mut File,
@@ -477,5 +546,147 @@ mod tests {
         std::fs::write(&base, zip_fixture("../escape")).unwrap();
         assert!(inspect(&base, InspectionLimits::default()).is_err());
         std::fs::remove_file(base).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "import-apk"))]
+mod ascii_suffix_tests {
+    use super::ascii_case_insensitive_ends_with;
+
+    fn controlled_names() -> Vec<String> {
+        (0..12_000)
+            .map(|i| match i % 5 {
+                0 => format!("assets/armr_unused_bulk/asset_{i:05}.bin"),
+                1 => format!("assets/armr_unused_tiny/entry_{i:05}.txt"),
+                2 => format!("res/drawable/icon_{i:05}.png"),
+                3 => format!("assets/Dir{}/Member_{i:05}.DEX", i % 7),
+                _ => format!("assets/Дир{}/Élément_{i:05}.DeX", i % 11),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn suffix_check_matches_to_ascii_lowercase_expression() {
+        for name in [
+            "classes.dex",
+            "classes.DEX",
+            "classes.DeX",
+            "a/b/classes.dEx",
+            "classes.dex.bak",
+            ".dex",
+            "DEX",
+            "x",
+            "",
+            "é.dex",
+            "é.DEX",
+            "é.DÉX",
+            "classes.déx",
+            "classes.dex ",
+            "folder.dex/name",
+            "𝔻𝕖𝕩.dex",
+            "𝔻𝕖𝕩.DEX",
+            "𝔻𝕖𝕩.DÉX",
+        ] {
+            assert_eq!(
+                ascii_case_insensitive_ends_with(name, ".dex"),
+                name.to_ascii_lowercase().ends_with(".dex"),
+                "{name:?}"
+            );
+        }
+
+        // Controlled 12,000-entry Unicode/asset-heavy archive-name list.
+        // The helper and original expression must return the same result.
+        let names = controlled_names();
+        for name in &names {
+            assert_eq!(
+                ascii_case_insensitive_ends_with(name, ".dex"),
+                name.to_ascii_lowercase().ends_with(".dex"),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit Linux release microbenchmark; run with --ignored --nocapture"]
+    fn measure_dex_suffix_paired() {
+        const WARMUP_PAIRS: usize = 3;
+        const SAMPLES: usize = 31;
+        let names = controlled_names();
+        assert_eq!(names.len(), 12_000);
+
+        fn time_old(names: &[String]) -> (usize, u128) {
+            let start = std::time::Instant::now();
+            let count = std::hint::black_box(names)
+                .iter()
+                .filter(|name| std::hint::black_box(name.to_ascii_lowercase().ends_with(".dex")))
+                .count();
+            let elapsed_ns = start.elapsed().as_nanos();
+            (count, elapsed_ns)
+        }
+
+        fn time_new(names: &[String]) -> (usize, u128) {
+            let start = std::time::Instant::now();
+            let count = std::hint::black_box(names)
+                .iter()
+                .filter(|name| {
+                    std::hint::black_box(ascii_case_insensitive_ends_with(name.as_str(), ".dex"))
+                })
+                .count();
+            let elapsed_ns = start.elapsed().as_nanos();
+            (count, elapsed_ns)
+        }
+
+        let mut old_samples_ns = Vec::with_capacity(SAMPLES);
+        let mut new_samples_ns = Vec::with_capacity(SAMPLES);
+        let mut matched = None;
+        for iteration in 0..WARMUP_PAIRS + SAMPLES {
+            let (old_count, old_ns, new_count, new_ns) = if iteration % 2 == 0 {
+                let (old_count, old_ns) = time_old(&names);
+                let (new_count, new_ns) = time_new(&names);
+                (old_count, old_ns, new_count, new_ns)
+            } else {
+                let (new_count, new_ns) = time_new(&names);
+                let (old_count, old_ns) = time_old(&names);
+                (old_count, old_ns, new_count, new_ns)
+            };
+            assert_eq!(old_count, new_count);
+            match matched {
+                Some(expected) => assert_eq!(old_count, expected),
+                None => matched = Some(old_count),
+            }
+            if iteration >= WARMUP_PAIRS {
+                old_samples_ns.push(old_ns);
+                new_samples_ns.push(new_ns);
+            }
+        }
+        let matched = matched.expect("at least one measured pair");
+        assert_eq!(old_samples_ns.len(), SAMPLES);
+        assert_eq!(new_samples_ns.len(), SAMPLES);
+
+        let median_ns = |samples: &[u128]| {
+            let mut ordered = samples.to_vec();
+            ordered.sort_unstable();
+            ordered[ordered.len() / 2]
+        };
+
+        println!(
+            "ARMR_DEX_SUFFIX_PAIRED names={} warmup_pairs={} samples={}",
+            names.len(),
+            WARMUP_PAIRS,
+            SAMPLES
+        );
+        println!(
+            "ARMR_DEX_SUFFIX path=old count={} median_ns={} samples_ns={:?}",
+            matched,
+            median_ns(&old_samples_ns),
+            old_samples_ns
+        );
+        println!(
+            "ARMR_DEX_SUFFIX path=new count={} median_ns={} samples_ns={:?}",
+            matched,
+            median_ns(&new_samples_ns),
+            new_samples_ns
+        );
     }
 }

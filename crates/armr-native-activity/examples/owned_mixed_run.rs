@@ -14,25 +14,24 @@ fn invalid(message: impl Into<String>) -> ArmrError {
 }
 
 fn run() -> armr_types::Result<()> {
+    let usage = "usage: owned_mixed_run --trusted-owned-apk APK [OPTIONAL_LOGICAL_LIBRARY]";
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--trusted-owned-apk")) {
-        return Err(invalid(
-            "usage: owned_mixed_run --trusted-owned-apk APK LOGICAL_LIBRARY",
-        ));
+        return Err(invalid(usage));
     }
-    let apk = PathBuf::from(args.next().ok_or_else(|| {
-        invalid("usage: owned_mixed_run --trusted-owned-apk APK LOGICAL_LIBRARY")
-    })?);
-    let requested_logical = args
-        .next()
-        .and_then(|value| value.into_string().ok())
-        .ok_or_else(|| invalid("requested logical library name must be UTF-8"))?;
+    let apk = PathBuf::from(args.next().ok_or_else(|| invalid(usage))?);
+    let requested_logical = match args.next() {
+        None => None,
+        Some(value) => Some(
+            value
+                .into_string()
+                .map_err(|_| invalid("requested logical library name must be UTF-8"))?,
+        ),
+    };
     if args.next().is_some() {
-        return Err(invalid(
-            "usage: owned_mixed_run --trusted-owned-apk APK LOGICAL_LIBRARY",
-        ));
+        return Err(invalid(usage));
     }
-    if requested_logical.is_empty() {
+    if requested_logical.as_deref() == Some("") {
         return Err(invalid("requested logical library name must not be empty"));
     }
 
@@ -41,19 +40,25 @@ fn run() -> armr_types::Result<()> {
         dex,
         elf,
         logical_name,
-    } = armr_package::owned_mixed_activity_for_package(&apk, None, &requested_logical)?;
-    if logical_name != requested_logical {
-        return Err(invalid(format!(
-            "admitted logical library {logical_name:?} differs from requested {requested_logical:?}"
-        )));
+    } = match requested_logical.as_deref() {
+        Some(logical) => armr_package::owned_mixed_activity_for_package(&apk, None, logical)?,
+        None => armr_package::owned_mixed_activity_auto_for_package(&apk, None)?,
+    };
+    if let Some(requested) = requested_logical.as_deref() {
+        if logical_name != requested {
+            return Err(invalid(format!(
+                "admitted logical library {logical_name:?} differs from requested {requested:?}"
+            )));
+        }
     }
+    let admitted_logical = logical_name;
     let manifest_package = program
         .manifest_package
         .clone()
         .ok_or_else(|| invalid("admitted mixed Activity has no verified manifest package"))?;
 
     let (provider, native) =
-        OwnedMixedProvider::from_program(&program, dex, elf, requested_logical.clone())?;
+        OwnedMixedProvider::from_program(&program, dex, elf, admitted_logical.clone())?;
 
     let run_result = armr_dex::run_program_with_jint_provider(program, &[], provider);
     let native_calls = native.native_calls();
@@ -83,7 +88,7 @@ fn run() -> armr_types::Result<()> {
         println!("guest_log tag={tag:?} message={message:?}");
     }
     println!(
-        "ARMR_OWNED_MIXED_RUN observed package={manifest_package:?} logical={requested_logical:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={}",
+        "ARMR_OWNED_MIXED_RUN observed package={manifest_package:?} logical={admitted_logical:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={}",
         run.steps,
         run.finished,
         native_calls,

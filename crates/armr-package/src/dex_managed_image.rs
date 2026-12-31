@@ -38,6 +38,7 @@ pub enum ManagedFieldKind {
 pub enum ManagedField {
     Unsupported,
     PackageVersion,
+    PackageName,
     Own {
         slot: usize,
         kind: ManagedFieldKind,
@@ -57,6 +58,17 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
         "Landroid/view/View;" => View,
         _ => return None,
     })
+}
+fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedField> {
+    match (owner, field_name, ty) {
+        ("android/content/pm/PackageInfo", "versionCode", "I") => {
+            Some(ManagedField::PackageVersion)
+        }
+        ("android/content/pm/PackageInfo", "packageName", "Ljava/lang/String;") => {
+            Some(ManagedField::PackageName)
+        }
+        _ => None,
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedActivityBase {
@@ -718,11 +730,8 @@ fn managed_program_parts_inner(
         fields: field_refs
             .into_iter()
             .map(|(owner, field_name, ty)| {
-                if owner == "android/content/pm/PackageInfo"
-                    && ty == "I"
-                    && field_name == "versionCode"
-                {
-                    return Ok(ManagedField::PackageVersion);
+                if let Some(field) = platform_field(&owner, &field_name, &ty) {
+                    return Ok(field);
                 }
                 if owner == name {
                     let (slot, field) = class
@@ -983,5 +992,47 @@ mod activity_base_tests {
         assert!(validate_activity_child_constructor(&direct_activity, &base).is_err());
         let twice = ctor_body("demo/Main", 2, vec![0x1070, 1, 1, 0x1070, 1, 1, 0x000e]);
         assert!(validate_activity_child_constructor(&twice, &base).is_err());
+    }
+}
+
+#[cfg(test)]
+mod platform_package_name_tests {
+    use super::*;
+
+    #[test]
+    fn package_info_package_name_is_exact_platform_field() {
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/PackageInfo",
+                "packageName",
+                "Ljava/lang/String;"
+            ),
+            Some(ManagedField::PackageName)
+        ));
+        assert!(matches!(
+            platform_field("android/content/pm/PackageInfo", "versionCode", "I"),
+            Some(ManagedField::PackageVersion)
+        ));
+        for (owner, name, ty) in [
+            ("android/content/pm/PackageInfo", "packageName", "I"),
+            (
+                "android/content/pm/PackageInfo",
+                "packageName",
+                "Ljava/lang/Object;",
+            ),
+            (
+                "android/content/pm/PackageInfo",
+                "other",
+                "Ljava/lang/String;",
+            ),
+            (
+                "android/content/pm/PackageManager",
+                "packageName",
+                "Ljava/lang/String;",
+            ),
+            ("demo/PackageInfo", "packageName", "Ljava/lang/String;"),
+        ] {
+            assert!(platform_field(owner, name, ty).is_none());
+        }
     }
 }

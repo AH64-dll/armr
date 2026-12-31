@@ -52,7 +52,9 @@ jobs:
       - name: Measure actual managed helper execution (Linux release-mode, paired)
         if: runner.os == 'Linux'
         shell: bash
-        run: cargo +1.85.1 test --locked --release -p armr-dex bench_helper_layout_paired_release -- --ignored --nocapture
+        run: |
+          cargo +1.85.1 test --locked --release -p armr-dex bench_helper_layout_paired_release -- --ignored --nocapture
+          cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib measure_dex_suffix_paired -- --ignored --nocapture
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
@@ -159,6 +161,7 @@ jobs:
           ! grep -F "$GITHUB_WORKSPACE" "$tmp/diagnostic-deps.txt" || exit 1
           fixtures="$tmp/fixtures"
           mkdir "$fixtures"
+          env -u LD_LIBRARY_PATH python3 tests/migration/auto_mixed_library.py "$bundle/owned_mixed_run"
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/normal" --mixed-call
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/changed" --mixed-call --mixed-addend 18
           env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic

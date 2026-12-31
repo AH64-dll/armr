@@ -2,7 +2,8 @@
 //! No staging, networking or native library loading on this path.
 use crate::{
     archive::{
-        managed_read_only_index, managed_read_only_index_with_library, ArchiveEntry, ArchiveKind,
+        managed_read_only_index, managed_read_only_index_auto_library,
+        managed_read_only_index_with_library, ArchiveEntry, ArchiveKind,
     },
     dex_metadata::{managed_program_parts, managed_program_parts_with_native_jint, ManagedProgram},
     parse_binary_manifest,
@@ -38,6 +39,19 @@ pub struct OwnedMixedActivity {
     pub dex: Vec<u8>,
     pub elf: Vec<u8>,
     pub logical_name: String,
+}
+
+struct OwnedNativePayload {
+    dex: Vec<u8>,
+    elf: Vec<u8>,
+    logical_name: String,
+}
+
+#[derive(Clone, Copy)]
+enum ManagedLibraryRequest<'a> {
+    None,
+    Named(&'a str),
+    Auto,
 }
 
 pub(crate) fn managed_library_member(logical_name: &str) -> Option<String> {
@@ -94,16 +108,15 @@ pub fn owned_managed_activity_for_package(
     path: &Path,
     expected: Option<&str>,
 ) -> Result<ManagedProgram> {
-    owned_managed_activity_common(path, expected, None).map(|(program, _)| program)
+    owned_managed_activity_common(path, expected, ManagedLibraryRequest::None)
+        .map(|(program, _)| program)
 }
 
-pub fn owned_mixed_activity_for_package(
-    path: &Path,
-    expected: Option<&str>,
-    logical_library: &str,
+fn finish_mixed_activity(
+    program: ManagedProgram,
+    payload: Option<OwnedNativePayload>,
 ) -> Result<OwnedMixedActivity> {
-    let (program, payload) = owned_managed_activity_common(path, expected, Some(logical_library))?;
-    let (dex, elf) = payload.ok_or_else(|| {
+    let payload = payload.ok_or_else(|| {
         ArmrError::new(
             ErrorKind::Unsupported,
             "managed mixed APK did not yield native payload bytes",
@@ -111,26 +124,49 @@ pub fn owned_mixed_activity_for_package(
     })?;
     Ok(OwnedMixedActivity {
         program,
-        dex,
-        elf,
-        logical_name: logical_library.to_owned(),
+        dex: payload.dex,
+        elf: payload.elf,
+        logical_name: payload.logical_name,
     })
 }
 
-type OwnedNativeMembers = Option<(Vec<u8>, Vec<u8>)>;
+pub fn owned_mixed_activity_for_package(
+    path: &Path,
+    expected: Option<&str>,
+    logical_library: &str,
+) -> Result<OwnedMixedActivity> {
+    let (program, payload) = owned_managed_activity_common(
+        path,
+        expected,
+        ManagedLibraryRequest::Named(logical_library),
+    )?;
+    finish_mixed_activity(program, payload)
+}
+
+/// Discover exactly one canonical direct ARM64 library from the same opened
+/// bounded APK handle. Ambiguity or anomalous ARM64 paths are rejected.
+pub fn owned_mixed_activity_auto_for_package(
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<OwnedMixedActivity> {
+    let (program, payload) =
+        owned_managed_activity_common(path, expected, ManagedLibraryRequest::Auto)?;
+    finish_mixed_activity(program, payload)
+}
 
 fn owned_managed_activity_common(
     path: &Path,
     expected: Option<&str>,
-    logical_library: Option<&str>,
-) -> Result<(ManagedProgram, OwnedNativeMembers)> {
+    selection: ManagedLibraryRequest<'_>,
+) -> Result<(ManagedProgram, Option<OwnedNativePayload>)> {
     let fail = |why| ArmrError::new(ErrorKind::Unsupported, why);
-    let library_member = logical_library
-        .map(|name| {
+    let named_member = match selection {
+        ManagedLibraryRequest::Named(name) => Some(
             managed_library_member(name)
-                .ok_or_else(|| fail("managed APK logical ARM64 library name is invalid"))
-        })
-        .transpose()?;
+                .ok_or_else(|| fail("managed APK logical ARM64 library name is invalid"))?,
+        ),
+        ManagedLibraryRequest::None | ManagedLibraryRequest::Auto => None,
+    };
     // Inspect size on the already-open handle; the bounded index seeks within
     // this container, and only selected members are ever decompressed.
     let (mut f, size) = armr_platform::host_files::open_regular(path, u64::MAX)?;
@@ -140,9 +176,21 @@ fn owned_managed_activity_common(
         ));
     }
     let limits = managed_apk_archive_limits();
-    let (info, items) = match library_member.as_deref() {
-        Some(target) => managed_read_only_index_with_library(&mut f, limits, target)?,
-        None => managed_read_only_index(&mut f, limits)?,
+    let (info, items, library_member) = match selection {
+        ManagedLibraryRequest::None => {
+            let (info, items) = managed_read_only_index(&mut f, limits)?;
+            (info, items, None)
+        }
+        ManagedLibraryRequest::Named(_) => {
+            let target = named_member
+                .ok_or_else(|| fail("managed APK logical ARM64 library name is invalid"))?;
+            let (info, items) = managed_read_only_index_with_library(&mut f, limits, &target)?;
+            (info, items, Some(target))
+        }
+        ManagedLibraryRequest::Auto => {
+            let (info, items, target) = managed_read_only_index_auto_library(&mut f, limits)?;
+            (info, items, Some(target))
+        }
     };
     // Default admission leaves lib/ members inert. The opt-in mixed route
     // extracts one exact requested ARM64 library under the same index budget;
@@ -160,7 +208,7 @@ fn owned_managed_activity_common(
     ];
     let count = items
         .iter()
-        .filter(|e| e.name.to_ascii_lowercase().ends_with(".dex"))
+        .filter(|e| crate::archive::ascii_case_insensitive_ends_with(e.name.as_str(), ".dex"))
         .count();
     if !(1..=DEX_NAMES.len()).contains(&count)
         || !DEX_NAMES[..count]
@@ -311,7 +359,16 @@ fn owned_managed_activity_common(
             .into_iter()
             .next()
             .ok_or_else(|| fail("mixed managed APK needs exactly one root DEX"))?;
-        Some((dex, elf))
+        let logical_name = target
+            .strip_prefix("lib/arm64-v8a/lib")
+            .and_then(|name| name.strip_suffix(".so"))
+            .ok_or_else(|| fail("managed mixed APK library member is not canonical"))?
+            .to_owned();
+        Some(OwnedNativePayload {
+            dex,
+            elf,
+            logical_name,
+        })
     } else {
         None
     };
@@ -326,7 +383,7 @@ mod tests {
         MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES,
         MANAGED_APK_ENTRIES,
     };
-    use crate::archive::ArchiveEntry;
+    use crate::archive::{discover_managed_library, ArchiveEntry};
 
     #[test]
     fn managed_archive_envelope_is_separate_from_payload_budgets() {
@@ -384,6 +441,33 @@ mod tests {
             plain: 0,
             crc: 0,
         }
+    }
+
+    #[test]
+    fn managed_auto_discovery_requires_one_canonical_arm64_library() {
+        let none = [
+            archive_entry("lib/armeabi-v7a/libfoo.so"),
+            archive_entry("lib/x86_64/libbar.so"),
+            archive_entry("classes.dex"),
+        ];
+        assert!(discover_managed_library(&none).is_err());
+        let one = [
+            archive_entry("lib/armeabi-v7a/libother.so"),
+            archive_entry("lib/arm64-v8a/libchosen.so"),
+        ];
+        assert_eq!(
+            discover_managed_library(&one).unwrap(),
+            "lib/arm64-v8a/libchosen.so"
+        );
+        let two = [
+            archive_entry("lib/arm64-v8a/libtwo.so"),
+            archive_entry("lib/arm64-v8a/libone.so"),
+        ];
+        assert!(discover_managed_library(&two).is_err());
+        let wrong_case = [archive_entry("lib/ARM64-v8a/libone.so")];
+        assert!(discover_managed_library(&wrong_case).is_err());
+        let noncanonical = [archive_entry("lib/arm64-v8a/libone.SO")];
+        assert!(discover_managed_library(&noncanonical).is_err());
     }
 
     #[test]

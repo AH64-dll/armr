@@ -29,12 +29,19 @@ def main():
             str(launcher), "run", "app", "--wait", "--trusted-owned-apk"],
             {**os.environ, "ARMR_HOME": str(library)}))
         output = combined(result)
+        identities = re.findall(
+            r'android_log_info tag="identity" message="([^"\r\n]+)"', output)
+        expected_identity = ["dev.armr.paperlantern"]
         events = re.findall(r'android_log_info tag="CATALOG" message="([^"\r\n]+)"', output)
         expected = ["distinct stable application context", "my manifest version is 41",
                     "Play services not installed", "app chose offline mode"]
-        if events != expected or "phase=destroyed_after_finish" not in output:
-            raise SystemExit(f"Incorrect Activity events {events!r} or lifecycle:\n{output}")
-        print("Actual D8 Activity lifecycle ended normally; " + " | ".join(events))
+        if (identities != expected_identity or events != expected
+                or "phase=destroyed_after_finish" not in output):
+            raise SystemExit(
+                f"Incorrect Activity identity {identities!r}, events {events!r}, "
+                f"or lifecycle:\n{output}")
+        print("Actual D8 Activity lifecycle ended normally; identity="
+              + identities[0] + "; " + " | ".join(events))
 
 
 if __name__ == "__main__":
