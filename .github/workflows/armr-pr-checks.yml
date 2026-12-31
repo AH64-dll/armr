@@ -1,11 +1,20 @@
-name: ARMR pull request checks
-# Runs on pull requests and by hand. Builds and tests on real Linux and real
-# Windows runners; never publishes anything and needs no game files.
+name: ARMR build and verification
+# Public hosted runners only. Checkpoint builds are opt-in via a marker; normal editing stays local.
 on:
+  push:
+    branches: [astra-rust-ei-ci-20261231]
+    paths: ['.ci/compile-checkpoint']
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: armr-verification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CARGO_BUILD_JOBS: '2'
+  VCPKG_MAX_CONCURRENCY: '2'
 jobs:
   rust:
     name: Rust workspace and audio library (${{ matrix.os }})
@@ -45,6 +54,7 @@ jobs:
             target/release/examples/tone
             target/release/examples/tone.exe
             crates/armr-audio-host/include/armr_audio_host.h
+          retention-days: 3
           if-no-files-found: warn
 
   native-linux:
@@ -76,6 +86,7 @@ jobs:
         with:
           name: armr-linux-runtime
           path: ${{ runner.temp }}/armr-linux-runtime.tar.gz
+          retention-days: 3
           if-no-files-found: error
           compression-level: 0
       - name: Preserve Linux diagnostics for failed or manual runs
@@ -86,6 +97,7 @@ jobs:
           path: |
             native-runtime/linux/build/Armr*
             native-runtime/linux/build/libArmrRuntimeCore.a
+          retention-days: 3
           if-no-files-found: warn
   native-windows:
     name: Full Windows runtime build and core test gate
@@ -116,6 +128,9 @@ jobs:
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
         shell: pwsh
         run: ./xtask/windows_baseline.ps1 -Provision
+      - name: Exercise the Windows PowerShell import frontend against the installed CLI
+        shell: powershell
+        run: ./windows/Test-ImportArmrGame.ps1
       - name: Build and exercise the project's real ARM64 test game on Windows
         # Reuse the published runner's installed Windows NDK. No downloaded
         # game, Google account or physical input/audio device is needed.
@@ -154,5 +169,7 @@ jobs:
           name: armr-windows-runtime
           path: |
             native-runtime/win/build/aarch64/*.exe
+            native-runtime/win/build/aarch64/armr.exe.sha256
             native-runtime/win/build/aarch64/*.dll
+          retention-days: 3
           if-no-files-found: warn
