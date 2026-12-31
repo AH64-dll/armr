@@ -399,8 +399,7 @@ public:
         // Use the existing category-level measurement on *all* local guest
         // sessions, including actual native_app_glue render threads. Default
         // off. No registers, pointers, call stacks, or guest data are reported.
-        const auto* report_cost=std::getenv("ARMR_REPORT_IMPORT_COST");
-        report_import_cost_=report_cost && std::string_view(report_cost)=="1";
+        report_import_cost_ = host::Env("ARMR_REPORT_IMPORT_COST") == "1";
         if (report_import_cost_) telemetry_mode_=Aarch64CallTelemetryMode::kSvcCategory;
         // An opt-in setup receipt; there is no branch/counter on memory accesses.
         // "direct-eligible" does not imply that every guest load hit a mapped page.

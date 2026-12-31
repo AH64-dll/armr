@@ -7114,10 +7114,7 @@ bool NativeGles::Present(std::string_view source, std::string* error) {
     // probing while a slow-starting app is black so the genuine first-lit
     // notification is never lost. Once lit, a direct presentation needs no
     // recurring GPU -> CPU transfer just to maintain a diagnostic counter.
-    static const bool diagnostics_requested = [] {
-        const char* flag = std::getenv("ARMR_FRAME_DIAGNOSTICS");
-        return flag != nullptr && std::strcmp(flag, "1") == 0;
-    }();
+    static const bool diagnostics_requested = host::Env("ARMR_FRAME_DIAGNOSTICS") == "1";
     const bool periodic_probe = (next_present % 120) == 0 &&
         (!lit_pixel_observed_.load(std::memory_order_relaxed) ||
          periodic_pixel_diagnostics_.load(std::memory_order_relaxed) || diagnostics_requested);
