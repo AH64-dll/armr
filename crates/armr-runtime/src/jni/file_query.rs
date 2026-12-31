@@ -137,6 +137,8 @@ mod tests {
             assert_eq!(query(b"inside-link"), [1, 1, 0, 5]);
             assert_eq!(query(b"outside-link"), [0; 4]);
         }
+        // Release the directory capability before deleting its mount on Windows.
+        drop(files);
         fs::remove_dir_all(tmp).unwrap();
     }
 

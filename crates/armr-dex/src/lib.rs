@@ -701,7 +701,7 @@ impl Host {
             }
             match self
                 .arrays
-                .step(op, w, &mut regs, &code.insns, &mut pos, program, &layout)
+                .step(w, &mut regs, &code.insns, &mut pos, program, &layout)
             {
                 Ok(true) => continue,
                 Ok(false) => (),

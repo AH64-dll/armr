@@ -147,7 +147,6 @@ impl Heap {
     }
     pub(super) fn step(
         &mut self,
-        op: u8,
         w: u16,
         regs: &mut [Value],
         code: &[u16],
@@ -155,6 +154,7 @@ impl Heap {
         program: &ManagedProgram,
         layout: &Layout,
     ) -> Step<bool> {
+        let op = w as u8;
         if !matches!(op,0x21|0x23|0x26|0x44|0x47..=0x4b|0x4e..=0x51) {
             return Ok(false);
         }

@@ -985,6 +985,13 @@ int main() {
         error.find("framebuffer is not owned") == std::string::npos)
         return Fail("bind-framebuffer-ownership", error);
 
+    auto expect_guest_gl_error = [&](GLenum expected) {
+        error.clear();
+        isomr::Aarch64ImportRegistry::Registers get{};
+        return imports.Dispatch("glGetError",&get,&error) && get[0] == expected &&
+               imports.Dispatch("glGetError",&get,&error) && get[0] == GL_NO_ERROR;
+    };
+
     isomr::Aarch64ImportRegistry::Registers viewport_registers{};
     viewport_registers[0] = static_cast<std::uint32_t>(-1);
     viewport_registers[1] = static_cast<std::uint32_t>(-2);
@@ -999,9 +1006,14 @@ int main() {
         return Fail("viewport-driver-state");
     viewport_registers[2] = static_cast<std::uint32_t>(-1);
     error.clear();
-    if (imports.Dispatch("glViewport", &viewport_registers, &error) ||
-        error.find("dimensions are invalid") == std::string::npos)
+    if (!imports.Dispatch("glViewport", &viewport_registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("viewport-dimensions", error);
+    GLint viewport_after_error[4]{};
+    glGetIntegerv(GL_VIEWPORT, viewport_after_error);
+    if (glGetError() != GL_NO_ERROR ||
+        std::memcmp(viewport, viewport_after_error, sizeof(viewport)) != 0)
+        return Fail("viewport-dimensions-mutated-state");
 
     isomr::Aarch64ImportRegistry::Registers depth_range_registers{};
     const float near_value = -1.0F;
@@ -1075,8 +1087,8 @@ int main() {
         return Fail("clear-driver-state");
     clear_registers[0] = 0x80000000U;
     error.clear();
-    if (imports.Dispatch("glClear", &clear_registers, &error) ||
-        error.find("mask is invalid") == std::string::npos)
+    if (!imports.Dispatch("glClear", &clear_registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("clear-mask", error);
 
     isomr::Aarch64ImportRegistry::Registers capability_registers{};
@@ -1186,9 +1198,8 @@ int main() {
     blend_registers[0] = 0xffffffffU;
     blend_registers[1] = GL_ONE;
     error.clear();
-    if (imports.Dispatch("glBlendFunc", &blend_registers, &error) ||
-        error.find("host glBlendFunc failed with GL error") ==
-            std::string::npos)
+    if (!imports.Dispatch("glBlendFunc", &blend_registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_ENUM))
         return Fail("blend-function-enum", error);
     blend_registers = {};
     blend_registers[0] = GL_ONE;
@@ -1237,15 +1248,19 @@ int main() {
         return Fail("scissor-driver-state");
     raster_registers[2] = static_cast<std::uint32_t>(-1);
     error.clear();
-    if (imports.Dispatch("glScissor", &raster_registers, &error) ||
-        error.find("dimensions are invalid") == std::string::npos)
+    if (!imports.Dispatch("glScissor", &raster_registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("scissor-dimensions", error);
+    GLint scissor_after_error[4]{};
+    glGetIntegerv(GL_SCISSOR_BOX, scissor_after_error);
+    if (glGetError() != GL_NO_ERROR ||
+        std::memcmp(scissor_box, scissor_after_error, sizeof(scissor_box)) != 0)
+        return Fail("scissor-dimensions-mutated-state");
     raster_registers = {};
     raster_registers[0] = 0xffffffffU;
     error.clear();
-    if (imports.Dispatch("glDepthFunc", &raster_registers, &error) ||
-        error.find("host glDepthFunc failed with GL error") ==
-            std::string::npos)
+    if (!imports.Dispatch("glDepthFunc", &raster_registers, &error) ||
+        !expect_guest_gl_error(GL_INVALID_ENUM))
         return Fail("depth-function-enum", error);
     raster_registers[0] = GL_LESS;
     if (!imports.Dispatch("glDepthFunc", &raster_registers, &error))
@@ -1319,12 +1334,6 @@ int main() {
         return Fail("vertex-attribute-pointer-native-restore");
     vertex_pointer_registers[1] = 4;
     vertex_pointer_registers[2] = GL_INT;
-    auto expect_guest_gl_error = [&](GLenum expected) {
-        error.clear();
-        isomr::Aarch64ImportRegistry::Registers get{};
-        return imports.Dispatch("glGetError",&get,&error) && get[0] == expected &&
-               imports.Dispatch("glGetError",&get,&error) && get[0] == GL_NO_ERROR;
-    };
     if (!imports.Dispatch("glVertexAttribPointer",&vertex_pointer_registers,&error) ||
         !expect_guest_gl_error(native_int_error))
         return Fail("vertex-attribute-pointer-int-driver-parity",error);
@@ -1922,13 +1931,6 @@ int main() {
         return Fail("uniform-1fv-location-minus-one", error);
     // GLES validation is recoverable. Check the guest error rather than
     // treating a driver-visible INVALID_VALUE as a dispatch failure.
-    const auto guest_error_equals = [&](GLenum expected) {
-        isomr::Aarch64ImportRegistry::Registers queried{};
-        return imports.Dispatch("glGetError", &queried, &error) &&
-               queried[0] == expected &&
-               imports.Dispatch("glGetError", &queried, &error) &&
-               queried[0] == GL_NO_ERROR;
-    };
     constexpr std::uint32_t kMaximumUniform1Count = 16U * 1024U * 1024U;
     uniform_registers[0] = static_cast<std::uint32_t>(-1);
     uniform_registers[1] = kMaximumUniform1Count;
@@ -1938,7 +1940,7 @@ int main() {
     uniform_registers[1] = kMaximumUniform1Count + 1U;
     error.clear();
     if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-1fv-count-overflow", error);
     uniform_registers[0] = static_cast<std::uint32_t>(uniform1_location);
     uniform_registers[1] = 0;
@@ -1949,13 +1951,13 @@ int main() {
     uniform_registers[2] = uniform1_values_address;
     error.clear();
     if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-1fv-negative-count", error);
     uniform_registers[1] =
         static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
     error.clear();
     if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-1fv-large-count", error);
     uniform_registers[1] = 1;
     uniform_registers[2] = 0;
@@ -2045,7 +2047,7 @@ int main() {
     uniform_registers[1] = kMaximumUniform2Count + 1U;
     error.clear();
     if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-2fv-count-overflow", error);
     uniform_registers[0] = static_cast<std::uint32_t>(uniform2_location);
     uniform_registers[1] = 0;
@@ -2056,13 +2058,13 @@ int main() {
     uniform_registers[2] = uniform2_values_address;
     error.clear();
     if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-2fv-negative-count", error);
     uniform_registers[1] =
         static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
     error.clear();
     if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_VALUE))
+        !expect_guest_gl_error(GL_INVALID_VALUE))
         return Fail("uniform-2fv-large-count", error);
     uniform_registers[1] = 1;
     uniform_registers[2] = 0;
@@ -2139,7 +2141,7 @@ int main() {
     glUniformMatrix4fv(-1, 1, GL_TRUE, kUniformMatrix.data());
     const GLenum native_transpose_error = glGetError();
     if (!imports.Dispatch("glUniformMatrix4fv", &uniform_registers, &error) ||
-        !guest_error_equals(native_transpose_error) ||
+        !expect_guest_gl_error(native_transpose_error) ||
         !heap.Release(uniform_matrix_address, &error) ||
         !heap.Release(uniform_values_address, &error) ||
         !heap.Release(uniform1_values_address, &error) ||
@@ -2326,14 +2328,14 @@ int main() {
     uniform_registers[0] = static_cast<std::uint32_t>(uniform2_location);
     error.clear();
     if (!imports.Dispatch("glUniform2fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_OPERATION))
+        !expect_guest_gl_error(GL_INVALID_OPERATION))
         return Fail("uniform-2fv-no-program", error);
     uniform_registers = {};
     uniform_registers[0] = static_cast<std::uint32_t>(uniform1_location);
     uniform_registers[1] = 1;
     error.clear();
     if (!imports.Dispatch("glUniform1fv", &uniform_registers, &error) ||
-        !guest_error_equals(GL_INVALID_OPERATION))
+        !expect_guest_gl_error(GL_INVALID_OPERATION))
         return Fail("uniform-1fv-no-program", error);
     program_registers[0] = program_name;
     error.clear();

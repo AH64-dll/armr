@@ -357,6 +357,8 @@ mod tests {
         let second = files.java_asset("/app/assets/catalog.json").unwrap();
         drop(second);
         assert_eq!(files.count(3), 2);
+        // Release the directory capability before deleting its mount on Windows.
+        drop(files);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }
