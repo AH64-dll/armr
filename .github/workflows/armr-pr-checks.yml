@@ -175,14 +175,52 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      # Standard Actions cache for public, pinned vcpkg dependency archives
+      # only. No runtime, game, account, compiler workspace or credentials.
+      # vcpkg verifies each archive against its own package/ABI hash.
+      - name: Restore public Windows dependency cache
+        if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        id: native_deps
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/armr-vcpkg-archives
+          key: armr-vcpkg-windows2022-x64-9eec002df1cd109f8f104cd966a763daf9751489-ports-r1
       - name: Provision pinned dependencies, build everything, run the zero-payload gate
+        id: native_windows_gate
         shell: pwsh
         run: |
           if ($env:GITHUB_REF -eq 'refs/heads/astra-rust-ei-ci-20261231') {
+            $cache = Join-Path $env:RUNNER_TEMP 'armr-vcpkg-archives'
+            New-Item -ItemType Directory -Path $cache -Force | Out-Null
+            $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
             ./xtask/windows_baseline.ps1 -Provision -PackageOutput "$env:RUNNER_TEMP/armr-windows-runtime.zip"
           } else {
             ./xtask/windows_baseline.ps1 -Provision
           }
+      - name: Bound optional dependency cache
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.native_deps.outputs.cache-hit != 'true' && (steps.native_windows_gate.outcome == 'success' || steps.native_windows_gate.outcome == 'failure')"
+        id: native_deps_size
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'armr-vcpkg-archives'
+          if (Test-Path -LiteralPath $path) {
+            $bytes = (Get-ChildItem -LiteralPath $path -File -Recurse | Measure-Object Length -Sum).Sum
+            if ($bytes -gt 0 -and $bytes -le 2GB) {
+              "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              Write-Host "Public dependency cache bytes: $bytes"
+            } else {
+              Write-Host "Skipping empty or oversized dependency cache: $bytes"
+            }
+          }
+      - name: Save bounded public Windows dependency cache
+        if: "!cancelled() && steps.native_deps_size.outputs.ready == 'true'"
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/armr-vcpkg-archives
+          key: armr-vcpkg-windows2022-x64-9eec002df1cd109f8f104cd966a763daf9751489-ports-r1
       - name: Exercise the Windows PowerShell import frontend against the installed CLI
         shell: powershell
         run: ./windows/Test-ImportArmrGame.ps1

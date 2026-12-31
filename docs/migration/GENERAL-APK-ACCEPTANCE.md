@@ -73,6 +73,34 @@ not launch; there was no successful preparation or new data directory.
    Host extraction still rejects case aliases, as it must until a safe
    archive-backed resource namespace exists.
 
+## EI.15 JNI linkage foundation
+
+A Rust-native lookup contract now implements the standard [JNI short/long
+symbol names and UTF-16 escaping](https://docs.oracle.com/en/java/javase/17/docs/specs/jni/design.html),
+including overload parameter descriptors and rejection of ambiguous escapes.
+Explicit RegisterNatives takes precedence. Only a caller-supplied committed
+guest-class-loader export scope is searched, short before long, and a
+selected target needs a current nonzero executable mapping identity.
+A stale or invalid registered/exported target is an error, not fallback.
+The table must belong to the actual loader; textual class names alone
+are not global class identities.
+
+A Rust DEX-declaration probe compared unchanged APK class metadata against
+the actual ARM64 dynamic export names:
+
+| APK | Native declarations | Valid JNI name plans | Distinct Java exports matched / present |
+| --- | ---: | ---: | ---: |
+| Mindustry 1115 | 170 | 170 | 151 / 151 |
+| Mindustry 1116 | 176 | 176 | 151 / 151 |
+| Luanti 5180000 | 53 | 53 | 53 / 53 |
+| Luanti 5180001 | 53 | 53 | 53 / 53 |
+
+An export-name match is not the same as resolving its dependencies, invoking
+it, or having the Java implementation for its callers. Mindustry's unmatched
+declarations are not fabricated or considered registered. This is a tested
+shared JNI-resolution foundation, still to be connected to the combined real
+Java Activity plus ARM64 session and argument/reference-lifetime bridge.
+
 ## Remaining execution acceptance
 
 The actual shared import/Activity/JNI backend is the gate, not a manual
