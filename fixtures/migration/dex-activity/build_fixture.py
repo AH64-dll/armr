@@ -41,7 +41,7 @@ def align(blob):
     blob.extend(b"\0" * (-len(blob) % 4))
 
 
-def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False):
+def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_range=False, high_moves=False, int_shifts=False):
     owned = "L" + package.replace(".", "/") + "/OwnedActivity;"
     runnable_ty = "Ljava/lang/Runnable;"
     protos = [("V", ()), ("V", (BUNDLE,)), ("I", (STRING, STRING))]
@@ -203,6 +203,74 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
             assert -0x8000 <= delta <= 0x7fff
             units[offpos] = delta & 0xffff
         create = code(32, 2, 2, units)
+    elif int_shifts:
+        ctor = code(1, 1, 1, [
+            0x1070, method_index(ACTIVITY, "<init>", "V", ()), 0, 0x000e
+        ])
+        units, fixups, labels = [], [], {}
+
+        def emit(*values):
+            units.extend(values)
+
+        def label(name):
+            labels[name] = len(units)
+
+        def const(dst, value):
+            value &= 0xffffffff
+            emit(0x14 | (dst << 8), value & 0xffff, value >> 16)
+
+        def fail_if_nonzero(reg):
+            at = len(units)
+            emit(0x39 | (reg << 8), 0)
+            fixups.append((at + 1, at, "fail"))
+
+        def check(actual, expected):
+            const(2, expected)
+            emit(0x91 | (2 << 8), actual | (2 << 8))
+            fail_if_nonzero(2)
+
+        def shift23(op, src, count, expected):
+            const(0, 0x12345678)
+            const(1, src)
+            const(2, count)
+            emit(op, 1 | (2 << 8))
+            check(0, expected)
+
+        def shift2addr(op, src, count, expected):
+            const(0, src)
+            const(1, count)
+            emit(op | (1 << 12))
+            check(0, expected)
+
+        def shift_lit8(op, src, count, expected):
+            const(0, 0x12345678)
+            const(1, src)
+            emit(op, 1 | ((count & 0xff) << 8))
+            check(0, expected)
+
+        emit(0x206f, method_index(ACTIVITY, "onCreate", "V", (BUNDLE,)), 0x0076)
+        # All three int shift forms; counts -1/32/33 mask to 31/0/1.
+        shift23(0x98, -1, 33, -2)
+        shift23(0x99, -8, -1, -1)
+        shift23(0x9a, -8, 33, 2147483644)
+        shift2addr(0xb8, 1, -1, -2147483648)
+        shift2addr(0xb9, -2, 33, -1)
+        shift2addr(0xba, -2, 33, 2147483647)
+        shift_lit8(0xe0, -3, 33, -6)
+        shift_lit8(0xe1, -8, -1, -1)
+        shift_lit8(0xe2, -8, -1, 1)
+        shift23(0x98, -3, 32, -3)
+        # Only the fall-through path logs; every failed check branches here.
+        emit(0x001a, si[TAG], 0x011a, si[MESSAGE])
+        emit(0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010)
+        emit(0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0006, 0x000e)
+        label("fail")
+        emit(0x106e, method_index(ACTIVITY, "finish", "V", ()), 0x0006, 0x000e)
+        for offpos, at, target in fixups:
+            delta = labels[target] - at
+            assert -0x8000 <= delta <= 0x7fff
+            units[offpos] = delta & 0xffff
+        create = code(8, 2, 2, units)
     elif invoke_range:
         # 3rc carries a 16-bit first register: keep all live values at v16+,
         # with incoming parameters at the top (p0=v16 in ctor, v18/v19 here).
@@ -290,11 +358,11 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
     return bytes(dex)
 
 
-def manifest():
+def manifest(package=PACKAGE, version_code=1):
     recipe = HERE.parent / "native-activity" / "build_unsigned_fixture.py"
     uri = "http://schemas.android.com/apk/res/android"
     xml = ET.fromstring(f"""
-    <manifest xmlns:android="{uri}" package="{PACKAGE}" android:versionCode="1">
+    <manifest xmlns:android="{uri}" package="{package}" android:versionCode="{version_code}">
       <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="31"/>
       <application android:hasCode="true" android:allowBackup="false" android:label="ARMR owned DEX">
         <activity android:name=".OwnedActivity" android:exported="true">
@@ -316,9 +384,12 @@ def main():
                     help="Use all four 3rc invoke/range forms with v16+ registers")
     ap.add_argument("--high-moves", action="store_true",
                     help="Exercise high-register scalar/object/wide 22x/32x moves")
+    ap.add_argument("--int-shifts", action="store_true",
+                    help="Exercise int shl/shr/ushr 23x, 2addr and lit8 forms")
     args = ap.parse_args()
     args.out.mkdir()
-    dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves)
+    dex = assemble(invoke_range=args.invoke_range, high_moves=args.high_moves,
+                   int_shifts=args.int_shifts)
     axml = manifest()
     (args.out / "classes.dex").write_bytes(dex)
     (args.out / "AndroidManifest.xml").write_bytes(axml)
@@ -327,7 +398,8 @@ def main():
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             out.writestr(info, contents)
-    variant = (" (high moves)" if args.high_moves
+    variant = (" (high moves)" if args.high_moves else
+               " (int shifts)" if args.int_shifts
                else " (3rc range)" if args.invoke_range else "")
     print(f"Authored unsigned DEX-only fixture{variant}: {len(dex)} DEX bytes "
           "(no execution attempted)")

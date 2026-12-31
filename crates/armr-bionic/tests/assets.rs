@@ -24,6 +24,7 @@ fn assets_require_explicit_manager_and_scoped_data_and_live_readonly_buffers() {
     let h2 = call("AAssetManager_open", args(manager, 0x1040, 1), &mut m).unwrap();
     assert_ne!(h, h2);
     assert_eq!(call("AAsset_getLength64", args(h, 0, 0), &mut m), Ok(6));
+    assert_eq!(call("AAsset_getLength", args(h2, 0, 0), &mut m), Ok(6));
     assert_eq!(call("AAsset_read", args(h, 0x1060, 3), &mut m), Ok(3));
     let mut b = [0; 3];
     m.read(0x1060, &mut b).unwrap();
@@ -36,12 +37,36 @@ fn assets_require_explicit_manager_and_scoped_data_and_live_readonly_buffers() {
         call("AAsset_getRemainingLength64", args(h2, 0, 0), &mut m),
         Ok(6)
     );
+    assert_eq!(
+        call("AAsset_getRemainingLength", args(h, 0, 0), &mut m),
+        Ok(3)
+    );
+    assert_eq!(
+        call("AAsset_getRemainingLength", args(h2, 0, 0), &mut m),
+        Ok(6)
+    );
     assert_eq!(call("AAsset_read", args(h, 0, 3), &mut m), Ok(u64::MAX));
     assert_eq!(
         call("AAsset_getRemainingLength64", args(h, 0, 0), &mut m),
         Ok(3)
     );
     assert_eq!(call("AAsset_seek64", args(h, u64::MAX, 2), &mut m), Ok(5));
+    assert_eq!(call("AAsset_seek", args(h2, 2, 0), &mut m), Ok(2));
+    assert_eq!(
+        call("AAsset_getRemainingLength", args(h2, 0, 0), &mut m),
+        Ok(4)
+    );
+    assert_eq!(call("AAsset_seek", args(h2, 9, 0), &mut m), Ok(u64::MAX));
+    assert_eq!(call("AAsset_seek", args(h2, 0, 3), &mut m), Ok(u64::MAX));
+    assert_eq!(
+        call("AAsset_getRemainingLength64", args(h2, 0, 0), &mut m),
+        Ok(4)
+    );
+    assert_eq!(call("AAsset_seek64", args(h2, -1, 1), &mut m), Ok(1));
+    assert_eq!(
+        call("AAsset_getRemainingLength", args(h2, 0, 0), &mut m),
+        Ok(5)
+    );
     let p = call("AAsset_getBuffer", args(h, 0, 0), &mut m).unwrap();
     assert_ne!(p, 0);
     assert_eq!(call("AAsset_getBuffer", args(h, 0, 0), &mut m), Ok(p));
@@ -53,6 +78,10 @@ fn assets_require_explicit_manager_and_scoped_data_and_live_readonly_buffers() {
     assert!(m.read(p, &mut all).is_err());
     assert_eq!(
         call("AAsset_getLength64", args(h, 0, 0), &mut m),
+        Err(DispatchError::InvalidAsset)
+    );
+    assert_eq!(
+        call("AAsset_getLength", args(h, 0, 0), &mut m),
         Err(DispatchError::InvalidAsset)
     );
     assert_eq!(call("AAsset_close", args(h2, 0, 0), &mut m), Ok(0));

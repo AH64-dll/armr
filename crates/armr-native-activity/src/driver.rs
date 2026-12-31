@@ -38,9 +38,12 @@ const ASSETS: &[&str] = &[
     "AAssetManager_fromJava",
     "AAssetManager_open",
     "AAsset_getLength64",
+    "AAsset_getLength",
     "AAsset_getRemainingLength64",
+    "AAsset_getRemainingLength",
     "AAsset_read",
     "AAsset_seek64",
+    "AAsset_seek",
     "AAsset_getBuffer",
     "AAsset_close",
 ];

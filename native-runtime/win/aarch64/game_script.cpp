@@ -353,12 +353,44 @@ int LuaFindNative(lua_State* L) {
 }
 
 int LuaNativeAddr(lua_State* L) {
-    const auto function =
-        Bionic(L)->jni().FindRegisteredNativeFunction(
-            luaL_checkstring(L, 1), luaL_checkstring(L, 2),
-            luaL_checkstring(L, 3));
-    if (!function) return 0;
-    lua_pushinteger(L, static_cast<lua_Integer>(*function));
+    const char* class_type = luaL_checkstring(L, 1);
+    const char* name = luaL_checkstring(L, 2);
+    const char* signature = luaL_checkstring(L, 3);
+    if (lua_gettop(L) < 4) {
+        const auto function = Bionic(L)->jni().FindRegisteredNativeFunction(
+            class_type, name, signature);
+        if (!function) return 0;
+        lua_pushinteger(L, static_cast<lua_Integer>(*function));
+        return 1;
+    }
+    if (lua_type(L, 4) != LUA_TSTRING)
+        return luaL_argerror(L, 4, "expected package string");
+    if (lua_gettop(L) >= 5 && lua_type(L, 5) != LUA_TBOOLEAN)
+        return luaL_argerror(L, 5, "expected boolean staticness");
+    std::size_t package_length = 0;
+    const char* package = lua_tolstring(L, 4, &package_length);
+    const bool want_static =
+        lua_gettop(L) >= 5 && lua_toboolean(L, 5) != 0;
+    const auto& jni = Bionic(L)->jni();
+    const auto handle =
+        jni.FindRegisteredNative(class_type, name, signature);
+    if (!handle) {
+        lua_pushnil(L);
+        return 1;
+    }
+    GuestJni::ResolvedRegisteredNative resolved{};
+    std::string error;
+    if (!jni.ResolveRegisteredNativeProven(
+            *handle, class_type, name, signature,
+            std::string_view(package, package_length), &resolved, &error)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (lua_gettop(L) >= 5 && resolved.declared_static != want_static) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(resolved.function));
     return 1;
 }
 

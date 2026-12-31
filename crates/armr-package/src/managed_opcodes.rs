@@ -24,7 +24,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x12
         | 0x28
         | 0xb0..=0xb2
-        | 0xb5..=0xb7 => 1,
+        | 0xb5..=0xba => 1,
         0x15
         | 0x52..=0x5f
         | 0x16
@@ -37,7 +37,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x47..=0x4b
         | 0x4e..=0x51
         | 0x31
-        | 0x9b..=0x9d
+        | 0x98..=0x9d
         | 0x13
         | 0x1a
         | 0x29
@@ -45,7 +45,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x90..=0x92
         | 0x95..=0x97
         | 0xd8..=0xda
-        | 0xdd..=0xdf
+        | 0xdd..=0xe2
         | 0x02
         | 0x05
         | 0x08 => 2,
@@ -118,6 +118,19 @@ mod tests {
         for op in [0x03u16, 0x06, 0x09] {
             assert_eq!(managed_instruction_width(op).unwrap(), 3);
             assert!(managed_instruction_width(op | 0x0100).is_err());
+        }
+    }
+
+    #[test]
+    fn integer_shift_widths_match_dex_formats() {
+        for op in 0x98u16..=0x9a {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+        for op in 0xb8u16..=0xba {
+            assert_eq!(managed_instruction_width(op).unwrap(), 1);
+        }
+        for op in 0xe0u16..=0xe2 {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
         }
     }
 }

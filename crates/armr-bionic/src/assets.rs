@@ -13,9 +13,12 @@ use std::{
 pub(crate) const NAMES: &[&str] = &[
     "AAssetManager_open",
     "AAsset_getLength64",
+    "AAsset_getLength",
     "AAsset_getRemainingLength64",
+    "AAsset_getRemainingLength",
     "AAsset_read",
     "AAsset_seek64",
+    "AAsset_seek",
     "AAsset_getBuffer",
     "AAsset_close",
 ];
@@ -159,8 +162,10 @@ impl Assets {
             .get_mut(&a[0])
             .ok_or(DispatchError::InvalidAsset)?;
         match name {
-            "AAsset_getLength64" => Ok(ok(asset.data.len() as u64)),
-            "AAsset_getRemainingLength64" => Ok(ok((asset.data.len() - asset.position) as u64)),
+            "AAsset_getLength64" | "AAsset_getLength" => Ok(ok(asset.data.len() as u64)),
+            "AAsset_getRemainingLength64" | "AAsset_getRemainingLength" => {
+                Ok(ok((asset.data.len() - asset.position) as u64))
+            }
             "AAsset_read" => {
                 let count = a[2]
                     .min(i32::MAX as u64)
@@ -176,7 +181,7 @@ impl Assets {
                 asset.position += count;
                 Ok(ok(count as u64))
             }
-            "AAsset_seek64" => {
+            "AAsset_seek64" | "AAsset_seek" => {
                 let base = match a[2] as i32 {
                     0 => 0,
                     1 => asset.position,

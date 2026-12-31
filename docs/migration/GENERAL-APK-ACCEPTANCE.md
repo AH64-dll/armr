@@ -190,3 +190,13 @@ as blocked, not passed. A Wine-only failure needs comparison with the
 hosted Windows runner; a Wine pass is not evidence for Windows drivers,
 Victus/RTX performance or physical speakers. Retain the same archive for
 the final owner-run native Windows check. This stage has not yet been run.
+
+For the CLI/managed part, run this from the checkout matching the package:
+
+```sh
+sh packaging/tools/wine-managed-windows-zip.sh STAGED_ZIP EXPECTED_SHA256
+```
+
+It uses
+a fresh prefix, the existing package verifier and a source-built app. Its
+success alone does not check the native Android, graphics, audio or save gates.

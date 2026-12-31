@@ -25,6 +25,16 @@ int armr_natives_dex_proven(const ArmrNatives*,uint64_t,uint64_t);
 int armr_natives_remove(ArmrNatives*, ArmrJniText);
 uint64_t armr_natives_find(const ArmrNatives*, ArmrNativeDescriptor, uint64_t*);
 uint64_t armr_natives_resolve(const ArmrNatives*, uint64_t, uint64_t);
+typedef struct ArmrNativeProvenResolution {
+    uint64_t pc;
+    int32_t declared_static; // 0 instance, 1 static
+} ArmrNativeProvenResolution;
+// Atomic exact-generation resolution for a DEX-proven registration matching
+// the descriptor and explicit guest package. Returns 0 for missing, legacy,
+// stale, generation-changed or mismatched entries; writes numeric outputs only.
+int armr_natives_resolve_proven(const ArmrNatives*, uint64_t id,
+    uint64_t generation, ArmrNativeDescriptor, ArmrJniText package,
+    ArmrNativeProvenResolution* out);
 // Query size with null. Copy borrowed spans before unlocking the registry.
 size_t armr_natives_list(const ArmrNatives*, ArmrNativeDescriptor*, size_t);
 typedef struct ArmrNativeRegistrationView {

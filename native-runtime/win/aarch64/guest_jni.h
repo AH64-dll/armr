@@ -510,6 +510,19 @@ public:
     std::optional<std::uint64_t> FindRegisteredNativeFunction(
         std::string_view class_type, std::string_view name,
         std::string_view signature) const;
+    struct ResolvedRegisteredNative {
+        std::uint64_t function = 0;
+        bool declared_static = false;
+    };
+    // Resolve a live DEX-proven registration only for this handle's exact
+    // descriptor, explicitly supplied guest package and current generation.
+    // Fails closed for legacy/stale/generation-changed/unverified entries and
+    // targets that are no longer loaded ELF code.
+    bool ResolveRegisteredNativeProven(
+        RegisteredNativeHandle handle,
+        std::string_view class_type, std::string_view name,
+        std::string_view signature, std::string_view proof_package,
+        ResolvedRegisteredNative* resolved, std::string* error) const;
     std::string uncaught_exception_build_id() const;
     std::optional<std::array<std::uint8_t, 4>>
     allowed_screen_orientations() const;

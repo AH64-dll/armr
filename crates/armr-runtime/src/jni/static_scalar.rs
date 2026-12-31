@@ -3,6 +3,7 @@
 //! The native guest has no general managed execution or provider backend.
 use super::{
     call_target::{assignable, canonical, type_of},
+    dex_types,
     dispatch::{Call, Reply},
     handles::{GLOBAL_CLASS, LOCAL_CLASS},
     members::Members,
@@ -170,7 +171,10 @@ pub(super) fn checked_arguments<'m>(
             && arg.bits != 0
             && !type_of(call.store, call.locals, call.thread, arg.bits, false)
                 .or_else(|| type_of(call.store, call.locals, call.thread, arg.bits, true))
-                .is_some_and(|ty| assignable(ty, desc))
+                .is_some_and(|ty| {
+                    assignable(ty, desc)
+                        || dex_types::assignability(call.store, call.files, ty, desc) == Some(true)
+                })
         {
             return Err(match class.as_str() {
                 "com/king/usdk/popupwebview/internal/PopupFactory" => {

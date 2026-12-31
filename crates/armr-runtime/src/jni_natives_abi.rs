@@ -152,6 +152,56 @@ extern "C" fn armr_natives_dex_proven(store: &Registry, id: u64, generation: u64
     catch_unwind(|| matches!(store.proof(id, generation), Some(NativeProof::Dex { .. })).into())
         .unwrap_or(0)
 }
+#[repr(C)]
+struct ProvenResolution {
+    pc: u64,
+    declared_static: i32,
+}
+/// Resolve only the selected live generation when its exact descriptor,
+/// explicitly supplied DEX package and proof still match. Only numeric
+/// outputs cross the boundary; no registry span survives this call.
+#[no_mangle]
+unsafe extern "C" fn armr_natives_resolve_proven(
+    store: &Registry,
+    id: u64,
+    generation: u64,
+    descriptor: Descriptor,
+    package: Name,
+    out: *mut ProvenResolution,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            return 0;
+        }
+        // SAFETY: these four native spans are borrowed from the locked JNI
+        // host for this call only; no guest pointer is dereferenced.
+        let views = unsafe {
+            (
+                descriptor.class.bytes(),
+                descriptor.name.bytes(),
+                descriptor.signature.bytes(),
+                package.bytes(),
+            )
+        };
+        let (Some(class), Some(name), Some(signature), Some(package)) = views else {
+            return 0;
+        };
+        let Some((pc, is_static)) =
+            store.resolve_proven(id, generation, class, name, signature, package)
+        else {
+            return 0;
+        };
+        // SAFETY: checked non-null above; caller provides one writable result.
+        unsafe {
+            out.write(ProvenResolution {
+                pc,
+                declared_static: i32::from(is_static),
+            })
+        };
+        1
+    }))
+    .unwrap_or(0)
+}
 #[no_mangle]
 unsafe extern "C" fn armr_natives_remove(store: &mut Registry, class: Name) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {

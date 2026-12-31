@@ -60,6 +60,42 @@ impl Registry {
             .filter(|e| e.generation == generation)
             .map(|e| &e.proof)
     }
+    /// Resolve a live registration only when its exact method descriptor,
+    /// explicit guest package and generation still identify the same
+    /// DEX-proven declaration. Only numeric values are returned so callers
+    /// never retain borrowed registry spans.
+    pub fn resolve_proven(
+        &self,
+        id: u64,
+        generation: u64,
+        class: &[u8],
+        name: &[u8],
+        signature: &[u8],
+        package: &[u8],
+    ) -> Option<(u64, bool)> {
+        if package.is_empty() || package.len() > 1024 {
+            return None;
+        }
+        let entry = self
+            .entries
+            .get(&id)
+            .filter(|entry| entry.generation == generation)?;
+        if !same_class(&entry.class, class)
+            || entry.name.as_bytes() != name
+            || entry.signature.as_bytes() != signature
+        {
+            return None;
+        }
+        let NativeProof::Dex {
+            package: entry_package,
+            is_static,
+        } = &entry.proof
+        else {
+            return None;
+        };
+        (entry_package.as_bytes() == package && entry.pc != 0 && entry.pc % 4 == 0)
+            .then_some((entry.pc, *is_static))
+    }
     pub fn remove(&mut self, class: Option<&[u8]>) {
         // Keep the ID counter across VM resets to invalidate cached handles.
         self.entries
@@ -174,5 +210,140 @@ mod tests {
         assert_eq!(r.resolve(1, 1), Some(4));
         r.commit(b"A", vec![method("m0", 8)]).unwrap();
         assert_eq!(r.resolve(1, 2), Some(8));
+    }
+    #[test]
+    fn proven_resolution_is_generation_and_package_bound() {
+        let mut r = Registry::default();
+        let package = "dev.armr.testgame";
+        let pkg = package.as_bytes();
+        let class = b"Ldev/armr/testgame/OwnedActivity;";
+        let descriptor = "dev/armr/testgame/OwnedActivity";
+        r.commit_with_proof(
+            class,
+            vec![("nativeStaticPing".into(), "(J)J".into(), 0x1000)],
+            vec![NativeProof::Dex {
+                package: package.into(),
+                is_static: true,
+            }],
+        )
+        .unwrap();
+        let (id, generation) = r
+            .find(descriptor.as_bytes(), b"nativeStaticPing", b"(J)J")
+            .unwrap();
+        assert_eq!(
+            r.resolve_proven(
+                id,
+                generation,
+                descriptor.as_bytes(),
+                b"nativeStaticPing",
+                b"(J)J",
+                pkg,
+            ),
+            Some((0x1000, true))
+        );
+        let rejected = |class: &[u8], name: &[u8], signature: &[u8], package: &[u8]| {
+            assert_eq!(
+                r.resolve_proven(id, generation, class, name, signature, package),
+                None
+            );
+        };
+        rejected(
+            b"dev/armr/testgame/Other",
+            b"nativeStaticPing",
+            b"(J)J",
+            pkg,
+        );
+        rejected(descriptor.as_bytes(), b"other", b"(J)J", pkg);
+        rejected(descriptor.as_bytes(), b"nativeStaticPing", b"(I)I", pkg);
+        rejected(
+            descriptor.as_bytes(),
+            b"nativeStaticPing",
+            b"(J)J",
+            b"other.pkg",
+        );
+        rejected(descriptor.as_bytes(), b"nativeStaticPing", b"(J)J", b"");
+        r.commit_with_proof(
+            class,
+            vec![
+                ("nativeStaticPing".into(), "(J)J".into(), 0x1004),
+                ("instancePing".into(), "(I)I".into(), 0x1008),
+            ],
+            vec![
+                NativeProof::Dex {
+                    package: package.into(),
+                    is_static: true,
+                },
+                NativeProof::Dex {
+                    package: package.into(),
+                    is_static: false,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            r.resolve_proven(
+                id,
+                generation,
+                descriptor.as_bytes(),
+                b"nativeStaticPing",
+                b"(J)J",
+                pkg,
+            ),
+            None
+        );
+        let (id, generation) = r
+            .find(descriptor.as_bytes(), b"nativeStaticPing", b"(J)J")
+            .unwrap();
+        assert_eq!(
+            r.resolve_proven(
+                id,
+                generation,
+                descriptor.as_bytes(),
+                b"nativeStaticPing",
+                b"(J)J",
+                pkg,
+            ),
+            Some((0x1004, true))
+        );
+        let (instance_id, instance_generation) = r
+            .find(descriptor.as_bytes(), b"instancePing", b"(I)I")
+            .unwrap();
+        assert_eq!(
+            r.resolve_proven(
+                instance_id,
+                instance_generation,
+                descriptor.as_bytes(),
+                b"instancePing",
+                b"(I)I",
+                pkg,
+            ),
+            Some((0x1008, false))
+        );
+        r.commit(b"Llegacy/Type;", vec![("run".into(), "()V".into(), 0x100c)])
+            .unwrap();
+        let (legacy_id, legacy_generation) = r.find(b"legacy/Type", b"run", b"()V").unwrap();
+        assert_eq!(
+            r.resolve_proven(
+                legacy_id,
+                legacy_generation,
+                b"legacy/Type",
+                b"run",
+                b"()V",
+                pkg,
+            ),
+            None
+        );
+        r.remove(Some(descriptor.as_bytes()));
+        assert_eq!(
+            r.resolve_proven(
+                id,
+                generation,
+                descriptor.as_bytes(),
+                b"nativeStaticPing",
+                b"(J)J",
+                pkg,
+            ),
+            None
+        );
     }
 }

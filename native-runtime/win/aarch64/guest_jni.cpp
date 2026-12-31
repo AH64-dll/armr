@@ -5869,6 +5869,34 @@ bool GuestJni::ResolveRegisteredNativeTarget(RegisteredNativeHandle handle,
     return true;
 }
 
+bool GuestJni::ResolveRegisteredNativeProven(
+    RegisteredNativeHandle handle,
+    std::string_view class_type, std::string_view name,
+    std::string_view signature, std::string_view proof_package,
+    ResolvedRegisteredNative* resolved, std::string* error) const {
+    const std::lock_guard lock(mutex_);
+    if (resolved != nullptr) *resolved = ResolvedRegisteredNative{};
+    ArmrNativeProvenResolution native{};
+    if (resolved == nullptr || handle.id == 0 || handle.generation == 0 ||
+        proof_package.empty() ||
+        !armr_natives_resolve_proven(
+            natives_.get(), handle.id, handle.generation,
+            ArmrNativeDescriptor{JniText(class_type), JniText(name),
+                                 JniText(signature)},
+            JniText(proof_package), &native) ||
+        native.pc == 0 || native.pc % 4 != 0 ||
+        (native.declared_static != 0 && native.declared_static != 1) ||
+        address_space_ == nullptr ||
+        !address_space_->IsElfCodeAddress(native.pc)) {
+        SetError(error,
+                 "proven registered guest JNI native is unavailable or unverified");
+        return false;
+    }
+    resolved->function = native.pc;
+    resolved->declared_static = native.declared_static != 0;
+    return true;
+}
+
 std::optional<std::uint64_t> GuestJni::CurrentEnvironmentAddress() const {
     const std::optional<std::uint64_t> handle =
         thread_state_ != nullptr ? thread_state_->CurrentErrnoAddress()

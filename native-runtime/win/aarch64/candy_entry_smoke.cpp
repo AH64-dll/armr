@@ -164,7 +164,6 @@ bool Dispatch(isomr::Aarch64ProfileRuntime* runtime, std::string_view name,
 
 bool QueueAnalyticsValueRequest(isomr::Aarch64ProfileRuntime* runtime,
                                 std::uint64_t environment,
-                                std::uint64_t activity,
                                 std::string_view key,
                                 std::string* error) {
     constexpr char kClassName[] =
@@ -186,6 +185,9 @@ bool QueueAnalyticsValueRequest(isomr::Aarch64ProfileRuntime* runtime,
         return false;
     }
     std::uint64_t key_reference = 0;
+    // The zero-payload fixture has no APK class hierarchy. Use a declared
+    // platform object here; keep the separate application-facade identity tests.
+    std::uint64_t activity = 0;
     std::uint64_t class_reference = 0;
     auto cleanup = [&] {
         std::string cleanup_error;
@@ -201,9 +203,14 @@ bool QueueAnalyticsValueRequest(isomr::Aarch64ProfileRuntime* runtime,
                 ->jni()
                 .ReleaseCompatibilityLocalReference(key_reference,
                                                      &cleanup_error);
+        if (activity != 0)
+            (void)runtime->bionic()->jni().ReleaseCompatibilityLocalReference(
+                activity, &cleanup_error);
         (void)heap.Release(*scratch, &cleanup_error);
     };
-    if (!heap.Write(*scratch, kClassName, sizeof(kClassName)) ||
+    if (!runtime->bionic()->jni().CreateCompatibilityTypedObjectReference(
+            "Landroid/app/Activity;", &activity, error) ||
+        !heap.Write(*scratch, kClassName, sizeof(kClassName)) ||
         !heap.Write(*scratch + kMethodOffset, kMethodName,
                     sizeof(kMethodName)) ||
         !heap.Write(*scratch + kSignatureOffset, kMethodSignature,
@@ -266,7 +273,6 @@ bool QueueAnalyticsValueRequest(isomr::Aarch64ProfileRuntime* runtime,
 
 bool QueueAgeSignalsRequest(isomr::Aarch64ProfileRuntime* runtime,
                             std::uint64_t environment,
-                            std::uint64_t context,
                             std::uint64_t first_callback_handle,
                             std::uint64_t debug_scenario,
                             std::uint64_t second_callback_handle,
@@ -289,6 +295,9 @@ bool QueueAgeSignalsRequest(isomr::Aarch64ProfileRuntime* runtime,
         *error = "Age Signals request scratch allocation failed";
         return false;
     }
+    // The zero-payload fixture has no APK class hierarchy. Use a declared
+    // platform object here; keep the separate application-facade identity tests.
+    std::uint64_t context = 0;
     std::uint64_t class_reference = 0;
     auto cleanup = [&] {
         std::string cleanup_error;
@@ -299,9 +308,14 @@ bool QueueAgeSignalsRequest(isomr::Aarch64ProfileRuntime* runtime,
             (void)Dispatch(runtime, "__isomr_jni_delete_local_ref",
                            release_arguments, nullptr, &cleanup_error);
         }
+        if (context != 0)
+            (void)runtime->bionic()->jni().ReleaseCompatibilityLocalReference(
+                context, &cleanup_error);
         (void)heap.Release(*scratch, &cleanup_error);
     };
-    if (!heap.Write(*scratch, kClassName, sizeof(kClassName)) ||
+    if (!runtime->bionic()->jni().CreateCompatibilityTypedObjectReference(
+            "Landroid/content/Context;", &context, error) ||
+        !heap.Write(*scratch, kClassName, sizeof(kClassName)) ||
         !heap.Write(*scratch + kMethodOffset, kMethodName,
                     sizeof(kMethodName)) ||
         !heap.Write(*scratch + kSignatureOffset, kMethodSignature,
@@ -948,10 +962,10 @@ int main() {
     constexpr std::uint64_t kAgeSignalsSecondHandle =
         0xfedcba9876543210ULL;
     if (!QueueAnalyticsValueRequest(&runtime, handles.environment,
-                                    handles.activity, kAnalyticsKey, &error) ||
+                                    kAnalyticsKey, &error) ||
         jni.pending_analytics_value_request_count() != 1 ||
         !QueueAgeSignalsRequest(
-            &runtime, handles.environment, handles.activity,
+            &runtime, handles.environment,
             kAgeSignalsFirstHandle, kAgeSignalsDebugScenario,
             kAgeSignalsSecondHandle, &error) ||
         jni.pending_age_signals_request_count() != 1 ||
@@ -1128,7 +1142,7 @@ int main() {
         !CreateHandles(&empty_runtime, &empty_handles, &error) ||
         !QueueAnalyticsValueRequest(
             &empty_runtime, empty_handles.environment,
-            empty_handles.activity, kAnalyticsKey, &error))
+            kAnalyticsKey, &error))
         return Fail("empty-analytics-initialize", error);
     isomr::CandyEntryOptions empty_options = options;
     empty_options.step_count = 1;
@@ -1356,11 +1370,11 @@ int main() {
             isomr::Aarch64CallTelemetryMode::kSvcCategory, &error) ||
         !QueueAnalyticsValueRequest(
             &batch_failure_runtime, batch_failure_handles.environment,
-            batch_failure_handles.activity, kFirstBatchAnalyticsKey,
+            kFirstBatchAnalyticsKey,
             &error) ||
         !QueueAnalyticsValueRequest(
             &batch_failure_runtime, batch_failure_handles.environment,
-            batch_failure_handles.activity, kSecondBatchAnalyticsKey,
+            kSecondBatchAnalyticsKey,
             &error) ||
         batch_failure_runtime.bionic()
                 ->jni()

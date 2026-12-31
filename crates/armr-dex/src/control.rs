@@ -337,6 +337,15 @@ fn arithmetic(op: u8, a: i32, b: i32) -> Result<i32> {
         _ => return Err(unsupported("unsupported integer operation")),
     })
 }
+fn shift(op: u8, a: i32, b: i32) -> Result<i32> {
+    let count = (b & 31) as u32;
+    Ok(match op {
+        0 => a.wrapping_shl(count),
+        1 => a.wrapping_shr(count),
+        2 => ((a as u32) >> count) as i32,
+        _ => return Err(unsupported("unsupported integer shift")),
+    })
+}
 fn compare(cond: u8, a: i32, b: i32) -> bool {
     match cond {
         0 => a == b,
@@ -497,8 +506,18 @@ pub(super) fn step(
             let n = arithmetic(op - 0x90, get(regs, ab & 255)?, get(regs, ab >> 8)?)?;
             put(regs, dst, n)?;
         }
+        0x98..=0x9a => {
+            let bbcc = code[*pos];
+            *pos += 1;
+            let n = shift(op - 0x98, get(regs, bbcc & 255)?, get(regs, bbcc >> 8)?)?;
+            put(regs, dst, n)?;
+        }
         0xb0..=0xb2 | 0xb5..=0xb7 => {
             let n = arithmetic(op - 0xb0, get(regs, a)?, get(regs, b)?)?;
+            put(regs, a, n)?;
+        }
+        0xb8..=0xba => {
+            let n = shift(op - 0xb8, get(regs, a)?, get(regs, b)?)?;
             put(regs, a, n)?;
         }
         0xd8..=0xda | 0xdd..=0xdf => {
@@ -511,6 +530,14 @@ pub(super) fn step(
             } else {
                 arithmetic(op - 0xd8, input, literal)?
             };
+            put(regs, dst, n)?;
+        }
+        0xe0..=0xe2 => {
+            let ab = code[*pos];
+            *pos += 1;
+            let input = get(regs, ab & 255)?;
+            let literal = i32::from((ab >> 8) as i8);
+            let n = shift(op - 0xe0, input, literal)?;
             put(regs, dst, n)?;
         }
         _ => return Ok(false),
@@ -687,6 +714,57 @@ mod tests {
         assert_eq!(arithmetic(0, i32::MAX, 1).unwrap(), i32::MIN);
         assert_eq!(arithmetic(1, i32::MIN, 1).unwrap(), i32::MAX);
         assert_eq!(arithmetic(2, i32::MAX, 2).unwrap(), -2);
+    }
+
+    #[test]
+    fn integer_shifts_mask_counts_and_distinguish_signedness() {
+        assert_eq!(shift(0, 1, 31).unwrap(), i32::MIN);
+        assert_eq!(shift(0, i32::MIN, 1).unwrap(), 0);
+        assert_eq!(shift(1, -8, 1).unwrap(), -4);
+        assert_eq!(shift(1, -8, 33).unwrap(), -4);
+        assert_eq!(shift(1, -1, -1).unwrap(), -1);
+        assert_eq!(shift(2, -1, 1).unwrap(), i32::MAX);
+        assert_eq!(shift(2, -1, 31).unwrap(), 1);
+        assert_eq!(shift(2, -1, 32).unwrap(), -1);
+        assert_eq!(shift(2, i32::MIN, 31).unwrap(), 1);
+        assert!(shift(3, 1, 1).is_err());
+    }
+
+    #[test]
+    fn integer_shift_forms_execute_and_validate_registers() {
+        let mut regs = [Value::Int(0); 4];
+        put(&mut regs, 1, 3).unwrap();
+        put(&mut regs, 0, 33).unwrap();
+        let code = [0x0298u16, 0x0001];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 2).unwrap(), 6);
+
+        let mut regs = [Value::Int(0); 4];
+        put(&mut regs, 1, -1).unwrap();
+        put(&mut regs, 2, 1).unwrap();
+        let code = [0x21bau16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get(&regs, 1).unwrap(), i32::MAX);
+
+        let mut regs = [Value::Int(0); 4];
+        put(&mut regs, 3, i32::MIN).unwrap();
+        let code = [0x03e1u16, 0xff03];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 3).unwrap(), -1);
+
+        let mut regs = [Value::Int(1)];
+        let code = [0x0098u16, 0x0001];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
     }
 }
 
