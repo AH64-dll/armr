@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -54,7 +54,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text() if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text() if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text() if args.variant=="touchboard" else ""),
@@ -136,6 +136,65 @@ public final class LanternActivity extends Activity {
             files["dev/armr/sharedbase/BaseActivity.java"]=base_source
         else:
             files["dev/armr/paperlantern/BaseActivity.java"]=base_source
+        files["dev/armr/paperlantern/LanternActivity.java"]=child_source
+    if args.variant.startswith("inherited-activity-cross-package-fields"):
+        base_source='''package dev.armr.sharedbase;
+import android.app.Activity;
+public class BaseActivity extends Activity {
+    protected int inheritedCount;
+    protected long inheritedSpan;
+    protected BaseActivity() { super(); }
+}
+'''
+        child_source='''package dev.armr.paperlantern;
+import android.os.Bundle;
+import android.util.Log;
+import dev.armr.sharedbase.BaseActivity;
+public final class LanternActivity extends BaseActivity {
+    private int inheritedCount;
+    public LanternActivity() { super(); }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        int rootBefore = this.inheritedCount;
+        int baseBefore = super.inheritedCount;
+        long spanBefore = inheritedSpan;
+        this.inheritedCount = 7;
+        super.inheritedCount = 11;
+        inheritedSpan = 0x100000002L;
+        if (rootBefore == 0 && baseBefore == 0 && spanBefore == 0L
+                && this.inheritedCount == 7 && super.inheritedCount == 11
+                && inheritedSpan == 0x100000002L && super.inheritedSpan == inheritedSpan) {
+            Log.i("INHERITED_FIELDS", "shadow and inherited fields distinct");
+        } else {
+            Log.i("INHERITED_FIELDS", "field check failed");
+        }
+        finish();
+    }
+}
+'''
+        if args.variant.endswith("-side-effect"):
+            base_source=base_source.replace(
+                "    protected int inheritedCount;",
+                '    protected int inheritedCount = android.util.Log.i("INHERITED_FIELDS", "base field initializer");')
+        elif args.variant.endswith("-unsupported"):
+            base_source=base_source.replace(
+                "    protected long inheritedSpan;",
+                "    protected long inheritedSpan;\n    protected float inheritedRatio;")
+            child_source='''package dev.armr.paperlantern;
+import android.os.Bundle;
+import android.util.Log;
+import dev.armr.sharedbase.BaseActivity;
+public final class LanternActivity extends BaseActivity {
+    public LanternActivity() { super(); }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        inheritedRatio = 1.5f;
+        if (inheritedRatio > 0.0f) Log.i("INHERITED_FIELDS", "unsupported field present");
+        finish();
+    }
+}
+'''
+        files["dev/armr/sharedbase/BaseActivity.java"]=base_source
         files["dev/armr/paperlantern/LanternActivity.java"]=child_source
     if args.variant=="split-desk":
         files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text()

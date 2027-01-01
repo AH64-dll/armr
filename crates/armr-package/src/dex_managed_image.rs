@@ -22,8 +22,8 @@ pub struct ManagedBody {
     pub outputs: usize,
     pub insns: Vec<u16>,
 }
-/// Field IDs are local DEX references. Only the declared Activity owns slots;
-/// platform fields have separately modeled access and cannot alias them.
+/// Field IDs are linked DEX references. The declared Activity and one verified
+/// immediate base own distinct instance slots; platform fields cannot alias them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManagedFieldKind {
     Int,
@@ -50,6 +50,11 @@ pub enum ManagedField {
         private: bool,
         final_field: bool,
     },
+    Inherited {
+        slot: usize,
+        kind: ManagedFieldKind,
+        accessible: bool,
+    },
 }
 fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
     use ManagedFieldKind::*;
@@ -63,6 +68,12 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
         "Landroid/view/View;" => View,
         _ => return None,
     })
+}
+fn inherited_instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
+    match instance_kind(descriptor)? {
+        ManagedFieldKind::View => None,
+        kind => Some(kind),
+    }
 }
 fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedField> {
     match (owner, field_name, ty) {
@@ -304,12 +315,11 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
             .any(|p| base_name.starts_with(p))
         || base.is_interface()
         || base.access & !(0x1 | ABSTRACT | 0x1000) != 0
-        || !base.fields.is_empty()
         || !base.interfaces.is_empty()
         || base.methods.len() != 1
     {
         return Err(unsupported(
-            "Activity base must be one linked accessible direct Activity class with only a constructor",
+            "Activity base must be one linked accessible direct Activity class with only fields and a constructor",
         ));
     }
     let ctor = &base.methods[0];
@@ -325,7 +335,100 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
             "Activity base must have one accessible concrete ()V constructor",
         ));
     }
+    if base.fields.len() > 32 {
+        return Err(unsupported("managed Activity exceeds 32 instance fields"));
+    }
+    for field in &base.fields {
+        if field.access & !(0x7 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
+            return Err(unsupported("unsupported Activity base field modifiers"));
+        }
+        if inherited_instance_kind(&field.descriptor).is_none() {
+            return Err(unsupported(
+                "unsupported Activity base field descriptor; supported: I, Z, B, C, S, J",
+            ));
+        }
+    }
     Ok(())
+}
+fn in_same_package(left: &str, right: &str) -> bool {
+    match (left.rsplit_once('/'), right.rsplit_once('/')) {
+        (Some((left_package, _)), Some((right_package, _))) => left_package == right_package,
+        _ => false,
+    }
+}
+fn inherited_field_accessible(child_name: &str, base_name: &str, field: &DexField) -> bool {
+    match field.access & 0x7 {
+        0x1 | 0x4 => true,
+        0x2 => false,
+        0 => in_same_package(child_name, base_name),
+        _ => false,
+    }
+}
+fn resolve_instance_field(
+    root_name: &str,
+    root_fields: &[DexField],
+    base: Option<(&str, &[DexField])>,
+    owner: &str,
+    field_name: &str,
+    ty: &str,
+) -> Result<ManagedField> {
+    if owner == root_name {
+        if let Some((slot, field)) = root_fields
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
+        {
+            return Ok(ManagedField::Own {
+                slot,
+                kind: instance_kind(ty)
+                    .ok_or_else(|| unsupported("unsupported Activity field type"))?,
+                private: field.access & PRIVATE != 0,
+                final_field: field.access & 0x10 != 0,
+            });
+        }
+        let Some((base_name, base_fields)) = base else {
+            return Err(bad(
+                "referenced Activity field has no exact declared member",
+            ));
+        };
+        let (base_slot, field) = base_fields
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
+            .ok_or_else(|| bad("referenced Activity field has no exact declared member"))?;
+        return Ok(ManagedField::Inherited {
+            slot: root_fields.len() + base_slot,
+            kind: inherited_instance_kind(&field.descriptor)
+                .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
+            accessible: inherited_field_accessible(root_name, base_name, field),
+        });
+    }
+    let Some((base_name, base_fields)) = base else {
+        return Ok(ManagedField::Unsupported);
+    };
+    if owner != base_name {
+        return Ok(ManagedField::Unsupported);
+    }
+    let (base_slot, field) = base_fields
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
+        .ok_or_else(|| bad("referenced Activity base field has no exact declared member"))?;
+    Ok(ManagedField::Inherited {
+        slot: root_fields.len() + base_slot,
+        kind: inherited_instance_kind(&field.descriptor)
+            .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
+        accessible: inherited_field_accessible(root_name, base_name, field),
+    })
+}
+fn combined_instance_slots(root: usize, base: usize) -> Result<usize> {
+    let total = root
+        .checked_add(base)
+        .ok_or_else(|| unsupported("managed Activity exceeds 32 instance fields"))?;
+    if total > 32 {
+        return Err(unsupported("managed Activity exceeds 32 instance fields"));
+    }
+    Ok(total)
 }
 fn direct_constructor_receiver(w: u16, third: u16) -> Option<u16> {
     match w as u8 {
@@ -594,6 +697,27 @@ fn managed_program_parts_inner(
             "managed Activity must extend android.app.Activity or one linked accessible Activity base",
         )),
     };
+    let base_fields = activity_base
+        .as_ref()
+        .map(|base| {
+            meta.class(&base.class)
+                .map(|base_class| (base.class.as_str(), base_class.fields.as_slice()))
+                .ok_or_else(|| bad("Activity base definition missing"))
+        })
+        .transpose()?;
+    let combined_slots = combined_instance_slots(
+        class.fields.len(),
+        base_fields.map_or(0, |(_, fields)| fields.len()),
+    )?;
+    let fields = field_refs
+        .into_iter()
+        .map(|(owner, field_name, ty)| {
+            if let Some(field) = platform_field(&owner, &field_name, &ty) {
+                return Ok(field);
+            }
+            resolve_instance_field(name, &class.fields, base_fields, &owner, &field_name, &ty)
+        })
+        .collect::<Result<Vec<_>>>()?;
     // Follow actual instruction boundaries from the manifest Activity. Code in
     // unused classes is never initialized, decoded or sent to the interpreter.
     // For an activated class we deliberately verify ALL its methods, including
@@ -816,33 +940,8 @@ fn managed_program_parts_inner(
         layouts: BTreeMap::new(),
         version: 0,
         explicit_window_theme: None,
-        instance_slots: class.fields.len(),
-        fields: field_refs
-            .into_iter()
-            .map(|(owner, field_name, ty)| {
-                if let Some(field) = platform_field(&owner, &field_name, &ty) {
-                    return Ok(field);
-                }
-                if owner == name {
-                    let (slot, field) = class
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
-                        .ok_or_else(|| {
-                            bad("referenced Activity field has no exact declared member")
-                        })?;
-                    return Ok(ManagedField::Own {
-                        slot,
-                        kind: instance_kind(&ty)
-                            .ok_or_else(|| unsupported("unsupported Activity field type"))?,
-                        private: field.access & PRIVATE != 0,
-                        final_field: field.access & 0x10 != 0,
-                    });
-                }
-                Ok(ManagedField::Unsupported)
-            })
-            .collect::<Result<_>>()?,
+        instance_slots: combined_slots,
+        fields,
         class: name.to_owned(),
         activity_base,
         helpers,
@@ -1158,13 +1257,40 @@ mod activity_base_tests {
         final_base.access |= 0x10;
         assert!(validate_activity_base_class("demo/Main", "demo/Base", &final_base).is_err());
 
-        let mut field = valid.clone();
-        field.fields.push(DexField {
-            name: "x".to_owned(),
-            descriptor: "I".to_owned(),
-            access: 0x1,
-        });
-        assert!(validate_activity_base_class("demo/Main", "demo/Base", &field).is_err());
+        let mut primitive_fields = valid.clone();
+        for (name, descriptor, access) in [
+            ("a", "I", 0x1),
+            ("b", "Z", 0x4),
+            ("c", "B", 0),
+            ("d", "C", PRIVATE),
+            ("e", "S", 0x1001),
+            ("f", "J", 0x4),
+        ] {
+            primitive_fields.fields.push(DexField {
+                name: name.to_owned(),
+                descriptor: descriptor.to_owned(),
+                access,
+            });
+        }
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &primitive_fields).is_ok());
+
+        for (descriptor, access) in [
+            ("Landroid/view/View;", 0x1),
+            ("Ljava/lang/String;", 0x1),
+            ("I", STATIC),
+            ("I", 0x40),
+            ("I", 0x10),
+            ("I", 0x80),
+            ("I", 0x3),
+        ] {
+            let mut bad_field = valid.clone();
+            bad_field.fields.push(DexField {
+                name: "bad".to_owned(),
+                descriptor: descriptor.to_owned(),
+                access,
+            });
+            assert!(validate_activity_base_class("demo/Main", "demo/Base", &bad_field).is_err());
+        }
 
         let mut interface = valid.clone();
         interface.interfaces.push("demo/Marker".to_owned());
@@ -1177,6 +1303,181 @@ mod activity_base_tests {
         let mut wrong_ctor = valid.clone();
         wrong_ctor.methods[0].descriptor = "(I)V".to_owned();
         assert!(validate_activity_base_class("demo/Main", "demo/Base", &wrong_ctor).is_err());
+    }
+
+    #[test]
+    fn combined_instance_slots_include_root_and_base_with_32_cap() {
+        assert_eq!(combined_instance_slots(32, 0).unwrap(), 32);
+        assert_eq!(combined_instance_slots(0, 32).unwrap(), 32);
+        assert_eq!(combined_instance_slots(20, 12).unwrap(), 32);
+        assert!(combined_instance_slots(32, 1).is_err());
+        assert!(combined_instance_slots(0, 33).is_err());
+    }
+
+    #[test]
+    fn inherited_field_resolution_preserves_root_exact_and_base_owner_shadowing() {
+        fn assert_inherited(
+            field: ManagedField,
+            expected_slot: usize,
+            expected_kind: ManagedFieldKind,
+            expected_accessible: bool,
+        ) {
+            match field {
+                ManagedField::Inherited {
+                    slot,
+                    kind,
+                    accessible,
+                } => {
+                    assert_eq!(slot, expected_slot);
+                    assert_eq!(kind, expected_kind);
+                    assert_eq!(accessible, expected_accessible);
+                }
+                other => panic!("expected inherited field, got {other:?}"),
+            }
+        }
+
+        let root_fields = vec![
+            DexField {
+                name: "value".to_owned(),
+                descriptor: "I".to_owned(),
+                access: 0x1,
+            },
+            DexField {
+                name: "secret".to_owned(),
+                descriptor: "I".to_owned(),
+                access: PRIVATE | 0x10,
+            },
+        ];
+        let base_fields = vec![
+            DexField {
+                name: "value".to_owned(),
+                descriptor: "I".to_owned(),
+                access: 0x1,
+            },
+            DexField {
+                name: "value".to_owned(),
+                descriptor: "J".to_owned(),
+                access: 0x1,
+            },
+            DexField {
+                name: "count".to_owned(),
+                descriptor: "J".to_owned(),
+                access: 0x4,
+            },
+            DexField {
+                name: "hidden".to_owned(),
+                descriptor: "I".to_owned(),
+                access: PRIVATE,
+            },
+            DexField {
+                name: "local".to_owned(),
+                descriptor: "S".to_owned(),
+                access: 0,
+            },
+        ];
+        let base = Some(("demo/Base", base_fields.as_slice()));
+
+        match resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "value", "I")
+            .unwrap()
+        {
+            ManagedField::Own {
+                slot,
+                kind,
+                private,
+                final_field,
+            } => {
+                assert_eq!(slot, 0);
+                assert_eq!(kind, ManagedFieldKind::Int);
+                assert!(!private);
+                assert!(!final_field);
+            }
+            other => panic!("expected own field, got {other:?}"),
+        }
+        match resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "secret", "I")
+            .unwrap()
+        {
+            ManagedField::Own {
+                slot,
+                private,
+                final_field,
+                ..
+            } => {
+                assert_eq!(slot, 1);
+                assert!(private);
+                assert!(final_field);
+            }
+            other => panic!("expected own field, got {other:?}"),
+        }
+
+        // Exact descriptor resolves in the root first; a different descriptor falls back to base.
+        assert_inherited(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "value", "J")
+                .unwrap(),
+            root_fields.len() + 1,
+            ManagedFieldKind::Long,
+            true,
+        );
+        // An explicit base owner always resolves the base member, even when root shadows it.
+        assert_inherited(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Base", "value", "I")
+                .unwrap(),
+            root_fields.len(),
+            ManagedFieldKind::Int,
+            true,
+        );
+        assert_inherited(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "count", "J")
+                .unwrap(),
+            root_fields.len() + 2,
+            ManagedFieldKind::Long,
+            true,
+        );
+        assert_inherited(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "hidden", "I")
+                .unwrap(),
+            root_fields.len() + 3,
+            ManagedFieldKind::Int,
+            false,
+        );
+        assert_inherited(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "local", "S")
+                .unwrap(),
+            root_fields.len() + 4,
+            ManagedFieldKind::Short,
+            true,
+        );
+        assert_inherited(
+            resolve_instance_field("other/Main", &root_fields, base, "other/Main", "local", "S")
+                .unwrap(),
+            root_fields.len() + 4,
+            ManagedFieldKind::Short,
+            false,
+        );
+
+        assert!(resolve_instance_field(
+            "demo/Main",
+            &root_fields,
+            base,
+            "demo/Main",
+            "missing",
+            "I"
+        )
+        .is_err());
+        // Explicit base owner does not fall back to a root-only member.
+        assert!(resolve_instance_field(
+            "demo/Main",
+            &root_fields,
+            base,
+            "demo/Base",
+            "secret",
+            "I"
+        )
+        .is_err());
+        assert!(matches!(
+            resolve_instance_field("demo/Main", &root_fields, base, "demo/Util", "value", "I")
+                .unwrap(),
+            ManagedField::Unsupported
+        ));
     }
 
     #[test]

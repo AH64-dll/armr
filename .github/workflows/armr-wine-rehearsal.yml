@@ -28,7 +28,7 @@ jobs:
           from pathlib import Path
           marker = json.loads(Path(".ci/wine-rehearsal").read_text())
           required = {"run", "commit", "sha256", "render_seconds"}
-          assert required <= set(marker) <= required | {"gdi_present", "callback_trace", "import_probe"}
+          assert required <= set(marker) <= required | {"gdi_present", "callback_trace", "import_probe", "callback_timing"}
           mode = marker.get("gdi_present", "default")
           assert mode in ("default", "off")
           marker["gdi_present"] = mode
@@ -39,6 +39,10 @@ jobs:
           assert probe in ("off", "required")
           assert probe == "off" or trace == "on"
           marker["import_probe"] = probe
+          timing = marker.get("callback_timing", "off")
+          assert timing in ("off", "required")
+          assert timing == "off" or trace == "on"
+          marker["callback_timing"] = timing
           assert type(marker["render_seconds"]) is int and 10 <= marker["render_seconds"] <= 120
           assert isinstance(marker["run"], int) and marker["run"] > 0
           assert re.fullmatch(r"[0-9a-f]{40}", marker["commit"])
@@ -66,6 +70,7 @@ jobs:
           GDI_PRESENT: ${{ steps.artifact.outputs.gdi_present }}
           CALLBACK_TRACE: ${{ steps.artifact.outputs.callback_trace }}
           IMPORT_PROBE: ${{ steps.artifact.outputs.import_probe }}
+          CALLBACK_TIMING: ${{ steps.artifact.outputs.callback_timing }}
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/tested-source" "$TESTED_COMMIT"
@@ -73,4 +78,4 @@ jobs:
             --source "$RUNNER_TEMP/tested-source" \
             --zip "$RUNNER_TEMP/windows-artifact/armr-windows-runtime.zip" \
             --sha256 "$ZIP_SHA256" --render-seconds "$RENDER_SECONDS" \
-            --gdi-present "$GDI_PRESENT" --callback-trace "$CALLBACK_TRACE" --import-probe "$IMPORT_PROBE"
+            --gdi-present "$GDI_PRESENT" --callback-trace "$CALLBACK_TRACE" --import-probe "$IMPORT_PROBE" --callback-timing "$CALLBACK_TIMING"

@@ -3,6 +3,7 @@
 // only when every check passed. Runs on Windows and Linux.
 
 #include "host_platform.h"
+#include "native_callback_timing.h"
 
 #include <atomic>
 #include <cstdint>
@@ -59,6 +60,21 @@ int main() {
           "the millisecond tick moves with it");
     Check(host::MonotonicTime100ns(true) >= boot_before,
           "the clock that counts suspend time never goes back");
+    // Exact production watchdog limits; subtraction avoids addition overflow.
+    using namespace isomr::activity_host;
+    Check(!DeadlineReached(100,30099,kCallbackDeadlineMs) && DeadlineReached(100,30100,kCallbackDeadlineMs) &&
+              RemainingMilliseconds(100,30099,kCallbackDeadlineMs)==1 &&
+              !DeadlineReached(100,3099,kCancellationTimeoutMs) && DeadlineReached(100,3100,kCancellationTimeoutMs) &&
+              DeadlineReached(100,99,kCallbackDeadlineMs) && DeadlineReached(100,99,kCancellationTimeoutMs),
+          "callback deadline 30000 ms and cancellation 3000 ms exact boundaries and reversal fail closed");
+    const auto cross_start=host::TickMilliseconds();
+    std::uint64_t cross_sample=0;
+    std::thread clock_probe([&]{cross_sample=host::TickMilliseconds();});
+    clock_probe.join();
+    const auto cross_end=host::TickMilliseconds();
+    Check(cross_start<=cross_sample && cross_sample<=cross_end &&
+              ElapsedMilliseconds(cross_start,cross_end)>=ElapsedMilliseconds(cross_start,cross_sample),
+          "watchdog host tick ordered across actual owner and monitor-like threads");
     // 2020-01-01 in 100 ns units since 1601-01-01.
     Check(host::SystemTime100nsSince1601() > 132223104000000000ULL,
           "wall-clock time is after 2020");

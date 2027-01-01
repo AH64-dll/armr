@@ -77,9 +77,10 @@ def main():
     p.add_argument("--gdi-present", choices=("default", "off"), default="default")
     p.add_argument("--callback-trace", choices=("off", "on"), default="off")
     p.add_argument("--import-probe", choices=("off", "required"), default="off")
+    p.add_argument("--callback-timing", choices=("off", "required"), default="off")
     args = p.parse_args()
-    if args.import_probe == "required" and args.callback_trace != "on":
-        p.error("import probe requires callback trace on")
+    if (args.import_probe == "required" or args.callback_timing == "required") and args.callback_trace != "on":
+        p.error("import probe and shared timing require callback trace on")
     if not 10 <= args.render_seconds <= 120:
         p.error("software Wine render budget must be 10..120 seconds")
     source, archive = args.source.resolve(strict=True), args.zip.resolve(strict=True)
@@ -259,10 +260,15 @@ def main():
                         or sum(int(n) for _, _, n in counted) == 0):
                     raise SystemExit("Successful native run lacked actual import-dispatch receipts")
 
+            if args.callback_timing == "required":
+                from callback_timing_receipts import validate
+                phase_ends, phase_watchdogs = validate(out, [(gen, ms) for gen, _, ms, _ in ends],
+                    [(gen, ms) for gen, ms, _ in watchdog], native_rc == 0)
+                print(f"ARMR_WINE_CALLBACK_TIMING ends={len(phase_ends)} watchdog_samples={phase_watchdogs!r}", flush=True)
             if native_rc == 0 and (begins != [(gen, offset) for gen, offset, _, _ in ends]
                                   or watchdog or any(outcome != "ok" for _, _, _, outcome in ends)):
                 raise SystemExit("Successful native game did not have matched clean callback receipts")
-        elif begins or ends or watchdog:
+        elif begins or ends or watchdog or "ARMR_NATIVE_CALLBACK_TIMING event=" in out:
             raise SystemExit("Disabled native callback trace unexpectedly emitted receipts")
         if native_rc != 0:
             raise SystemExit(f"Wine native-game failed (exit {native_rc}); no video pass")

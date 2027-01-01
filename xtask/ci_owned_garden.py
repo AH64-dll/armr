@@ -68,8 +68,10 @@ def exercise(cli, build, tmp, automated, callback_trace=False):
             raise RuntimeError("Native callback trace observed no real import dispatch")
         if "ARMR_NATIVE_CALLBACK event=watchdog" in trace_text:
             raise RuntimeError("Native callback trace observed unexpected watchdog")
-        print(f"Actual native callback trace verified {len(begins)} matched successful callbacks")
-    elif "ARMR_NATIVE_CALLBACK event=" in trace_text:
+        from callback_timing_receipts import validate
+        validate(trace_text, [(gen, ms) for gen, _, ms, _, _ in ends], [], True)
+        print(f"Actual native callback trace verified {len(begins)} matched successful callbacks and ordered shared-clock timings")
+    elif "ARMR_NATIVE_CALLBACK event=" in trace_text or "ARMR_NATIVE_CALLBACK_TIMING event=" in trace_text:
         raise RuntimeError("Disabled native callback tracing unexpectedly emitted diagnostics")
     raw = frame.read_bytes()
     if len(raw) < 54 or raw[:2] != b"BM":

@@ -1,0 +1,322 @@
+{
+  "scope": "Actual unchanged raylib Android Waving Cubes; exact EI.54 native Linux archive; same imported source APK, 8s render window, software llvmpipe; existing modes only, not new optimization or hardware FPS. Instrumented runs separate, inclusive SVC wall time is not CPU attribution; top six rows per qualifying completed call, threshold 256. Guest worker wall residual includes all non-SVC work/scheduling. No perf sampling privilege claim.",
+  "commit": "f9737f6fa0453bbb87a991375e2d4911aa9b48a1",
+  "host_sha256": "ce58c7efa98e349c8ae5d941514e4cb345e0473592d82f443f05e2812db1fd0f",
+  "cli_sha256": "75ee34f7eabd008e762d9d06e2dbefe30b5e0645366ef95c3ad7648c4f4d591d",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "lua_sha256": "5168c9cbd4caeb9d6a5220f8db2f9a97feef11d2cad649f10eff4b3dfc0a3981",
+  "host_cpu": "AMD EPYC 9V74 80-Core Processor",
+  "settings": {
+    "ARMR_AUDIO": "0",
+    "SDL_VIDEODRIVER": "offscreen",
+    "LIBGL_ALWAYS_SOFTWARE": "1",
+    "ISOMR_ALLOW_SOFTWARE_GLES": "1",
+    "LP_NUM_THREADS": "2",
+    "ARMR_STARTUP_TIMING": "1",
+    "ARMR_REPORT_MEMORY_PATH": "1"
+  },
+  "rows": [
+    {
+      "group": "warmup",
+      "mode": "direct",
+      "wall_s": 9.1173,
+      "child_cpu_s": 9.797,
+      "exit": 0,
+      "ready": true,
+      "frames": 33,
+      "worker_swaps": 33,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 962217,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": "warmup",
+      "mode": "checked",
+      "wall_s": 9.0625,
+      "child_cpu_s": 9.3404,
+      "exit": 0,
+      "ready": true,
+      "frames": 18,
+      "worker_swaps": 18,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 834613,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 1,
+      "mode": "direct",
+      "wall_s": 8.7391,
+      "child_cpu_s": 9.3475,
+      "exit": 0,
+      "ready": true,
+      "frames": 35,
+      "worker_swaps": 35,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 655719,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 1,
+      "mode": "checked",
+      "wall_s": 9.0561,
+      "child_cpu_s": 9.5875,
+      "exit": 0,
+      "ready": true,
+      "frames": 20,
+      "worker_swaps": 20,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 798414,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 2,
+      "mode": "checked",
+      "wall_s": 8.7633,
+      "child_cpu_s": 9.1193,
+      "exit": 0,
+      "ready": true,
+      "frames": 20,
+      "worker_swaps": 20,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 714453,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 2,
+      "mode": "direct",
+      "wall_s": 8.6801,
+      "child_cpu_s": 9.3638,
+      "exit": 0,
+      "ready": true,
+      "frames": 38,
+      "worker_swaps": 38,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 483461,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 3,
+      "mode": "direct",
+      "wall_s": 8.7697,
+      "child_cpu_s": 9.4782,
+      "exit": 0,
+      "ready": true,
+      "frames": 35,
+      "worker_swaps": 35,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 692318,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 3,
+      "mode": "checked",
+      "wall_s": 9.0224,
+      "child_cpu_s": 9.4331,
+      "exit": 0,
+      "ready": true,
+      "frames": 20,
+      "worker_swaps": 20,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 805123,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 4,
+      "mode": "checked",
+      "wall_s": 8.9628,
+      "child_cpu_s": 9.3736,
+      "exit": 0,
+      "ready": true,
+      "frames": 22,
+      "worker_swaps": 22,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 774856,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 4,
+      "mode": "direct",
+      "wall_s": 8.7242,
+      "child_cpu_s": 9.4706,
+      "exit": 0,
+      "ready": true,
+      "frames": 34,
+      "worker_swaps": 34,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 593189,
+      "native_shutdown_pass": true
+    }
+  ],
+  "summary": {
+    "direct": {
+      "median_frames": 35.0,
+      "median_cpu_per_frame": 0.2689385714285714,
+      "median_first_swap_us": 624454.0
+    },
+    "checked": {
+      "median_frames": 20.0,
+      "median_cpu_per_frame": 0.46381000000000006,
+      "median_first_swap_us": 786635.0
+    }
+  },
+  "separate_import_diagnostics": [
+    {
+      "mode": "direct",
+      "frames": 34,
+      "worker_swaps": 34,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 1207601,
+      "native_shutdown_pass": true,
+      "total_calls": 480181,
+      "total_svc_ms": 1530.179,
+      "total_wall_ms": 8799.139,
+      "top": [
+        {
+          "rank": 1,
+          "name": "glDrawArrays",
+          "calls": 544,
+          "inclusive_ms": 374.933,
+          "max_ms": 87.747
+        },
+        {
+          "rank": 2,
+          "name": "ALooper_pollOnce",
+          "calls": 384,
+          "inclusive_ms": 366.935,
+          "max_ms": 348.133
+        },
+        {
+          "rank": 3,
+          "name": "eglSwapBuffers",
+          "calls": 34,
+          "inclusive_ms": 363.623,
+          "max_ms": 75.633
+        },
+        {
+          "rank": 4,
+          "name": "sinf",
+          "calls": 114750,
+          "inclusive_ms": 77.346,
+          "max_ms": 5.438
+        },
+        {
+          "rank": 5,
+          "name": "fmodf",
+          "calls": 344250,
+          "inclusive_ms": 69.74,
+          "max_ms": 2.654
+        },
+        {
+          "rank": 6,
+          "name": "glBufferSubData",
+          "calls": 2176,
+          "inclusive_ms": 49.276,
+          "max_ms": 2.001
+        }
+      ]
+    },
+    {
+      "mode": "checked",
+      "frames": 18,
+      "worker_swaps": 18,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 792580,
+      "native_shutdown_pass": true,
+      "total_calls": 258784,
+      "total_svc_ms": 940.382,
+      "total_wall_ms": 8567.62,
+      "top": [
+        {
+          "rank": 1,
+          "name": "ALooper_pollOnce",
+          "calls": 667,
+          "inclusive_ms": 368.127,
+          "max_ms": 348.976
+        },
+        {
+          "rank": 2,
+          "name": "eglSwapBuffers",
+          "calls": 18,
+          "inclusive_ms": 204.322,
+          "max_ms": 39.828
+        },
+        {
+          "rank": 3,
+          "name": "glDrawArrays",
+          "calls": 288,
+          "inclusive_ms": 162.569,
+          "max_ms": 10.572
+        },
+        {
+          "rank": 4,
+          "name": "sinf",
+          "calls": 60750,
+          "inclusive_ms": 48.242,
+          "max_ms": 3.959
+        },
+        {
+          "rank": 5,
+          "name": "fmodf",
+          "calls": 182250,
+          "inclusive_ms": 46.132,
+          "max_ms": 3.36
+        },
+        {
+          "rank": 6,
+          "name": "glBufferSubData",
+          "calls": 1152,
+          "inclusive_ms": 23.602,
+          "max_ms": 2.799
+        }
+      ]
+    }
+  ]
+}

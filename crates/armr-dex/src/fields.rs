@@ -69,6 +69,30 @@ pub(super) fn admit(
                 return Err(invalid("final Activity field write outside constructor"));
             }
         }
+        ManagedField::Inherited {
+            kind, accessible, ..
+        } => {
+            if !accessible {
+                return Err(invalid("inaccessible inherited Activity field"));
+            }
+            if body.owner != p.class {
+                return Err(invalid(
+                    "inherited Activity field used outside root Activity body",
+                ));
+            }
+            let get = match kind {
+                K::Int => 0x52,
+                K::Long => 0x53,
+                K::View => return Err(unsupported("inherited View field is not modeled")),
+                K::Boolean => 0x55,
+                K::Byte => 0x56,
+                K::Char => 0x57,
+                K::Short => 0x58,
+            };
+            if op != get + if put { 7 } else { 0 } {
+                return Err(invalid("field opcode does not match declared descriptor"));
+            }
+        }
         _ => return Err(unsupported("unmodeled or read-only instance field")),
     }
     Ok(f)
@@ -88,7 +112,7 @@ pub(super) fn step(
         .get(usize::from(w >> 12))
         .copied()
         .ok_or_else(|| invalid("invalid field receiver register"))?;
-    if let ManagedField::Own { slot, kind, .. } = f {
+    if let ManagedField::Own { slot, kind, .. } | ManagedField::Inherited { slot, kind, .. } = f {
         if obj != Value::Activity {
             return Err(unsupported("instance field receiver is not this Activity"));
         }

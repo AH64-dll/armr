@@ -1795,6 +1795,36 @@ mod transparent_base_tests {
     }
 
     #[test]
+    fn inherited_instance_field_preflight_checks_owner_access_and_opcode() {
+        use armr_package::{ManagedField, ManagedFieldKind};
+        let mut p = program(Some("test/Middle"), false);
+        p.instance_slots = 1;
+        p.fields = vec![ManagedField::Inherited {
+            slot: 0,
+            kind: ManagedFieldKind::Long,
+            accessible: true,
+        }];
+        assert!(super::fields::admit(&p, &p.on_create, 0x53, 0).is_ok());
+        assert!(super::fields::admit(&p, &p.on_create, 0x5a, 0).is_ok());
+        assert!(super::fields::admit(&p, &p.on_create, 0x52, 0).is_err());
+        let mut foreign = body(1, 1, 0, vec![0x000e]);
+        foreign.owner = "test/Helper".into();
+        assert!(super::fields::admit(&p, &foreign, 0x53, 0).is_err());
+        p.fields[0] = ManagedField::Inherited {
+            slot: 0,
+            kind: ManagedFieldKind::Long,
+            accessible: false,
+        };
+        assert!(super::fields::admit(&p, &p.on_create, 0x53, 0).is_err());
+        p.fields[0] = ManagedField::Inherited {
+            slot: 0,
+            kind: ManagedFieldKind::View,
+            accessible: true,
+        };
+        assert!(super::fields::admit(&p, &p.on_create, 0x54, 0).is_err());
+    }
+
+    #[test]
     fn primitive_native_requires_adjacent_wide_pair_and_exact_types() {
         let signature = armr_package::StaticPrimitiveSignature {
             params: vec![

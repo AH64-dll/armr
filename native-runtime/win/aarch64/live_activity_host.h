@@ -9,6 +9,7 @@
 #include "armr_frame_timing.h"
 #include "host_platform.h"
 #include "native_import_probe.h"
+#include "native_callback_timing.h"
 
 #include <algorithm>
 #include <array>
@@ -39,7 +40,6 @@ inline void CancelActivityProcess(BionicRuntime& b) noexcept {
 // cannot interrupt a blocked native import. Monitor the actual completed
 // worker failure and a bounded callback deadline, request cooperative
 // process exit first, and keep the isolated game child from hanging forever.
-using CallbackTraceClock = std::chrono::steady_clock;
 inline bool CallbackTraceEnabled() noexcept {
     static const bool enabled = [] {
         try {return host::Env("ARMR_NATIVE_CALLBACK_TRACE")=="1";}
@@ -50,10 +50,6 @@ inline bool CallbackTraceEnabled() noexcept {
 inline std::mutex& CallbackTraceMutex() {
     static std::mutex mutex;
     return mutex;
-}
-inline std::int64_t CallbackTraceElapsedMs(CallbackTraceClock::time_point start) noexcept {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        CallbackTraceClock::now()-start).count();
 }
 inline void TraceCallbackBegin(std::uint64_t generation,std::uint64_t module_offset) noexcept {
     if(!CallbackTraceEnabled())return;
@@ -66,21 +62,28 @@ inline void TraceCallbackBegin(std::uint64_t generation,std::uint64_t module_off
     } catch(...) {}
 }
 inline void TraceCallbackEnd(std::uint64_t generation,std::uint64_t module_offset,
-                             std::int64_t elapsed_ms,const char* result,
-                             std::uint64_t imports_seen) noexcept {
+                             std::uint64_t started_ms,std::uint64_t guest_started_ms,
+                             std::uint64_t guest_ended_ms,std::uint64_t ended_ms,
+                             const char* result,std::uint64_t imports_seen) noexcept {
     if(!CallbackTraceEnabled())return;
     try {
         const std::lock_guard lock(CallbackTraceMutex());
         std::fprintf(stderr,"ARMR_NATIVE_CALLBACK event=end gen=%llu module_offset=0x%llx elapsed_ms=%lld result=%s imports_seen=%llu\n",
             static_cast<unsigned long long>(generation),
             static_cast<unsigned long long>(module_offset),
-            static_cast<long long>(elapsed_ms),result,
+            static_cast<long long>(ElapsedMilliseconds(started_ms,ended_ms)),result,
             static_cast<unsigned long long>(imports_seen));
+        std::fprintf(stderr,"ARMR_NATIVE_CALLBACK_TIMING event=end gen=%llu start_tick_ms=%llu guest_start_tick_ms=%llu guest_end_tick_ms=%llu end_tick_ms=%llu clock_ordered=%u\n",
+            static_cast<unsigned long long>(generation),static_cast<unsigned long long>(started_ms),
+            static_cast<unsigned long long>(guest_started_ms),static_cast<unsigned long long>(guest_ended_ms),
+            static_cast<unsigned long long>(ended_ms),
+            static_cast<unsigned>(started_ms<=guest_started_ms && guest_started_ms<=guest_ended_ms && guest_ended_ms<=ended_ms));
         std::fflush(stderr);
     } catch(...) {}
 }
 inline void TraceWatchdog(const Aarch64ImportRegistry& imports,std::uint64_t generation,
-                          std::int64_t elapsed_ms,const char* reason,std::uint32_t sampled) noexcept {
+                          std::int64_t elapsed_ms,const char* reason,std::uint32_t sampled,
+                          std::uint64_t started_ms,std::uint64_t sampled_ms) noexcept {
     if(!CallbackTraceEnabled())return;
     try {
         const char* kind="none";
@@ -102,11 +105,18 @@ inline void TraceWatchdog(const Aarch64ImportRegistry& imports,std::uint64_t gen
             std::fprintf(stderr,"ARMR_NATIVE_CALLBACK event=watchdog gen=%llu elapsed_ms=%lld reason=%s in_flight=%s\n",
                 static_cast<unsigned long long>(generation),
                 static_cast<long long>(elapsed_ms),reason,kind);
+        std::fprintf(stderr,"ARMR_NATIVE_CALLBACK_TIMING event=watchdog gen=%llu start_tick_ms=%llu sampled_tick_ms=%llu clock_ordered=%u\n",
+            static_cast<unsigned long long>(generation),static_cast<unsigned long long>(started_ms),
+            static_cast<unsigned long long>(sampled_ms),static_cast<unsigned>(sampled_ms>=started_ms));
         std::fflush(stderr);
     } catch(...) {}
 }
 class ActivityWatch {
 public:
+    struct StartTicket {
+        std::uint64_t generation=0;
+        std::uint64_t started_tick_ms=0;
+    };
     explicit ActivityWatch(BionicRuntime& b) : b_(b), monitor_([this]{monitor();}) {}
     ActivityWatch(const ActivityWatch&)=delete;
     ActivityWatch& operator=(const ActivityWatch&)=delete;
@@ -115,9 +125,14 @@ public:
         changed_.notify_all();
         if(monitor_.joinable())monitor_.join();
     }
-    bool begin(std::string* error) {
+    bool begin(std::string* error,StartTicket* ticket) {
         const std::lock_guard lock(mutex_);
+        if(ticket)*ticket=StartTicket{};
         if(failed_) {if(error)*error=failure_;return false;}
+        if(active_ || stopping_ || !ticket || generation_==(std::numeric_limits<std::uint64_t>::max)()) {
+            if(error)*error="native Activity overlapping or invalid callback generation";
+            return false;
+        }
         if(b_.threads().process_exit_requested()) {
             if(error)*error="native Activity guest process exit requested code="+
                 std::to_string(b_.threads().process_exit_code());
@@ -126,31 +141,31 @@ public:
         if(!b_.threads().CheckCompletedWorkerFailure(error))return false;
         active_=true;
         ++generation_;
-        started_=Clock::now();
-        deadline_=started_+std::chrono::seconds(30);
+        const auto started_ms=host::TickMilliseconds();
+        started_tick_ms_=started_ms;
+        *ticket={generation_,started_ms};
         changed_.notify_all();
         return true;
     }
-    std::uint64_t generation() {
+    bool end(StartTicket ticket,std::string* error,std::uint64_t* ended_ms) {
         const std::lock_guard lock(mutex_);
-        return generation_;
-    }
-    bool end(std::string* error) {
-        const std::lock_guard lock(mutex_);
+        if(ended_ms)*ended_ms=host::TickMilliseconds();
+        if(!active_ || generation_!=ticket.generation || started_tick_ms_!=ticket.started_tick_ms) {
+            if(error)*error="native Activity stale callback completion";
+            return false;
+        }
         active_=false;
         changed_.notify_all();
         if(failed_) {if(error)*error=failure_;return false;}
         return true;
     }
 private:
-    using Clock=std::chrono::steady_clock;
     BionicRuntime& b_;
     std::mutex mutex_;
     std::condition_variable changed_;
     bool stopping_=false,active_=false,failed_=false;
     std::uint64_t generation_=0;
-    Clock::time_point started_{};
-    Clock::time_point deadline_{};
+    std::uint64_t started_tick_ms_=0;
     std::string failure_;
     std::thread monitor_;
     void monitor() {
@@ -167,29 +182,43 @@ private:
                 const int exit_code=b_.threads().process_exit_code();
                 lock.lock();
                 if(stopping_ || !active_ || generation_!=generation)break;
-                const auto now=Clock::now();
-                if(process_exit || !healthy || now>=deadline_) {
+                const auto now_ms=host::TickMilliseconds();
+                const bool clock_reversed=now_ms<started_tick_ms_;
+                if(process_exit || !healthy || DeadlineReached(started_tick_ms_,now_ms,kCallbackDeadlineMs)) {
                     failed_=true;
-                    const char* trace_reason=process_exit?"process-exit":!healthy?"worker-failure":"deadline";
+                    const char* trace_reason=process_exit?"process-exit":!healthy?"worker-failure":
+                        clock_reversed?"clock-reversed":"deadline";
                     if(process_exit)failure_="native Activity guest process exit requested code="+std::to_string(exit_code);
                     else if(!healthy)failure_="native Activity guest worker failed: "+worker_error;
+                    else if(clock_reversed)failure_="native Activity callback monotonic clock reversed";
                     else failure_="native Activity callback wall-clock deadline exceeded";
-                    const auto elapsed_ms=std::chrono::duration_cast<std::chrono::milliseconds>(now-started_).count();
+                    const auto elapsed_ms=ElapsedMilliseconds(started_tick_ms_,now_ms);
                     const auto sampled=CallbackTraceEnabled()?native_import_probe::SampleEncoded():native_import_probe::kNoImport;
+                    const auto started_ms=started_tick_ms_;
                     lock.unlock();
-                    TraceWatchdog(b_.imports(),generation,elapsed_ms,trace_reason,sampled);
+                    TraceWatchdog(b_.imports(),generation,elapsed_ms,trace_reason,sampled,started_ms,now_ms);
+                    // The failure was latched for this exact active generation while locked.
+                    // Never hold the watch mutex while waking guest runtime locks.
                     CancelActivityProcess(b_);
+                    const auto cancel_start_ms=host::TickMilliseconds();
                     lock.lock();
-                    const bool returned=changed_.wait_for(lock,std::chrono::seconds(3),
-                        [&]{return stopping_ || !active_ || generation_!=generation;});
-                    if(!returned) {
-                        std::fprintf(stderr,"ARMR_NATIVE_ACTIVITY failure=callback-cancellation-timeout\n");
-                        std::fflush(nullptr);
-                        std::_Exit(8); // isolated native game child, never success
+                    while(!stopping_ && active_ && generation_==generation) {
+                        const auto cancel_now_ms=host::TickMilliseconds();
+                        if(DeadlineReached(cancel_start_ms,cancel_now_ms,kCancellationTimeoutMs)) {
+                            std::fprintf(stderr,"ARMR_NATIVE_ACTIVITY failure=callback-cancellation-timeout\n");
+                            std::fflush(nullptr);
+                            std::_Exit(8); // isolated native game child, never success
+                        }
+                        const auto remaining_ms=RemainingMilliseconds(cancel_start_ms,cancel_now_ms,kCancellationTimeoutMs);
+                        changed_.wait_for(lock,std::chrono::milliseconds(
+                            std::min<std::uint64_t>(remaining_ms,10)));
                     }
                     break;
                 }
-                changed_.wait_for(lock,std::chrono::milliseconds(10));
+                const auto wait_now_ms=host::TickMilliseconds();
+                const auto wait_ms=RemainingMilliseconds(started_tick_ms_,wait_now_ms,kCallbackDeadlineMs);
+                changed_.wait_for(lock,std::chrono::milliseconds(
+                    std::min<std::uint64_t>(wait_ms,10)));
             }
         }
     }
@@ -227,27 +256,36 @@ inline int Invoke(void* raw, std::uint64_t pc, const std::uint64_t* data,
             return 0;
         std::array<std::uint64_t,8> args{};
         std::copy_n(data,size,args.begin());
-        if(!ctx->watch->begin(&ctx->detail))return 0;
+        ActivityWatch::StartTicket start{};
+        if(!ctx->watch->begin(&ctx->detail,&start))return 0;
         const bool trace=CallbackTraceEnabled();
-        const auto trace_generation=trace?ctx->watch->generation():std::uint64_t{0};
-        const auto trace_start=trace?CallbackTraceClock::now():CallbackTraceClock::time_point{};
-        if(trace)TraceCallbackBegin(trace_generation,pc-module_base);
+        if(trace)TraceCallbackBegin(start.generation,pc-module_base);
         bool ok=false;
         std::uint64_t imports_seen=0;
+        std::uint64_t guest_started_ms=start.started_tick_ms,guest_ended_ms=start.started_tick_ms;
         try {
             native_import_probe::OwnerScope probe(trace);
-            try {ok=ctx->runtime->Call(pc,args,out,&ctx->detail);}
-            catch(...) {imports_seen=probe.imports_seen();throw;}
+            try {
+                if(trace)guest_started_ms=host::TickMilliseconds();
+                ok=ctx->runtime->Call(pc,args,out,&ctx->detail);
+                if(trace)guest_ended_ms=host::TickMilliseconds();
+            } catch(...) {
+                if(trace)guest_ended_ms=host::TickMilliseconds();
+                imports_seen=probe.imports_seen();
+                throw;
+            }
             imports_seen=probe.imports_seen();
         } catch(...) {
-            const auto elapsed_ms=trace?CallbackTraceElapsedMs(trace_start):std::int64_t{0};
-            ctx->watch->end(nullptr);
-            if(trace)TraceCallbackEnd(trace_generation,pc-module_base,elapsed_ms,"threw",imports_seen);
+            std::uint64_t ended_ms=0;
+            ctx->watch->end(start,nullptr,trace?&ended_ms:nullptr);
+            if(trace)TraceCallbackEnd(start.generation,pc-module_base,start.started_tick_ms,
+                guest_started_ms,guest_ended_ms,ended_ms,"threw",imports_seen);
             throw;
         }
-        const auto elapsed_ms=trace?CallbackTraceElapsedMs(trace_start):std::int64_t{0};
-        const bool callback_healthy=ctx->watch->end(&ctx->detail);
-        if(trace)TraceCallbackEnd(trace_generation,pc-module_base,elapsed_ms,!callback_healthy?"watchdog":ok?"ok":"failed",imports_seen);
+        std::uint64_t ended_ms=0;
+        const bool callback_healthy=ctx->watch->end(start,&ctx->detail,trace?&ended_ms:nullptr);
+        if(trace)TraceCallbackEnd(start.generation,pc-module_base,start.started_tick_ms,
+            guest_started_ms,guest_ended_ms,ended_ms,!callback_healthy?"watchdog":ok?"ok":"failed",imports_seen);
         if(bionic->threads().process_exit_requested()) {
             // Never resume guest code or pop JNI scopes after a process exit.
             // Rust accepts this distinct outcome only during final onDestroy.
