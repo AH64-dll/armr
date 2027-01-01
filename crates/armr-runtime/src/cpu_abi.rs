@@ -320,6 +320,176 @@ unsafe extern "C" fn armr_cpu_write(
     .unwrap_or(0)
 }
 
+// Separate opt-in ABI, one transfer, exclusive per-session 80-byte cache.
+// Never reinterpret the original 40-byte legacy cache as a pair.
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_read_pair(
+    heap: &Heap,
+    graph: &std::sync::RwLock<crate::elf::Graph>,
+    a: u64,
+    dst: *mut u8,
+    len: usize,
+    pair: *mut crate::heap::CachePair,
+    ways: u32,
+    stats: *mut crate::heap::CachePairStats,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if dst.is_null() || len == 0 || len > 16 || !matches!(ways, 1 | 2) {
+            return 0;
+        }
+        // SAFETY: same disjoint caller-owned register memory and exclusive
+        // cache contract as armr_cpu_read. Stats are optional and disjoint.
+        unsafe {
+            let Some(pair) = pair.as_mut() else {
+                return 0;
+            };
+            cpu::memory::read_pair(
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts_mut(dst, len),
+                pair,
+                ways,
+                stats.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_write_pair(
+    heap: &Heap,
+    graph: &std::sync::RwLock<crate::elf::Graph>,
+    a: u64,
+    src: *const u8,
+    len: usize,
+    pair: *mut crate::heap::CachePair,
+    ways: u32,
+    stats: *mut crate::heap::CachePairStats,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if src.is_null() || len == 0 || len > 16 || !matches!(ways, 1 | 2) {
+            return 0;
+        }
+        // SAFETY: one readable register, an exclusive cache and optional stats.
+        unsafe {
+            let Some(pair) = pair.as_mut() else {
+                return 0;
+            };
+            cpu::memory::write_pair(
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts(src, len),
+                pair,
+                ways,
+                stats.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[test]
+fn cache_pair_abi_guards_ways_pointer_and_size() {
+    let heap = Heap::new(0x10000, 8192, [0; 3]).unwrap();
+    let graph = std::sync::RwLock::new(crate::elf::Graph::default());
+    let a = heap.write().alloc(64, 16, crate::heap::Kind::Normal, 0);
+    let mut pair = crate::heap::CachePair::default();
+    let mut stats = crate::heap::CachePairStats::default();
+    let mut out = [5u8; 16];
+    // SAFETY: all nonnull pointers are live and disjoint; invalid calls
+    // intentionally present nulls or out-of-contract lengths rejected first.
+    unsafe {
+        for ways in [0, 3] {
+            assert_eq!(
+                armr_cpu_read_pair(
+                    &heap,
+                    &graph,
+                    a,
+                    out.as_mut_ptr(),
+                    1,
+                    &mut pair,
+                    ways,
+                    &mut stats
+                ),
+                0
+            );
+        }
+        assert_eq!(
+            armr_cpu_read_pair(
+                &heap,
+                &graph,
+                a,
+                std::ptr::null_mut(),
+                1,
+                &mut pair,
+                2,
+                &mut stats
+            ),
+            0
+        );
+        assert_eq!(
+            armr_cpu_read_pair(
+                &heap,
+                &graph,
+                a,
+                out.as_mut_ptr(),
+                17,
+                &mut pair,
+                2,
+                &mut stats
+            ),
+            0
+        );
+        assert_eq!(
+            armr_cpu_read_pair(
+                &heap,
+                &graph,
+                a,
+                out.as_mut_ptr(),
+                0,
+                &mut pair,
+                2,
+                &mut stats
+            ),
+            0
+        );
+        assert_eq!(
+            armr_cpu_write_pair(
+                &heap,
+                &graph,
+                a,
+                out.as_ptr(),
+                1,
+                std::ptr::null_mut(),
+                2,
+                &mut stats
+            ),
+            0
+        );
+        assert_eq!(out, [5u8; 16]);
+        assert_eq!(
+            armr_cpu_write_pair(&heap, &graph, a, out.as_ptr(), 16, &mut pair, 2, &mut stats),
+            1
+        );
+        assert_eq!(
+            armr_cpu_write_pair(
+                &heap,
+                &graph,
+                a + 1,
+                out.as_ptr(),
+                1,
+                &mut pair,
+                2,
+                &mut stats
+            ),
+            2
+        );
+        assert_eq!(stats.primary_hits, 1);
+    }
+}
+
 type Dispose = unsafe extern "C" fn(*mut c_void);
 struct NativeSession(std::ptr::NonNull<c_void>, Dispose);
 // SAFETY: the session is an owning native shared_ptr. Destruction can

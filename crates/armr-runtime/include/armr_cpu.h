@@ -85,6 +85,10 @@ uint32_t armr_cpu_fast_read(ArmrSessionMapping*,const ArmrHeap*,const ArmrGraph*
 uint32_t armr_cpu_fast_write(ArmrSessionMapping*,const ArmrHeap*,const ArmrGraph*,uint64_t,const void*,size_t,ArmrHeapCache*);
 uint32_t armr_cpu_read(const ArmrHeap*, const ArmrGraph*, uint64_t, void*, size_t, ArmrHeapCache*, uint64_t*);
 uint32_t armr_cpu_write(const ArmrHeap*, const ArmrGraph*, uint64_t, const void*, size_t, ArmrHeapCache*);
+/* Opt-in single checked transfer, ways is exactly one or two. Stats may be
+ * null; otherwise exclusive lifetime validation outcomes, not transfer data. */
+uint32_t armr_cpu_read_pair(const ArmrHeap*, const ArmrGraph*, uint64_t, void*, size_t, ArmrHeapCachePair*, uint32_t, ArmrHeapCachePairStats*);
+uint32_t armr_cpu_write_pair(const ArmrHeap*, const ArmrGraph*, uint64_t, const void*, size_t, ArmrHeapCachePair*, uint32_t, ArmrHeapCachePairStats*);
 int armr_cpu_clear(const ArmrHeap*, uint64_t, uint64_t);
 uint8_t armr_cpu_category(const char*, size_t, uint64_t, uint64_t);
 

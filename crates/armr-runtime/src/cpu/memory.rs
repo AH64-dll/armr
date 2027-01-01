@@ -1,7 +1,7 @@
 //! Data accesses from Dynarmic. Instruction fetch never uses these zero pages.
 use crate::{
     elf::{Graph, SessionMapping},
-    heap::{Cache, Heap, WritePolicy},
+    heap::{Cache, CachePair, CachePairStats, Heap, WritePolicy},
 };
 use std::sync::RwLock;
 const TERMINAL: u64 = 0x7fff_ffff_f000;
@@ -139,6 +139,96 @@ pub fn write(
     } else {
         direct_write(graph, a, bytes)
     }
+}
+
+// Pair cache is a single transfer just like the old ABI. The C++ module
+// mapping check still precedes this legacy graph fallback.
+pub(crate) fn read_pair(
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    out: &mut [u8],
+    pair: &mut CachePair,
+    ways: u32,
+    stats: Option<&mut CachePairStats>,
+) -> u32 {
+    if heap.contains(a) {
+        heap.cpu_load_pair(a, out, pair, ways, stats)
+    } else {
+        direct_read(graph, a, out)
+    }
+}
+pub(crate) fn write_pair(
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    bytes: &[u8],
+    pair: &mut CachePair,
+    ways: u32,
+    stats: Option<&mut CachePairStats>,
+) -> u32 {
+    if heap.contains(a) {
+        heap.cpu_store_pair(a, bytes, pair, ways, stats)
+    } else {
+        direct_write(graph, a, bytes)
+    }
+}
+
+#[test]
+fn pair_route_keeps_nonheap_and_legacy_compatibility_status() {
+    use crate::heap::Kind;
+    let heap = Heap::new(0x10000, 8192, [0; 3]).unwrap();
+    let graph = RwLock::new(Graph::default());
+    let mut legacy_read = Cache::default();
+    let mut legacy_write = Cache::default();
+    let mut pair_read = CachePair::default();
+    let mut pair_write = CachePair::default();
+    let mut stats = CachePairStats::default();
+    // Null page, exclusive terminal page, invalid/overflow, and unbacked
+    // heap ranges all retain the old route's precise status and bytes.
+    for a in [0, 65535, TERMINAL, TERMINAL + 4094, u64::MAX, 0x11000] {
+        let mut x = [7; 4];
+        let mut y = [7; 4];
+        assert_eq!(
+            read(&heap, &graph, a, &mut x, Some(&mut legacy_read), None),
+            read_pair(
+                &heap,
+                &graph,
+                a,
+                &mut y,
+                &mut pair_read,
+                2,
+                Some(&mut stats)
+            )
+        );
+        assert_eq!(x, y);
+        assert_eq!(
+            write(&heap, &graph, a, &[9; 4], Some(&mut legacy_write)),
+            write_pair(
+                &heap,
+                &graph,
+                a,
+                &[9; 4],
+                &mut pair_write,
+                2,
+                Some(&mut stats)
+            )
+        );
+    }
+    let a = heap.write().alloc(16, 16, Kind::Normal, 0);
+    let b = heap.write().alloc(16, 16, Kind::Normal, 0);
+    assert!(a != 0 && b > a);
+    // No writable cache grants a cross-live-allocation write (the same
+    // historical check prevents bypass through committed-only fallback).
+    let crossing = b - 1;
+    assert_eq!(
+        write(&heap, &graph, crossing, &[1, 2], Some(&mut legacy_write)),
+        0
+    );
+    assert_eq!(
+        write_pair(&heap, &graph, crossing, &[1, 2], &mut pair_write, 2, None),
+        0
+    );
 }
 
 #[test]

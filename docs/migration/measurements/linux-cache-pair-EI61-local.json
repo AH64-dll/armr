@@ -1,0 +1,49 @@
+{
+  "scope": "EI61 source-only candidate; actual local Rust runtime tests and C++ header, native candidate not yet compiled or timed; EI60 readiness-only controlled route, not comparative performance.",
+  "accepted_basis": "a7ee70194a23d88ce7bc713e924387bb6e1bd048",
+  "local_rust_runtime": {
+    "passed": 197,
+    "failed": 0,
+    "new_pair_tests": [
+      "test abi::cpu_abi::cache_pair_abi_guards_ways_pointer_and_size ... ok",
+      "test cpu::memory::pair_route_keeps_nonheap_and_legacy_compatibility_status ... ok",
+      "test heap::pair::tests::noninstall_and_refusal_do_not_evict_current_ways ... ok",
+      "test heap::pair::tests::two_way_real_transfer_matches_legacy_and_mru ... ok",
+      "test heap::pair::tests::owner_direction_and_saturation_cannot_authorize_wrong_hit ... ok",
+      "test heap::pair::tests::exact_permissions_and_generation_invalidate_both_ways ... ok"
+    ],
+    "strict_clippy": "passed"
+  },
+  "cpp_header": {
+    "legacy_size": 40,
+    "pair_size": 80,
+    "entry_offset": 40,
+    "stats_size": 56,
+    "result": "passed"
+  },
+  "go_workers": {
+    "actual_distinct_sessions": 10,
+    "completed": 10,
+    "verified_provider_model_variant": "opencode-go/deepseek-v4.1-flash#high",
+    "reported_cli_db_cost": 0,
+    "billing_guarantee": false
+  },
+  "readiness_only": {
+    "archive_sha256": "6647bd458427f01bd932ec66ffd28e41c8824acbdf4b60eb1cdcb3a7c648875d",
+    "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+    "profile_sha256": "d07bdab2a59e0e41db51752a0d09c4dbc6902009e27c3a614499edfc714d16df",
+    "luajit_sha256": "5168c9cbd4caeb9d6a5220f8db2f9a97feef11d2cad649f10eff4b3dfc0a3981",
+    "actual_receipts": [
+      "ARMR_MEMORY_PATH mode=checked-requested table_bits=0",
+      "ARMR_MEMORY_CALLBACK path=legacy",
+      "ARMR_MEMORY_PATH mode=checked-requested table_bits=0",
+      "ARMR_MEMORY_CALLBACK path=legacy",
+      "ARMR_NATIVE_ACTIVITY=pass frames=19 exit=timeout presentation=worker recreated=0 saved_bytes=0",
+      "ARMR_WORKER_WINDOW published=19 displayed=19 swaps=19"
+    ],
+    "launcher": "ready",
+    "timing_valid": false,
+    "reason": "Go source workers also running; candidate native binary not available"
+  },
+  "candidate_native_status": "pending; separate correctness gate then same-binary serial actual Waving Cubes pairs"
+}

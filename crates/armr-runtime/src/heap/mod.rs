@@ -2,8 +2,10 @@
 //! Metadata changes and transfers share a lock so a validation cannot race
 //! a free, protection change, or page replacement.
 mod free;
+mod pair;
 mod watch;
 use crate::abi::arena::{Arena, PAGE};
+pub(crate) use pair::{CachePair, CachePairStats};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
@@ -827,6 +829,33 @@ impl State {
     }
 }
 
+impl State {
+    #[inline]
+    fn cpu_read_validated(&self, r: Span, out: &mut [u8], status: u32) -> u32 {
+        if status != 0 && self.arena.read(r.start, out) {
+            return status;
+        }
+        if !self.allowed(&r, READ) {
+            return 0;
+        }
+        if self.arena.read(r.start, out) {
+            return 3;
+        }
+        let mut pos = r.start;
+        for chunk in out.chunks_mut(PAGE) {
+            let first = chunk.len().min(PAGE - pos % PAGE);
+            let (left, right) = chunk.split_at_mut(first);
+            for part in [left, right] {
+                if !self.arena.read(pos, part) {
+                    part.fill(0);
+                }
+                pos += part.len();
+            }
+        }
+        5
+    }
+}
+
 impl Heap {
     pub fn contains(&self, a: u64) -> bool {
         a.wrapping_sub(self.base) < self.size as u64
@@ -839,27 +868,7 @@ impl Heap {
             return 0;
         };
         let status = s.validate(&r, false, Some(cache));
-        if status != 0 && s.arena.read(r.start, out) {
-            return status;
-        }
-        if !s.allowed(&r, READ) {
-            return 0;
-        }
-        if s.arena.read(r.start, out) {
-            return 3;
-        }
-        let mut pos = r.start;
-        for chunk in out.chunks_mut(PAGE) {
-            let first = chunk.len().min(PAGE - pos % PAGE);
-            let (left, right) = chunk.split_at_mut(first);
-            for part in [left, right] {
-                if !s.arena.read(pos, part) {
-                    part.fill(0);
-                }
-                pos += part.len();
-            }
-        }
-        5
+        s.cpu_read_validated(r, out, status)
     }
     pub fn load(
         &self,

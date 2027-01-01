@@ -19,16 +19,20 @@ def main():
     parser.add_argument("--callback-trace", action="store_true", help="validate the optional native callback stage timing")
     parser.add_argument("--legacy-memory-callback", action="store_true", help="exercise original two-call checked memory callback route")
     parser.add_argument("--pcm-ex-refusal", action="store_true", help="run the actual OpenSL malformed descriptor guest probe")
+    parser.add_argument("--heap-cache-ways", type=int, choices=(1,2),
+                        help="verified experimental range cache on forced checked legacy callbacks")
     args = parser.parse_args()
+    if args.heap_cache_ways and not args.legacy_memory_callback:
+        parser.error("--heap-cache-ways requires --legacy-memory-callback")
     build = args.build_dir.resolve(strict=True)
     cli = build / ("armr.exe" if os.name == "nt" else "armr")
     flags = ["--pcm-ex-refusal"] if args.pcm_ex_refusal else []
     subprocess.run([sys.executable, str(SRC / "build.py"), *flags], cwd=ROOT, check=True, timeout=180)
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace, args.legacy_memory_callback, args.pcm_ex_refusal)
+        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace, args.legacy_memory_callback, args.pcm_ex_refusal, args.heap_cache_ways)
 
 
-def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_callback=False, pcm_ex_refusal=False):
+def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_callback=False, pcm_ex_refusal=False, heap_cache_ways=None):
     home = tmp / "library"
     apk = SRC / ("build/signal_garden-pcm-ex.apk" if pcm_ex_refusal else "build/signal_garden.apk")
     if automated:
@@ -50,6 +54,12 @@ def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_cal
                ARMR_REPORT_MEMORY_PATH="1",
                ARMR_ENABLE_FUSED_CALLBACK="0" if legacy_memory_callback else "1",
                ARMR_DISABLE_FUSED_CALLBACK="1" if legacy_memory_callback else "0")
+    if heap_cache_ways:
+        env.update(ARMR_HEAP_CACHE_WAYS=str(heap_cache_ways), ARMR_REPORT_HEAP_CACHE_STATS="1",
+                   ARMR_NO_DIRECT_TABLE="1")
+    else:
+        env.pop("ARMR_HEAP_CACHE_WAYS",None)
+        env.pop("ARMR_REPORT_HEAP_CACHE_STATS",None)
     if os.name != "nt":
         env.update(LIBGL_ALWAYS_SOFTWARE="1")
     def run(*argv, timeout):
@@ -71,6 +81,20 @@ def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_cal
     if not memory_callbacks or any(path != expected_callback for path in memory_callbacks):
         raise RuntimeError(f"Missing actual {expected_callback} memory callback path receipts")
     print(f"Actual worker/owner memory callback route: {expected_callback}, {len(memory_callbacks)} session receipts")
+    if heap_cache_ways:
+        ways=re.findall(r"(?m)^ARMR_HEAP_CACHE_PATH ways=(\d+)$",trace_text)
+        paths=re.findall(r"(?m)^ARMR_MEMORY_PATH mode=([\w-]+)",trace_text)
+        if not ways or any(int(v)!=heap_cache_ways for v in ways) or not paths or any(p!="checked-requested" for p in paths):
+            raise RuntimeError("Actual checked heap pair route not selected on every session")
+        stats=re.findall(r"(?m)^ARMR_HEAP_CACHE_STATS ways=(\d+) direction=(read|write) primary_hits=(\d+) secondary_hits=(\d+) capacity_fills=(\d+) empty_fills=(\d+) stale_fills=(\d+) noninstalls=(\d+) refused=(\d+)$",trace_text)
+        if not stats or any(int(x[0])!=heap_cache_ways for x in stats):
+            raise RuntimeError("Missing exact per-session heap pair statistics")
+        primary=sum(int(x[2]) for x in stats)
+        secondary=sum(int(x[3]) for x in stats)
+        if not primary or (heap_cache_ways==2 and not secondary) or (heap_cache_ways==1 and secondary):
+            raise RuntimeError(f"Actual cache way unexercised or inconsistent: {primary}/{secondary}")
+        print(f"Actual forced checked heap cache: ways={heap_cache_ways}, primary_hits={primary}, secondary_hits={secondary}, validated capacity fills={sum(int(x[4]) for x in stats)}")
+
     begins = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=begin gen=(\d+) module_offset=(0x[0-9a-f]+)", trace_text)
     ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+) imports_seen=(\d+)$", trace_text)
     if callback_trace:

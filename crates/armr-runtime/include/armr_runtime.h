@@ -70,6 +70,13 @@ int armr_image_substitute(const ArmrImage*, uint64_t, const uint32_t*,
 
 typedef struct ArmrHeap ArmrHeap;
 typedef struct ArmrHeapCache { uint64_t fields[5]; } ArmrHeapCache;
+/* Separate experimental ABI; initialize to zero, exclusive per session and
+ * direction. Legacy callers retain the original 40-byte ArmrHeapCache. */
+typedef struct ArmrHeapCachePair { ArmrHeapCache entries[2]; } ArmrHeapCachePair;
+typedef struct ArmrHeapCachePairStats {
+    uint64_t primary_hits, secondary_hits, capacity_fills, empty_fills,
+        stale_fills, noninstalls, refused;
+} ArmrHeapCachePairStats;
 typedef struct ArmrHeapView { const uint8_t* data; size_t len; } ArmrHeapView;
 typedef struct ArmrHeapEvent {
     uint64_t regs[4], thread, dispatch, jni_seq;

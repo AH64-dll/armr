@@ -34,6 +34,11 @@
 
 namespace isomr {
 
+static_assert(sizeof(ArmrHeapCache) == 40);
+static_assert(sizeof(ArmrHeapCachePair) == 80);
+static_assert(alignof(ArmrHeapCachePair) == 8);
+static_assert(sizeof(ArmrHeapCachePairStats) == 56);
+
 // Global guest-instruction counter incremented by every session's AddTicks.
 // Used for coarse instruction-throughput diagnostics.
 std::atomic<std::uint64_t> g_armr_instructions_executed{0};
@@ -307,6 +312,10 @@ public:
             std::string ignored;
             (void)heap_->Release(stack_, &ignored);
         }
+        if (report_heap_cache_stats_) {
+            ReportHeapCacheStats("read", read_pair_stats_);
+            ReportHeapCacheStats("write", write_pair_stats_);
+        }
     }
 
     bool Initialize(std::string* error) {
@@ -408,6 +417,14 @@ public:
         // remains opt-in for measured experiments and explicit CI parity.
         fused_memory_callbacks_ = host::Env("ARMR_ENABLE_FUSED_CALLBACK") == "1"
             && host::Env("ARMR_DISABLE_FUSED_CALLBACK") != "1";
+        // Explicit separate per-session range-cache experiment only. Existing
+        // mapped modules and fused/forensic routes keep their old behavior.
+        if (!fused_memory_callbacks_ && !forensic_memory_callbacks_) {
+            const auto ways = host::Env("ARMR_HEAP_CACHE_WAYS");
+            heap_cache_ways_ = ways == "1" ? 1u : ways == "2" ? 2u : 0u;
+            report_heap_cache_stats_ = heap_cache_ways_ != 0
+                && host::Env("ARMR_REPORT_HEAP_CACHE_STATS") == "1";
+        }
         // Expose the already-tested full-call memory counters and 1/1024
         // callback sample timing on real worker sessions for the separate
         // diagnostic run. No new hot-path overhead when neither flag is set.
@@ -425,6 +442,7 @@ public:
                     ? "direct-eligible" : "checked-unavailable"));
             std::printf("ARMR_MEMORY_PATH mode=%s table_bits=%zu\n", path, table_bits);
             std::printf("ARMR_MEMORY_CALLBACK path=%s\n",fused_memory_callbacks_?"fused":"legacy");
+            std::printf("ARMR_HEAP_CACHE_PATH ways=%u\n", static_cast<unsigned>(heap_cache_ways_));
         }
         return true;
     }
@@ -2503,6 +2521,17 @@ private:
                      static_cast<unsigned long long>(address), size,
                      static_cast<unsigned long long>(jit_ ? jit_->GetPC() : 0));
     }
+    void ReportHeapCacheStats(const char* direction, const ArmrHeapCachePairStats& stats) const {
+        std::fprintf(stderr, "ARMR_HEAP_CACHE_STATS ways=%u direction=%s primary_hits=%llu secondary_hits=%llu capacity_fills=%llu empty_fills=%llu stale_fills=%llu noninstalls=%llu refused=%llu\n",
+            static_cast<unsigned>(heap_cache_ways_), direction,
+            static_cast<unsigned long long>(stats.primary_hits),
+            static_cast<unsigned long long>(stats.secondary_hits),
+            static_cast<unsigned long long>(stats.capacity_fills),
+            static_cast<unsigned long long>(stats.empty_fills),
+            static_cast<unsigned long long>(stats.stale_fills),
+            static_cast<unsigned long long>(stats.noninstalls),
+            static_cast<unsigned long long>(stats.refused));
+    }
     bool ReadFastMemory(std::uint64_t address, void* destination,
                         std::size_t size) {
         std::uint32_t result = 0;
@@ -2511,6 +2540,9 @@ private:
                 destination,size,&read_access_cache_);
         } else if (module_mapping_ && armr_cpu_mapping_read(module_mapping_.get(),modules_->get(),heap_->get(),address,destination,size)) {
             return true;
+        } else if (heap_cache_ways_ != 0) {
+            result=armr_cpu_read_pair(heap_->get(),modules_->get(),address,destination,size,
+                &read_access_pair_,heap_cache_ways_,report_heap_cache_stats_ ? &read_pair_stats_ : nullptr);
         } else {
             result=armr_cpu_read(heap_->get(),modules_->get(),address,destination,size,&read_access_cache_,nullptr);
         }
@@ -2555,6 +2587,9 @@ private:
                 source,size,&write_access_cache_);
         } else if (module_mapping_ && armr_cpu_mapping_write(module_mapping_.get(),modules_->get(),heap_->get(),address,source,size)) {
             return true;
+        } else if (heap_cache_ways_ != 0) {
+            result=armr_cpu_write_pair(heap_->get(),modules_->get(),address,source,size,
+                &write_access_pair_,heap_cache_ways_,report_heap_cache_stats_ ? &write_pair_stats_ : nullptr);
         } else {
             result=armr_cpu_write(heap_->get(),modules_->get(),address,source,size,&write_access_cache_);
         }
@@ -2653,6 +2688,12 @@ private:
         armr_cpu_mapping_create(),armr_cpu_mapping_destroy};
     ArmrHeapCache read_access_cache_{};
     ArmrHeapCache write_access_cache_{};
+    std::uint32_t heap_cache_ways_ = 0;
+    bool report_heap_cache_stats_ = false;
+    ArmrHeapCachePair read_access_pair_{};
+    ArmrHeapCachePair write_access_pair_{};
+    ArmrHeapCachePairStats read_pair_stats_{};
+    ArmrHeapCachePairStats write_pair_stats_{};
     std::uint64_t memory_capture_match_count_ = 0;
     Aarch64MemoryAccessCapture memory_access_capture_{};
     bool last_read_heap_ = false;
