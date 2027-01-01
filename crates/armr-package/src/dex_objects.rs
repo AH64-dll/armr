@@ -6,13 +6,14 @@ use super::*;
 pub enum ManagedObjectType {
     Void,
     Int,
+    String,
     Ref(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedObjectClass {
     pub owner: String,
-    /// Exact verified direct app-owned abstract interfaces (managed-only).
+    /// Exact verified transitive app-owned abstract interfaces (managed-only).
     pub interfaces: Vec<String>,
     pub instance_fields: Vec<ManagedObjectField>,
 }
@@ -38,9 +39,11 @@ pub fn owned_instance_signature(owner: &str, descriptor: &str) -> Option<bool> {
         || ["java/", "javax/", "android/", "dalvik/"]
             .iter()
             .any(|p| owner.starts_with(p))
-        || owner
-            .split('/')
-            .any(|p| p.is_empty() || p.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0)))
+        || owner.split('/').any(|p| {
+            p.is_empty()
+                || p.bytes()
+                    .any(|b| matches!(b, b';' | b'[' | b'.' | b'(' | b')' | 0))
+        })
     {
         return None;
     }
@@ -172,7 +175,7 @@ pub(super) fn object_class(
     }
     Ok(ManagedObjectClass {
         owner: c.name.clone(),
-        interfaces: c.interfaces.clone(),
+        interfaces: interfaces::receiver_interfaces(meta, c)?,
         instance_fields: fields,
     })
 }
@@ -214,56 +217,96 @@ pub(super) fn exact_instance_field(
     }))
 }
 
-fn take_type(
-    s: &mut &str,
-    classes: &[ManagedObjectClass],
-    allow_void: bool,
-) -> Option<ManagedObjectType> {
-    match s.as_bytes().first()? {
-        b'I' => {
-            *s = &s[1..];
-            Some(ManagedObjectType::Int)
-        }
-        b'V' if allow_void => {
-            *s = &s[1..];
-            Some(ManagedObjectType::Void)
-        }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagedCallSignature {
+    pub params: Vec<ManagedObjectType>,
+    pub result: ManagedObjectType,
+}
+impl ManagedCallSignature {
+    pub fn is_primitive(&self) -> bool {
+        self.params.iter().all(|t| *t == ManagedObjectType::Int)
+            && matches!(
+                self.result,
+                ManagedObjectType::Int | ManagedObjectType::Void
+            )
+    }
+}
+
+// Parse a descriptor word without conflating a UTF-8 byte count with the
+// number of DEX registers. Class identities come from the checked type table.
+fn take_descriptor<'a>(s: &mut &'a str, allow_void: bool) -> Option<&'a str> {
+    let n = match s.as_bytes().first()? {
+        b'I' => 1,
+        b'V' if allow_void => 1,
         b'L' => {
             let end = s.find(';')?;
             let owner = &s[1..end];
-            let class = classes.iter().position(|c| c.owner == owner)?;
-            *s = &s[end + 1..];
-            Some(ManagedObjectType::Ref(class))
+            if owner.is_empty()
+                || owner.split('/').any(|p| {
+                    p.is_empty()
+                        || p.bytes()
+                            .any(|b| matches!(b, b';' | b'[' | b'.' | b'(' | b')' | 0))
+                })
+            {
+                return None;
+            }
+            end + 1
         }
-        _ => None,
+        _ => return None,
+    };
+    let (taken, rest) = s.split_at(n);
+    *s = rest;
+    Some(taken)
+}
+fn method_descriptor(desc: &str, limit: usize) -> Option<(Vec<&str>, &str)> {
+    let (mut params, mut result) = desc.strip_prefix('(')?.split_once(')')?;
+    let mut args = Vec::new();
+    while !params.is_empty() {
+        if args.len() >= limit {
+            return None;
+        }
+        args.push(take_descriptor(&mut params, false)?);
     }
+    let ret = take_descriptor(&mut result, true)?;
+    result.is_empty().then_some((args, ret))
+}
+/// Shape information only, never evidence of a resolvable or live receiver.
+pub(super) fn method_word_shape(desc: &str, limit: usize, refs: bool) -> bool {
+    method_descriptor(desc, limit).is_some_and(|(args, ret)| {
+        refs || (args.iter().all(|t| *t == "I") && matches!(ret, "I" | "V"))
+    })
+}
+/// Shared exact managed call ABI. The caller separately gates the managed-only
+/// String extension; ordinary-object JNI declarations keep their old ABI.
+pub fn managed_call_signature(
+    desc: &str,
+    classes: &[ManagedObjectClass],
+    limit: usize,
+    allow_string: bool,
+) -> Option<ManagedCallSignature> {
+    let (args, ret) = method_descriptor(desc, limit)?;
+    let resolve = |d: &str| match d {
+        "I" => Some(ManagedObjectType::Int),
+        "V" => Some(ManagedObjectType::Void),
+        "Ljava/lang/String;" => allow_string.then_some(ManagedObjectType::String),
+        _ => classes
+            .iter()
+            .position(|c| {
+                d.strip_prefix('L').and_then(|t| t.strip_suffix(';')) == Some(c.owner.as_str())
+            })
+            .map(ManagedObjectType::Ref),
+    };
+    Some(ManagedCallSignature {
+        params: args.into_iter().map(resolve).collect::<Option<_>>()?,
+        result: resolve(ret)?,
+    })
 }
 pub(super) fn object_signature(
     m: &DexMethod,
     classes: &[ManagedObjectClass],
-) -> Result<(Vec<ManagedObjectType>, ManagedObjectType)> {
-    let (mut params, mut result) = m
-        .descriptor
-        .strip_prefix('(')
-        .and_then(|x| x.split_once(')'))
-        .ok_or_else(|| bad("malformed ordinary app method descriptor"))?;
-    let mut args = Vec::new();
-    while !params.is_empty() {
-        if args.len() >= 4 {
-            return Err(unsupported(
-                "ordinary object method exceeds existing five argument words",
-            ));
-        }
-        args.push(take_type(&mut params, classes, false).ok_or_else(|| {
-            unsupported(
-                "ordinary object method requires int or exact admitted app reference arguments",
-            )
-        })?);
-    }
-    let ret = take_type(&mut result, classes, true)
-        .filter(|_| result.is_empty())
-        .ok_or_else(|| unsupported("ordinary object method requires void, int or an exact admitted app reference result"))?;
-    Ok((args, ret))
+    allow_string: bool,
+) -> Result<ManagedCallSignature> {
+    managed_call_signature(&m.descriptor,classes,4,allow_string).ok_or_else(||unsupported("ordinary object method requires a bounded exact int, admitted app reference or managed String signature"))
 }
 
 pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]) -> Result<()> {
@@ -316,6 +359,7 @@ pub(super) fn object_method(
     body: ManagedBody,
     classes: &[ManagedObjectClass],
     refs: &[ManagedRef],
+    allow_string: bool,
 ) -> Result<ManagedObjectMethod> {
     let constructor = m.name == "<init>";
     if m.is_static()
@@ -329,7 +373,7 @@ pub(super) fn object_method(
             "unsupported ordinary object method declaration",
         ));
     }
-    let (params, result) = object_signature(m, classes)?;
+    let ManagedCallSignature { params, result } = object_signature(m, classes, allow_string)?;
     if body.inputs != 1 + params.len() || body.owner != classes[class].owner {
         return Err(unsupported(
             "ordinary object method frame does not match exact declaration",
@@ -352,4 +396,67 @@ pub(super) fn object_method(
         params,
         result,
     })
+}
+
+#[cfg(test)]
+mod call_signature_tests {
+    use super::*;
+    #[test]
+    fn exact_reference_word_signature_and_legacy_gate() {
+        let classes = [ManagedObjectClass {
+            owner: "test/Node".into(),
+            interfaces: vec![],
+            instance_fields: vec![],
+        }];
+        let sig = managed_call_signature(
+            "(ILjava/lang/String;Ltest/Node;)Ljava/lang/String;",
+            &classes,
+            3,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            sig.params,
+            vec![
+                ManagedObjectType::Int,
+                ManagedObjectType::String,
+                ManagedObjectType::Ref(0)
+            ]
+        );
+        assert_eq!(sig.result, ManagedObjectType::String);
+        assert!(!sig.is_primitive());
+        assert!(managed_call_signature(
+            "(ILjava/lang/String;Ltest/Node;)Ljava/lang/String;",
+            &classes,
+            2,
+            true
+        )
+        .is_none());
+        assert!(managed_call_signature("(Ljava/lang/String;)V", &classes, 4, false).is_none());
+        assert_eq!(
+            managed_call_signature("(Ltest/Node;I)Ltest/Node;", &classes, 4, false)
+                .unwrap()
+                .result,
+            ManagedObjectType::Ref(0)
+        );
+        for malformed in [
+            "(V)V",
+            "(Ltest/Missing;)V",
+            "(Ltest/Node;)Lboot/No;",
+            "([Ltest/Node;)V",
+            "(J)V",
+            "(Ltest/;)V",
+            "(Ltest/Node)V",
+            "()VI",
+            "(Ltest/(bad;)V",
+        ] {
+            assert!(
+                managed_call_signature(malformed, &classes, 4, true).is_none(),
+                "{malformed}"
+            );
+        }
+        assert!(managed_call_signature("(II)I", &classes, 2, false)
+            .unwrap()
+            .is_primitive());
+    }
 }

@@ -3,9 +3,7 @@
 //! this layer rechecks local method metadata rather than treating an
 //! interface reference as an ordinary invoke-virtual or a host/JNI fallback.
 use crate::{invalid, objects};
-use armr_package::{
-    managed_interface_signature, ManagedInterfaceTargets, ManagedObjectType, ManagedProgram,
-};
+use armr_package::{managed_call_signature, ManagedInterfaceTargets, ManagedProgram};
 use armr_types::Result;
 
 fn app_name(name: &str) -> bool {
@@ -26,9 +24,12 @@ pub(super) fn admit(
         .refs
         .get(id)
         .ok_or_else(|| invalid("interface method reference missing"))?;
-    let (input, _) = managed_interface_signature(&r.signature)
-        .ok_or_else(|| invalid("interface method signature is outside bounded integer/void ABI"))?;
-    if count != input
+    let targets = p
+        .interface_dispatch
+        .get(&id)
+        .ok_or_else(|| invalid("missing admitted exact interface receiver map"))?;
+    if count != targets.signature.params.len() + 1
+        || count > 5
         || !app_name(&r.class)
         || r.name.starts_with('<')
         || p.native_jint.contains(&id)
@@ -40,10 +41,6 @@ pub(super) fn admit(
             "interface invoke requires exact declaration and argument count",
         ));
     }
-    let targets = p
-        .interface_dispatch
-        .get(&id)
-        .ok_or_else(|| invalid("missing admitted exact interface receiver map"))?;
     if targets.activity.is_none() && targets.objects.is_empty() {
         return Err(invalid("empty exact interface receiver map"));
     }
@@ -81,10 +78,12 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
             .refs
             .get(id)
             .ok_or_else(|| invalid("missing linked interface identity"))?;
-        let (count, int_result) = managed_interface_signature(&r.signature)
-            .ok_or_else(|| invalid("invalid interface descriptor"))?;
+        let signature = managed_call_signature(&r.signature, &p.app_objects, 4, true)
+            .ok_or_else(|| invalid("invalid exact interface descriptor"))?;
+        let count = signature.params.len() + 1;
         admit(p, id, count)?;
-        if !p.used_calls.contains(&id)
+        if targets.signature != signature
+            || !p.used_calls.contains(&id)
             || p.activity_interfaces.contains(&r.class) != targets.activity.is_some()
             || p.app_objects.iter().enumerate().any(|(class, c)| {
                 c.interfaces.contains(&r.class) != targets.objects.contains_key(&class)
@@ -93,7 +92,7 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
             return Err(invalid("incomplete exact interface receiver map"));
         }
         if let Some(method_id) = targets.activity {
-            let (body, result) = p
+            let (body, target_signature) = p
                 .helpers
                 .get(&method_id)
                 .ok_or_else(|| invalid("missing Activity interface implementation"))?;
@@ -112,7 +111,7 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
                 || target.name != r.name
                 || target.signature != r.signature
                 || body.inputs != count
-                || *result != int_result
+                || *target_signature != signature
             {
                 return Err(invalid(
                     "mismatched exact Activity interface implementation",
@@ -135,16 +134,8 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
                 || method.access & 1 == 0
                 || target.name != r.name
                 || target.signature != r.signature
-                || method
-                    .params
-                    .iter()
-                    .any(|param| *param != ManagedObjectType::Int)
-                || method.result
-                    != if int_result {
-                        ManagedObjectType::Int
-                    } else {
-                        ManagedObjectType::Void
-                    }
+                || method.params != signature.params
+                || method.result != signature.result
             {
                 return Err(invalid(
                     "mismatched exact ordinary interface implementation",

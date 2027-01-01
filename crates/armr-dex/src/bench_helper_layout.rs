@@ -59,7 +59,16 @@ fn test_program() -> ManagedProgram {
     // mix(v0) -> v0 + 1: const/16, add-int, return.
     let mix = body(CLASS, true, true, 2, 1, vec![0x0013, 1, 0x0090, 1, 0x000f]);
     let mut helpers = BTreeMap::new();
-    helpers.insert(REF_HELPER, (mix, true));
+    helpers.insert(
+        REF_HELPER,
+        (
+            mix,
+            armr_package::ManagedCallSignature {
+                params: vec![armr_package::ManagedObjectType::Int],
+                result: armr_package::ManagedObjectType::Int,
+            },
+        ),
+    );
     // onCreate: call super, sum mix(128..1), finish only if the sum is wrong.
     let on_create = body(
         CLASS,

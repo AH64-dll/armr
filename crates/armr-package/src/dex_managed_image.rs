@@ -331,13 +331,13 @@ pub struct ManagedActivityBase {
 }
 #[path = "dex_interfaces.rs"]
 mod interfaces;
-pub use interfaces::{managed_interface_signature, ManagedInterfaceTargets};
+pub use interfaces::ManagedInterfaceTargets;
 #[path = "dex_objects.rs"]
 mod objects;
 pub use objects::{
-    exact_owned_instance_native, owned_instance_signature, verify_managed_object_constructor,
-    ManagedObjectClass, ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod,
-    ManagedObjectType,
+    exact_owned_instance_native, managed_call_signature, owned_instance_signature,
+    verify_managed_object_constructor, ManagedCallSignature, ManagedObjectClass,
+    ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
 };
 
 pub struct ManagedProgram {
@@ -392,9 +392,10 @@ pub struct ManagedProgram {
     // In exact lifecycle order: start, resume, pause, stop. The Activity
     // launch only executes callbacks on the phases it actually enters.
     pub foreground: [Option<ManagedBody>; 4],
-    /// DEX method-id -> declared static or admitted Activity instance helper. Only one-word integer
-    /// parameters, with a one-word int result or void, are admitted.
-    pub helpers: BTreeMap<usize, (ManagedBody, bool)>,
+    /// DEX method-id -> exact helper body and checked one-word call signature.
+    /// Managed-only String and admitted ordinary references preserve identity;
+    /// the static/native provider route retains the original primitive ABI.
+    pub helpers: BTreeMap<usize, (ManagedBody, ManagedCallSignature)>,
     /// Access flags for declared helper identities, never alias indices.
     pub helper_access: BTreeMap<usize, u32>,
     /// Linked DEX method-reference IDs proven in opt-in mode to be exact
@@ -595,9 +596,9 @@ fn admit_native_jint(
         Ok(false)
     }
 }
-fn family_instance_helper(method: &DexMethod) -> bool {
-    // The pilot has one Activity receiver, simple integer words and void/int
-    // result. No lifecycle or framework override is admitted by this route.
+fn family_instance_method_shape(method: &DexMethod) -> bool {
+    // The pilot has one verified Activity receiver. No lifecycle or
+    // framework override is admitted by this helper declaration predicate.
     let reserved = [
         "onCreate",
         "onDestroy",
@@ -635,13 +636,10 @@ fn family_instance_helper(method: &DexMethod) -> bool {
         && !reserved.contains(&method.name.as_str())
         && method.access & !(0x1 | 0x2 | 0x4 | 0x10 | 0x1000) == 0
         && (method.access & 7).count_ones() == 1
-        && method
-            .descriptor
-            .strip_prefix('(')
-            .and_then(|v| v.split_once(')'))
-            .is_some_and(|(args, ret)| {
-                args.len() <= 4 && args.bytes().all(|b| b == b'I') && matches!(ret, "I" | "V")
-            })
+}
+fn family_instance_helper(method: &DexMethod, allow_refs: bool) -> bool {
+    family_instance_method_shape(method)
+        && objects::method_word_shape(&method.descriptor, 4, allow_refs)
 }
 fn validate_activity_layer_class(
     child_name: &str,
@@ -698,11 +696,12 @@ fn validate_activity_layer_class(
                 }
                 has_clinit = true;
             }
-            _ if family_instance_helper(method) && base.methods.len() <= 16 => {}
+            _ if family_instance_helper(method, allow_interfaces) && base.methods.len() <= 16 => {}
             _ => {
-                return Err(unsupported(
-                    "Activity base may contain one accessible ()V constructor, primitive-only <clinit>()V and bounded concrete instance helpers",
-                ));
+                return Err(ArmrError::new(ErrorKind::Unsupported, format!(
+                    "Activity base may contain one accessible ()V constructor, primitive-only <clinit>()V and bounded concrete instance helpers: {}.{}{} access={:#x} has_body={} declared_methods={} eager_body_limit=16",
+                    base.name, method.name, method.descriptor, method.access, method.code_offset != 0, base.methods.len()
+                )));
             }
         }
     }
@@ -1533,14 +1532,14 @@ fn managed_program_from_index(
             for ancestor in parent
                 .methods
                 .iter()
-                .filter(|m| family_instance_helper(m) && m.access & PRIVATE == 0)
+                .filter(|m| family_instance_helper(m, allow_interfaces) && m.access & PRIVATE == 0)
             {
                 if let Some(m) = child
                     .methods
                     .iter()
                     .find(|m| m.name == ancestor.name && m.descriptor == ancestor.descriptor)
                 {
-                    if !family_instance_helper(m)
+                    if !family_instance_helper(m, allow_interfaces)
                         || m.access & PRIVATE != 0
                         || ancestor.access & 0x10 != 0
                         || (ancestor.access & 1 != 0 && m.access & 1 == 0)
@@ -1714,9 +1713,9 @@ fn managed_program_from_index(
                                 .refs
                                 .get(id)
                                 .ok_or_else(|| bad("missing selected interface reference"))?;
-                            let decl = interfaces::exact_method(&meta, r)?;
+                            let (_, decl) = interfaces::exact_method(&meta, r)?;
                             if let Some(m) =
-                                interfaces::object_implementation(target, &r.class, decl)?
+                                interfaces::object_implementation(&meta, target, &r.class, decl)?
                             {
                                 selection.call(
                                     target,
@@ -1748,12 +1747,18 @@ fn managed_program_from_index(
                     .ok_or_else(|| bad("invalid selected interface method reference"))?;
                 calls.insert(id);
                 if interface_calls.insert(id) {
-                    let decl = interfaces::exact_method(&meta, r)?;
+                    let (_, decl) = interfaces::exact_method(&meta, r)?;
+                    if !objects::method_word_shape(&r.signature, 4, true) {
+                        return Err(unsupported(
+                            "interface selected call exceeds bounded exact int/reference/void ABI",
+                        ));
+                    }
                     for &owner in &object_owners {
                         let target = meta
                             .class(owner)
                             .ok_or_else(|| bad("allocated object declaration missing"))?;
-                        if let Some(m) = interfaces::object_implementation(target, &r.class, decl)?
+                        if let Some(m) =
+                            interfaces::object_implementation(&meta, target, &r.class, decl)?
                         {
                             selection.call(
                                 target,
@@ -2089,12 +2094,19 @@ fn managed_program_from_index(
                     .ok_or_else(|| {
                         bad("ordinary object method missing from linked method table")
                     })?;
-                let (args, _) = objects::object_signature(m, &app_objects)?;
-                let body = take_body(owner, m, 1 + args.len())?;
+                let sig = objects::object_signature(m, &app_objects, allow_interfaces)?;
+                let body = take_body(owner, m, 1 + sig.params.len())?;
                 if object_methods
                     .insert(
                         id,
-                        objects::object_method(m, class, body, &app_objects, &refs)?,
+                        objects::object_method(
+                            m,
+                            class,
+                            body,
+                            &app_objects,
+                            &refs,
+                            allow_interfaces,
+                        )?,
                     )
                     .is_some()
                 {
@@ -2143,8 +2155,9 @@ fn managed_program_from_index(
         }
         let instance = !m.is_static();
         let in_activity_family = family.index(owner).is_some();
-        let family_helper =
-            !activity_bases.is_empty() && in_activity_family && family_instance_helper(m);
+        let family_helper = !activity_bases.is_empty()
+            && in_activity_family
+            && family_instance_helper(m, allow_interfaces);
         let exact_interface_helper = in_activity_family
             && activity_interface_implementations.contains(&reachability::key(owner, m));
         if (instance
@@ -2158,19 +2171,9 @@ fn managed_program_from_index(
                 "only concrete static or private Activity helpers supported",
             ));
         }
-        let (params, ret) = m
-            .descriptor
-            .strip_prefix('(')
-            .and_then(|s| s.split_once(')'))
-            .ok_or_else(|| bad("malformed static method signature"))?;
-        if params.len() + usize::from(instance) > 5
-            || !params.bytes().all(|c| c == b'I')
-            || !matches!(ret, "I" | "V")
-        {
-            return Err(unsupported(
-                "helper must accept at most five input words, integer arguments and int or void result",
-            ));
-        }
+        let signature = managed_call_signature(&m.descriptor, &app_objects, 5 - usize::from(instance), allow_interfaces)
+            .filter(|sig| allow_interfaces || sig.is_primitive())
+            .ok_or_else(|| unsupported("helper must accept at most five input words and exact admitted argument/result types"))?;
         let id = refs
             .iter()
             .position(|r| r.class == owner && r.name == m.name && r.signature == m.descriptor)
@@ -2182,8 +2185,8 @@ fn managed_program_from_index(
             .insert(
                 id,
                 (
-                    take_body(owner, m, params.len() + usize::from(instance))?,
-                    ret == "I",
+                    take_body(owner, m, signature.params.len() + usize::from(instance))?,
+                    signature,
                 ),
             )
             .is_some()
@@ -2215,9 +2218,24 @@ fn managed_program_from_index(
         let r = refs
             .get(id)
             .ok_or_else(|| bad("interface call missing linked method ID"))?;
-        let decl = interfaces::exact_method(&meta, r)?;
-        let mut targets = ManagedInterfaceTargets::default();
-        if let Some((c, m)) = activity_bindings.get(&reachability::key(&r.class, decl)) {
+        let (declaring, decl) = interfaces::exact_method(&meta, r)?;
+        // Resolve reference operands only against actual allocated ordinary
+        // types or known String, never an interface/boot/native placeholder.
+        let signature =
+            managed_call_signature(&r.signature, &app_objects, 4, true).ok_or_else(|| {
+                unsupported(
+                    "interface selected call has an unadmitted exact argument or result type",
+                )
+            })?;
+        let mut targets = ManagedInterfaceTargets {
+            signature,
+            activity: None,
+            objects: BTreeMap::new(),
+        };
+        if let Some((c, m)) = activity_bindings
+            .get(&reachability::key(&declaring.name, decl))
+            .filter(|_| activity_interfaces.contains(&r.class))
+        {
             let method = *ref_ids
                 .get(&reachability::key(&c.name, m))
                 .ok_or_else(|| bad("Activity interface implementation missing linked helper"))?;
@@ -2230,7 +2248,7 @@ fn managed_program_from_index(
             let c = meta
                 .class(owner)
                 .ok_or_else(|| bad("allocated receiver missing declaration"))?;
-            if let Some(m) = interfaces::object_implementation(c, &r.class, decl)? {
+            if let Some(m) = interfaces::object_implementation(&meta, c, &r.class, decl)? {
                 let method = *ref_ids.get(&reachability::key(&c.name, m)).ok_or_else(|| {
                     bad("ordinary interface implementation missing linked method")
                 })?;
@@ -2416,18 +2434,34 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                 }
                 for &id in &pools.interface_refs {
                     let r = &pools.refs[id];
-                    let status = if interfaces::exact_method(&linked.meta, r).is_ok() {
-                        "bounded_source_interface_declaration"
-                    } else if linked
-                        .meta
-                        .class(&r.class)
-                        .is_some_and(DexClass::is_interface)
-                    {
-                        "source_interface_outside_runtime_subset"
-                    } else {
-                        "external_or_unresolved_interface"
+                    let resolved = interfaces::exact_method(&linked.meta, r);
+                    let (status, declared_owner, receipt) = match &resolved {
+                        Ok((owner, _)) => (
+                            if objects::method_word_shape(&r.signature, 4, false) {
+                                "bounded_source_interface_declaration"
+                            } else if objects::method_word_shape(&r.signature, 4, true) {
+                                "exact_source_interface_reference_shape"
+                            } else {
+                                "exact_source_interface_outside_call_abi"
+                            },
+                            owner.name.as_str(),
+                            "source_graph_validated_runtime_types_unverified",
+                        ),
+                        Err(e) => (
+                            if linked
+                                .meta
+                                .class(&r.class)
+                                .is_some_and(DexClass::is_interface)
+                            {
+                                "source_interface_outside_runtime_subset"
+                            } else {
+                                "external_or_unresolved_interface"
+                            },
+                            "",
+                            e.message.as_str(),
+                        ),
                     };
-                    report.push(format!("dex_interface_invoke owner={:?} method={name:?} target_owner={:?} target_name={:?} target_descriptor={:?} declaration={status} execution=not_attempted",c.name,r.class,r.name,r.signature));
+                    report.push(format!("dex_interface_invoke owner={:?} method={name:?} target_owner={:?} target_name={:?} target_descriptor={:?} declaration={status} declared_owner={declared_owner:?} detail={receipt:?} execution=not_attempted",c.name,r.class,r.name,r.signature));
                 }
                 match result {
                     Ok(b)=>report.push(format!("dex_body_probe class={:?} method={name:?} result=linked_only instruction_words={} linked_methods={} linked_fields={} linked_types={} linked_strings={} linked_payload_bytes={} runtime_types=unverified",

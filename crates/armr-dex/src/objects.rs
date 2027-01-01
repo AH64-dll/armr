@@ -880,6 +880,7 @@ fn type_descriptor(p: &ManagedProgram, ty: T, target: &mut String) -> Result<()>
     match ty {
         T::Void => target.push('V'),
         T::Int => target.push('I'),
+        T::String => target.push_str("Ljava/lang/String;"),
         T::Ref(class) => {
             let c = p
                 .app_objects
@@ -1011,6 +1012,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || m.body.inputs != 1 + m.params.len()
             || m.params.len() > 4
             || m.params.contains(&T::Void)
+            || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
             || m.constructor != (r.name == "<init>")
             || m.constructor && (m.result != T::Void || m.params.iter().any(|t| *t != T::Int))
             || p.helpers.contains_key(&id)

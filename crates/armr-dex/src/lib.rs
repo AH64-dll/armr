@@ -3,8 +3,9 @@
 #![forbid(unsafe_code)]
 use armr_android::{Activity, Event};
 use armr_package::{
-    static_primitive_signature, ManagedBody, ManagedProgram, ManagedRef, ResourceLocale,
-    StaticPrimitiveSignature, StaticPrimitiveType, StaticPrimitiveValue,
+    managed_call_signature, static_primitive_signature, ManagedBody, ManagedObjectType,
+    ManagedProgram, ManagedRef, ResourceLocale, StaticPrimitiveSignature, StaticPrimitiveType,
+    StaticPrimitiveValue,
 };
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{collections::BTreeMap, path::Path, rc::Rc};
@@ -357,7 +358,7 @@ enum Frame {
     StaticInt,
     StaticVoid,
     ObjectConstructor(usize),
-    ObjectReference(usize),
+    Reference(ManagedObjectType),
     ClassInitializer,
     Foreground(usize),
     Click,
@@ -1340,6 +1341,74 @@ impl Host {
         };
         Ok(Some(value))
     }
+    fn typed_call_value(
+        &self,
+        program: &ManagedProgram,
+        ty: ManagedObjectType,
+        value: Value,
+    ) -> Result<Value> {
+        if ty == ManagedObjectType::String {
+            if objects::is_null(value) {
+                return Ok(Value::ObjectNull);
+            }
+            text(program, value, self.locale)?;
+            return Ok(value);
+        }
+        self.objects.typed_value(ty, value)
+    }
+    fn typed_frame(ty: ManagedObjectType) -> Frame {
+        match ty {
+            ManagedObjectType::Void => Frame::StaticVoid,
+            ManagedObjectType::Int => Frame::StaticInt,
+            ty @ (ManagedObjectType::String | ManagedObjectType::Ref(_)) => Frame::Reference(ty),
+        }
+    }
+    fn invoke_exact_helper(
+        &mut self,
+        program: &ManagedProgram,
+        id: usize,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        let (body, sig) = program
+            .helpers
+            .get(&id)
+            .ok_or_else(|| invalid("missing exact app helper body"))?;
+        let receiver = usize::from(!body.is_static);
+        if args.len() != body.inputs
+            || args.len() != receiver + sig.params.len()
+            || (!body.is_static && (!self.constructed || args.first() != Some(&Value::Activity)))
+        {
+            return Err(invalid(
+                "app helper called with wrong opcode, receiver, or arguments",
+            ));
+        }
+        let mut values = [Value::Unset; 5];
+        let values = values
+            .get_mut(..args.len())
+            .ok_or_else(|| invalid("helper argument words exceed call bound"))?;
+        values[..receiver].copy_from_slice(&args[..receiver]);
+        for ((&ty, &arg), dst) in sig
+            .params
+            .iter()
+            .zip(&args[receiver..])
+            .zip(&mut values[receiver..])
+        {
+            *dst = self.typed_call_value(program, ty, arg)?;
+        }
+        // No callee initialization or effects before all args are checked.
+        if body.is_static {
+            self.ensure_static_init(program, &body.owner, false, depth + 1)?;
+        }
+        self.method_internal_id(
+            program,
+            body,
+            Self::typed_frame(sig.result),
+            values,
+            depth + 1,
+            Some(id),
+        )
+    }
     fn invoke_interface(
         &mut self,
         program: &ManagedProgram,
@@ -1358,25 +1427,7 @@ impl Host {
                 let method = targets.activity.ok_or_else(|| {
                     invalid("Activity does not implement exact selected interface")
                 })?;
-                let (body, result) = program
-                    .helpers
-                    .get(&method)
-                    .ok_or_else(|| invalid("missing verified Activity interface body"))?;
-                if !args[1..].iter().all(|v| matches!(v, Value::Int(_))) {
-                    return Err(invalid("interface Activity argument is not an integer"));
-                }
-                self.method_internal_id(
-                    program,
-                    body,
-                    if *result {
-                        Frame::StaticInt
-                    } else {
-                        Frame::StaticVoid
-                    },
-                    args,
-                    depth + 1,
-                    Some(method),
-                )
+                self.invoke_exact_helper(program, method, args, depth)
             }
             Value::Object(object) => {
                 let class = self.objects.class(object)?;
@@ -1420,7 +1471,7 @@ impl Host {
         let mut values = Vec::with_capacity(args.len());
         values.push(receiver);
         for (&ty, &arg) in method.params.iter().zip(&args[1..]) {
-            values.push(self.objects.typed_value(ty, arg)?);
+            values.push(self.typed_call_value(program, ty, arg)?);
         }
         if method.constructor {
             self.objects.begin(object, method.class)?;
@@ -1455,11 +1506,7 @@ impl Host {
             }
         } else {
             self.objects.ready(object, method.class)?;
-            let frame = match method.result {
-                T::Void => Frame::StaticVoid,
-                T::Int => Frame::StaticInt,
-                T::Ref(class) => Frame::ObjectReference(class),
-            };
+            let frame = Self::typed_frame(method.result);
             let result = self.method_internal_id(
                 program,
                 &method.body,
@@ -1471,7 +1518,7 @@ impl Host {
             match (method.result, result) {
                 (_, Some(Value::Exception(e))) => Ok(Some(Value::Exception(e))),
                 (T::Void, None) => Ok(None),
-                (ty, Some(value)) => Ok(Some(self.objects.typed_value(ty, value)?)),
+                (ty, Some(value)) => Ok(Some(self.typed_call_value(program, ty, value)?)),
                 _ => Err(invalid("ordinary object method result mismatch")),
             }
         }
@@ -1749,26 +1796,21 @@ impl Host {
                         .ok_or_else(|| invalid("invalid move-result register"))? = value;
                 }
                 0x00 if w == 0 => (), // nop
-                0x0e if w == 0x000e
-                    && !matches!(frame, Frame::StaticInt | Frame::ObjectReference(_)) =>
-                {
+                0x0e if w == 0x000e && !matches!(frame, Frame::StaticInt | Frame::Reference(_)) => {
                     return Ok(None)
                 }
                 0x0f if frame == Frame::StaticInt => match regs.get(usize::from(w >> 8)) {
                     Some(v @ Value::Int(_)) => return Ok(Some(*v)),
                     _ => return Err(invalid("static helper did not return an initialized int")),
                 },
-                0x11 if matches!(frame, Frame::ObjectReference(_)) => {
-                    let Frame::ObjectReference(class) = frame else {
+                0x11 if matches!(frame, Frame::Reference(_)) => {
+                    let Frame::Reference(ty) = frame else {
                         unreachable!()
                     };
                     let value = *regs
                         .get(usize::from(w >> 8))
-                        .ok_or_else(|| invalid("bad ordinary object return register"))?;
-                    return Ok(Some(self.objects.typed_value(
-                        armr_package::ManagedObjectType::Ref(class),
-                        value,
-                    )?));
+                        .ok_or_else(|| invalid("bad exact reference return register"))?;
+                    return Ok(Some(self.typed_call_value(program, ty, value)?));
                 }
                 0x0e | 0x0f | 0x11 => {
                     return Err(invalid(
@@ -1945,33 +1987,7 @@ impl Host {
                     } else if let Some(resolved) =
                         resolve_app_helper(program, &code.owner, call_op, id)?
                     {
-                        let (callee, int_result) = &program.helpers[&resolved];
-                        if count != callee.inputs
-                            || (!callee.is_static
-                                && (!self.constructed || values.first() != Some(&Value::Activity)))
-                            || !values[usize::from(!callee.is_static)..count]
-                                .iter()
-                                .all(|v| matches!(v, Value::Int(_)))
-                        {
-                            return Err(invalid(
-                                "app helper called with wrong opcode, receiver, or arguments",
-                            ));
-                        }
-                        if callee.is_static {
-                            self.ensure_static_init(program, &callee.owner, false, depth + 1)?;
-                        }
-                        self.method_internal_id(
-                            program,
-                            callee,
-                            if *int_result {
-                                Frame::StaticInt
-                            } else {
-                                Frame::StaticVoid
-                            },
-                            &values[..count],
-                            depth + 1,
-                            Some(resolved),
-                        )?
+                        self.invoke_exact_helper(program, resolved, &values[..count], depth)?
                     } else if program.native_jint.contains(&id) {
                         let signature = admitted_static_primitive(
                             call_op,
@@ -2032,6 +2048,26 @@ pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
 fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Result<()> {
     objects::validate_metadata(p, allow_jint_provider)?;
     interfaces::validate(p, allow_jint_provider)?;
+    for (&id, (body, sig)) in &p.helpers {
+        let r = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("missing exact helper method reference"))?;
+        if r.class != body.owner
+            || body.inputs != sig.params.len() + usize::from(!body.is_static)
+            || managed_call_signature(
+                &r.signature,
+                &p.app_objects,
+                5 - usize::from(!body.is_static),
+                !allow_jint_provider,
+            )
+            .as_ref()
+                != Some(sig)
+            || (allow_jint_provider && !sig.is_primitive())
+        {
+            return Err(invalid("inconsistent exact typed app helper metadata"));
+        }
+    }
     if p.activity_bases.len() != p.base_constructors.len() || p.activity_bases.len() >= 8 {
         return Err(invalid("inconsistent verified Activity family metadata"));
     }
@@ -2126,13 +2162,19 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     return Err(invalid("static field register exceeds its frame"));
                 }
             }
-            if op == 0x11
-                && !objects::body_method(p, body)
-                    .is_some_and(|m| matches!(m.result, armr_package::ManagedObjectType::Ref(_)))
-            {
-                return Err(invalid(
-                    "return-object requires an exact typed ordinary object method",
-                ));
+            if op == 0x11 {
+                let result = objects::body_method(p, body).map(|m| m.result).or_else(|| {
+                    p.helpers
+                        .values()
+                        .find(|(b, _)| std::ptr::eq(b, body))
+                        .map(|(_, s)| s.result)
+                });
+                if !matches!(
+                    result,
+                    Some(ManagedObjectType::String | ManagedObjectType::Ref(_))
+                ) {
+                    return Err(invalid("return-object requires an exact typed app method"));
+                }
             }
             if op == 0x1c {
                 let id = usize::from(body.insns[at + 1]);
@@ -2873,7 +2915,16 @@ mod transparent_base_tests {
             let mut callee = body(2, 2, 0, vec![0x010f]);
             callee.owner = owner.into();
             callee.private = flags == 2;
-            p.helpers.insert(first + offset, (callee, true));
+            p.helpers.insert(
+                first + offset,
+                (
+                    callee,
+                    armr_package::ManagedCallSignature {
+                        params: vec![armr_package::ManagedObjectType::Int],
+                        result: armr_package::ManagedObjectType::Int,
+                    },
+                ),
+            );
             p.helper_access.insert(first + offset, flags);
         }
         let resolved =
