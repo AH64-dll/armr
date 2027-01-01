@@ -43,4 +43,6 @@ pub mod owned_java_streams;
 #[cfg(feature = "owned-mixed-activity")]
 mod mixed_provider;
 #[cfg(feature = "owned-mixed-activity")]
-pub use mixed_provider::{OwnedMixedProvider, OwnedMixedProviderHandle};
+pub use mixed_provider::{
+    run_owned_mixed_activity, OwnedMixedProvider, OwnedMixedProviderHandle, OwnedMixedRun,
+};
