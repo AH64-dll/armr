@@ -31,6 +31,7 @@ pub(super) struct Pools {
     pub types: Vec<String>,
     pub field_refs: Vec<(String, String, String)>,
     pub class_literals: BTreeSet<usize>,
+    pub interface_refs: BTreeSet<usize>,
     // Method identities must be canonical across every file. Other selected
     // operands retain their actual source-file identity, just as before.
     method_ids: BTreeMap<ManagedRef, u16>,
@@ -204,8 +205,8 @@ impl Unit<'_> {
                     | 0x22
                     | 0x23
                     | 0x52..=0x6d
-                    | 0x6e..=0x71
-                    | 0x74..=0x77 => {
+                    | 0x6e..=0x72
+                    | 0x74..=0x78 => {
                         let operand = &mut code[at + 1];
                         *operand = if self.local.is_some() {
                             let kind = match op {
@@ -229,6 +230,9 @@ impl Unit<'_> {
                         };
                         if op == 0x1c {
                             pools.class_literals.insert(usize::from(*operand));
+                        }
+                        if matches!(op, 0x72 | 0x78) {
+                            pools.interface_refs.insert(usize::from(*operand));
                         }
                     }
                     _ => {}

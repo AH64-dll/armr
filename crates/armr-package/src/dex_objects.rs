@@ -12,6 +12,8 @@ pub enum ManagedObjectType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedObjectClass {
     pub owner: String,
+    /// Exact verified direct app-owned abstract interfaces (managed-only).
+    pub interfaces: Vec<String>,
     pub instance_fields: Vec<ManagedObjectField>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,11 +80,16 @@ pub struct ManagedObjectMethod {
     pub result: ManagedObjectType,
 }
 
-pub(super) fn validate_object_class(root: &str, c: &DexClass) -> Result<()> {
+pub(super) fn validate_object_class(
+    root: &str,
+    c: &DexClass,
+    meta: &DexMetadata,
+    allow_interfaces: bool,
+) -> Result<()> {
     if c.name == root
         || !in_same_package(root, &c.name)
         || c.superclass.as_deref() != Some("java/lang/Object")
-        || !c.interfaces.is_empty()
+        || (!allow_interfaces && !c.interfaces.is_empty())
         || c.access & 0x10 == 0
         || c.access & !(0x1 | 0x10 | 0x1000) != 0
         || c.methods
@@ -90,6 +97,9 @@ pub(super) fn validate_object_class(root: &str, c: &DexClass) -> Result<()> {
             .any(|m| m.name == "finalize" && m.descriptor == "()V")
     {
         return Err(unsupported("ordinary app object requires a final concrete same-package direct Object class without interfaces or finalizer"));
+    }
+    if !c.interfaces.is_empty() {
+        interfaces::validate_object(meta,c).map_err(|e| ArmrError::new(ErrorKind::Unsupported,format!("ordinary app object requires a final concrete same-package class with exact supported APK-owned interfaces: {}",e.message)))?;
     }
     let mut count = 0usize;
     for f in &c.fields {
@@ -133,8 +143,10 @@ pub(super) fn object_class(
     root: &str,
     c: &DexClass,
     owners: &[&str],
+    meta: &DexMetadata,
+    allow_interfaces: bool,
 ) -> Result<ManagedObjectClass> {
-    validate_object_class(root, c)?;
+    validate_object_class(root, c, meta, allow_interfaces)?;
     let mut fields = Vec::new();
     for f in c.fields.iter().filter(|f| f.access & STATIC == 0) {
         let kind = if let Some(kind) = inherited_instance_kind(&f.descriptor) {
@@ -160,6 +172,7 @@ pub(super) fn object_class(
     }
     Ok(ManagedObjectClass {
         owner: c.name.clone(),
+        interfaces: c.interfaces.clone(),
         instance_fields: fields,
     })
 }

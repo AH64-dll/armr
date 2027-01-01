@@ -14,6 +14,7 @@ mod bench_helper_layout;
 mod control;
 mod fields;
 mod framework_text;
+mod interfaces;
 mod objects;
 pub use objects::{NativeFieldValue, OwnedArrayId, OwnedFieldId, OwnedFields, OwnedStaticFieldId};
 mod view_types;
@@ -1339,6 +1340,58 @@ impl Host {
         };
         Ok(Some(value))
     }
+    fn invoke_interface(
+        &mut self,
+        program: &ManagedProgram,
+        caller: &ManagedBody,
+        id: usize,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        let targets = interfaces::admit(program, id, args.len())?;
+        let receiver = args[0];
+        if objects::is_null(receiver) {
+            return Ok(Some(Value::Exception(JavaException::NullPointer)));
+        }
+        match receiver {
+            Value::Activity if self.constructed => {
+                let method = targets.activity.ok_or_else(|| {
+                    invalid("Activity does not implement exact selected interface")
+                })?;
+                let (body, result) = program
+                    .helpers
+                    .get(&method)
+                    .ok_or_else(|| invalid("missing verified Activity interface body"))?;
+                if !args[1..].iter().all(|v| matches!(v, Value::Int(_))) {
+                    return Err(invalid("interface Activity argument is not an integer"));
+                }
+                self.method_internal_id(
+                    program,
+                    body,
+                    if *result {
+                        Frame::StaticInt
+                    } else {
+                        Frame::StaticVoid
+                    },
+                    args,
+                    depth + 1,
+                    Some(method),
+                )
+            }
+            Value::Object(object) => {
+                let class = self.objects.class(object)?;
+                let method = *targets.objects.get(&class).ok_or_else(|| {
+                    invalid("ordinary receiver does not implement exact selected interface")
+                })?;
+                // The chosen ID is exact, public and validated as a concrete
+                // ordinary method. Reuse its established typed invocation.
+                self.invoke_object(program, caller, 0x6e, method, args, depth)
+            }
+            _ => Err(invalid(
+                "interface call requires initialized exact app receiver",
+            )),
+        }
+    }
     fn invoke_object(
         &mut self,
         program: &ManagedProgram,
@@ -1767,7 +1820,7 @@ impl Host {
                         .ok_or_else(|| invalid("invalid string destination register"))? =
                         Value::Str(id);
                 }
-                0x6e..=0x71 | 0x74..=0x77 => {
+                0x6e..=0x72 | 0x74..=0x78 => {
                     let id = usize::from(fetch(pos)?);
                     let target = program
                         .refs
@@ -1881,6 +1934,10 @@ impl Host {
                         }
                         self.objects.parent(receiver, method.class)?;
                         None
+                    } else if call_op == 0x72 {
+                        self.invoke_interface(program, code, id, &values[..count], depth)?
+                    } else if program.interface_dispatch.contains_key(&id) {
+                        return Err(invalid("interface declaration requires invoke-interface"));
                     } else if program.native_objects.contains_key(&id) {
                         self.invoke_native_object(program, code, call_op, id, &values[..count])?
                     } else if program.object_methods.contains_key(&id) {
@@ -1974,6 +2031,7 @@ pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
 /// admission is strictly bounded and is not a claim about runtime success.
 fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Result<()> {
     objects::validate_metadata(p, allow_jint_provider)?;
+    interfaces::validate(p, allow_jint_provider)?;
     if p.activity_bases.len() != p.base_constructors.len() || p.activity_bases.len() >= 8 {
         return Err(invalid("inconsistent verified Activity family metadata"));
     }
@@ -2207,6 +2265,10 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     {
                         return Err(invalid("ordinary object constructor must first invoke Object.<init> on exact this"));
                     }
+                } else if call_op == 0x72 {
+                    interfaces::admit(p, id, count)?;
+                } else if p.interface_dispatch.contains_key(&id) {
+                    return Err(invalid("interface declaration requires invoke-interface"));
                 } else if p.native_objects.contains_key(&id) {
                     if !allow_jint_provider {
                         return Err(unsupported(
@@ -2679,6 +2741,8 @@ mod transparent_base_tests {
             instance_slots: 0,
             activity_ref_types: Vec::new(),
             class_literals: BTreeMap::new(),
+            activity_interfaces: Default::default(),
+            interface_dispatch: Default::default(),
             app_objects: vec![],
             object_methods: BTreeMap::new(),
             native_objects: BTreeMap::new(),

@@ -14,8 +14,8 @@ fn offset(code: &[u16], at: usize) -> Option<i32> {
 }
 pub(super) fn invoke_kind(op: u8) -> Option<u8> {
     match op {
-        0x6e..=0x71 => Some(op),
-        0x74..=0x77 => Some(op - 6),
+        0x6e..=0x72 => Some(op),
+        0x74..=0x78 => Some(op - 6),
         _ => None,
     }
 }
@@ -26,7 +26,7 @@ pub(super) fn invoke_registers(
     max_words: usize,
 ) -> Result<(u8, usize, [usize; 5])> {
     let call_op = invoke_kind(op).ok_or_else(|| invalid("not a DEX invoke opcode"))?;
-    if (0x74..=0x77).contains(&op) {
+    if (0x74..=0x78).contains(&op) {
         let count = usize::from(word >> 8);
         if count > 5 || count > max_words {
             return Err(invalid("invalid invoke argument frame"));
@@ -1459,10 +1459,22 @@ mod invoke_range_tests {
 
     #[test]
     fn invoke_range_decodes_count_registers_and_rejects_bad_ranges() {
-        for (op, canonical) in [(0x74, 0x6e), (0x75, 0x6f), (0x76, 0x70), (0x77, 0x71)] {
+        for (op, canonical) in [
+            (0x74, 0x6e),
+            (0x75, 0x6f),
+            (0x76, 0x70),
+            (0x77, 0x71),
+            (0x78, 0x72),
+        ] {
             assert_eq!(invoke_kind(op), Some(canonical));
         }
-        assert_eq!(invoke_kind(0x78), None);
+        assert_eq!(invoke_kind(0x73), None);
+        assert_eq!(invoke_kind(0x79), None);
+        assert_eq!(
+            invoke_registers(0x78, 0x0378, 0x0010, 5).unwrap(),
+            (0x72, 3, [16, 17, 18, 0, 0])
+        );
+        assert!(invoke_registers(0x78, 0x0678, 0, 5).is_err());
 
         let (call_op, count, slots) = invoke_registers(0x74, 0x0374, 0x0010, 5).unwrap();
         assert_eq!(call_op, 0x6e);

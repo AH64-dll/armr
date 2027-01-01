@@ -114,6 +114,8 @@ fn test_program() -> ManagedProgram {
         instance_slots: 0,
         activity_ref_types: Vec::new(),
         class_literals: BTreeMap::new(),
+        activity_interfaces: Default::default(),
+        interface_dispatch: Default::default(),
         app_objects: vec![],
         object_methods: BTreeMap::new(),
         native_objects: BTreeMap::new(),

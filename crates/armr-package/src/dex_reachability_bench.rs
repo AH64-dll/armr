@@ -116,7 +116,7 @@ fn normalized(body: &ManagedBody, p: &ManagedProgram) -> Vec<String> {
                         p.field_symbolic_owners[id], p.fields[id]
                     ))
                 }
-                0x6e..=0x71 | 0x74..=0x77 => {
+                0x6e..=0x72 | 0x74..=0x78 => {
                     let r = &p.refs[usize::from(words[1])];
                     Some(format!(
                         "method {:?} {:?} {:?}",

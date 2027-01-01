@@ -1141,6 +1141,7 @@ mod tests {
     fn distinct_identity_and_exact_constructor_state() {
         let class = ManagedObjectClass {
             owner: "test/Counter".into(),
+            interfaces: Vec::new(),
             instance_fields: vec![ManagedObjectField {
                 name: "x".into(),
                 descriptor: "I".into(),
@@ -1185,10 +1186,12 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![],
             },
         ];
@@ -1294,6 +1297,7 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![
                     field("items", "[Ltest/Node;", K::ArrayRef(0), 1),
                     field("tokens", "[Ltest/Token;", K::ArrayRef(1), 1),
@@ -1303,6 +1307,7 @@ mod tests {
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![],
             },
         ];
@@ -1414,10 +1419,12 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![],
             },
         ];
@@ -1496,6 +1503,7 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![
                     field("next", "Ltest/Node;", K::ObjectRef(0), 1),
                     field("token", "Ltest/Token;", K::ObjectRef(1), 1),
@@ -1505,6 +1513,7 @@ mod tests {
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                interfaces: Vec::new(),
                 instance_fields: vec![field("count", "I", K::Int, 1)],
             },
         ];
@@ -1594,6 +1603,7 @@ mod tests {
     fn object_heap_is_bounded_and_failed_identity_never_reused() {
         let class = ManagedObjectClass {
             owner: "test/Counter".into(),
+            interfaces: Vec::new(),
             instance_fields: (0..32)
                 .map(|n| ManagedObjectField {
                     name: format!("x{n}"),

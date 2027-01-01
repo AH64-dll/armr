@@ -51,7 +51,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x05
         | 0x08 => 2,
         0x18 => 5,
-        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x03 | 0x06 | 0x09 | 0x6e..=0x71 | 0x74..=0x77 => 3,
+        0x17 | 0x14 | 0x26 | 0x2a..=0x2c | 0x03 | 0x06 | 0x09 | 0x6e..=0x72 | 0x74..=0x78 => 3,
         op => {
             return Err(ArmrError::new(
                 ErrorKind::Unsupported,
@@ -105,10 +105,12 @@ mod tests {
 
     #[test]
     fn range_invoke_width_is_three_words() {
-        for op in 0x74u16..=0x77 {
+        for op in 0x74u16..=0x78 {
             assert_eq!(managed_instruction_width(op).unwrap(), 3);
         }
-        assert!(managed_instruction_width(0x78).is_err());
+        assert_eq!(managed_instruction_width(0x72).unwrap(), 3);
+        assert!(managed_instruction_width(0x73).is_err());
+        assert!(managed_instruction_width(0x79).is_err());
     }
 
     #[test]

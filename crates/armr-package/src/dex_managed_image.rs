@@ -329,6 +329,9 @@ pub struct ManagedActivityBase {
     /// Activity for the terminal layer), proven as first instruction.
     pub super_constructor: usize,
 }
+#[path = "dex_interfaces.rs"]
+mod interfaces;
+pub use interfaces::{managed_interface_signature, ManagedInterfaceTargets};
 #[path = "dex_objects.rs"]
 mod objects;
 pub use objects::{
@@ -358,6 +361,10 @@ pub struct ManagedProgram {
     /// Actual linked const-class operands -> canonical per-program class identity.
     /// Source declarations/known boot identity only; no reflective loading.
     pub class_literals: BTreeMap<usize, usize>,
+    /// Exact source-only interfaces of the verified single Activity family.
+    pub activity_interfaces: BTreeSet<String>,
+    /// Selected interface method ID -> admitted actual concrete receivers.
+    pub interface_dispatch: BTreeMap<usize, ManagedInterfaceTargets>,
     /// Ordinary app object type layouts and exact instance methods, admitted
     /// only in the direct managed or explicit instance-native executable route.
     pub app_objects: Vec<ManagedObjectClass>,
@@ -643,6 +650,7 @@ fn validate_activity_layer_class(
     expected_super: &str,
     meta: &DexMetadata,
     activity_ref_types: &mut Vec<String>,
+    allow_interfaces: bool,
 ) -> Result<()> {
     let package = child_name.rsplit_once('/').map(|p| p.0);
     let base_package = base_name.rsplit_once('/').map(|p| p.0);
@@ -658,11 +666,14 @@ fn validate_activity_layer_class(
             .any(|p| base_name.starts_with(p))
         || base.is_interface()
         || base.access & !(0x1 | ABSTRACT | 0x1000) != 0
-        || !base.interfaces.is_empty()
+        || (!allow_interfaces && !base.interfaces.is_empty())
     {
         return Err(unsupported(
             "Activity base must be a linked accessible Activity family class",
         ));
+    }
+    if !base.interfaces.is_empty() {
+        interfaces::validate_list(meta, base)?;
     }
     let mut ctor = None;
     let mut has_clinit = false;
@@ -758,6 +769,7 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         "android/app/Activity",
         &DexMetadata::default(),
         &mut Vec::new(),
+        false,
     )
 }
 fn in_same_package(left: &str, right: &str) -> bool {
@@ -1328,9 +1340,14 @@ fn managed_program_from_index(
     let lazy = allow_reachable_selection
         && !allow_native_jint
         && class.superclass.as_deref() == Some("android/app/Activity");
+    let allow_interfaces = !allow_native_jint && !allow_native_objects;
+    let legacy_root_interfaces = class.interfaces.is_empty()
+        || class.interfaces.as_slice() == ["android/view/View$OnClickListener"];
+    if !legacy_root_interfaces && allow_interfaces {
+        interfaces::validate_list(&meta, class)?;
+    }
     if class.access & (ABSTRACT | INTERFACE) != 0
-        || !(class.interfaces.is_empty()
-            || class.interfaces.as_slice() == ["android/view/View$OnClickListener"])
+        || !(legacy_root_interfaces || allow_interfaces)
         || class.methods.len() < 2
         || (!lazy && class.methods.len() > 16)
     {
@@ -1427,7 +1444,7 @@ fn managed_program_from_index(
         }
         Ok(found)
     };
-    let click = if !class.interfaces.is_empty() {
+    let click = if class.interfaces.as_slice() == ["android/view/View$OnClickListener"] {
         let m = definition("onClick", "(Landroid/view/View;)V")?;
         if m.access & 1 == 0 || m.access & (PRIVATE | CONSTRUCTOR) != 0 {
             return Err(unsupported("onClick must be a public instance method"));
@@ -1478,6 +1495,7 @@ fn managed_program_from_index(
             next,
             &meta,
             &mut activity_ref_types,
+            allow_interfaces,
         )?;
         let ctor = base
             .methods
@@ -1535,6 +1553,15 @@ fn managed_program_from_index(
             }
         }
     }
+    let (activity_interfaces, activity_bindings) = if allow_interfaces {
+        interfaces::activity_bindings(&meta, &family_classes)?
+    } else {
+        (BTreeSet::new(), BTreeMap::new())
+    };
+    let activity_interface_implementations = activity_bindings
+        .values()
+        .map(|(c, m)| reachability::key(&c.name, m))
+        .collect::<BTreeSet<_>>();
     let family = StaticFamily {
         layers: family_classes
             .iter()
@@ -1563,6 +1590,7 @@ fn managed_program_from_index(
     let mut selected_native_objects = BTreeMap::new();
     let mut selected_bodies = BTreeMap::new();
     let mut object_owners = BTreeSet::new();
+    let mut interface_calls = BTreeSet::new();
     selection.activate(class)?;
     for base in &activity_bases {
         selection.activate(
@@ -1664,7 +1692,7 @@ fn managed_program_from_index(
                         "ordinary allocation in class initializer requires direct managed route",
                     ));
                 }
-                objects::validate_object_class(name, c)?;
+                objects::validate_object_class(name, c, &meta, allow_interfaces)?;
             }
             if lazy && w as u8 == 0x22 {
                 let type_id = usize::from(chunk[1]);
@@ -1676,14 +1704,69 @@ fn managed_program_from_index(
                     // Prove the exact code-owned allocation target before class
                     // activation. No app Activity instances or platform stand-ins.
                     if object_owners.insert(target.name.as_str()) {
-                        objects::validate_object_class(name, target)?;
+                        objects::validate_object_class(name, target, &meta, allow_interfaces)?;
+                        selection.activate(target)?;
+                        // A later allocation can satisfy an earlier selected
+                        // interface call. Only actual allocated classes enter
+                        // this fixed point, never all source declarations.
+                        for &id in &interface_calls {
+                            let r = pools
+                                .refs
+                                .get(id)
+                                .ok_or_else(|| bad("missing selected interface reference"))?;
+                            let decl = interfaces::exact_method(&meta, r)?;
+                            if let Some(m) =
+                                interfaces::object_implementation(target, &r.class, decl)?
+                            {
+                                selection.call(
+                                    target,
+                                    &ManagedRef {
+                                        class: target.name.clone(),
+                                        name: m.name.clone(),
+                                        signature: m.descriptor.clone(),
+                                    },
+                                )?;
+                            }
+                        }
+                    } else {
+                        selection.activate(target)?;
                     }
-                    selection.activate(target)?;
                 } else if descriptor == "Ljava/lang/Object;" {
                     return Err(unsupported("unsupported managed opcode 0x22 for unmodeled ordinary platform Object allocation"));
                 }
             }
-            if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
+            if matches!(w as u8, 0x72 | 0x78) {
+                if !allow_interfaces || m.name == "<clinit>" {
+                    return Err(unsupported(
+                        "invoke-interface requires explicit managed-only non-initializer route",
+                    ));
+                }
+                let id = usize::from(chunk[1]);
+                let r = pools
+                    .refs
+                    .get(id)
+                    .ok_or_else(|| bad("invalid selected interface method reference"))?;
+                calls.insert(id);
+                if interface_calls.insert(id) {
+                    let decl = interfaces::exact_method(&meta, r)?;
+                    for &owner in &object_owners {
+                        let target = meta
+                            .class(owner)
+                            .ok_or_else(|| bad("allocated object declaration missing"))?;
+                        if let Some(m) = interfaces::object_implementation(target, &r.class, decl)?
+                        {
+                            selection.call(
+                                target,
+                                &ManagedRef {
+                                    class: target.name.clone(),
+                                    name: m.name.clone(),
+                                    signature: m.descriptor.clone(),
+                                },
+                            )?;
+                        }
+                    }
+                }
+            } else if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
                 let id = usize::from(chunk[1]);
                 let r = pools
                     .refs
@@ -1707,6 +1790,11 @@ fn managed_program_from_index(
                 }
                 calls.insert(id);
                 if let Some(target) = meta.class(&r.class) {
+                    if target.is_interface() {
+                        return Err(unsupported(
+                            "interface declaration requires exact invoke-interface opcode",
+                        ));
+                    }
                     selection.call(target, r)?;
                 }
             }
@@ -1783,7 +1871,7 @@ fn managed_program_from_index(
         let c = meta
             .class(owner)
             .ok_or_else(|| bad("ordinary object declaration missing"))?;
-        let layout = objects::object_class(name, c, &object_owners)?;
+        let layout = objects::object_class(name, c, &object_owners, &meta, allow_interfaces)?;
         declared_instance_slots =
             combined_instance_slots(declared_instance_slots, layout.instance_fields.len())?;
         app_objects.push(layout);
@@ -2057,7 +2145,12 @@ fn managed_program_from_index(
         let in_activity_family = family.index(owner).is_some();
         let family_helper =
             !activity_bases.is_empty() && in_activity_family && family_instance_helper(m);
-        if (instance && !(family_helper || (owner == name && m.access & PRIVATE != 0)))
+        let exact_interface_helper = in_activity_family
+            && activity_interface_implementations.contains(&reachability::key(owner, m));
+        if (instance
+            && !(family_helper
+                || exact_interface_helper
+                || (owner == name && m.access & PRIVATE != 0)))
             || m.name.starts_with('<')
             || m.access & (NATIVE | ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
         {
@@ -2107,6 +2200,53 @@ fn managed_program_from_index(
             "ordinary object allocation has no selected exact constructor",
         ));
     }
+    let ref_ids = refs
+        .iter()
+        .enumerate()
+        .map(|(id, r)| {
+            (
+                (r.class.as_str(), r.name.as_str(), r.signature.as_str()),
+                id,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut interface_dispatch = BTreeMap::new();
+    for id in interface_calls {
+        let r = refs
+            .get(id)
+            .ok_or_else(|| bad("interface call missing linked method ID"))?;
+        let decl = interfaces::exact_method(&meta, r)?;
+        let mut targets = ManagedInterfaceTargets::default();
+        if let Some((c, m)) = activity_bindings.get(&reachability::key(&r.class, decl)) {
+            let method = *ref_ids
+                .get(&reachability::key(&c.name, m))
+                .ok_or_else(|| bad("Activity interface implementation missing linked helper"))?;
+            if !helpers.contains_key(&method) {
+                return Err(bad("Activity interface body not selected"));
+            }
+            targets.activity = Some(method);
+        }
+        for (class, owner) in object_owners.iter().enumerate() {
+            let c = meta
+                .class(owner)
+                .ok_or_else(|| bad("allocated receiver missing declaration"))?;
+            if let Some(m) = interfaces::object_implementation(c, &r.class, decl)? {
+                let method = *ref_ids.get(&reachability::key(&c.name, m)).ok_or_else(|| {
+                    bad("ordinary interface implementation missing linked method")
+                })?;
+                if object_methods.get(&method).is_none_or(|m| m.class != class) {
+                    return Err(bad("ordinary interface implementation body not selected"));
+                }
+                targets.objects.insert(class, method);
+            }
+        }
+        if targets.objects.is_empty() && targets.activity.is_none() {
+            return Err(unsupported(
+                "invoke-interface has no admitted exact concrete receiver",
+            ));
+        }
+        interface_dispatch.insert(id, targets);
+    }
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
@@ -2120,6 +2260,8 @@ fn managed_program_from_index(
         instance_slots: combined_slots,
         activity_ref_types,
         class_literals,
+        activity_interfaces,
+        interface_dispatch,
         app_objects,
         object_methods,
         native_objects,
@@ -2241,6 +2383,13 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                 };
                 report.push(format!("dex_declared_field owner={:?} name={:?} descriptor={:?} access={:#x} storage={storage}",c.name,f.name,f.descriptor,f.access));
             }
+            for interface in c.interfaces.iter().take(32) {
+                if let Some(decl) = linked.meta.class(interface).filter(|c| c.is_interface()) {
+                    report.push(format!("dex_declared_interface owner={:?} interface={interface:?} declaration=exact_source_interface access={:#x} methods={} fields={} parents={} coded_methods={} static_methods={} execution=not_attempted",c.name,decl.access,decl.methods.len(),decl.fields.len(),decl.interfaces.len(),decl.methods.iter().filter(|m| m.code_offset != 0).count(),decl.methods.iter().filter(|m| m.is_static()).count()));
+                } else {
+                    report.push(format!("dex_declared_interface owner={:?} interface={interface:?} declaration=external_or_unresolved execution=not_attempted",c.name));
+                }
+            }
             let unit = &linked.units[linked.owners[&c.name]];
             for (name, descriptor, args) in [
                 ("<init>", "()V", 1),
@@ -2264,6 +2413,21 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                     let descriptor = &pools.types[id];
                     report.push(format!("dex_class_literal owner={:?} method={name:?} descriptor={descriptor:?} declaration={} execution=not_attempted",
                         c.name, if exact_class_literal(&linked.meta, descriptor, &mut literal_memo) { "exact_source_or_known_boot" } else { "unresolved_or_reserved" }));
+                }
+                for &id in &pools.interface_refs {
+                    let r = &pools.refs[id];
+                    let status = if interfaces::exact_method(&linked.meta, r).is_ok() {
+                        "bounded_source_interface_declaration"
+                    } else if linked
+                        .meta
+                        .class(&r.class)
+                        .is_some_and(DexClass::is_interface)
+                    {
+                        "source_interface_outside_runtime_subset"
+                    } else {
+                        "external_or_unresolved_interface"
+                    };
+                    report.push(format!("dex_interface_invoke owner={:?} method={name:?} target_owner={:?} target_name={:?} target_descriptor={:?} declaration={status} execution=not_attempted",c.name,r.class,r.name,r.signature));
                 }
                 match result {
                     Ok(b)=>report.push(format!("dex_body_probe class={:?} method={name:?} result=linked_only instruction_words={} linked_methods={} linked_fields={} linked_types={} linked_strings={} linked_payload_bytes={} runtime_types=unverified",
