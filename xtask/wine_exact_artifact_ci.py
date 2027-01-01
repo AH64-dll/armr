@@ -76,7 +76,10 @@ def main():
     p.add_argument("--render-seconds", type=int, required=True)
     p.add_argument("--gdi-present", choices=("default", "off"), default="default")
     p.add_argument("--callback-trace", choices=("off", "on"), default="off")
+    p.add_argument("--import-probe", choices=("off", "required"), default="off")
     args = p.parse_args()
+    if args.import_probe == "required" and args.callback_trace != "on":
+        p.error("import probe requires callback trace on")
     if not 10 <= args.render_seconds <= 120:
         p.error("software Wine render budget must be 10..120 seconds")
     source, archive = args.source.resolve(strict=True), args.zip.resolve(strict=True)
@@ -221,6 +224,7 @@ def main():
         gdi_active = "0" if args.gdi_present == "off" else "1"
         print(f"ARMR_WINE_GDI_PRESENT_REQUESTED={args.gdi_present}", flush=True)
         print(f"ARMR_WINE_CALLBACK_TRACE_REQUESTED={args.callback_trace}", flush=True)
+        print(f"ARMR_WINE_IMPORT_PROBE_REQUESTED={args.import_probe}", flush=True)
         native_rc, out = call("native-game", [cli, "run", "app", "--wait",
                                       f"native-render-timeout={args.render_seconds}"],
                       home=native, allowed_failure=True, timeout=args.render_seconds + 120,
@@ -245,6 +249,16 @@ def main():
             print(f"ARMR_WINE_CALLBACK_TRACE begins={len(begins)} ends={len(ends)} watchdogs={watchdog!r}", flush=True)
             if not begins:
                 raise SystemExit("Requested actual native callback trace did not appear")
+            if args.import_probe == "required":
+                counted = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=\d+ result=\w+ imports_seen=(\d+)\r?$", out)
+                samples = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=watchdog gen=(\d+) elapsed_ms=\d+ reason=[a-z-]+ in_flight=(none|raw_syscall|unresolved_import|import)(?: name=([^\r\n]+))?\r?$", out)
+                print(f"ARMR_WINE_IMPORT_PROBE completed_callbacks={len(counted)} completed_dispatches={sum(int(n) for _,_,n in counted)} watchdog_samples={samples!r}", flush=True)
+                if watchdog and [gen for gen, _, _ in watchdog] != [gen for gen, _, _ in samples]:
+                    raise SystemExit("Requested watchdog import snapshot was missing; no diagnostic pass")
+                if native_rc == 0 and ([(gen, offset) for gen, offset, _ in counted] != begins
+                        or sum(int(n) for _, _, n in counted) == 0):
+                    raise SystemExit("Successful native run lacked actual import-dispatch receipts")
+
             if native_rc == 0 and (begins != [(gen, offset) for gen, offset, _, _ in ends]
                                   or watchdog or any(outcome != "ok" for _, _, _, outcome in ends)):
                 raise SystemExit("Successful native game did not have matched clean callback receipts")

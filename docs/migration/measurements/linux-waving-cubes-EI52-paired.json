@@ -1,0 +1,381 @@
+{
+  "scope": "actual unchanged raylib Android Waving Cubes, 3375 animated cubes, same imported APK/profile and same software EGL Linux host. Fixed 8s render window, not fixed frame count; timed runs no capture; separate capture proof. CPU total from RUSAGE_CHILDREN for CLI and waited descendants, no GPU/hardware claim. EH vs EI52 is whole-runtime comparison; EI52 direct vs checked is existing mode comparison, not new optimization.",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "common_env": {
+    "SDL_VIDEODRIVER": "offscreen",
+    "LIBGL_ALWAYS_SOFTWARE": "1",
+    "ISOMR_ALLOW_SOFTWARE_GLES": "1",
+    "LP_NUM_THREADS": "2",
+    "ARMR_AUDIO": "0",
+    "ARMR_STARTUP_TIMING": "1",
+    "ARMR_REPORT_MEMORY_PATH": "1"
+  },
+  "source": {
+    "EH": "ac578d0ae2870a65c9908d08b2e83edc3afd1d33",
+    "EI52": "1580fea76e2e56bec7b307a9cb121ec54c3dd962"
+  },
+  "host_sha256": {
+    "EH-direct": "8809399603c63b3b936fd8cca0df79d735e379e31785235383c4ee7f62e4bd31",
+    "EI52-direct": "f67c29f0e5a6ed866da8a1c3f4afbf99c1e0cd3bcb1faab1e8f6af17e4501700",
+    "EI52-checked": "f67c29f0e5a6ed866da8a1c3f4afbf99c1e0cd3bcb1faab1e8f6af17e4501700"
+  },
+  "cli_sha256": {
+    "EH-direct": "002fe396b8bf508834fb9b0e066fa5e2899c77f851ce3069ffc3d4ea82367e5d",
+    "EI52-direct": "2b07aabc021c7f6257a2e0a583ab5d809663b14bd51fa3db8d7da341bddfa134",
+    "EI52-checked": "2b07aabc021c7f6257a2e0a583ab5d809663b14bd51fa3db8d7da341bddfa134"
+  },
+  "lua_library_sha256": "5168c9cbd4caeb9d6a5220f8db2f9a97feef11d2cad649f10eff4b3dfc0a3981",
+  "rows": [
+    {
+      "group": "warmup",
+      "mode": "EH-direct",
+      "frames": 35,
+      "worker_swaps": 35,
+      "wall_s": 9.0378,
+      "child_cpu_s": 9.6035,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 963903,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": "warmup",
+      "mode": "EI52-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.8361,
+      "child_cpu_s": 9.5762,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 481856,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": "warmup",
+      "mode": "EI52-checked",
+      "frames": 23,
+      "worker_swaps": 23,
+      "wall_s": 8.8319,
+      "child_cpu_s": 9.322,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 684234,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 1,
+      "mode": "EH-direct",
+      "frames": 40,
+      "worker_swaps": 40,
+      "wall_s": 8.7456,
+      "child_cpu_s": 9.4045,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 592440,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 1,
+      "mode": "EI52-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.8313,
+      "child_cpu_s": 9.4497,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 525975,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 1,
+      "mode": "EI52-checked",
+      "frames": 24,
+      "worker_swaps": 24,
+      "wall_s": 8.932,
+      "child_cpu_s": 9.3097,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 634885,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 2,
+      "mode": "EI52-checked",
+      "frames": 21,
+      "worker_swaps": 21,
+      "wall_s": 8.8068,
+      "child_cpu_s": 9.2455,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 697401,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 2,
+      "mode": "EH-direct",
+      "frames": 37,
+      "worker_swaps": 37,
+      "wall_s": 8.7454,
+      "child_cpu_s": 9.3637,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 730641,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 2,
+      "mode": "EI52-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.6527,
+      "child_cpu_s": 9.2621,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 532894,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 3,
+      "mode": "EI52-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.8026,
+      "child_cpu_s": 9.4024,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 645511,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 3,
+      "mode": "EI52-checked",
+      "frames": 22,
+      "worker_swaps": 22,
+      "wall_s": 8.8493,
+      "child_cpu_s": 9.2566,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 839803,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 3,
+      "mode": "EH-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.8974,
+      "child_cpu_s": 9.5541,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 618966,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 4,
+      "mode": "EI52-checked",
+      "frames": 23,
+      "worker_swaps": 23,
+      "wall_s": 8.7172,
+      "child_cpu_s": 9.1297,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 698954,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 4,
+      "mode": "EI52-direct",
+      "frames": 38,
+      "worker_swaps": 38,
+      "wall_s": 8.8446,
+      "child_cpu_s": 9.4644,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 566784,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": 4,
+      "mode": "EH-direct",
+      "frames": 41,
+      "worker_swaps": 41,
+      "wall_s": 8.6981,
+      "child_cpu_s": 9.2522,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 513271,
+      "exit": 0,
+      "ready": true,
+      "native_shutdown_pass": true
+    },
+    {
+      "group": "capture",
+      "mode": "EI52-direct",
+      "frames": 42,
+      "worker_swaps": 42,
+      "wall_s": 8.7879,
+      "child_cpu_s": 9.3111,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "first_swap_us": 468195,
+      "exit": 0,
+      "ready": true,
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_colors": 24,
+        "sha256": "615fa4b742e6cb0ff124e35c632de517236caf50ff88a85df82959096dcd29f6"
+      },
+      "native_shutdown_pass": true
+    },
+    {
+      "group": "capture",
+      "mode": "EI52-checked",
+      "frames": 20,
+      "worker_swaps": 20,
+      "wall_s": 8.736,
+      "child_cpu_s": 9.2749,
+      "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "first_swap_us": 712803,
+      "exit": 0,
+      "ready": true,
+      "capture": {
+        "width": 1280,
+        "height": 720,
+        "sampled_colors": 24,
+        "sha256": "12f6b79d72c50e6d96d4656d40c26eb70189dac6089e9d2290f92562997cb243"
+      },
+      "native_shutdown_pass": true
+    }
+  ],
+  "summary": {
+    "EH-direct": {
+      "frames": 39.0,
+      "wall_s": 8.7455,
+      "child_cpu_s": 9.3841,
+      "median_cpu_s_per_frame": 0.24326809210526315,
+      "median_first_swap_us": 605703.0,
+      "raw_frames": [
+        40,
+        37,
+        38,
+        41
+      ]
+    },
+    "EI52-direct": {
+      "frames": 38.0,
+      "wall_s": 8.81695,
+      "child_cpu_s": 9.42605,
+      "median_cpu_s_per_frame": 0.24805394736842107,
+      "median_first_swap_us": 549839.0,
+      "raw_frames": [
+        38,
+        38,
+        38,
+        38
+      ]
+    },
+    "EI52-checked": {
+      "frames": 22.5,
+      "wall_s": 8.828050000000001,
+      "child_cpu_s": 9.25105,
+      "median_cpu_s_per_frame": 0.4088490118577075,
+      "median_first_swap_us": 698177.5,
+      "raw_frames": [
+        24,
+        21,
+        22,
+        23
+      ]
+    }
+  },
+  "host_platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+  "comparison": {
+    "EI52_direct_extra_frames_percent": 68.88888888888889,
+    "EI52_direct_cpu_per_frame_reduction_percent": 39.328715448931604,
+    "EI52_direct_vs_EH_frames_percent": -2.564102564102566,
+    "EI52_direct_pairs_won_vs_checked": 4
+  },
+  "dependencies": "Exact EI.52 package initially lacked system LuaJIT on minimal Debian. Used the identical prior verified EH library in LD_LIBRARY_PATH for all modes; no package bytes modified. Verify same dynamic rendering SDL/Mesa stack, software LLVMPipe confirmed by each log."
+}
