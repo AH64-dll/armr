@@ -44,7 +44,7 @@ public final class LanternActivity extends Activity {
         super.onDestroy();
         if (isFinishing() && isDestroyed()) Log.i("AFTERGLOW","released after parent");
     }''' if args.variant=="lifecycle" else ('''@Override protected void onDestroy() { Log.i("AFTERGLOW","invalid no-super path"); }''' if args.variant=="missing-destroy-super" else ""))+'''
-    '''+((here/"foreground.java.inc").read_text().replace("super.onResume();","" if args.variant=="missing-resume-super" else "super.onResume();") if args.variant in ("foreground","missing-resume-super") else "")+'''
+    '''+((here/"foreground.java.inc").read_text(encoding="utf-8").replace("super.onResume();","" if args.variant=="missing-resume-super" else "super.onResume();") if args.variant in ("foreground","missing-resume-super") else "")+'''
     '''+('''private static int score(int n) { if(n <= 0) return 0; return n + score(n-1); }
     private static int score(int a, int b) { return a*2+b; }
     private static void record(int n) {
@@ -55,12 +55,12 @@ public final class LanternActivity extends Activity {
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
                "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
-               "offline-catalog":((here/"offline_catalog.java.inc").read_text() if args.variant=="offline-catalog" else ""),
-               "context-catalog":((here/"context_catalog.java.inc").read_text() if args.variant=="context-catalog" else ""),
-               "touchboard":((here/"touch_board.java.inc").read_text() if args.variant=="touchboard" else ""),
+               "offline-catalog":((here/"offline_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="offline-catalog" else ""),
+               "context-catalog":((here/"context_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="context-catalog" else ""),
+               "touchboard":((here/"touch_board.java.inc").read_text(encoding="utf-8") if args.variant=="touchboard" else ""),
                "foreground":'Log.i("SCENE","created"); if(getIntent().getIntExtra("close",0)==1) finish();',
                "missing-resume-super":'Log.i("SCENE","created");',
-               "framelayout": ((here/"frame_swatches.java.inc").read_text() if args.variant=="framelayout" else ""),
+               "framelayout": ((here/"frame_swatches.java.inc").read_text(encoding="utf-8") if args.variant=="framelayout" else ""),
                "view":'''android.view.View first = new android.view.View(this); first.setBackgroundColor(0xffb24933); setContentView(first);
                     android.view.View second = new android.view.View(this); second.setBackgroundColor(getIntent().getIntExtra("argb",0xff196763));
                     int choice=getIntent().getIntExtra("choice",1);
@@ -105,7 +105,7 @@ public final class LanternActivity extends Activity {
         for owner in ["android/app/Activity.java","android/view/View.java"]:
             files[owner]=files[owner].replace("{", "{ public native <T extends android.view.View> T findViewById(int id);",1)
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
-    if args.variant in ("view-bind","trail-map","trail-errors"): files["dev/armr/paperlantern/LanternActivity.java"]=(here/(args.variant.replace("-","_")+".java.inc")).read_text()
+    if args.variant in ("view-bind","trail-map","trail-errors"): files["dev/armr/paperlantern/LanternActivity.java"]=(here/(args.variant.replace("-","_")+".java.inc")).read_text(encoding="utf-8")
     if args.variant.startswith("family"):
         files["dev/armr/paperlantern/ColorMath.java"] = """package dev.armr.paperlantern;
         public final class ColorMath { private ColorMath() {} public static int score(int n) {
@@ -119,19 +119,19 @@ public final class LanternActivity extends Activity {
         public static void record(int n) { if(n==17) Log.i("PALETTE","Amber");
             else if(n==7) Log.i("PALETTE","Cyan"); else Log.i("PALETTE","Other"); } }"""
     if args.variant.startswith("field-"):
-        text=(here/"field_panel.java.inc").read_text()
+        text=(here/"field_panel.java.inc").read_text(encoding="utf-8")
         if args.variant=="field-static-control": text=text.replace("private int taps;", "private static int taps;")
         if args.variant=="field-float-control": text=text.replace("private int taps;","private int taps; private float unsupportedFraction;")
         files["dev/armr/paperlantern/LanternActivity.java"]=text
     if args.variant=="station-dial":
-        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"station_dial.java.inc").read_text()
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"station_dial.java.inc").read_text(encoding="utf-8")
     if args.variant=="notice-board":
-        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"notice_board.java.inc").read_text()
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"notice_board.java.inc").read_text(encoding="utf-8")
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
     if args.variant in ("inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled"):
         base="inherited_base_unmodeled.java.inc" if args.variant.endswith("unmodeled") else "inherited_base.java.inc"
-        base_source=(here/base).read_text()
-        child_source=(here/"inherited_activity.java.inc").read_text()
+        base_source=(here/base).read_text(encoding="utf-8")
+        child_source=(here/"inherited_activity.java.inc").read_text(encoding="utf-8")
         if "cross-package" in args.variant:
             base_source=base_source.replace("package dev.armr.paperlantern;", "package dev.armr.sharedbase;").replace("public BaseActivity()", "protected BaseActivity()")
             child_source=child_source.replace("import android.os.Bundle;", "import android.os.Bundle;\nimport dev.armr.sharedbase.BaseActivity;")
@@ -199,9 +199,9 @@ public final class LanternActivity extends BaseActivity {
         files["dev/armr/sharedbase/BaseActivity.java"]=base_source
         files["dev/armr/paperlantern/LanternActivity.java"]=child_source
     if args.variant=="split-desk":
-        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text()
-        files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text()
-        files["dev/armr/paperlantern/Choices.java"]=(here/"split_choices.java.inc").read_text()
+        files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text(encoding="utf-8")
+        files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text(encoding="utf-8")
+        files["dev/armr/paperlantern/Choices.java"]=(here/"split_choices.java.inc").read_text(encoding="utf-8")
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
     if args.variant in ("family-static-fields", "family-static-host-clinit"):
         files["dev/armr/paperlantern/ColorMath.java"]='''package dev.armr.paperlantern;
@@ -287,10 +287,10 @@ public final class LanternActivity extends Activity {
         files["android/content/Context.java"]=files["android/content/Context.java"].replace("class Context {","class Context { public native android.content.Context getApplicationContext();")
         files["android/content/pm/PackageInfo.java"]=files["android/content/pm/PackageInfo.java"].replace("public int versionCode;","public int versionCode; public String packageName; public String versionName;")
     for name,source in files.items():
-        f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source);paths.append(f)
+        f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source,encoding="utf-8");paths.append(f)
     classes=root/"classes";classes.mkdir()
     compiler = ["javac"] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
-    subprocess.run([*compiler,"-source","8","-target","8","-Xlint:-options","-g:none","-d",classes,*paths],check=True)
+    subprocess.run([*compiler,"-encoding","UTF-8","-source","8","-target","8","-Xlint:-options","-g:none","-d",classes,*paths],check=True)
     dex=root/"dex";dex.mkdir()
     owned=classes/"dev/armr/paperlantern"
     groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
