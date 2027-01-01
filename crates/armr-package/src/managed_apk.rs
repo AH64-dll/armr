@@ -12,7 +12,7 @@ use crate::{
 };
 use armr_jni::native::export_names;
 use armr_types::{ArmrError, ErrorKind, Result};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 /// Typed failure for non-executing static JNI ELF admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum OwnedStaticJintExportError {
 
 const OWNED_STATIC_JINT_BASE: u64 = 0x1000_0000;
 const OWNED_STATIC_JINT_DESCRIPTOR: &str = "(I)I";
+/// Bounded same-owner static JNI bindings per admitted single-library Activity.
+pub const OWNED_STATIC_JINT_MAX_METHODS: usize = 8;
 
 /// Validate one hook-free static `(I)I` JNI export without mapping or
 /// executing the ELF. Returns the exact exported symbol selected by JNI
@@ -36,6 +38,31 @@ pub fn owned_static_jint_export(
     owner: &str,
     method: &str,
 ) -> std::result::Result<Vec<u8>, OwnedStaticJintExportError> {
+    owned_static_jint_export_addresses(elf, owner, &[method.to_owned()])?
+        .into_iter()
+        .next()
+        .map(|(name, _)| name)
+        .ok_or(OwnedStaticJintExportError::MissingEntry)
+}
+
+/// Validate one hook-free static JNI ELF once for 1..=8 same-Activity
+/// static `(I)I` methods. Returns each exact JNI export name and its guest
+/// virtual address in caller order. Prevalidates the exact executable
+/// range; the runtime still checks the actual mapped code identity.
+pub fn owned_static_jint_export_addresses(
+    elf: &[u8],
+    owner: &str,
+    methods: &[String],
+) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(OwnedStaticJintExportError::InvalidName);
+    }
+    let mut unique_methods = BTreeSet::new();
+    for method in methods {
+        if !unique_methods.insert(method.as_str()) {
+            return Err(OwnedStaticJintExportError::InvalidName);
+        }
+    }
     let plan = armr_elf::LoadPlan::parse(elf, OWNED_STATIC_JINT_BASE)
         .map_err(|_| OwnedStaticJintExportError::Header)?;
     let dynamic = plan
@@ -53,13 +80,29 @@ pub fn owned_static_jint_export(
     if dynamic.export(b"JNI_OnLoad").is_some() || dynamic.export(b"JNI_OnUnload").is_some() {
         return Err(OwnedStaticJintExportError::Hook);
     }
-    let names = export_names(owner, method, OWNED_STATIC_JINT_DESCRIPTOR, true)
-        .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
-    [names.short, names.long]
-        .into_iter()
-        .find(|candidate| dynamic.export(candidate.as_bytes()).is_some())
-        .map(String::into_bytes)
-        .ok_or(OwnedStaticJintExportError::MissingEntry)
+    let mut exports = Vec::with_capacity(methods.len());
+    let mut unique_exports = BTreeSet::new();
+    for method in methods {
+        let names = export_names(owner, method.as_str(), OWNED_STATIC_JINT_DESCRIPTOR, true)
+            .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
+        let (candidate, address) = [names.short, names.long]
+            .into_iter()
+            .find_map(|name| {
+                dynamic
+                    .export(name.as_bytes())
+                    .map(|address| (name, address))
+            })
+            .ok_or(OwnedStaticJintExportError::MissingEntry)?;
+        if address & 3 != 0 || plan.read(address, &mut [0; 4], armr_elf::EXECUTE).is_err() {
+            return Err(OwnedStaticJintExportError::Header);
+        }
+        let bytes = candidate.into_bytes();
+        if !unique_exports.insert(bytes.clone()) {
+            return Err(OwnedStaticJintExportError::InvalidName);
+        }
+        exports.push((bytes, address));
+    }
+    Ok(exports)
 }
 
 /// Per-selected-library / mixed payload ceiling, not a whole-archive limit.
@@ -415,49 +458,50 @@ fn owned_managed_activity_common(
     program.explicit_window_theme = m.explicit_theme;
     program.manifest_package = Some(m.package);
     let native = if let Some(target) = library_member.as_deref() {
-        if program.native_jint.len() != 1 {
+        if !(1..=OWNED_STATIC_JINT_MAX_METHODS).contains(&program.native_jint.len()) {
             return Err(fail(
-                "mixed managed APK needs exactly one declared static native (I)I method",
+                "mixed managed APK needs one to eight declared static native (I)I methods",
             ));
         }
-        let native_id = *program
-            .native_jint
-            .first()
-            .ok_or_else(|| fail("mixed managed APK is missing its native declaration"))?;
-        let declaration = program
-            .refs
-            .get(native_id)
-            .ok_or_else(|| fail("mixed managed APK has an invalid native declaration reference"))?;
-        if declaration.class != program.class
-            || declaration.signature != OWNED_STATIC_JINT_DESCRIPTOR
-        {
-            return Err(fail(
-                "mixed managed APK native declaration is not app-owned static (I)I",
-            ));
+        let mut methods = Vec::with_capacity(program.native_jint.len());
+        for &native_id in &program.native_jint {
+            let declaration = program.refs.get(native_id).ok_or_else(|| {
+                fail("mixed managed APK has an invalid native declaration reference")
+            })?;
+            if declaration.class != program.class
+                || declaration.signature != OWNED_STATIC_JINT_DESCRIPTOR
+            {
+                return Err(fail(
+                    "mixed managed APK native declaration is not app-owned static (I)I",
+                ));
+            }
+            methods.push(declaration.name.clone());
         }
         let elf = read(target)?;
-        owned_static_jint_export(&elf, &declaration.class, &declaration.name).map_err(|error| {
-            fail(match error {
-                OwnedStaticJintExportError::Header => {
-                    "managed ARM64 ELF header or dynamic table is invalid"
-                }
-                OwnedStaticJintExportError::Dependency => {
-                    "managed ARM64 ELF declares external dependencies"
-                }
-                OwnedStaticJintExportError::Import => {
-                    "managed ARM64 ELF has unresolved imports or relocations"
-                }
-                OwnedStaticJintExportError::Hook => {
-                    "managed ARM64 ELF has unsupported hooks or initializers"
-                }
-                OwnedStaticJintExportError::InvalidName => {
-                    "managed ARM64 ELF JNI export name is invalid"
-                }
-                OwnedStaticJintExportError::MissingEntry => {
-                    "managed ARM64 ELF has no exact static JNI export"
-                }
-            })
-        })?;
+        let _exports = owned_static_jint_export_addresses(&elf, &program.class, &methods).map_err(
+            |error| {
+                fail(match error {
+                    OwnedStaticJintExportError::Header => {
+                        "managed ARM64 ELF header, dynamic table, or export address is invalid"
+                    }
+                    OwnedStaticJintExportError::Dependency => {
+                        "managed ARM64 ELF declares external dependencies"
+                    }
+                    OwnedStaticJintExportError::Import => {
+                        "managed ARM64 ELF has unresolved imports or relocations"
+                    }
+                    OwnedStaticJintExportError::Hook => {
+                        "managed ARM64 ELF has unsupported hooks or initializers"
+                    }
+                    OwnedStaticJintExportError::InvalidName => {
+                        "managed ARM64 ELF JNI method list or export name is invalid"
+                    }
+                    OwnedStaticJintExportError::MissingEntry => {
+                        "managed ARM64 ELF has no exact static JNI export"
+                    }
+                })
+            },
+        )?;
         let dex = parts
             .into_iter()
             .next()

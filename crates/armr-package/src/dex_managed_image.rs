@@ -555,6 +555,14 @@ fn managed_program_parts_inner(
                 if let Some(id) =
                     native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
                 {
+                    if c.methods
+                        .iter()
+                        .filter(|other| other.name == m.name)
+                        .count()
+                        != 1
+                    {
+                        return Err(unsupported("overloaded app JNI method name"));
+                    }
                     if !native_jint.insert(id) {
                         return Err(bad("duplicate linked native-jint declaration"));
                     }

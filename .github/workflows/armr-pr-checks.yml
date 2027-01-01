@@ -220,6 +220,7 @@ jobs:
           test -n "$d8" && test -f "$d8"
           python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/managed_multi_native_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         run: |
@@ -233,6 +234,13 @@ jobs:
           tests/game/build.sh
           xvfb-run -a env -u WAYLAND_DISPLAY ISOMR_ALLOW_SOFTWARE_GLES=1 \
             python3 tests/game/verify_host.py --build-dir "$ARMR_BUILD_DIR"
+      - name: Exercise the automatically generated native route without an app profile
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --generated-profile
       - name: Upload the tested Linux runtime
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -242,13 +250,6 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
-      - name: Exercise the automatically generated native route without an app profile
-        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
-        run: |
-          set -euo pipefail
-          tmp=$(mktemp -d)
-          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
-          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --generated-profile
       - name: Preserve Linux diagnostics for failed or manual runs
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231' && (failure() || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -365,6 +366,13 @@ jobs:
           $env:ARMR_BUILD_DIR = $bundle
           $env:ARMR_AUDIO_HOST_LIBRARY = Join-Path $bundle 'armr_audio_host.dll'
           python tests/migration/auto_mixed_library.py --installed (Join-Path $bundle 'armr.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $d8 = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') -Filter 'd8.jar' -File -Recurse |
+            Where-Object { $_.Directory.Name -eq 'lib' } |
+            Sort-Object { [version]($_.Directory.Parent.Name -replace '-.*$','') } -Descending |
+            Select-Object -First 1
+          if (-not $d8) { throw 'Installed Android build-tools D8 is required' }
+          python tests/migration/managed_multi_native_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the tested Windows runtime
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'

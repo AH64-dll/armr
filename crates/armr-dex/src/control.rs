@@ -545,6 +545,17 @@ pub(super) fn step(
             };
             put(regs, dst, n)?;
         }
+        0xd0..=0xd2 | 0xd5..=0xd7 => {
+            let input = get(regs, b)?;
+            let literal = i32::from(code[*pos] as i16);
+            *pos += 1;
+            let n = if op == 0xd1 {
+                literal.wrapping_sub(input)
+            } else {
+                arithmetic(op - 0xd0, input, literal)?
+            };
+            put(regs, a, n)?;
+        }
         0xe0..=0xe2 => {
             let ab = code[*pos];
             *pos += 1;
@@ -741,6 +752,71 @@ mod tests {
         assert_eq!(shift(2, -1, 32).unwrap(), -1);
         assert_eq!(shift(2, i32::MIN, 31).unwrap(), 1);
         assert!(shift(3, 1, 1).is_err());
+    }
+
+    #[test]
+    fn lit16_integer_arithmetic_uses_22s_registers_and_sign_extension() {
+        let mut regs = [Value::Unset; 4];
+        put(&mut regs, 1, 7).unwrap();
+
+        // add-int/lit16 v0, v1, #-1
+        let code = [0x10d0u16, 0xffff];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 0).unwrap(), 6);
+
+        // rsub-int v0, v1, #2 computes 2 - 7, not 7 - 2.
+        let code = [0x10d1u16, 2];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 0).unwrap(), -5);
+
+        // mul-int/lit16 v0, v1, #-3
+        let code = [0x10d2u16, 0xfffd];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 0).unwrap(), -21);
+
+        put(&mut regs, 1, 0x0f0f).unwrap();
+        for (op, literal, expected) in [
+            (0xd5u16, 0x00ffu16, 0x000fi32),
+            (0xd6u16, 0x1000u16, 0x1f0fi32),
+            (0xd7u16, 0x00ffu16, 0x0ff0i32),
+        ] {
+            let code = [0x10d0u16 | op, literal];
+            let layout = Layout::new(&code).unwrap();
+            let mut pos = 1;
+            assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+            assert_eq!(pos, 2);
+            assert_eq!(get(&regs, 0).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn lit16_integer_arithmetic_rejects_division_remainder_truncation_and_bad_registers() {
+        assert!(Layout::new(&[0x00d3u16, 1]).is_err());
+        assert!(Layout::new(&[0x00d4u16, 1]).is_err());
+        assert!(Layout::new(&[0x00d0u16]).is_err());
+
+        let mut regs = [Value::Unset; 4];
+        put(&mut regs, 1, 7).unwrap();
+        let code = [0x1fd0u16, 1]; // A=15 destination, B=1 source.
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+        assert_eq!(get(&regs, 1).unwrap(), 7);
+
+        let mut bad = [Value::Unset; 4];
+        let code = [0x10d0u16, 1];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut bad, &code, 0, &mut pos, &layout).is_err());
     }
 
     #[test]

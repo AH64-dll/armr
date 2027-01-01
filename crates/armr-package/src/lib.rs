@@ -66,9 +66,10 @@ mod managed_apk;
 pub use managed_apk::{
     owned_managed_activity, owned_managed_activity_for_package,
     owned_mixed_activity_auto_for_package, owned_mixed_activity_for_package,
-    owned_static_jint_export, OwnedMixedActivity, OwnedStaticJintExportError,
-    MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES, MANAGED_APK_ARCHIVE_ENTRIES,
-    MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
+    owned_static_jint_export, owned_static_jint_export_addresses, OwnedMixedActivity,
+    OwnedStaticJintExportError, MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES,
+    MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
+    OWNED_STATIC_JINT_MAX_METHODS,
 };
 
 #[cfg(feature = "import-apk")]

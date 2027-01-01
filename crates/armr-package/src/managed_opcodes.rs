@@ -45,6 +45,8 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x32..=0x3d
         | 0x90..=0x92
         | 0x95..=0x97
+        | 0xd0..=0xd2
+        | 0xd5..=0xd7
         | 0xd8..=0xda
         | 0xdd..=0xe2
         | 0x02
@@ -132,6 +134,17 @@ mod tests {
         }
         for op in 0xe0u16..=0xe2 {
             assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn lit16_integer_widths_admit_only_supported_arithmetic() {
+        for op in [0xd0u16, 0xd1, 0xd2, 0xd5, 0xd6, 0xd7] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+            assert_eq!(managed_instruction_width(0x1f00 | op).unwrap(), 2);
+        }
+        for op in [0xd3u16, 0xd4] {
+            assert!(managed_instruction_width(op).is_err());
         }
     }
 

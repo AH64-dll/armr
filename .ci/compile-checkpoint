@@ -1,1 +1,1 @@
-EI.44: correct package ManagedField re-export path E0433 from run 90 and verify EI.43 exact JNI/version metadata/asset-index changes.
+EI.46: Verify opt-in Windows mixed APK package and actual same-mapping multi-method JNI, D8 literal integer operations; prior #91 all green.

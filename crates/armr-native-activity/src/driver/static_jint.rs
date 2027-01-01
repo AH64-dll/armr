@@ -1,9 +1,10 @@
-//! Opt-in direct ABI probe for one self-owned static native `(I)I` export.
+//! Retained static native `(I)I` bindings for one self-owned ELF.
 //! This is not NativeActivity integration and does not execute DEX invoke.
 use super::{Driver, Fault};
 use crate::owned_assets::NoMedia;
 use armr_package::{
-    owned_static_jint_export, parse_dex_metadata, DexClass, DexMetadata, OwnedStaticJintExportError,
+    owned_static_jint_export_addresses, parse_dex_metadata, DexClass, DexMetadata,
+    OwnedStaticJintExportError, OWNED_STATIC_JINT_MAX_METHODS,
 };
 
 const DESCRIPTOR: &str = "(I)I";
@@ -47,22 +48,35 @@ fn native_method<'a>(
     Ok(declared)
 }
 
-fn exact_export(elf: &[u8], class: &str, name: &str) -> Result<Vec<u8>, Fault> {
-    owned_static_jint_export(elf, class, name).map_err(|error| match error {
-        OwnedStaticJintExportError::Header => Fault::InvalidElf,
-        OwnedStaticJintExportError::Dependency => Fault::Dependency,
-        OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
-        OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
-        OwnedStaticJintExportError::InvalidName => Fault::Input,
-        OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
-    })
+fn matching_exports(
+    elf: &[u8],
+    class: &str,
+    methods: &[String],
+) -> Result<Vec<(Vec<u8>, u64)>, Fault> {
+    let exports =
+        owned_static_jint_export_addresses(elf, class, methods).map_err(|error| match error {
+            OwnedStaticJintExportError::Header => Fault::InvalidElf,
+            OwnedStaticJintExportError::Dependency => Fault::Dependency,
+            OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
+            OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
+            OwnedStaticJintExportError::InvalidName => Fault::Input,
+            OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
+        })?;
+    if exports.len() != methods.len() {
+        return Err(Fault::MissingEntry);
+    }
+    Ok(exports)
 }
 
-fn call_one(driver: &mut Driver<NoMedia>, class: &DexClass, value: i32) -> Result<i32, Fault> {
+fn call_one(
+    driver: &mut Driver<NoMedia>,
+    class: &DexClass,
+    entry: u64,
+    value: i32,
+) -> Result<i32, Fault> {
     driver.jni.begin()?;
     let outcome: Result<u64, Fault> = (|| {
         let jclass = driver.jni.owned_declared_class(class)?;
-        let entry = driver.entry;
         let result = driver.call_inner(entry, &[crate::jni::ENV, jclass, u64::from(value as u32)]);
         result.map_err(|error| {
             driver
@@ -99,33 +113,84 @@ fn validate_request(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<(
     Ok(())
 }
 
-/// One explicitly app-owned static `(I)I` native binding. The validated DEX
-/// metadata and the single mapped hook-free ELF driver are retained together;
-/// each `call` reuses that mapping and entry point. Dropping without `finish`
-/// never runs cleanup implicitly.
+fn validate_request_many(
+    dex: &[u8],
+    elf: &[u8],
+    class: &str,
+    methods: &[String],
+) -> Result<(), Fault> {
+    if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(Fault::Bounds);
+    }
+    for (index, name) in methods.iter().enumerate() {
+        validate_request(dex, elf, class, name)?;
+        if methods[..index].iter().any(|other| other == name) {
+            return Err(Fault::Input);
+        }
+    }
+    Ok(())
+}
+
+/// One explicitly app-owned set of 1..=8 same-owner static `(I)I` native
+/// bindings. The validated DEX metadata and the single mapped hook-free ELF
+/// driver are retained together; every named call reuses that mapping and its
+/// selected entry point. Dropping without `finish` never runs cleanup
+/// implicitly.
 pub struct OwnedStaticJint {
     driver: Driver<NoMedia>,
     metadata: DexMetadata,
     class: String,
-    name: String,
+    methods: Vec<(String, u64)>,
     calls_left: usize,
 }
 
 impl OwnedStaticJint {
-    /// Validate the DEX declaration and hook-free ELF export, map the ELF, and
+    /// Validate one DEX declaration and hook-free ELF export, map the ELF, and
     /// pre-resolve the exact native entry before accepting any call.
     pub fn open(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<Self, Fault> {
-        validate_request(dex, elf, class, name)?;
+        let methods = [name.to_owned()];
+        Self::open_many(dex, elf, class, &methods)
+    }
+
+    /// Validate 1..=8 same-owner static `(I)I` DEX declarations and hook-free
+    /// ELF exports, map the ELF exactly once, and retain every selected entry in
+    /// that same CPU memory image before accepting any call.
+    pub fn open_many(
+        dex: &[u8],
+        elf: &[u8],
+        class: &str,
+        methods: &[String],
+    ) -> Result<Self, Fault> {
+        validate_request_many(dex, elf, class, methods)?;
         let metadata = parse_dex_metadata(dex).map_err(|_| Fault::Input)?;
         bounded_metadata(&metadata)?;
-        let _ = native_method(&metadata, class, name)?;
-        let export = exact_export(elf, class, name)?;
-        let driver = Driver::load(elf, &export, NoMedia)?;
+        for name in methods {
+            let _ = native_method(&metadata, class, name)?;
+        }
+        let exports = matching_exports(elf, class, methods)?;
+        let first = exports.first().ok_or(Fault::MissingEntry)?;
+        let driver = Driver::load(elf, &first.0, NoMedia)?;
+        // Both paths parse the same single dependency-free root at BASE:
+        // PreparedModules uses BASE for the first/root image. Never translate
+        // an admission address by a guessed mapping delta.
+        if driver.entry != first.1 {
+            return Err(Fault::MissingEntry);
+        }
+        for (_, pc) in &exports {
+            if !driver.code.accepts(driver.cpu.memory(), *pc) {
+                return Err(Fault::MissingEntry);
+            }
+        }
+        let methods = methods
+            .iter()
+            .cloned()
+            .zip(exports.into_iter().map(|(_, pc)| pc))
+            .collect();
         Ok(Self {
             driver,
             metadata,
             class: class.to_owned(),
-            name: name.to_owned(),
+            methods,
             calls_left: MAX_INPUTS,
         })
     }
@@ -133,6 +198,24 @@ impl OwnedStaticJint {
     /// Invoke the retained single-jint native method. The first failure stops
     /// the session; later calls fail without guest execution.
     pub fn call(&mut self, value: i32) -> Result<i32, Fault> {
+        if self.methods.len() != 1 {
+            return Err(Fault::Input);
+        }
+        let method = self.methods[0].0.clone();
+        self.call_named(&method, value)
+    }
+
+    /// Invoke one admitted method by exact name. All methods share one mapped
+    /// image and one global call budget; the first failure stops the session;
+    /// later calls and unadmitted names execute no guest instructions.
+    pub fn call_named(&mut self, method: &str, value: i32) -> Result<i32, Fault> {
+        let entry = self
+            .methods
+            .iter()
+            .find(|(admitted, _)| admitted == method)
+            .map(|(_, pc)| *pc)
+            .ok_or(Fault::Input)?;
+
         if self.driver.stopped {
             return Err(Fault::Stopped);
         }
@@ -140,9 +223,13 @@ impl OwnedStaticJint {
             self.driver.stop();
             return Err(Fault::Bounds);
         }
+        if !self.driver.code.accepts(self.driver.cpu.memory(), entry) {
+            self.driver.stop();
+            return Err(Fault::MissingEntry);
+        }
         self.calls_left -= 1;
-        let declared = native_method(&self.metadata, &self.class, &self.name)?;
-        match call_one(&mut self.driver, declared, value) {
+        let declared = native_method(&self.metadata, &self.class, method)?;
+        match call_one(&mut self.driver, declared, entry, value) {
             Ok(output) => Ok(output),
             Err(error) => {
                 self.driver.stop();

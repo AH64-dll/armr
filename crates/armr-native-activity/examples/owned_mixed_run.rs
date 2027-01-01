@@ -1,5 +1,5 @@
 //! Explicit opt-in developer runner for one supported same-APK, single-library
-//! mixed Activity declaring exactly one static `(I)I` native method. This is
+//! mixed Activity declaring 1..=8 same-owner static `(I)I` native methods. This is
 //! not a general Android framework or arbitrary System.loadLibrary runtime.
 use std::env;
 use std::path::PathBuf;
