@@ -1,1 +1,1 @@
-EI.47: Retest fixed Windows DLL path order after actual #92 null argument; actual Linux shared multi JNI passed. Verify official SDK metadata, long bitwise/shift, dual-host game-owned Lantern Harbor update and performance materiality.
+EI.48: Retry exact Windows compatibility gates after #93 PATH selected Java8 despite JAVA_HOME 17/21. Packaged Windows mixed original/alternate already passed; Linux native and both Rust jobs green.
