@@ -1,0 +1,80 @@
+{
+  "scope": "Actual local source-built Linux Rust CLI, unchanged accepted EI59 JIT; real D8 fixtures; no native C++ build, publisher gameplay, hardware or GMS claim",
+  "accepted_base_commit": "4c3c64d8f61c214de30383b26bdff8ce268208c2",
+  "d8_sha256": "900dfbc649519969fc5a4c7520d6b7355338e565fa1249874e0190b8d61b1199",
+  "initial_actual_failure": "private-as-virtual forced import changed payload because managed-only staging omitted layout validation; corrected before checkpoint",
+  "actual_fixture_stdout": [
+    "Actual two-class D8 Activity logged its original marker and finished normally.",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Actual two-class D8 Activity logged its original marker and finished normally.",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Actual two-class D8 Activity logged its original marker and finished normally.",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual cross-package inherited-activity-cross-package-statics launch 1: verified base before root, static/instance shadow and fresh reset.",
+    "Actual cross-package inherited-activity-cross-package-statics launch 2: verified base before root, static/instance shadow and fresh reset.",
+    "Actual classes.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual cross-package inherited-activity-cross-package-statics-reverse launch 1: verified base before root, static/instance shadow and fresh reset.",
+    "Actual cross-package inherited-activity-cross-package-statics-reverse launch 2: verified base before root, static/instance shadow and fresh reset.",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Refused an unmodeled parent or unsupported inherited field before staging or executing the child.",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual inherited-activity-cross-package-helpers sha256=947384aef5cc8c20b3c5fa41045b2f2c4056f92dfc6c2e888fbe05e67c51d3e9",
+    "Actual classes.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual inherited-activity-cross-package-helpers-reverse sha256=15f8e5cddb5e598bf84d7eb803193df6a5950182de14fd4a1cbbc8c67b5a9184",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual inherited-activity-cross-package-helpers-update sha256=8dd96c0b5f4dda1806aa4adec4127445f4498e69f38257923efa440bb124433d",
+    "Actual classes.dex declaration: Ldev/armr/paperlantern/LanternActivity;",
+    "Actual classes2.dex declaration: Ldev/armr/sharedbase/BaseActivity;",
+    "Actual inherited-activity-cross-package-helpers-host-override sha256=e56b11118084349df75d36587ff113841c78f9c624bbd72820b54f9453ec4cae",
+    "Actual D8 call Ldev/armr/sharedbase/BaseActivity;.adjust opcode=0x70 Ldev/armr/sharedbase/BaseActivity;.bump",
+    "Actual D8 call Ldev/armr/sharedbase/BaseActivity;.viaBase opcode=0x6e Ldev/armr/sharedbase/BaseActivity;.adjust",
+    "Actual D8 call Ldev/armr/paperlantern/LanternActivity;.adjust opcode=0x6f Ldev/armr/sharedbase/BaseActivity;.adjust",
+    "Actual D8 call Ldev/armr/sharedbase/BaseActivity;.<init> opcode=0x70 Landroid/app/Activity;.<init>",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"base constructor and private/virtual/super helpers matched\" phase=destroyed_after_finish",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"base constructor and private/virtual/super helpers matched\" phase=destroyed_after_finish",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"base constructor and private/virtual/super helpers matched\" phase=destroyed_after_finish",
+    "host-override: cold and forced refusal retained payload/save",
+    "private-as-virtual: cold and forced refusal retained payload/save",
+    "base-init-as-virtual: cold and forced refusal retained payload/save",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"base constructor and private/virtual/super helpers matched\" phase=destroyed_after_finish",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"updated base constructor and dispatch matched\" phase=destroyed_after_finish",
+    "android_log_info tag=\"INHERITED_HELPERS\" message=\"updated base constructor and dispatch matched\" phase=destroyed_after_finish",
+    "Nontrivial base and inherited helper update: refusal preserved payload/save; changed dependency executed; fresh state and Unicode save retained"
+  ],
+  "local_unit_checks": {
+    "armr-package": {
+      "passed": 59,
+      "ignored": 1
+    },
+    "armr-dex": {
+      "passed": 33,
+      "ignored": 2
+    },
+    "armr-audio": {
+      "passed": 8
+    },
+    "armr-games": {
+      "passed": 5
+    }
+  },
+  "go_workers": {
+    "logical_slots": 10,
+    "distinct_sessions": 10,
+    "verified_model": "opencode-go/deepseek-v4.1-flash#high",
+    "reported_cli_and_db_cost": 0,
+    "billing_guarantee": false
+  },
+  "hosted_native_status": "pending; real NDK PCM_EX probe not locally compiled",
+  "legacy_managed_update_actual": "v1 launched, wrong package refused, v2 imported and launched twice, saves retained"
+}

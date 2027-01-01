@@ -18,7 +18,9 @@ ap.add_argument("--guest-egl",action="store_true",help="build alternate direct o
 ap.add_argument("--optional-libraries",action="store_true",help="declare an optional managed and vendor library; the app does not use them")
 ap.add_argument("--orientation",choices=["portrait","landscape"],help="compile an explicit Android activity orientation; no guest code changes")
 ap.add_argument("--exact-case",action="store_true",help="add exact-case alias assets and a real guest AAssetManager probe")
+ap.add_argument("--pcm-ex-refusal",action="store_true",help="original garden plus real malformed OpenSL PCM_EX probe")
 args=ap.parse_args()
+if args.exact_case and args.pcm_ex_refusal: ap.error("choose one fixture probe")
 if args.orientation and not args.aapt2:ap.error("--orientation requires --aapt2 and --framework-res for an actual compiled enum")
 if bool(args.aapt2)!=bool(args.framework_res): ap.error("--aapt2 and --framework-res must be given together")
 out=here/"build";out.mkdir(exist_ok=True)
@@ -60,12 +62,13 @@ with tempfile.TemporaryDirectory(dir=out) as work:
     if args.optional_libraries: name=name[:-4]+"-optional.apk"
     if args.orientation: name=name[:-4]+"-"+args.orientation+".apk"
     if args.exact_case: name=name[:-4]+"-exact-case.apk"
+    if args.pcm_ex_refusal: name=name[:-4]+"-pcm-ex.apk";extra_libs.append("-lOpenSLES")
     so=temp/"libsignal_garden.so"
-    if args.exact_case:
+    if args.exact_case or args.pcm_ex_refusal:
         common=[str(compiler),"--target=aarch64-linux-android24","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fPIC","-fno-exceptions","-fno-rtti","-nostdlib++"]
         game_o=temp/"signal_garden.o";probe_o=temp/"exact_case_probe.o"
         subprocess.run([*common,"-DANativeActivity_onCreate=armr_signal_garden_original_onCreate",*defines,"-c",str(here/"src/signal_garden.cpp"),"-o",str(game_o)],check=True)
-        subprocess.run([*common,"-c",str(here/"src/exact_case_probe.cpp"),"-o",str(probe_o)],check=True)
+        subprocess.run([*common,"-c",str(here/"src"/("pcm_ex_probe.cpp" if args.pcm_ex_refusal else "exact_case_probe.cpp")),"-o",str(probe_o)],check=True)
         subprocess.run([str(compiler),"--target=aarch64-linux-android24","-shared","-nostdlib++","-Wl,--no-undefined","-Wl,-soname,libsignal_garden.so",str(game_o),str(probe_o),"-o",str(so),"-landroid","-lGLESv2","-llog",*extra_libs],check=True)
     else:
         subprocess.run([str(compiler),"--target=aarch64-linux-android24","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fPIC","-shared","-fno-exceptions","-fno-rtti","-nostdlib++","-Wl,--no-undefined","-Wl,-soname,libsignal_garden.so",*defines,str(here/"src/signal_garden.cpp"),"-o",str(so),"-landroid","-lGLESv2","-llog",*extra_libs],check=True)

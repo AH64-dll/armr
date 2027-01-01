@@ -137,6 +137,7 @@ def main():
             report = (data / "report.txt").read_text(encoding="utf-8").splitlines()
             checks = {m[1] for row in report if (m := re.fullmatch(r"CHECK (\S+) pass", row))}
             required = {"jni-string", "mixed-register-stack-call", "shaders", "draw", "touch", "sound-plays"}
+            required.update({"opensl-pcm-ex-zero-channels-refused", "opensl-pcm-ex-over-cap-channels-refused"})
             required.update({"jni-transfer-empty-vs-absent", "jni-transfer-bundle-and-persistable",
                              "jni-transfer-intent-owned-replace", "jni-transfer-null-intent-preserves-state",
                              "jni-transfer-unsupported-value-honest"})

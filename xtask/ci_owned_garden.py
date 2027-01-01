@@ -18,17 +18,19 @@ def main():
     parser.add_argument("--generated-profile", action="store_true", help="exercise the real app without a supplied profile")
     parser.add_argument("--callback-trace", action="store_true", help="validate the optional native callback stage timing")
     parser.add_argument("--legacy-memory-callback", action="store_true", help="exercise original two-call checked memory callback route")
+    parser.add_argument("--pcm-ex-refusal", action="store_true", help="run the actual OpenSL malformed descriptor guest probe")
     args = parser.parse_args()
     build = args.build_dir.resolve(strict=True)
     cli = build / ("armr.exe" if os.name == "nt" else "armr")
-    subprocess.run([sys.executable, str(SRC / "build.py")], cwd=ROOT, check=True, timeout=180)
+    flags = ["--pcm-ex-refusal"] if args.pcm_ex_refusal else []
+    subprocess.run([sys.executable, str(SRC / "build.py"), *flags], cwd=ROOT, check=True, timeout=180)
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace, args.legacy_memory_callback)
+        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace, args.legacy_memory_callback, args.pcm_ex_refusal)
 
 
-def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_callback=False):
+def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_callback=False, pcm_ex_refusal=False):
     home = tmp / "library"
-    apk = SRC / "build/signal_garden.apk"
+    apk = SRC / ("build/signal_garden-pcm-ex.apk" if pcm_ex_refusal else "build/signal_garden.apk")
     if automated:
         # No prewritten profile or application-version workaround.
         subprocess.run([str(cli), "inspect-routes", str(apk), "--imports"],
@@ -62,6 +64,8 @@ def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_cal
     print(result.stderr, end="", file=sys.stderr, flush=True)
     result.check_returncode()
     trace_text = result.stdout + "\n" + result.stderr
+    if pcm_ex_refusal and ("ARMR_PCM_EX result=ok zero_channels_refused=1 over_cap_refused=1" not in trace_text or "ARMR_PCM_EX result=fail" in trace_text):
+        raise RuntimeError("Actual guest OpenSL PCM_EX refusal receipt missing or failed")
     memory_callbacks = re.findall(r"(?m)^ARMR_MEMORY_CALLBACK path=(fused|legacy)$", trace_text)
     expected_callback = "legacy" if legacy_memory_callback else "fused"
     if not memory_callbacks or any(path != expected_callback for path in memory_callbacks):

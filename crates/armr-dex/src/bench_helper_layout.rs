@@ -110,6 +110,7 @@ fn test_program() -> ManagedProgram {
         version: 0,
         explicit_window_theme: None,
         fields: vec![],
+        field_symbolic_owners: vec![],
         instance_slots: 0,
         static_slots: Vec::new(),
         class_initializers: BTreeMap::new(),
@@ -118,6 +119,7 @@ fn test_program() -> ManagedProgram {
         types: vec![],
         resources: None,
         activity_base: None,
+        base_constructor: None,
         native_jint: Default::default(),
         native_jint_public: Default::default(),
         refs,
@@ -127,6 +129,7 @@ fn test_program() -> ManagedProgram {
         on_click: None,
         foreground: [None, None, None, None],
         helpers,
+        helper_access: Default::default(),
     }
 }
 

@@ -24,6 +24,26 @@ pub(super) fn admit(
             "class initializer may only access its own static fields",
         ));
     }
+    if p.verified_root_base(&p.class) == Some(body.owner.as_str()) {
+        // The base body is authorized for its own symbolically named members,
+        // not root aliases or references to a child's storage.
+        if matches!(
+            f,
+            ManagedField::Own { .. } | ManagedField::Inherited { .. } | ManagedField::Static { .. }
+        ) && p.field_symbolic_owners.get(id).map(String::as_str) != Some(body.owner.as_str())
+        {
+            return Err(invalid(
+                "base body must reference its exact symbolic field owner",
+            ));
+        }
+        if let ManagedField::Static { slot } = f {
+            if p.static_slots.get(slot).map(|s| s.owner.as_str()) != Some(body.owner.as_str()) {
+                return Err(invalid(
+                    "base body must access its own declared static field",
+                ));
+            }
+        }
+    }
     match f {
         ManagedField::PackageVersion if op == 0x52 => {}
         ManagedField::PackageName if op == 0x54 => {}
@@ -101,10 +121,7 @@ pub(super) fn admit(
             }
         }
         ManagedField::Own {
-            kind,
-            private,
-            final_field,
-            ..
+            kind, final_field, ..
         } => {
             let get = match kind {
                 K::Int => 0x52,
@@ -118,9 +135,9 @@ pub(super) fn admit(
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid("field opcode does not match declared descriptor"));
             }
-            if private && body.owner != p.class {
+            if body.owner != p.class {
                 return Err(invalid(
-                    "private Activity field used outside its declaring class",
+                    "root Activity field used outside root Activity body",
                 ));
             }
             if put && final_field && !std::ptr::eq(body, &p.constructor) {
@@ -128,15 +145,15 @@ pub(super) fn admit(
             }
         }
         ManagedField::Inherited {
-            kind, accessible, ..
+            kind,
+            accessible,
+            base_reference,
+            ..
         } => {
-            if !accessible {
+            let base_own =
+                base_reference && p.verified_root_base(&p.class) == Some(body.owner.as_str());
+            if !(base_own || body.owner == p.class && accessible) {
                 return Err(invalid("inaccessible inherited Activity field"));
-            }
-            if body.owner != p.class {
-                return Err(invalid(
-                    "inherited Activity field used outside root Activity body",
-                ));
             }
             let get = match kind {
                 K::Int => 0x52,
@@ -231,6 +248,11 @@ pub(super) fn step(
         .get(usize::from(w >> 12))
         .copied()
         .ok_or_else(|| invalid("invalid field receiver register"))?;
+    if matches!(f, ManagedField::Inherited { .. }) && !host.constructed {
+        return Err(invalid(
+            "base instance fields require initialized Activity receiver",
+        ));
+    }
     if let ManagedField::Own { slot, kind, .. } | ManagedField::Inherited { slot, kind, .. } = f {
         if obj != Value::Activity {
             return Err(unsupported("instance field receiver is not this Activity"));

@@ -360,9 +360,15 @@ enum ImportInput {
 }
 fn inspect_import_input(profile: &Profile, package: &Path) -> Result<ImportInput> {
     if !cfg!(feature = "managed-mixed-stage")
-        && profile.driver == armr_package::GameDriver::ManagedMixedPilot
+        && matches!(
+            profile.driver,
+            armr_package::GameDriver::ManagedPilot | armr_package::GameDriver::ManagedMixedPilot
+        )
     {
-        return Err("This importer was built without mixed managed APK staging support".into());
+        return Err(
+            "This importer was built without managed APK staging and layout validation support"
+                .into(),
+        );
     }
     if matches!(
         profile.driver,
@@ -598,30 +604,30 @@ fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
         profile.driver,
         armr_package::GameDriver::ManagedPilot | armr_package::GameDriver::ManagedMixedPilot
     ) {
-        let envelope = armr_package::MANAGED_APK_ARCHIVE_BYTES;
-        let (f, size) = armr_platform::host_files::open_regular(package, envelope)
-            .context("Cannot open managed APK within the archive size envelope")?;
-        let target = payload.join("base.apk");
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .context(target.display())?;
-        let actual = io::copy(&mut f.take(envelope.saturating_add(1)), &mut out)
-            .context("Copying managed APK")?;
-        if actual != size as u64 || actual > envelope {
-            return Err(
-                "Managed APK changed size while importing or exceeds the archive size envelope"
-                    .into(),
-            );
-        }
-        out.sync_all().context("Saving staged managed APK")?;
-        drop(out);
-        if profile.driver == armr_package::GameDriver::ManagedMixedPilot {
-            #[cfg(not(feature = "managed-mixed-stage"))]
-            return Err("This importer was built without mixed managed APK staging support".into());
-            #[cfg(feature = "managed-mixed-stage")]
-            {
+        #[cfg(not(feature = "managed-mixed-stage"))]
+        return Err("This importer was built without managed APK layout validation support".into());
+        #[cfg(feature = "managed-mixed-stage")]
+        {
+            let envelope = armr_package::MANAGED_APK_ARCHIVE_BYTES;
+            let (f, size) = armr_platform::host_files::open_regular(package, envelope)
+                .context("Cannot open managed APK within the archive size envelope")?;
+            let target = payload.join("base.apk");
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .context(target.display())?;
+            let actual = io::copy(&mut f.take(envelope.saturating_add(1)), &mut out)
+                .context("Copying managed APK")?;
+            if actual != size as u64 || actual > envelope {
+                return Err(
+                    "Managed APK changed size while importing or exceeds the archive size envelope"
+                        .into(),
+                );
+            }
+            out.sync_all().context("Saving staged managed APK")?;
+            drop(out);
+            if profile.driver == armr_package::GameDriver::ManagedMixedPilot {
                 let activity = armr_package::owned_mixed_activity_auto_for_package(
                     &target,
                     profile.package.as_deref(),
@@ -629,12 +635,17 @@ fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
                 .context("Managed mixed APK admission")?;
                 armr_dex::validate_program_with_jint_provider(&activity.program)
                     .context("Managed mixed APK instruction layout")?;
+            } else {
+                let program = armr_package::owned_managed_activity_for_package(&target, profile.package.as_deref())
+                        .context("Managed APK admission: archive size and managed program support are checked separately")?;
+                // Structural DEX admission is not call/visibility validation.
+                // Refuse the same unsupported instruction layout on initial
+                // prepare and on forced updates, before publication/backup.
+                armr_dex::validate_program_without_jint_provider(&program)
+                    .context("Managed APK instruction layout")?;
             }
-        } else {
-            armr_package::owned_managed_activity_for_package(&target, profile.package.as_deref())
-                .context("Managed APK admission: archive size and managed program support are checked separately")?;
+            return Ok(1);
         }
-        return Ok(1);
     }
     if profile.driver == armr_package::GameDriver::NativeActivity {
         if let Some(count) = armr_package::stage_virtual_native_payload(

@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write","inherited-activity-cross-package-helpers","inherited-activity-cross-package-helpers-reverse","inherited-activity-cross-package-helpers-update","inherited-activity-cross-package-helpers-host-override"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -54,7 +54,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","inherited-activity-cross-package-helpers":"","inherited-activity-cross-package-helpers-reverse":"","inherited-activity-cross-package-helpers-update":"","inherited-activity-cross-package-helpers-host-override":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text(encoding="utf-8") if args.variant=="touchboard" else ""),
@@ -198,6 +198,56 @@ public final class LanternActivity extends BaseActivity {
 '''
         files["dev/armr/sharedbase/BaseActivity.java"]=base_source
         files["dev/armr/paperlantern/LanternActivity.java"]=child_source
+    if args.variant.startswith("inherited-activity-cross-package-helpers"):
+        base_source = """package dev.armr.sharedbase;
+import android.app.Activity;
+public class BaseActivity extends Activity {
+    private int seed;
+    protected int count;
+    protected long span;
+    protected BaseActivity() {
+        super();
+        seed = 13;
+        count = 7;
+        span = 0x100000004L;
+    }
+    private int bump(int value) { seed += value; return seed; }
+    protected int adjust(int value) { return bump(value) + count; }
+    protected int viaBase(int value) { return adjust(value); }
+    protected int inherit(int value) { count += value; return count; }
+}
+"""
+        child_source = """package dev.armr.paperlantern;
+import android.os.Bundle;
+import android.util.Log;
+import dev.armr.sharedbase.BaseActivity;
+public final class LanternActivity extends BaseActivity {
+    private int count;
+    public LanternActivity() { super(); count = 99; }
+    @Override protected int adjust(int value) { return super.adjust(value) + count; }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        int inherited = inherit(3);
+        int virtual = viaBase(2);
+        int direct = super.adjust(4);
+        int overridden = adjust(1);
+        if (inherited == 10 && virtual == 124 && direct == 29 && overridden == 129
+                && count == 99 && super.count == 10 && span == 0x100000004L) {
+            Log.i("INHERITED_HELPERS", "base constructor and private/virtual/super helpers matched");
+        } else {
+            Log.i("INHERITED_HELPERS", "helper state mismatch");
+        }
+        finish();
+    }
+}
+""".replace("int virtual =", "int dispatched =").replace("virtual == 124", "dispatched == 124")
+        if args.variant.endswith("-update"):
+            base_source = base_source.replace("seed = 13;", "seed = 113;")
+            child_source = child_source.replace("dispatched == 124", "dispatched == 224").replace("direct == 29", "direct == 129").replace("overridden == 129", "overridden == 229").replace("base constructor and private/virtual/super helpers matched", "updated base constructor and dispatch matched")
+        elif args.variant.endswith("-host-override"):
+            base_source = base_source.replace("    private int bump", '    @Override public void finish() { android.util.Log.i("BAD_BASE", "must not skip override"); }\n    private int bump')
+        files["dev/armr/sharedbase/BaseActivity.java"] = base_source
+        files["dev/armr/paperlantern/LanternActivity.java"] = child_source
     if args.variant.startswith("inherited-activity-cross-package-statics"):
         base_source='''package dev.armr.sharedbase;
 import android.app.Activity;
@@ -353,7 +403,7 @@ public final class LanternActivity extends Activity {
     dex=root/"dex";dex.mkdir()
     owned=classes/"dev/armr/paperlantern"
     groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
-    if args.variant.startswith("inherited-activity-cross-package-statics"):
+    if args.variant.startswith(("inherited-activity-cross-package-statics", "inherited-activity-cross-package-helpers")):
         shared=sorted((classes/"dev/armr/sharedbase").glob("*.class"))
         root=sorted(owned.glob("*.class"))
         groups=[shared,root] if args.variant.endswith("-reverse") else [root,shared]
@@ -367,6 +417,7 @@ public final class LanternActivity extends Activity {
         dex_parts["classes"+("" if i==1 else str(i))+".dex"]=(folder/"classes.dex").read_bytes()
     uri="http://schemas.android.com/apk/res/android"
     manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
+    if args.variant.endswith("-helpers-update"): manifest.set("{"+uri+"}versionCode","2")
     if args.variant in ("offline-catalog","context-catalog"): manifest.set("{"+uri+"}versionCode","41")
     if args.variant=="context-catalog" and not args.omit_catalog_version_name: manifest.set("{"+uri+"}versionName","release-41")
     xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)

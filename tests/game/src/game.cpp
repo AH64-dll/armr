@@ -584,6 +584,22 @@ bool StartSound() {
     SLDataSource source = {&in_place, &format};
     SLDataLocator_OutputMix out_place = {SL_DATALOCATOR_OUTPUTMIX, mix_object};
     SLDataSink sink = {&out_place, nullptr};
+    // Actual Android PCM_EX wire descriptor. The tag 4 is a format tag,
+    // never the declared channel count when that count is malformed.
+    for (SLuint32 channels : {SLuint32{0}, SLuint32{31}}) {
+        SLuint32 malformed_pcm_ex[8] = {4, channels, SL_SAMPLINGRATE_44_1,
+            SL_PCMSAMPLEFORMAT_FIXED_16, SL_PCMSAMPLEFORMAT_FIXED_16,
+            SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT, SL_BYTEORDER_LITTLEENDIAN, 1};
+        SLDataSource malformed_source = {&in_place, malformed_pcm_ex};
+        SLObjectItf malformed_player = nullptr;
+        const auto rc = (*engine)->CreateAudioPlayer(engine, &malformed_player,
+            &malformed_source, &sink, 0, nullptr, nullptr);
+        Check(channels == 0 ? "opensl-pcm-ex-zero-channels-refused" :
+            "opensl-pcm-ex-over-cap-channels-refused",
+            rc == SL_RESULT_PARAMETER_INVALID && !malformed_player);
+        if (rc == SL_RESULT_SUCCESS && malformed_player)
+            (*malformed_player)->Destroy(malformed_player);
+    }
     armr_testgame::CheckOpenSlMounted(engine,sink,Check);
     const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION, SL_IID_VOLUME};
     const SLboolean needed[] = {SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE};

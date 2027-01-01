@@ -288,6 +288,7 @@ pub struct ManagedRun {
 #[derive(Clone, Copy, PartialEq)]
 enum Frame {
     Constructor,
+    BaseConstructor,
     Create,
     Destroy,
     StaticInt,
@@ -339,6 +340,8 @@ fn static_initial_value(slot: &armr_package::ManagedStaticSlot) -> Result<Value>
 struct Host {
     app: Activity,
     constructed: bool,
+    base_constructing: bool,
+    base_constructed: bool,
     super_created: bool,
     super_destroyed: bool,
     super_foreground: bool,
@@ -406,9 +409,11 @@ enum HostMethod {
 fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<HostMethod> {
     use HostMethod::*;
     let app = program.class.as_str();
-    let owner = if transparent_activity_base(program) == Some(target.class.as_str()) {
-        // Only DEX admission can prove this exact empty wrapper. Its validated
-        // constructor forwards to Activity; all other modeled methods are inherited.
+    let owner = if target.name != "<init>"
+        && transparent_activity_base(program) == Some(target.class.as_str())
+    {
+        // The admitted base has no modeled platform overrides. Its actual
+        // constructor runs separately, while framework calls are inherited.
         BASE
     } else {
         target.class.as_str()
@@ -585,6 +590,132 @@ fn transparent_activity_base(program: &ManagedProgram) -> Option<&str> {
         .as_ref()
         .map(|base| base.class.as_str())
 }
+fn resolve_app_helper(
+    p: &ManagedProgram,
+    caller: &str,
+    op: u8,
+    id: usize,
+) -> Result<Option<usize>> {
+    let target = p
+        .refs
+        .get(id)
+        .ok_or_else(|| invalid("invalid DEX helper method reference"))?;
+    let exact = p.helpers.get(&id).map(|(body, _)| body);
+    let base = transparent_activity_base(p);
+    if base == Some(caller)
+        && (target.class == p.class || exact.is_some_and(|callee| callee.owner != caller))
+    {
+        return Err(invalid(
+            "base helper cannot target a root or foreign app method symbolically",
+        ));
+    }
+    let in_family = base.is_some_and(|b| target.class == b || target.class == p.class);
+    let visibility = |decl: usize| -> Result<u32> {
+        p.helper_access
+            .get(&decl)
+            .copied()
+            .ok_or_else(|| invalid("missing exact helper access flags"))
+    };
+    // Existing static and private calls outside this bounded Activity family.
+    if !in_family || exact.is_some_and(|body| body.is_static) {
+        if let Some(callee) = exact {
+            if op != if callee.is_static { 0x71 } else { 0x70 }
+                || (callee.private && callee.owner != caller)
+            {
+                return Err(invalid("helper invocation or visibility is invalid"));
+            }
+            return Ok(Some(id));
+        }
+        return Ok(None);
+    }
+    let base = base.ok_or_else(|| invalid("Activity base missing"))?;
+    let declaration = |owner: &str| {
+        p.helpers.iter().find_map(|(&index, (body, _))| {
+            let r = p.refs.get(index)?;
+            (body.owner == owner
+                && r.class == owner
+                && r.name == target.name
+                && r.signature == target.signature
+                && !body.is_static)
+                .then_some(index)
+        })
+    };
+    let root_decl = declaration(&p.class);
+    let base_decl = declaration(base);
+    if root_decl.is_none() && base_decl.is_none() {
+        return Ok(None);
+    }
+    let caller_root = caller == p.class;
+    let caller_base = caller == base;
+    if !caller_root && !caller_base {
+        return Err(invalid("instance helper outside verified Activity family"));
+    }
+    let symbolic_base = target.class == base;
+    let accessible = |decl: usize| -> Result<bool> {
+        let body = &p.helpers[&decl].0;
+        let access = visibility(decl)?;
+        Ok(body.owner == caller
+            || access & 1 != 0
+            || (access & 4 != 0 && caller_root && body.owner == base))
+    };
+    let resolved = match op {
+        0x70 => {
+            if target.class != caller {
+                return Err(invalid("private helper must target caller's exact owner"));
+            }
+            let decl = if symbolic_base { base_decl } else { root_decl };
+            let decl = decl.ok_or_else(|| invalid("unresolved exact private helper"))?;
+            if visibility(decl)? & 2 == 0 || !accessible(decl)? {
+                return Err(invalid("invoke-direct requires caller's private helper"));
+            }
+            decl
+        }
+        0x6f => {
+            if !caller_root || !symbolic_base {
+                return Err(invalid(
+                    "invoke-super must target the verified immediate base",
+                ));
+            }
+            let decl = base_decl.ok_or_else(|| invalid("missing exact base super helper"))?;
+            if visibility(decl)? & 2 != 0 || !accessible(decl)? {
+                return Err(invalid("inaccessible super helper"));
+            }
+            decl
+        }
+        0x6e => {
+            if caller_base && !symbolic_base {
+                return Err(invalid("base body cannot symbolically target root"));
+            }
+            // Resolve symbolic declaration first, then choose the concrete
+            // receiver's override. A private base is never inherited.
+            let decl = if symbolic_base {
+                base_decl
+            } else {
+                root_decl.or(base_decl)
+            }
+            .ok_or_else(|| invalid("unresolved virtual helper reference"))?;
+            if visibility(decl)? & 2 != 0 || !accessible(decl)? {
+                return Err(invalid("inaccessible/private virtual helper"));
+            }
+            if let Some(root) = root_decl {
+                if visibility(root)? & 2 == 0 {
+                    root
+                } else {
+                    decl
+                }
+            } else {
+                decl
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "Activity instance helper requires direct, super or virtual invoke",
+            ))
+        }
+    };
+    Ok(Some(resolved))
+}
+
 fn missing_resource(id: u32) -> ArmrError {
     unsupported(format!("Resources$NotFoundException: missing or incompatible resource {id:#010x} (resource not resolved)"))
 }
@@ -726,7 +857,7 @@ impl Host {
     ) -> Result<Option<Value>> {
         use HostMethod::*;
         use Value::*;
-        let constructor = frame == Frame::Constructor;
+        let constructor = matches!(frame, Frame::Constructor | Frame::BaseConstructor);
         let transparent = transparent_activity_base(program);
         let activity_owner = target.class == program.class
             || target.class == BASE
@@ -892,7 +1023,13 @@ impl Host {
                     ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as i64,
                 )));
             }
-            (Some(Init), [Activity]) if constructor && !self.constructed => self.constructed = true,
+            (Some(Init), [Activity])
+                if !self.constructed
+                    && ((frame == Frame::Constructor && program.activity_base.is_none())
+                        || (frame == Frame::BaseConstructor && self.base_constructing)) =>
+            {
+                self.constructed = true;
+            }
             (Some(Create), [Activity, NullBundle])
                 if frame == Frame::Create && self.constructed && !self.super_created =>
             {
@@ -1272,20 +1409,68 @@ impl Host {
                     let (call_op, count, slots) =
                         control::invoke_registers(op, w, third, code.outputs)?;
                     let values = control::invoke_arguments(&regs, &slots, count)?;
+                    if transparent_activity_base(program) == Some(code.owner.as_str())
+                        && (program.native_jint.contains(&id) || system_load_call(call_op, target))
+                    {
+                        return Err(invalid(
+                            "base body cannot call native provider in this managed subset",
+                        ));
+                    }
+                    if frame == Frame::BaseConstructor
+                        && program
+                            .activity_base
+                            .as_ref()
+                            .is_none_or(|base| base.activity_constructor != id)
+                    {
+                        return Err(invalid("base constructor cannot call app or host helpers"));
+                    }
                     if program.native_jint.contains(&id) && program.helpers.contains_key(&id) {
                         return Err(invalid(
                             "method reference is both an app helper and a JNI native",
                         ));
                     }
-                    pending = if let Some((callee, int_result)) = program.helpers.get(&id) {
-                        if callee.private && callee.owner != code.owner {
-                            return Err(invalid(
-                                "private app method cannot be called from another class",
-                            ));
+                    pending = if program
+                        .activity_base
+                        .as_ref()
+                        .is_some_and(|base| base.constructor == id)
+                    {
+                        if frame != Frame::Constructor
+                            || !std::ptr::eq(code, &program.constructor)
+                            || call_op != 0x70
+                            || count != 1
+                            || values[0] != Value::Activity
+                            || self.base_constructing
+                            || self.base_constructed
+                            || self.constructed
+                        {
+                            return Err(invalid("base constructor requires root constructor and the same receiver once"));
                         }
-                        if call_op != (if callee.is_static { 0x71 } else { 0x70 })
-                            || count != callee.inputs
-                            || (!callee.is_static && values.first() != Some(&Value::Activity))
+                        let base = program
+                            .base_constructor
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing admitted base constructor body"))?;
+                        self.base_constructing = true;
+                        let result = self.method_internal(
+                            program,
+                            base,
+                            Frame::BaseConstructor,
+                            &[Value::Activity],
+                            depth + 1,
+                        )?;
+                        if result.is_none() && self.constructed {
+                            self.base_constructing = false;
+                            self.base_constructed = true;
+                        } else if !matches!(result, Some(Value::Exception(_))) {
+                            return Err(invalid("base constructor did not initialize Activity"));
+                        }
+                        result
+                    } else if let Some(resolved) =
+                        resolve_app_helper(program, &code.owner, call_op, id)?
+                    {
+                        let (callee, int_result) = &program.helpers[&resolved];
+                        if count != callee.inputs
+                            || (!callee.is_static
+                                && (!self.constructed || values.first() != Some(&Value::Activity)))
                             || !values[usize::from(!callee.is_static)..count]
                                 .iter()
                                 .all(|v| matches!(v, Value::Int(_)))
@@ -1307,7 +1492,7 @@ impl Host {
                             },
                             &values[..count],
                             depth + 1,
-                            Some(id),
+                            Some(resolved),
                         )?
                     } else if program.native_jint.contains(&id) {
                         let signature = admitted_static_primitive(
@@ -1373,6 +1558,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
         .chain(p.on_click.as_ref())
         .chain(p.foreground.iter().flatten())
         .chain(p.helpers.values().map(|(body, _)| body))
+        .chain(p.base_constructor.as_ref())
         .chain(p.class_initializers.values())
     {
         control::Layout::new(&body.insns)?.validate_tries(body)?;
@@ -1435,16 +1621,56 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     .refs
                     .get(id)
                     .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                if transparent_activity_base(p) == Some(body.owner.as_str())
+                    && (p.native_jint.contains(&id) || system_load_call(call_op, target))
+                {
+                    return Err(invalid(
+                        "base body cannot call native provider in this managed subset",
+                    ));
+                }
+                if p.base_constructor
+                    .as_ref()
+                    .is_some_and(|base| std::ptr::eq(base, body))
+                    && p.activity_base
+                        .as_ref()
+                        .is_none_or(|base| base.activity_constructor != id)
+                {
+                    return Err(invalid("base constructor cannot call app or host helpers"));
+                }
                 if p.native_jint.contains(&id) && p.helpers.contains_key(&id) {
                     return Err(invalid(
                         "method reference is both an app helper and a JNI native",
                     ));
                 }
-                if let Some((callee, _)) = p.helpers.get(&id) {
-                    if call_op != (if callee.is_static { 0x71 } else { 0x70 })
-                        || (callee.private && callee.owner != body.owner)
+                if p.activity_base
+                    .as_ref()
+                    .is_some_and(|base| base.constructor == id)
+                {
+                    if !std::ptr::eq(body, &p.constructor)
+                        || call_op != 0x70
+                        || count != 1
+                        || slots[0] != body.registers - body.inputs
+                        || p.base_constructor.is_none()
+                        || p.helpers.contains_key(&id)
+                        || p.native_jint.contains(&id)
                     {
-                        return Err(invalid("helper invocation or visibility is invalid"));
+                        return Err(invalid(
+                            "base constructor must be invoked directly once on root this",
+                        ));
+                    }
+                } else if target.class == BASE
+                    && target.name == "<init>"
+                    && target.signature == "()V"
+                    && p.activity_base.is_some()
+                    && !p
+                        .base_constructor
+                        .as_ref()
+                        .is_some_and(|base| std::ptr::eq(base, body))
+                {
+                    return Err(invalid("root cannot bypass the actual base constructor"));
+                } else if let Some(resolved) = resolve_app_helper(p, &body.owner, call_op, id)? {
+                    if count != p.helpers[&resolved].0.inputs {
+                        return Err(invalid("helper argument count does not match declaration"));
                     }
                 } else if p.native_jint.contains(&id) {
                     if !allow_jint_provider {
@@ -1483,6 +1709,12 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
     Ok(())
 }
 
+/// Validate the exact copied managed-only program without invoking it or a
+/// native provider. Initial staging and atomic reimport use this same gate.
+pub fn validate_program_without_jint_provider(program: &ManagedProgram) -> Result<()> {
+    validate_program_layouts(program, false)
+}
+
 /// Opt-in admission for the explicit JNI provider route. Ordinary inspection
 /// remains strict; this accepts only exact `System.loadLibrary` calls and
 /// linker-declared own static primitive method-ids with canonical signatures
@@ -1493,7 +1725,7 @@ pub fn validate_program_with_jint_provider(program: &ManagedProgram) -> Result<(
 
 pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usize)> {
     let p = armr_package::owned_managed_activity(path)?;
-    validate_program_layouts(&p, false)?;
+    validate_program_without_jint_provider(&p)?;
     Ok((
         p.manifest_package
             .ok_or_else(|| invalid("Missing APK manifest identity"))?,
@@ -1501,7 +1733,9 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
         2 + usize::from(p.on_destroy.is_some())
             + usize::from(p.on_click.is_some())
             + p.foreground.iter().flatten().count()
-            + p.helpers.len(),
+            + p.helpers.len()
+            + usize::from(p.base_constructor.is_some())
+            + p.class_initializers.len(),
     ))
 }
 
@@ -1656,6 +1890,8 @@ where
         locale,
         app: Activity::new(MAIN),
         constructed: false,
+        base_constructing: false,
+        base_constructed: false,
         super_created: false,
         super_destroyed: false,
         super_foreground: false,
@@ -1681,9 +1917,9 @@ where
         &[Value::Activity],
         0,
     )?;
-    if !h.constructed {
+    if !h.constructed || (program.activity_base.is_some() && !h.base_constructed) {
         return Err(invalid(
-            "constructor did not initialize its Activity receiver",
+            "constructor did not initialize its Activity receiver through its exact base",
         ));
     }
     h.method(
@@ -1849,6 +2085,7 @@ mod transparent_base_tests {
             method("test/Middle", "onStop", "()V"),
             method("test/Middle", "onDestroy", "()V"),
             method("test/App", "finish", "()V"),
+            method(BASE, "<init>", "()V"),
         ];
         let constructor = body(1, 1, 1, vec![0x1070, 0, 0, 0x000e]);
         let mut create = vec![0x206f, 1, 0x0010];
@@ -1875,6 +2112,7 @@ mod transparent_base_tests {
             version: 0,
             explicit_window_theme: None,
             fields: Vec::new(),
+            field_symbolic_owners: Vec::new(),
             instance_slots: 0,
             static_slots: Vec::new(),
             class_initializers: BTreeMap::new(),
@@ -1889,12 +2127,18 @@ mod transparent_base_tests {
             on_click: None,
             foreground: foreground.map(Some),
             helpers: BTreeMap::new(),
+            helper_access: BTreeMap::new(),
             native_jint: BTreeSet::new(),
             native_jint_public: BTreeSet::new(),
             activity_base: base.map(|c| armr_package::ManagedActivityBase {
                 class: c.to_owned(),
                 constructor: 0,
-                activity_constructor: 0,
+                activity_constructor: 8,
+            }),
+            base_constructor: base.map(|class| {
+                let mut code = body(1, 1, 1, vec![0x1070, 8, 0, 0x000e]);
+                code.owner = class.to_owned();
+                code
             }),
         }
     }
@@ -1944,6 +2188,7 @@ mod transparent_base_tests {
             slot: 0,
             kind: ManagedFieldKind::Long,
             accessible: true,
+            base_reference: true,
         }];
         assert!(super::fields::admit(&p, &p.on_create, 0x53, 0).is_ok());
         assert!(super::fields::admit(&p, &p.on_create, 0x5a, 0).is_ok());
@@ -1955,14 +2200,59 @@ mod transparent_base_tests {
             slot: 0,
             kind: ManagedFieldKind::Long,
             accessible: false,
+            base_reference: true,
         };
         assert!(super::fields::admit(&p, &p.on_create, 0x53, 0).is_err());
         p.fields[0] = ManagedField::Inherited {
             slot: 0,
             kind: ManagedFieldKind::View,
             accessible: true,
+            base_reference: true,
         };
         assert!(super::fields::admit(&p, &p.on_create, 0x54, 0).is_err());
+    }
+
+    #[test]
+    fn helper_dispatch_requires_exact_declaring_owner_and_resolved_body() {
+        let mut p = program(Some("test/Middle"), false);
+        let first = p.refs.len();
+        p.refs.extend([
+            method("test/Middle", "adjust", "(I)I"),
+            method("test/App", "adjust", "(I)I"),
+            method("test/Middle", "secret", "(I)I"),
+            method("test/Middle", "inherited", "(I)I"),
+            method("test/App", "inherited", "(I)I"),
+            method("test/App", "childOnly", "(I)I"),
+        ]);
+        for (offset, owner, flags) in [
+            (0, "test/Middle", 4),
+            (1, "test/App", 4),
+            (2, "test/Middle", 2),
+            (3, "test/Middle", 4),
+            (5, "test/App", 1),
+        ] {
+            let mut callee = body(2, 2, 0, vec![0x010f]);
+            callee.owner = owner.into();
+            callee.private = flags == 2;
+            p.helpers.insert(first + offset, (callee, true));
+            p.helper_access.insert(first + offset, flags);
+        }
+        let resolved =
+            |caller, op, offset| super::resolve_app_helper(&p, caller, op, first + offset);
+        assert_eq!(resolved("test/Middle", 0x6e, 0).unwrap(), Some(first + 1));
+        assert_eq!(resolved("test/App", 0x6f, 0).unwrap(), Some(first));
+        assert_eq!(resolved("test/App", 0x6e, 4).unwrap(), Some(first + 3));
+        assert_eq!(resolved("test/Middle", 0x70, 2).unwrap(), Some(first + 2));
+        for (caller, op, offset) in [
+            ("test/App", 0x70, 2),
+            ("test/Middle", 0x6e, 2),
+            ("test/Middle", 0x6e, 5),
+            ("test/App", 0x6f, 1),
+            ("test/App", 0x71, 0),
+            ("test/Utility", 0x6e, 0),
+        ] {
+            assert!(resolved(caller, op, offset).is_err());
+        }
     }
 
     #[test]
@@ -2069,6 +2359,7 @@ mod transparent_base_tests {
                 initial: 0,
             },
         ];
+        p.field_symbolic_owners = vec!["test/Middle".into(), "test/App".into()];
         p.fields = vec![
             ManagedField::Static { slot: 0 },
             ManagedField::Static { slot: 1 },
@@ -2089,6 +2380,8 @@ mod transparent_base_tests {
             locale: None,
             app: Activity::new(MAIN),
             constructed: false,
+            base_constructing: false,
+            base_constructed: false,
             super_created: false,
             super_destroyed: false,
             super_foreground: false,

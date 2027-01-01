@@ -75,6 +75,10 @@ impl PcmFormat {
                 return Err(AudioError::InvalidFormat);
             }
             words[1]
+        } else if words[0] == 4 {
+            // Android PCM_EX has an explicit channel count and representation.
+            // Its format tag is never a legacy compact channel count.
+            return Err(AudioError::InvalidFormat);
         } else {
             words[0]
         };
@@ -413,6 +417,8 @@ mod pcm_wire {
     #[test]
     fn invalid_descriptors_do_not_turn_into_silent_success() {
         for w in [
+            vec![4, 0, 44100000, 16, 16, 3, 2, 1],
+            vec![4, 31, 44100000, 16, 16, 3, 2, 1],
             vec![4, 2, 44100000, 16, 16, 3, 2, 3],
             vec![4, 2, 44100000, 24, 32, 3, 2, 3],
             vec![4, 2, 44100000, 32, 32, 3, 2],

@@ -64,6 +64,8 @@ pub enum ManagedField {
         slot: usize,
         kind: ManagedFieldKind,
         accessible: bool,
+        // A base body may access its own exact declaration, not a child alias.
+        base_reference: bool,
     },
 }
 fn static_field_modifiers_valid(access: u32) -> bool {
@@ -128,7 +130,7 @@ pub struct ManagedActivityBase {
     /// Linked method-reference ID for that base's `()V` constructor.
     pub constructor: usize,
     /// Linked method-reference ID for the `android.app.Activity.<init>()V`
-    /// call proven to be the base constructor's only side effect.
+    /// call proven to be the base constructor's first instruction.
     pub activity_constructor: usize,
 }
 pub struct ManagedProgram {
@@ -144,6 +146,8 @@ pub struct ManagedProgram {
     pub version: u64,
     pub explicit_window_theme: Option<u32>,
     pub fields: Vec<ManagedField>,
+    /// Original symbolic DEX field owners, retained for base-body access checks.
+    pub field_symbolic_owners: Vec<String>,
     pub instance_slots: usize,
     /// Separate bounded static storage for the admitted classes.
     pub static_slots: Vec<ManagedStaticSlot>,
@@ -153,6 +157,8 @@ pub struct ManagedProgram {
     /// Proven immediate base when the manifest Activity extends one in-APK
     /// package-owned Activity wrapper; direct Activity subclasses keep None.
     pub activity_base: Option<ManagedActivityBase>,
+    /// Executable body of the admitted immediate base constructor.
+    pub base_constructor: Option<ManagedBody>,
     pub strings: Vec<String>,
     pub types: Vec<String>,
     /// Optional bounded resource table read from the same base APK as the DEX.
@@ -165,9 +171,11 @@ pub struct ManagedProgram {
     // In exact lifecycle order: start, resume, pause, stop. The Activity
     // launch only executes callbacks on the phases it actually enters.
     pub foreground: [Option<ManagedBody>; 4],
-    /// DEX method-id -> declared static or private Activity helper. Only one-word integer
+    /// DEX method-id -> declared static or admitted Activity instance helper. Only one-word integer
     /// parameters, with a one-word int result or void, are admitted.
     pub helpers: BTreeMap<usize, (ManagedBody, bool)>,
+    /// Access flags for declared helper identities, never alias indices.
+    pub helper_access: BTreeMap<usize, u32>,
     /// Linked DEX method-reference IDs proven in opt-in mode to be exact
     /// app-owned static native declarations in the bounded primitive
     /// signature subset across active root and same-package utility classes.
@@ -330,6 +338,54 @@ fn admit_native_jint(
         Ok(false)
     }
 }
+fn family_instance_helper(method: &DexMethod) -> bool {
+    // The pilot has one Activity receiver, simple integer words and void/int
+    // result. No lifecycle or framework override is admitted by this route.
+    let reserved = [
+        "onCreate",
+        "onDestroy",
+        "onStart",
+        "onResume",
+        "onPause",
+        "onStop",
+        "onClick",
+        "finish",
+        "setContentView",
+        "findViewById",
+        "getLayoutInflater",
+        "getApplicationContext",
+        "getPackageManager",
+        "getPackageName",
+        "getApplicationInfo",
+        "getResources",
+        "getString",
+        "getIntent",
+        "isFinishing",
+        "isDestroyed",
+        "hashCode",
+        "clone",
+        "equals",
+        "toString",
+        "finalize",
+        "getClass",
+        "notify",
+        "notifyAll",
+        "wait",
+    ];
+    !method.is_static()
+        && method.code_offset != 0
+        && !method.name.starts_with('<')
+        && !reserved.contains(&method.name.as_str())
+        && method.access & !(0x1 | 0x2 | 0x4 | 0x10 | 0x1000) == 0
+        && (method.access & 7).count_ones() == 1
+        && method
+            .descriptor
+            .strip_prefix('(')
+            .and_then(|v| v.split_once(')'))
+            .is_some_and(|(args, ret)| {
+                args.len() <= 4 && args.bytes().all(|b| b == b'I') && matches!(ret, "I" | "V")
+            })
+}
 fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
     let package = child_name.rsplit_once('/').map(|p| p.0);
     let base_package = base_name.rsplit_once('/').map(|p| p.0);
@@ -374,9 +430,10 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
                 }
                 has_clinit = true;
             }
+            _ if family_instance_helper(method) && base.methods.len() <= 16 => {}
             _ => {
                 return Err(unsupported(
-                    "Activity base may contain only one accessible concrete ()V constructor and an optional primitive-only <clinit>()V",
+                    "Activity base may contain one accessible ()V constructor, primitive-only <clinit>()V and bounded concrete instance helpers",
                 ));
             }
         }
@@ -492,6 +549,7 @@ fn resolve_instance_field(
             kind: inherited_instance_kind(&field.descriptor)
                 .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
             accessible: inherited_field_accessible(root_name, base_name, field),
+            base_reference: false,
         });
     }
     let Some((base_name, base_fields)) = base else {
@@ -511,6 +569,7 @@ fn resolve_instance_field(
         kind: inherited_instance_kind(&field.descriptor)
             .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
         accessible: inherited_field_accessible(root_name, base_name, field),
+        base_reference: true,
     })
 }
 fn declared_static_slot(
@@ -607,18 +666,19 @@ fn validate_activity_base_constructor(
         || body.outputs != 1
         || body.registers == 0
         || !body.tries.is_empty()
-        || body.insns.len() != 4
+        || body.insns.len() < 4
     {
         return Err(unsupported(
-            "Activity base constructor must be a straight-line super call",
+            "Activity base constructor must initialize Activity first",
         ));
     }
     let this = body.registers - 1;
     let words = &body.insns;
-    let receiver = direct_constructor_receiver(words[0], words[2]) == Some(this as u16);
-    if !receiver || words[3] != 0x000e {
+    if direct_constructor_receiver(words[0], words[2]) != Some(this as u16)
+        || words.last() != Some(&0x000e)
+    {
         return Err(unsupported(
-            "Activity base constructor must invoke Activity.<init> on this and return-void",
+            "Activity base constructor must invoke Activity.<init> on this first and return-void",
         ));
     }
     let id = usize::from(words[1]);
@@ -633,6 +693,26 @@ fn validate_activity_base_constructor(
             "Activity base constructor must call android.app.Activity.<init>()V",
         ));
     }
+    // Only straight-line primitive operations on the same Activity are
+    // admitted after the real platform init. No calls, host effects, branch
+    // around initialization, foreign objects, arrays or early return.
+    let mut at = 3;
+    while at < words.len() {
+        let w = words[at];
+        let (width, data) = crate::managed_item_span(words, at)?;
+        if data
+            || !(matches!(w as u8,
+            0x01..=0x06 | 0x12..=0x19 | 0x52 | 0x53 | 0x55..=0x5a |
+            0x5c..=0x5f | 0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f |
+            0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
+                || (w == 0x000e && at + 1 == words.len()))
+        {
+            return Err(unsupported(
+                "Activity base constructor has unsupported non-primitive side effect",
+            ));
+        }
+        at += width;
+    }
     Ok(id)
 }
 fn validate_activity_child_constructor(
@@ -645,6 +725,14 @@ fn validate_activity_child_constructor(
         ));
     }
     let this = body.registers - 1;
+    if body.insns.get(..3).is_none_or(|first| {
+        usize::from(first[1]) != base.constructor
+            || direct_constructor_receiver(first[0], first[2]) != Some(this as u16)
+    }) {
+        return Err(unsupported(
+            "Activity constructor must invoke its proven base on this first",
+        ));
+    }
     let mut calls = 0usize;
     let mut at = 0usize;
     while at < body.insns.len() {
@@ -971,8 +1059,8 @@ fn managed_program_parts_inner(
             insns: unit.relocate(codes)?,
         })
     };
-    let activity_base = match class.superclass.as_deref() {
-        Some("android/app/Activity") => None,
+    let (activity_base, base_constructor) = match class.superclass.as_deref() {
+        Some("android/app/Activity") => (None, None),
         Some(base_name) => {
             let base = meta.class(base_name).ok_or_else(|| {
                 unsupported(
@@ -997,12 +1085,38 @@ fn managed_program_parts_inner(
             };
             let child_ctor = body(name, ctor, 1)?;
             validate_activity_child_constructor(&child_ctor, &info)?;
-            Some(info)
+            (Some(info), Some(base_body))
         }
         None => return Err(unsupported(
             "managed Activity must extend android.app.Activity or one linked accessible Activity base",
         )),
     };
+    if let Some(base) = &activity_base {
+        let bc = meta
+            .class(&base.class)
+            .ok_or_else(|| bad("Activity base definition missing"))?;
+        for parent in bc
+            .methods
+            .iter()
+            .filter(|m| family_instance_helper(m) && m.access & PRIVATE == 0)
+        {
+            if let Some(child) = class
+                .methods
+                .iter()
+                .find(|m| m.name == parent.name && m.descriptor == parent.descriptor)
+            {
+                if !family_instance_helper(child)
+                    || child.access & PRIVATE != 0
+                    || parent.access & 0x10 != 0
+                    || (parent.access & 1 != 0 && child.access & 1 == 0)
+                {
+                    return Err(unsupported(
+                        "invalid Activity helper override or visibility",
+                    ));
+                }
+            }
+        }
+    }
     let base_fields = activity_base
         .as_ref()
         .map(|base| {
@@ -1029,6 +1143,9 @@ fn managed_program_parts_inner(
     let mut native_jint = BTreeSet::new();
     let mut native_jint_public = BTreeSet::new();
     let mut pending = VecDeque::from([name]);
+    if let Some(base) = &activity_base {
+        pending.push_back(base.class.as_str());
+    }
     let mut decoded = 0usize;
     while let Some(owner) = pending.pop_front() {
         if !active.insert(owner) {
@@ -1235,6 +1352,7 @@ fn managed_program_parts_inner(
         .collect::<Result<Vec<_>>>()?;
 
     let mut helpers = BTreeMap::new();
+    let mut helper_access = BTreeMap::new();
     let mut class_initializers = BTreeMap::new();
     for (owner, m) in meta
         .classes()
@@ -1309,7 +1427,13 @@ fn managed_program_parts_inner(
             continue;
         }
         let instance = !m.is_static();
-        if (instance && (owner != name || m.access & PRIVATE == 0))
+        let in_activity_family = owner == name
+            || activity_base
+                .as_ref()
+                .is_some_and(|base| owner == base.class);
+        let family_helper =
+            activity_base.is_some() && in_activity_family && family_instance_helper(m);
+        if (instance && !(family_helper || (owner == name && m.access & PRIVATE != 0)))
             || m.name.starts_with('<')
             || m.access & (NATIVE | ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
         {
@@ -1334,6 +1458,9 @@ fn managed_program_parts_inner(
             .iter()
             .position(|r| r.class == owner && r.name == m.name && r.signature == m.descriptor)
             .ok_or_else(|| bad("defined method missing from DEX method table"))?;
+        if helper_access.insert(id, m.access).is_some() {
+            return Err(bad("duplicate helper access metadata"));
+        }
         if helpers
             .insert(
                 id,
@@ -1361,9 +1488,15 @@ fn managed_program_parts_inner(
         static_slots,
         class_initializers,
         fields,
+        field_symbolic_owners: field_refs
+            .iter()
+            .map(|(owner, _, _)| owner.clone())
+            .collect(),
         class: name.to_owned(),
         activity_base,
+        base_constructor,
         helpers,
+        helper_access,
         native_jint,
         native_jint_public,
         types,
@@ -1737,6 +1870,8 @@ mod activity_base_tests {
 
         let mut extra = valid.clone();
         extra.methods.push(dex_method("f", "()V", 0x1, 2));
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &extra).is_ok());
+        extra.methods.push(dex_method("onStart", "()V", 0x4, 3));
         assert!(validate_activity_base_class("demo/Main", "demo/Base", &extra).is_err());
 
         let mut wrong_ctor = valid.clone();
@@ -1837,6 +1972,7 @@ mod activity_base_tests {
                     slot,
                     kind,
                     accessible,
+                    ..
                 } => {
                     assert_eq!(slot, expected_slot);
                     assert_eq!(kind, expected_kind);
