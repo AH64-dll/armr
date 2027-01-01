@@ -1,0 +1,183 @@
+{
+  "scope": "Actual D8 class metadata/link/selected-body package admission only; both modes same Rust release binary and new body-cache code, same three DEX, no APK I/O in timed samples, elapsed wall nanoseconds/call. Not native or game FPS, runtime execution, CPU-time or device latency.",
+  "parent_commit": "de84533c022eb784604b16aab631d468432f2d75",
+  "fixture": "reachable-small-benchmark",
+  "fixture_apk_sha256": "dc6c694b4eb98d94ef6d410adf89c1214a3d75ee655e7116e2b01ad136e3871b",
+  "dex_sha256": {
+    "classes.dex": "26ee4e406ada5ec31cead86c56f34fffdcd394e798ab80c7c39c0b0d98484708",
+    "classes2.dex": "8652a41cf7fc8ee2dcaaa851787a7343e6a0aebdd03c7ad62bc71f468e7bdfbd",
+    "classes3.dex": "b3524da35aff25b531181faa07f5722c5ca3b536d8dfdeb2021c4d93b06b388b"
+  },
+  "toolchain": "Rust 1.85.1 release, D8 8.3.37 pinned",
+  "actual_old_runtime_checked_method_bodies": 20,
+  "actual_new_runtime_checked_method_bodies": 7,
+  "actual_eager_runtime": [
+    "android_log_info tag=\"REACHABLE\" message=\"exact reachable closure\"",
+    "android_log_info tag=\"REACHABLE\" message=\"destroy\"",
+    "managed_class=\"dev/armr/paperlantern/LanternActivity\" dex_instructions=44 phase=destroyed_after_finish display=none backend=rust_bounded_pilot"
+  ],
+  "actual_reachable_runtime": [
+    "android_log_info tag=\"REACHABLE\" message=\"exact reachable closure\"",
+    "android_log_info tag=\"REACHABLE\" message=\"destroy\"",
+    "managed_class=\"dev/armr/paperlantern/LanternActivity\" dex_instructions=44 phase=destroyed_after_finish display=none backend=rust_bounded_pilot"
+  ],
+  "pilot32": {
+    "pairs": [
+      {
+        "pair": 1,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 92578.28,
+        "reachable_wall_ns_per_call": 77641.38
+      },
+      {
+        "pair": 2,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 109922.31,
+        "reachable_wall_ns_per_call": 105581.22
+      },
+      {
+        "pair": 3,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 118167.88,
+        "reachable_wall_ns_per_call": 85199.66
+      },
+      {
+        "pair": 4,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 84818.75,
+        "reachable_wall_ns_per_call": 132354.47
+      },
+      {
+        "pair": 5,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 105292.5,
+        "reachable_wall_ns_per_call": 150437.28
+      },
+      {
+        "pair": 6,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 78450.38,
+        "reachable_wall_ns_per_call": 88438.28
+      },
+      {
+        "pair": 7,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 154447.69,
+        "reachable_wall_ns_per_call": 72418.78
+      },
+      {
+        "pair": 8,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 109911.66,
+        "reachable_wall_ns_per_call": 85866.28
+      },
+      {
+        "pair": 9,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 114275.56,
+        "reachable_wall_ns_per_call": 58412.62
+      },
+      {
+        "pair": 10,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 88035.81,
+        "reachable_wall_ns_per_call": 62054.03
+      },
+      {
+        "pair": 11,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 144887.31,
+        "reachable_wall_ns_per_call": 61538.28
+      },
+      {
+        "pair": 12,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 88054.88,
+        "reachable_wall_ns_per_call": 70533.41
+      }
+    ],
+    "calls_per_sample": 32,
+    "excluded_warmup_runs_per_variant": 3,
+    "summary": "ARMR_REACHABLE_ADMISSION summary pairs=12 calls_per_sample=32 eager_helpers=15 reachable_helpers=2 eager_median_wall_ns=107602.08 reachable_median_wall_ns=81420.52 paired_ratio_median=0.791123 wins=9"
+  },
+  "confirmatory256": {
+    "pairs": [
+      {
+        "pair": 1,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 92976.16,
+        "reachable_wall_ns_per_call": 80752.45
+      },
+      {
+        "pair": 2,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 83137.82,
+        "reachable_wall_ns_per_call": 70742.8
+      },
+      {
+        "pair": 3,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 100592.2,
+        "reachable_wall_ns_per_call": 77355.95
+      },
+      {
+        "pair": 4,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 81517.91,
+        "reachable_wall_ns_per_call": 73564.44
+      },
+      {
+        "pair": 5,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 83335.62,
+        "reachable_wall_ns_per_call": 72980.51
+      },
+      {
+        "pair": 6,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 104689.91,
+        "reachable_wall_ns_per_call": 78333.33
+      },
+      {
+        "pair": 7,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 118190.35,
+        "reachable_wall_ns_per_call": 61652.77
+      },
+      {
+        "pair": 8,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 85710.61,
+        "reachable_wall_ns_per_call": 72472.28
+      },
+      {
+        "pair": 9,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 96395.58,
+        "reachable_wall_ns_per_call": 69788.66
+      },
+      {
+        "pair": 10,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 97925.24,
+        "reachable_wall_ns_per_call": 98326.15
+      },
+      {
+        "pair": 11,
+        "order": "eager,reachable",
+        "eager_wall_ns_per_call": 93948.95,
+        "reachable_wall_ns_per_call": 73313.09
+      },
+      {
+        "pair": 12,
+        "order": "reachable,eager",
+        "eager_wall_ns_per_call": 91985.09,
+        "reachable_wall_ns_per_call": 65277.39
+      }
+    ],
+    "calls_per_sample": 256,
+    "excluded_warmup_runs_per_variant": 3,
+    "summary": "ARMR_REACHABLE_ADMISSION summary pairs=12 calls_per_sample=256 eager_helpers=15 reachable_helpers=2 eager_median_wall_ns=93462.55 reachable_median_wall_ns=73146.80 paired_ratio_median=0.812948 wins=11"
+  },
+  "decision": "Bounded reachable mode retained for actual expanded compatibility. Narrow admission timing improved in both trials, 18.7% median paired wall reduction on confirmatory sample, 11/12 pairs. Native cache default unchanged; no game performance claim."
+}

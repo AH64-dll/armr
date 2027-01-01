@@ -943,9 +943,11 @@ fn validate_class_initializer(
 }
 #[path = "dex_link.rs"]
 mod link;
+#[path = "dex_reachability.rs"]
+mod reachability;
 /// Link only canonical, package-local DEX members. Never uses an external class loader.
 pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgram> {
-    managed_program_parts_inner(parts, name, false)
+    managed_program_parts_inner(parts, name, false, true)
 }
 /// Explicit opt-in to declaration-only app-owned bounded static primitive native targets.
 /// Targets are recorded as linked method IDs in `ManagedProgram::native_jint`;
@@ -954,12 +956,13 @@ pub fn managed_program_parts_with_native_jint(
     parts: &[&[u8]],
     name: &str,
 ) -> Result<ManagedProgram> {
-    managed_program_parts_inner(parts, name, true)
+    managed_program_parts_inner(parts, name, true, true)
 }
 fn managed_program_parts_inner(
     parts: &[&[u8]],
     name: &str,
     allow_native_jint: bool,
+    allow_reachable_selection: bool,
 ) -> Result<ManagedProgram> {
     let link::Linked {
         meta,
@@ -973,13 +976,30 @@ fn managed_program_parts_inner(
     let class = meta
         .class(name)
         .ok_or_else(|| bad("manifest Activity not declared by DEX"))?;
+    // The initial reachable route is deliberately limited to the existing
+    // managed-only direct platform Activity model. Mixed native binding and
+    // app superclass dispatch retain their original eager admission.
+    let lazy = allow_reachable_selection
+        && !allow_native_jint
+        && class.superclass.as_deref() == Some("android/app/Activity");
     if class.access & (ABSTRACT | INTERFACE) != 0
         || !(class.interfaces.is_empty()
             || class.interfaces.as_slice() == ["android/view/View$OnClickListener"])
-        || !(2..=16).contains(&class.methods.len())
+        || class.methods.len() < 2
+        || (!lazy && class.methods.len() > 16)
     {
         return Err(unsupported(
             "managed pilot requires a concrete Activity with at most 16 supported methods",
+        ));
+    }
+    if lazy
+        && class
+            .methods
+            .iter()
+            .any(reachability::modeled_virtual_collision)
+    {
+        return Err(unsupported(
+            "direct Activity declares an unmodeled framework method override",
         ));
     }
     let root_instance_slots = class
@@ -1195,117 +1215,131 @@ fn managed_program_parts_inner(
                 )
             })?;
 
-    // Follow actual instruction boundaries from the manifest Activity. Code in
-    // unused classes is never initialized, decoded or sent to the interpreter.
-    // Static field references also activate the exact declaring class. All
-    // methods of activated classes are verified before execution.
-    let (mut active, mut calls) = (BTreeSet::new(), BTreeSet::new());
+    // Scan every actual selected body to closure, without branch pruning.
+    // Class metadata remains fully decoded/unique; only executable bodies
+    // may be omitted. Legacy family/mixed routes still activate all methods.
+    let mut selection = reachability::Selection::new(name, lazy);
+    let (mut calls, mut used_fields) = (BTreeSet::new(), BTreeSet::new());
     let mut native_jint = BTreeSet::new();
     let mut native_jint_public = BTreeSet::new();
-    let mut pending = VecDeque::from([name]);
-    pending.extend(activity_bases.iter().map(|base| base.class.as_str()));
-    let mut decoded = 0usize;
-    while let Some(owner) = pending.pop_front() {
-        if !active.insert(owner) {
-            continue;
-        }
-        if active.len() > 8 {
-            return Err(unsupported("more than eight executable app classes"));
-        }
-        let c = meta
-            .class(owner)
-            .ok_or_else(|| bad("active DEX definition missing"))?;
-        for m in &c.methods {
-            decoded += 1;
-            if decoded > 64 {
-                return Err(unsupported("more than 64 executable method declarations"));
+    let mut selected_bodies = BTreeMap::new();
+    selection.activate(class)?;
+    for base in &activity_bases {
+        selection.activate(
+            meta.class(&base.class)
+                .ok_or_else(|| bad("base DEX definition missing"))?,
+        )?;
+    }
+    while let Some((owner, m)) = selection.pop() {
+        if m.code_offset == 0 {
+            let c = meta
+                .class(owner)
+                .ok_or_else(|| bad("active DEX definition missing"))?;
+            if admit_native_jint(
+                owner,
+                &c.methods,
+                m,
+                &refs,
+                allow_native_jint,
+                &mut native_jint,
+                &mut native_jint_public,
+            )? {
+                continue;
             }
-            if m.code_offset == 0 {
-                if admit_native_jint(
-                    owner,
-                    &c.methods,
-                    m,
-                    &refs,
-                    allow_native_jint,
-                    &mut native_jint,
-                    &mut native_jint_public,
-                )? {
-                    continue;
-                }
-                if allow_native_jint
-                    && m.is_native()
-                    && m.is_static()
-                    && crate::static_primitive_signature(&m.descriptor).is_none()
-                {
-                    return Err(ArmrError::new(
-                        ErrorKind::Unsupported,
-                        format!("unsupported static JNI signature: {}", m.descriptor),
+            if allow_native_jint
+                && m.is_native()
+                && m.is_static()
+                && crate::static_primitive_signature(&m.descriptor).is_none()
+            {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    format!("unsupported static JNI signature: {}", m.descriptor),
+                ));
+            }
+            return Err(unsupported("active class has an abstract or native method"));
+        }
+        let unit = &units[owners[owner]];
+        let inputs = usize::from(half(unit.code(m.code_offset)?, 2)?);
+        let code = body(owner, m, inputs)?;
+        let mut at = 0usize;
+        while at < code.insns.len() {
+            let w = code.insns[at];
+            let (width, data) = crate::managed_item_span(&code.insns, at)?;
+            if data {
+                at += width;
+                continue;
+            }
+            let chunk = code
+                .insns
+                .get(at..at + width)
+                .ok_or_else(|| bad("truncated selected DEX instruction"))?;
+            if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
+                let id = usize::from(chunk[1]);
+                let r = refs
+                    .get(id)
+                    .ok_or_else(|| bad("invalid selected method reference"))?;
+                if r.name == "<clinit>" {
+                    return Err(unsupported(
+                        "direct class initializer invocation is unsupported",
                     ));
                 }
-                return Err(unsupported("active class has an abstract or native method"));
-            }
-            let unit = &units[owners[owner]];
-            let inputs = usize::from(half(unit.code(m.code_offset)?, 2)?);
-            let code = body(owner, m, inputs)?;
-            let mut at = 0usize;
-            while at < code.insns.len() {
-                let w = code.insns[at];
-                let (width, data) = crate::managed_item_span(&code.insns, at)?;
-                if data {
-                    at += width;
-                    continue;
-                }
-                let chunk = code
-                    .insns
-                    .get(at..at + width)
-                    .ok_or_else(|| bad("truncated selected DEX instruction"))?;
-                if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
-                    let id = usize::from(chunk[1]);
-                    let r = refs
-                        .get(id)
-                        .ok_or_else(|| bad("invalid selected method reference"))?;
-                    if r.name == "<clinit>" {
-                        return Err(unsupported(
-                            "direct class initializer invocation is unsupported",
-                        ));
-                    }
-                    if let Some(index) = activity_bases
-                        .iter()
-                        .position(|base| base.constructor == id)
+                if let Some(index) = activity_bases
+                    .iter()
+                    .position(|base| base.constructor == id)
+                {
+                    if family.index(owner) != Some(index)
+                        || m.name != "<init>"
+                        || m.descriptor != "()V"
                     {
-                        if family.index(owner) != Some(index)
-                            || m.name != "<init>"
-                            || m.descriptor != "()V"
-                        {
-                            return Err(unsupported("only the exact child Activity constructor may invoke its proven immediate base constructor"));
-                        }
-                    }
-                    calls.insert(id);
-                    if let Some(target) = meta.class(&r.class) {
-                        if !active.contains(target.name.as_str())
-                            && !pending.contains(&target.name.as_str())
-                        {
-                            pending.push_back(&target.name);
-                        }
+                        return Err(unsupported("only the exact child Activity constructor may invoke its proven immediate base constructor"));
                     }
                 }
-                if matches!(w as u8, 0x60..=0x6d) {
-                    let id = usize::from(chunk[1]);
-                    let (field_owner, _, _) = field_refs
-                        .get(id)
-                        .ok_or_else(|| bad("invalid selected static field reference"))?;
-                    if let Some(target) = meta.class(field_owner) {
-                        if !active.contains(target.name.as_str())
-                            && !pending.contains(&target.name.as_str())
-                        {
-                            pending.push_back(&target.name);
-                        }
-                    }
+                calls.insert(id);
+                if let Some(target) = meta.class(&r.class) {
+                    selection.call(target, r)?;
                 }
-                at += width;
             }
+            if matches!(w as u8, 0x52..=0x6d) {
+                let id = usize::from(chunk[1]);
+                let (field_owner, field_name, field_type) = field_refs
+                    .get(id)
+                    .ok_or_else(|| bad("invalid selected field reference"))?;
+                used_fields.insert(id);
+                if matches!(w as u8, 0x60..=0x6d) {
+                    if let Some(target) = meta.class(field_owner) {
+                        // No app inheritance in this narrow route. A field
+                        // reference must name its actual static declaration
+                        // before the owner can join the execution closure.
+                        if lazy
+                            && !target.fields.iter().any(|f| {
+                                f.name == *field_name
+                                    && f.descriptor == *field_type
+                                    && f.access & STATIC != 0
+                            })
+                        {
+                            return Err(unsupported(
+                                "selected static field lacks an exact static declaration",
+                            ));
+                        }
+                        selection.activate(target)?;
+                    }
+                }
+            }
+            at += width;
+        }
+
+        if selected_bodies
+            .insert(
+                (owner.to_owned(), m.name.clone(), m.descriptor.clone()),
+                code,
+            )
+            .is_some()
+        {
+            return Err(bad("duplicate selected executable body"));
         }
     }
+    let active = selection.active;
+    let selected = selection.methods;
     let package = name.rsplit_once('/').map(|p| p.0);
     for owner in meta
         .classes()
@@ -1322,7 +1356,8 @@ fn managed_program_parts_inner(
             || owner.superclass.as_deref() != Some("java/lang/Object")
             || owner.access & (ABSTRACT | INTERFACE) != 0
             || !owner.interfaces.is_empty()
-            || !(1..=16).contains(&owner.methods.len())
+            || owner.methods.is_empty()
+            || (!lazy && owner.methods.len() > 16)
         {
             return Err(unsupported(
                 "utility must be a small Object class in the Activity package",
@@ -1386,7 +1421,11 @@ fn managed_program_parts_inner(
     }
     let fields = field_refs
         .iter()
-        .map(|(owner, field_name, ty)| {
+        .enumerate()
+        .map(|(id, (owner, field_name, ty))| {
+            if lazy && !used_fields.contains(&id) {
+                return Ok(ManagedField::Unsupported);
+            }
             if let Some(field) = platform_field(owner, field_name, ty) {
                 return Ok(field);
             }
@@ -1402,10 +1441,20 @@ fn managed_program_parts_inner(
     let mut helpers = BTreeMap::new();
     let mut helper_access = BTreeMap::new();
     let mut class_initializers = BTreeMap::new();
+    let mut take_body = |owner: &str, m: &DexMethod, args: usize| -> Result<ManagedBody> {
+        let b = selected_bodies
+            .remove(&(owner.to_owned(), m.name.clone(), m.descriptor.clone()))
+            .ok_or_else(|| bad("selected method body missing"))?;
+        if b.inputs != args {
+            return Err(unsupported("unsupported register frame or argument layout"));
+        }
+        Ok(b)
+    };
     for (owner, m) in meta
         .classes()
         .filter(|c| active.contains(c.name.as_str()))
         .flat_map(|c| c.methods.iter().map(move |m| (c.name.as_str(), m)))
+        .filter(|(owner, m)| selected.contains(&reachability::key(owner, m)))
     {
         if m.code_offset == 0
             && native_jint_id(owner, m, &refs, allow_native_jint)
@@ -1429,7 +1478,7 @@ fn managed_program_parts_inner(
                     "class initializer must be a concrete static ()V method",
                 ));
             }
-            let b = body(owner, m, 0)?;
+            let b = take_body(owner, m, 0)?;
             validate_class_initializer(owner, &b, &field_refs, &meta, &static_slot_base, &family)?;
             if class_initializers.insert(owner.to_owned(), b).is_some() {
                 return Err(bad("duplicate class initializer declaration"));
@@ -1445,7 +1494,7 @@ fn managed_program_parts_inner(
                     "only a trivial utility constructor is admitted",
                 ));
             }
-            let b = body(owner, m, 1)?;
+            let b = take_body(owner, m, 1)?;
             let conventional = match b.insns.as_slice() {
                 [0x1070, id, receiver, 0x000e]
                     if b.outputs == 1
@@ -1510,7 +1559,7 @@ fn managed_program_parts_inner(
             .insert(
                 id,
                 (
-                    body(owner, m, params.len() + usize::from(instance))?,
+                    take_body(owner, m, params.len() + usize::from(instance))?,
                     ret == "I",
                 ),
             )
@@ -1548,14 +1597,14 @@ fn managed_program_parts_inner(
         resources: None,
         strings,
         refs,
-        constructor: body(name, ctor, 1)?,
-        on_create: body(name, create, 2)?,
-        on_destroy: destroy.map(|m| body(name, m, 1)).transpose()?,
-        on_click: click.map(|m| body(name, m, 2)).transpose()?,
+        constructor: take_body(name, ctor, 1)?,
+        on_create: take_body(name, create, 2)?,
+        on_destroy: destroy.map(|m| take_body(name, m, 1)).transpose()?,
+        on_click: click.map(|m| take_body(name, m, 2)).transpose()?,
         foreground: {
             let mut out = [None, None, None, None];
             for (i, method) in lifecycle.into_iter().enumerate() {
-                out[i] = method.map(|m| body(name, m, 1)).transpose()?;
+                out[i] = method.map(|m| take_body(name, m, 1)).transpose()?;
             }
             out
         },
@@ -2342,3 +2391,7 @@ mod platform_package_name_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dex_reachability_bench.rs"]
+mod reachability_bench;

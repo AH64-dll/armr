@@ -582,6 +582,39 @@ fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<
         },
     )
 }
+// Host aliases are already restricted by their exact modeled descriptor.
+// Check the declared argument word count during layout admission as well as
+// runtime value/category checks: a malformed host call cannot slip through
+// transactional staging merely because its target name/descriptor is modeled.
+fn modeled_argument_words(op: u8, signature: &str) -> Option<usize> {
+    let (params, _) = signature.strip_prefix('(')?.split_once(')')?;
+    let bytes = params.as_bytes();
+    let mut i = 0;
+    let mut words = usize::from(op != 0x71);
+    while i < bytes.len() {
+        let mut array = false;
+        while bytes.get(i) == Some(&b'[') {
+            array = true;
+            i += 1;
+        }
+        let ty = *bytes.get(i)?;
+        i += 1;
+        match ty {
+            b'L' => {
+                let end = bytes[i..].iter().position(|&c| c == b';')?;
+                if end == 0 {
+                    return None;
+                }
+                i += end + 1;
+                words += 1;
+            }
+            b'J' | b'D' if !array => words += 2,
+            b'Z' | b'B' | b'C' | b'S' | b'I' | b'F' | b'J' | b'D' => words += 1,
+            _ => return None,
+        }
+    }
+    Some(words)
+}
 fn is_activity_base(p: &ManagedProgram, owner: &str) -> bool {
     p.family_index(owner).is_some_and(|index| index > 0)
 }
@@ -1780,8 +1813,13 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                         )
                     })?;
                     primitive_argument_slots(&signature, count, &slots)?;
-                } else if host_method(call_op, target, p).is_none()
-                    && !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
+                } else if host_method(call_op, target, p).is_some() {
+                    if modeled_argument_words(call_op, &target.signature) != Some(count) {
+                        return Err(invalid(
+                            "modeled host call argument count does not match its exact descriptor",
+                        ));
+                    }
+                } else if !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
                 {
                     return Err(unsupported(format!(
                         "method body references an unmodeled call: {}.{}{}",

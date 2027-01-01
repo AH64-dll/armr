@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write","inherited-activity-cross-package-helpers","inherited-activity-cross-package-helpers-reverse","inherited-activity-cross-package-helpers-update","inherited-activity-cross-package-helpers-host-override","inherited-activity-family","inherited-activity-family-reverse","inherited-activity-family-update","inherited-activity-family-host-override"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write","inherited-activity-cross-package-helpers","inherited-activity-cross-package-helpers-reverse","inherited-activity-cross-package-helpers-update","inherited-activity-cross-package-helpers-host-override","inherited-activity-family","inherited-activity-family-reverse","inherited-activity-family-update","inherited-activity-family-host-override","reachable-activity","reachable-small-benchmark","reachable-activity-reverse","reachable-activity-update","reachable-active-load","reachable-untaken-load","reachable-active-native","reachable-active-object","reachable-active-clinit","reachable-active-field","reachable-external-callback","reachable-active-budget","reachable-framework-override"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -54,7 +54,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","inherited-activity-cross-package-helpers":"","inherited-activity-cross-package-helpers-reverse":"","inherited-activity-cross-package-helpers-update":"","inherited-activity-cross-package-helpers-host-override":"","inherited-activity-family":"","inherited-activity-family-reverse":"","inherited-activity-family-update":"","inherited-activity-family-host-override":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","inherited-activity-cross-package-helpers":"","inherited-activity-cross-package-helpers-reverse":"","inherited-activity-cross-package-helpers-update":"","inherited-activity-cross-package-helpers-host-override":"","inherited-activity-family":"","inherited-activity-family-reverse":"","inherited-activity-family-update":"","inherited-activity-family-host-override":"","reachable-activity":"","reachable-small-benchmark":"","reachable-activity-reverse":"","reachable-activity-update":"","reachable-active-load":"","reachable-untaken-load":"","reachable-active-native":"","reachable-active-object":"","reachable-active-clinit":"","reachable-active-field":"","reachable-external-callback":"","reachable-active-budget":"","reachable-framework-override":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text(encoding="utf-8") if args.variant=="touchboard" else ""),
@@ -106,6 +106,89 @@ public final class LanternActivity extends Activity {
             files[owner]=files[owner].replace("{", "{ public native <T extends android.view.View> T findViewById(int id);",1)
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
     if args.variant in ("view-bind","trail-map","trail-errors"): files["dev/armr/paperlantern/LanternActivity.java"]=(here/(args.variant.replace("-","_")+".java.inc")).read_text(encoding="utf-8")
+    if args.variant.startswith("reachable-"):
+        updated = args.variant == "reachable-activity-update"
+        small = args.variant == "reachable-small-benchmark"
+        marker = "updated exact reachable closure" if updated else "exact reachable closure"
+        expected = 29 if updated else 19
+        bias = 13 if updated else 3
+        entry = {
+            "reachable-active-load": "dormantLoad();",
+            "reachable-untaken-load": 'if(getIntent().getIntExtra("runUnsafe",0)==1) dormantLoad();',
+            "reachable-active-native": "if(dormantNative(2)==1) Log.i(\"UNREACHABLE\",\"bad native succeeded\");",
+            "reachable-active-object": "if(dormantObject()!=null) Log.i(\"UNREACHABLE\",\"bad object succeeded\");",
+            "reachable-active-field": "if(Museum.value==2) Log.i(\"UNREACHABLE\",\"bad initializer succeeded\");",
+            "reachable-active-budget": "int many=0;" + "".join(f"many+=ColorMath.unused{i:02d}();" for i in range(17)) + "if(many==0) Log.i(\"UNREACHABLE\",\"unexpected zero\");",
+        }.get(args.variant, "")
+        external = "public int externalCallback(){ return 7; }" if args.variant=="reachable-external-callback" else ""
+        override = "@Override public void finish(){ Log.i(\"UNREACHABLE\",\"wrong framework override\"); }" if args.variant=="reachable-framework-override" else ""
+        dead_root = "\n".join(f"private {'static ' if i%2==0 else ''}int dead{i:02d}(){{ return {i}; }}" for i in range(5 if small else 80))
+        files["dev/armr/paperlantern/LanternActivity.java"] = f"""
+package dev.armr.paperlantern;
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+public final class LanternActivity extends Activity {{
+    private static int offset=7;
+    static {{ offset=offset+1; }}
+    private static int adjust(int n) {{ return ColorMath.score(n)+offset; }}
+    private static native int dormantNative(int n);
+    private static void dormantLoad() {{ System.loadLibrary("armr_absent_dead_only"); }}
+    private static Object dormantObject() {{ return new Object(); }}
+    private static Object dormantField() {{ return ArchiveOnly.object; }}
+    {dead_root}
+    {external}
+    {override}
+    @Override protected void onCreate(Bundle state) {{
+        super.onCreate(state);
+        {entry}
+        if(adjust(3)=={expected} && ColorMath.score(3)=={expected-8})
+            Log.i("REACHABLE", "{marker}");
+        else Log.i("REACHABLE", "WRONG");
+        finish();
+    }}
+    @Override protected void onDestroy() {{
+        super.onDestroy();
+        Log.i("REACHABLE", "destroy");
+    }}
+}}
+"""
+        if small:
+            path = "dev/armr/paperlantern/LanternActivity.java"
+            files[path] = "\n".join(line for line in files[path].splitlines() if "dormant" not in line)
+        clinit = 'Log.i("UNREACHABLE", "wrong initializer");' if args.variant=="reachable-active-clinit" else ""
+        dead_utility = "\n".join(f"public static int unused{i:02d}(){{ return {i}; }}" for i in range(8 if small else 40))
+        files["dev/armr/paperlantern/ColorMath.java"] = f"""
+package dev.armr.paperlantern;
+import android.util.Log;
+public final class ColorMath {{
+    private ColorMath() {{}}
+    private static int bias={bias};
+    static {{ bias=bias+2; {clinit} }}
+    public static int score(int n) {{ return n*2+bias; }}
+    {dead_utility}
+    public static void unusedLoad() {{ System.loadLibrary("armr_absent_utility"); }}
+}}
+"""
+        if small:
+            path = "dev/armr/paperlantern/ColorMath.java"
+            files[path] = "\n".join(line for line in files[path].splitlines() if "unusedLoad" not in line)
+        files["dev/armr/paperlantern/Museum.java"] = """
+package dev.armr.paperlantern;
+import android.util.Log;
+public final class Museum {
+    private Museum() {}
+    public static int value=1;
+    static { value=value+1; Log.i("UNREACHABLE", "museum initializer"); }
+}
+"""
+        files["dev/armr/paperlantern/ArchiveOnly.java"] = """
+package dev.armr.paperlantern;
+public final class ArchiveOnly {
+    private ArchiveOnly() {}
+    public static Object object;
+}
+"""
     if args.variant.startswith("family"):
         files["dev/armr/paperlantern/ColorMath.java"] = """package dev.armr.paperlantern;
         public final class ColorMath { private ColorMath() {} public static int score(int n) {
@@ -466,7 +549,11 @@ public final class LanternActivity extends Activity {
     dex=root/"dex";dex.mkdir()
     owned=classes/"dev/armr/paperlantern"
     groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
-    if args.variant.startswith("inherited-activity-family"):
+    if args.variant.startswith("reachable-"):
+        groups=[[owned/"LanternActivity.class"],[owned/"ColorMath.class"],[owned/"Museum.class",owned/"ArchiveOnly.class"]]
+        if args.variant.endswith("-reverse"):
+            groups.reverse()
+    elif args.variant.startswith("inherited-activity-family"):
         shared=sorted((classes/"dev/armr/sharedbase").glob("*.class"))
         grand=sorted((classes/"dev/armr/grandbase").glob("*.class"))
         root=sorted(owned.glob("*.class"))
@@ -485,7 +572,7 @@ public final class LanternActivity extends Activity {
         dex_parts["classes"+("" if i==1 else str(i))+".dex"]=(folder/"classes.dex").read_bytes()
     uri="http://schemas.android.com/apk/res/android"
     manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
-    if args.variant.endswith(("-helpers-update","-family-update")): manifest.set("{"+uri+"}versionCode","2")
+    if args.variant.endswith(("-helpers-update","-family-update","-activity-update")): manifest.set("{"+uri+"}versionCode","2")
     if args.variant in ("offline-catalog","context-catalog"): manifest.set("{"+uri+"}versionCode","41")
     if args.variant=="context-catalog" and not args.omit_catalog_version_name: manifest.set("{"+uri+"}versionName","release-41")
     xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)
