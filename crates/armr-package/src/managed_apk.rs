@@ -830,7 +830,7 @@ mod tests {
         managed_apk_archive_limits, managed_library_member, select_managed_library,
         widget_resource_id_setter, MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES,
         MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES,
-        MANAGED_APK_ENTRIES,
+        MANAGED_APK_ENTRIES, OWNED_STATIC_JINT_MAX_LIBRARIES,
     };
     use crate::archive::{discover_managed_libraries, ArchiveEntry};
 
