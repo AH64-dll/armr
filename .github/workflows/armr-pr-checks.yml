@@ -55,6 +55,7 @@ jobs:
         run: |
           cargo +1.85.1 test --locked --release -p armr-dex bench_helper_layout_paired_release -- --ignored --nocapture
           cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib measure_dex_suffix_paired -- --ignored --nocapture
+          cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib asset_index_record_benchmark -- --ignored --nocapture
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone

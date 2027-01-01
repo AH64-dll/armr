@@ -780,3 +780,20 @@ The same verified single-library developer runner now delegates its native provi
 An explicitly opted-in `armr prepare-managed --trusted-owned-mixed-apk APK NEW_LIBRARY` creates a distinct generated `managed_mixed_pilot` driver profile. The original Java-only option is unchanged. Preparation is nonexecuting, retains the APK under the existing transaction, checks the manifest/package pin and admitted class/version/DEX/ELF/logical library after copying, and rejects malformed selected ARM64 ELF load plans. Forced reimport validates mixed DEX layout before publication; the ordinary generic host and old Java-only route cannot launch this driver. The separately enabled Linux CLI mixed runner holds the normal payload/save lease through the shared provider and explicit finish. The same one-native-library, one-static-jint and bounded-code restrictions remain. The packaged gate now tries two actual APK identities, replacement by altered guest machine code, no-trust rejection, wrong trust option rejection, missing/ambiguous/bad ELF before staging and invalid updates preserving harness-owned save and payload bytes. A harness-written save sentinel tests host preservation, **not guest save functionality**. Windows builds without the mixed native provider explicitly refuse running it. No claims about general AndroidX, many libraries or commercial game launch.
 
 The shared DEX subset now admits standard 12x `neg-int`, `not-int`, `neg-long`, and `not-long` with wrapping signed semantics and typed complete register pairs. Reverse subtract `rsub-int/lit8` already correctly computes literal minus register (see [official Dalvik bytecode reference](https://source.android.com/docs/core/runtime/dalvik-bytecode)); it remains unchanged and now has an explicit test. The owned integer Activity fixture checks actual results including signed overflow and long high words before emitting its observed log. The previously verified EI.37 executable genuinely refuses it at opcode 0x7b. Candidate source passed Rust formatting and Python syntax checks only; this checkpoint runs genuine new hosted package tests, not a claim those have passed.
+
+### EI.42 — measured single-lookup asset receipt construction
+
+The Go performance review removed a redundant `BTreeMap` lookup for each new stored/compressed asset-index entry, retaining exactly the previous case-fold aliases, duplicate semantics, byte/count limits, and canonical encoded receipt. New-entry cost is computed only in the vacant branch. A source comparison confirmed the benchmark's test-only old record body is identical to the previous implementation. Pinned Rust 1.85.1 compiled the **actual asset-index module** with the exact unchanged repository path validator, in isolation (no native engine rebuild). All three normal equivalence checks passed; each benchmark pair checks byte-identical full encoded receipts.
+
+Three 31-pair alternating release-mode runs on one local Linux logical CPU, 3 warmup pairs per workload, 12,000 prebuilt names:
+
+| workload | old median (ms) | new median (ms) | paired wins |
+|---|---:|---:|---:|
+| unique, run 1 | 6.490 | 4.783 | 31/31 |
+| unique, run 2 | 6.496 | 4.957 | 28/31 |
+| unique, run 3 | 6.611 | 4.967 | 30/31 |
+| duplicate-heavy, run 1 | 3.396 | 3.270 | 20/31 |
+| duplicate-heavy, run 2 | 3.452 | 3.252 | 18/31 |
+| duplicate-heavy, run 3 | 3.427 | 3.296 | 22/31 |
+
+The unique path paired median improvements were 23.46%, 21.80%, 24.48%; duplicate-heavy improvements were smaller (1.62%, 1.79%, 3.76%) with mixed wins. Only the record loop is timed, not input generation or encoding. These are **actual local Linux CPU measurements**, not whole APK import or commercial game FPS. The normal Linux Rust CI release job will repeat the exact benchmark and print raw samples. This source-only checkpoint does not trigger another heavy build while EI.41 is running.
