@@ -102,6 +102,8 @@ fn test_program() -> ManagedProgram {
     ManagedProgram {
         used_calls: Default::default(),
         manifest_package: None,
+        version_name: None,
+        version_name_unresolved: false,
         layouts: BTreeMap::new(),
         version: 0,
         explicit_window_theme: None,

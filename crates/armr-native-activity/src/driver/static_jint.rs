@@ -2,12 +2,11 @@
 //! This is not NativeActivity integration and does not execute DEX invoke.
 use super::{Driver, Fault};
 use crate::owned_assets::NoMedia;
-use armr_elf::LoadPlan;
-use armr_jni::native::export_names;
-use armr_package::{parse_dex_metadata, DexClass, DexMetadata};
+use armr_package::{
+    owned_static_jint_export, parse_dex_metadata, DexClass, DexMetadata, OwnedStaticJintExportError,
+};
 
 const DESCRIPTOR: &str = "(I)I";
-const BASE: u64 = 0x1000_0000;
 const MAX_DEX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEX_CLASSES: usize = 16 * 1024;
@@ -49,26 +48,14 @@ fn native_method<'a>(
 }
 
 fn exact_export(elf: &[u8], class: &str, name: &str) -> Result<Vec<u8>, Fault> {
-    let plan = LoadPlan::parse(elf, BASE).map_err(|_| Fault::InvalidElf)?;
-    let dynamic = plan.dynamic().map_err(|_| Fault::InvalidElf)?;
-    if !dynamic.needed().is_empty() {
-        return Err(Fault::Dependency);
-    }
-    let relocated = dynamic
-        .relocate(|_| None)
-        .map_err(|_| Fault::Import("unresolved import".into()))?;
-    if !relocated.initializers().is_empty() || !relocated.finalizers().is_empty() {
-        return Err(Fault::UnexpectedInitializer);
-    }
-    if dynamic.export(b"JNI_OnLoad").is_some() || dynamic.export(b"JNI_OnUnload").is_some() {
-        return Err(Fault::UnexpectedInitializer);
-    }
-    let names = export_names(class, name, DESCRIPTOR, true).map_err(|_| Fault::Input)?;
-    [names.short, names.long]
-        .into_iter()
-        .find(|candidate| dynamic.export(candidate.as_bytes()).is_some())
-        .map(String::into_bytes)
-        .ok_or(Fault::MissingEntry)
+    owned_static_jint_export(elf, class, name).map_err(|error| match error {
+        OwnedStaticJintExportError::Header => Fault::InvalidElf,
+        OwnedStaticJintExportError::Dependency => Fault::Dependency,
+        OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
+        OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
+        OwnedStaticJintExportError::InvalidName => Fault::Input,
+        OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
+    })
 }
 
 fn call_one(driver: &mut Driver<NoMedia>, class: &DexClass, value: i32) -> Result<i32, Fault> {

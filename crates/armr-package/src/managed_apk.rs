@@ -10,8 +10,58 @@ use crate::{
     stage::extract,
     InspectionLimits,
 };
+use armr_jni::native::export_names;
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::path::Path;
+
+/// Typed failure for non-executing static JNI ELF admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnedStaticJintExportError {
+    Header,
+    Dependency,
+    Import,
+    Hook,
+    InvalidName,
+    MissingEntry,
+}
+
+const OWNED_STATIC_JINT_BASE: u64 = 0x1000_0000;
+const OWNED_STATIC_JINT_DESCRIPTOR: &str = "(I)I";
+
+/// Validate one hook-free static `(I)I` JNI export without mapping or
+/// executing the ELF. Returns the exact exported symbol selected by JNI
+/// short-before-long lookup order.
+pub fn owned_static_jint_export(
+    elf: &[u8],
+    owner: &str,
+    method: &str,
+) -> std::result::Result<Vec<u8>, OwnedStaticJintExportError> {
+    let plan = armr_elf::LoadPlan::parse(elf, OWNED_STATIC_JINT_BASE)
+        .map_err(|_| OwnedStaticJintExportError::Header)?;
+    let dynamic = plan
+        .dynamic()
+        .map_err(|_| OwnedStaticJintExportError::Header)?;
+    if !dynamic.needed().is_empty() {
+        return Err(OwnedStaticJintExportError::Dependency);
+    }
+    let relocated = dynamic
+        .relocate(|_| None)
+        .map_err(|_| OwnedStaticJintExportError::Import)?;
+    if !relocated.initializers().is_empty() || !relocated.finalizers().is_empty() {
+        return Err(OwnedStaticJintExportError::Hook);
+    }
+    if dynamic.export(b"JNI_OnLoad").is_some() || dynamic.export(b"JNI_OnUnload").is_some() {
+        return Err(OwnedStaticJintExportError::Hook);
+    }
+    let names = export_names(owner, method, OWNED_STATIC_JINT_DESCRIPTOR, true)
+        .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
+    [names.short, names.long]
+        .into_iter()
+        .find(|candidate| dynamic.export(candidate.as_bytes()).is_some())
+        .map(String::into_bytes)
+        .ok_or(OwnedStaticJintExportError::MissingEntry)
+}
+
 /// Per-selected-library / mixed payload ceiling, not a whole-archive limit.
 pub const MANAGED_APK_BYTES: u64 = 8 * 1024 * 1024;
 /// Previous compact-container bound, retained for existing API consumers.
@@ -251,7 +301,7 @@ fn owned_managed_activity_common(
         extract(&mut f, e, &mut out)?;
         Ok(out)
     };
-    let m = parse_binary_manifest(&read("AndroidManifest.xml")?)?;
+    let mut m = parse_binary_manifest(&read("AndroidManifest.xml")?)?;
     if expected.is_some_and(|p| p != m.package) {
         return Err(fail(
             "managed APK package name does not match the selected profile",
@@ -320,7 +370,14 @@ fn owned_managed_activity_common(
         .any(|r| {
             r.name == "getLayoutInflater" || (r.name == "setContentView" && r.signature == "(I)V")
         });
-    if (uses_table || needs_layout || uses_widget_resource)
+    let needs_version_name = program.fields.iter().any(|f| {
+        matches!(
+            f,
+            crate::dex_managed_image::ManagedField::PackageVersionName
+        )
+    });
+    let version_name_reference = needs_version_name && m.version_name_resource.is_some();
+    if (uses_table || needs_layout || uses_widget_resource || version_name_reference)
         && items.iter().any(|e| e.name == "resources.arsc")
     {
         let resources = crate::resources::parse_resources_with_layouts(
@@ -347,25 +404,61 @@ fn owned_managed_activity_common(
                 program.layouts.insert(name.to_owned(), read(name)?);
             }
         }
+        if version_name_reference {
+            m.resolve_resource_metadata(&resources);
+        }
         program.resources = Some(resources);
     }
+    program.version_name = m.version_name.clone();
+    program.version_name_unresolved =
+        m.version_name_resource.is_some() && program.version_name.is_none();
     program.version = (u64::from(m.version_code_major.unwrap_or(0)) << 32)
         | u64::from(m.version_code.unwrap_or(0));
     program.explicit_window_theme = m.explicit_theme;
     program.manifest_package = Some(m.package);
     let native = if let Some(target) = library_member.as_deref() {
+        if program.native_jint.len() != 1 {
+            return Err(fail(
+                "mixed managed APK needs exactly one declared static native (I)I method",
+            ));
+        }
+        let native_id = *program
+            .native_jint
+            .first()
+            .ok_or_else(|| fail("mixed managed APK is missing its native declaration"))?;
+        let declaration = program
+            .refs
+            .get(native_id)
+            .ok_or_else(|| fail("mixed managed APK has an invalid native declaration reference"))?;
+        if declaration.class != program.class
+            || declaration.signature != OWNED_STATIC_JINT_DESCRIPTOR
+        {
+            return Err(fail(
+                "mixed managed APK native declaration is not app-owned static (I)I",
+            ));
+        }
         let elf = read(target)?;
-        let plan = armr_elf::LoadPlan::parse(&elf, 0x1000_0000).map_err(|e| {
-            ArmrError::new(
-                ErrorKind::Unsupported,
-                format!("managed ARM64 ELF load plan: {e:?}"),
-            )
-        })?;
-        plan.dynamic().map_err(|e| {
-            ArmrError::new(
-                ErrorKind::Unsupported,
-                format!("managed ARM64 ELF dynamic table: {e:?}"),
-            )
+        owned_static_jint_export(&elf, &declaration.class, &declaration.name).map_err(|error| {
+            fail(match error {
+                OwnedStaticJintExportError::Header => {
+                    "managed ARM64 ELF header or dynamic table is invalid"
+                }
+                OwnedStaticJintExportError::Dependency => {
+                    "managed ARM64 ELF declares external dependencies"
+                }
+                OwnedStaticJintExportError::Import => {
+                    "managed ARM64 ELF has unresolved imports or relocations"
+                }
+                OwnedStaticJintExportError::Hook => {
+                    "managed ARM64 ELF has unsupported hooks or initializers"
+                }
+                OwnedStaticJintExportError::InvalidName => {
+                    "managed ARM64 ELF JNI export name is invalid"
+                }
+                OwnedStaticJintExportError::MissingEntry => {
+                    "managed ARM64 ELF has no exact static JNI export"
+                }
+            })
         })?;
         let dex = parts
             .into_iter()

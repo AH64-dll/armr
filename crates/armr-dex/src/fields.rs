@@ -21,6 +21,10 @@ pub(super) fn admit(
         ManagedField::PackageName => {
             return Err(invalid("PackageInfo.packageName only supports iget-object"));
         }
+        ManagedField::PackageVersionName if op == 0x54 => {}
+        ManagedField::PackageVersionName => {
+            return Err(invalid("PackageInfo.versionName only supports iget-object"));
+        }
         ManagedField::Own {
             kind,
             private,
@@ -108,6 +112,26 @@ pub(super) fn step(
         *regs
             .get_mut(src)
             .ok_or_else(|| invalid("invalid field result register"))? = value;
+        return Ok(());
+    }
+    if matches!(f, ManagedField::PackageVersionName) {
+        if obj != Value::PackageInfo {
+            return Err(invalid("wrong PackageInfo.versionName receiver"));
+        }
+        if p.manifest_package.is_none() {
+            return Err(invalid("missing application package"));
+        }
+        if p.version_name_unresolved {
+            return Err(unsupported("unresolved PackageInfo.versionName"));
+        }
+        *regs
+            .get_mut(src)
+            .ok_or_else(|| invalid("invalid versionName destination"))? =
+            if p.version_name.is_some() {
+                Value::OwnVersionName
+            } else {
+                Value::Int(0)
+            };
         return Ok(());
     }
     if matches!(f, ManagedField::PackageName) {

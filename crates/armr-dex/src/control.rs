@@ -267,6 +267,7 @@ fn object_value(value: Value) -> bool {
             | Value::OwnPackage
             | Value::PackageManager
             | Value::PackageInfo
+            | Value::OwnVersionName
             | Value::Activity
             | Value::Application
             | Value::Intent

@@ -24,6 +24,7 @@ enum Value {
     PackageManager,
     OwnPackage,
     PackageInfo,
+    OwnVersionName,
     Exception(JavaException),
     Unset,
     Activity,
@@ -409,6 +410,10 @@ fn text(p: &ManagedProgram, value: Value, locale: Option<ResourceLocale>) -> Res
             .manifest_package
             .as_deref()
             .ok_or_else(|| invalid("missing application package")),
+        Value::OwnVersionName => p
+            .version_name
+            .as_deref()
+            .ok_or_else(|| invalid("missing application version name")),
         Value::Str(i) => p
             .strings
             .get(i)
@@ -916,6 +921,7 @@ impl Host {
                                     | Value::OwnPackage
                                     | Value::PackageManager
                                     | Value::PackageInfo
+                                    | Value::OwnVersionName
                                     | Value::Intent
                                     | Value::Activity
                                     | Value::Application
@@ -1530,6 +1536,8 @@ mod transparent_base_tests {
         ManagedProgram {
             used_calls: BTreeSet::new(),
             manifest_package: None,
+            version_name: None,
+            version_name_unresolved: false,
             layouts: BTreeMap::new(),
             version: 0,
             explicit_window_theme: None,

@@ -1,1 +1,1 @@
-EI.41: verify full Windows gate with valid synthetic import profile; explicit installed mixed APK trust, transactional updates, bad ELF refusal, actual native calls; standard int/long unary DEX fixture.
+EI.43: repeat measured asset-index benchmarks, exact hook-free JNI export preflight before mixed replacement, actual D8 literal/null/unresolved PackageInfo.versionName, full Linux and Windows gates.

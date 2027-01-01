@@ -11,11 +11,14 @@ if(app==null || app!=again || app==this) {
     try {
         android.content.pm.PackageInfo me = pm.getPackageInfo(packageName,0);
         String resolved=me.packageName;
+        String versionName=me.versionName;
         android.content.pm.PackageInfo verified=pm.getPackageInfo(resolved,0);
         if(me.versionCode==41 && me.getLongVersionCode()==41L
                 && verified.versionCode==41 && verified.getLongVersionCode()==41L) {
             Log.i("identity",resolved);
             Log.i("CATALOG","my manifest version is 41");
+            if(versionName==null) Log.i("CATALOG","no manifest version name");
+            else Log.i("CATALOG",versionName);
         } else { Log.i("CATALOG","wrong app version"); }
         if(mode==1 || mode==3) {
             int id=mode==1 ? 0x7f010bad : 0x0104000a;

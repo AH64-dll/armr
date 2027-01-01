@@ -19,6 +19,7 @@ a.add_argument("--output", type=Path, required=True)
 a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
+a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
 args=a.parse_args()
 if args.output.exists(): a.error("choose a fresh output APK")
 here=Path(__file__).resolve().parent
@@ -159,7 +160,7 @@ public final class LanternActivity extends Activity {
         files["android/content/res/Resources.java"]=files["android/content/res/Resources.java"].replace("class Resources {","class Resources {public static class NotFoundException extends RuntimeException {}")
     if args.variant=="context-catalog":
         files["android/content/Context.java"]=files["android/content/Context.java"].replace("class Context {","class Context { public native android.content.Context getApplicationContext();")
-        files["android/content/pm/PackageInfo.java"]=files["android/content/pm/PackageInfo.java"].replace("public int versionCode;","public int versionCode; public String packageName;")
+        files["android/content/pm/PackageInfo.java"]=files["android/content/pm/PackageInfo.java"].replace("public int versionCode;","public int versionCode; public String packageName; public String versionName;")
     for name,source in files.items():
         f=root/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source);paths.append(f)
     classes=root/"classes";classes.mkdir()
@@ -177,6 +178,7 @@ public final class LanternActivity extends Activity {
     uri="http://schemas.android.com/apk/res/android"
     manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
     if args.variant in ("offline-catalog","context-catalog"): manifest.set("{"+uri+"}versionCode","41")
+    if args.variant=="context-catalog" and not args.omit_catalog_version_name: manifest.set("{"+uri+"}versionName","release-41")
     xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)
     xml_layouts={}
     table=None

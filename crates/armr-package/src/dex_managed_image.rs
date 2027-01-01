@@ -39,6 +39,7 @@ pub enum ManagedField {
     Unsupported,
     PackageVersion,
     PackageName,
+    PackageVersionName,
     Own {
         slot: usize,
         kind: ManagedFieldKind,
@@ -67,6 +68,9 @@ fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedFiel
         ("android/content/pm/PackageInfo", "packageName", "Ljava/lang/String;") => {
             Some(ManagedField::PackageName)
         }
+        ("android/content/pm/PackageInfo", "versionName", "Ljava/lang/String;") => {
+            Some(ManagedField::PackageVersionName)
+        }
         _ => None,
     }
 }
@@ -85,6 +89,8 @@ pub struct ManagedProgram {
     pub used_calls: BTreeSet<usize>,
     /// Present only on package-bound APK admission, never inferred from a Java class name.
     pub manifest_package: Option<String>,
+    pub version_name: Option<String>,
+    pub version_name_unresolved: bool,
     pub layouts: BTreeMap<String, Vec<u8>>,
     pub version: u64,
     pub explicit_window_theme: Option<u32>,
@@ -723,6 +729,8 @@ fn managed_program_parts_inner(
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
+        version_name: None,
+        version_name_unresolved: false,
         layouts: BTreeMap::new(),
         version: 0,
         explicit_window_theme: None,
@@ -1013,8 +1021,22 @@ mod platform_package_name_tests {
             platform_field("android/content/pm/PackageInfo", "versionCode", "I"),
             Some(ManagedField::PackageVersion)
         ));
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/PackageInfo",
+                "versionName",
+                "Ljava/lang/String;"
+            ),
+            Some(ManagedField::PackageVersionName)
+        ));
         for (owner, name, ty) in [
             ("android/content/pm/PackageInfo", "packageName", "I"),
+            ("android/content/pm/PackageInfo", "versionName", "I"),
+            (
+                "android/content/pm/PackageInfo",
+                "versionName",
+                "Ljava/lang/Object;",
+            ),
             (
                 "android/content/pm/PackageInfo",
                 "packageName",

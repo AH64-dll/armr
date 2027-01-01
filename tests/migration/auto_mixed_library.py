@@ -443,6 +443,22 @@ def installed_checks(runner, tmp):
         runner, broken_elf_apk, tmp / 'installed-broken-elf-library',
         'bad ELF header', r'ELF.*(load plan|header)',
     )
+    # Rename only the authored SysV-hashed export, preserving the ELF string
+    # length, layout, SONAME, code and ZIP entry. The original DEX is unchanged.
+    previous_symbol = b'Java_dev_armr_dexfixture_OwnedActivity_transform\x00'
+    other_symbol = b'Java_dev_armr_dexfixture_OwnedActivity_alterFunc\x00'
+    if len(previous_symbol) != len(other_symbol) or source_elf.count(previous_symbol) != 1:
+        raise SystemExit('owned fixture no longer has the expected single JNI symbol')
+    wrong_export = source_elf.replace(previous_symbol, other_symbol)
+    wrong_export_apk = tmp / 'installed-wrong-export.apk'
+    write_apk(
+        wrong_export_apk,
+        [(name, wrong_export if name == ARM64_MEMBER else data) for name, data in members],
+    )
+    assert_installed_rejected(
+        runner, wrong_export_apk, tmp / 'installed-wrong-export-library',
+        'wrong native export', r'no exact static JNI export',
+    )
     payload_before = tree_digest(paths['payload'])
     save_before = tree_digest(paths['save'])
     corrupted_apk = tmp / 'installed-corrupted.apk'
@@ -451,6 +467,7 @@ def installed_checks(runner, tmp):
         ('corrupted', corrupted_apk),
         ('wrong-package', alternate_apk),
         ('bad-elf', broken_elf_apk),
+        ('wrong-export', wrong_export_apk),
     ):
         result = import_installed(runner, candidate, library, True)
         text = combined(result)

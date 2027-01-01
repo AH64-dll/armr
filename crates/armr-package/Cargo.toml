@@ -6,6 +6,7 @@ rust-version = "1.85"
 license = "MIT"
 [dependencies]
 armr-elf = { path = "../armr-elf", optional = true }
+armr-jni = { path = "../armr-jni", optional = true }
 armr-platform = { path = "../armr-platform" }
 armr-types = { path = "../armr-types" }
 cap-std = "=3.4.5"
@@ -15,4 +16,4 @@ crc32fast = { version = "=1.5.6", default-features = false, optional = true }
 
 [features]
 default = []
-import-apk = ["dep:armr-elf", "dep:flate2", "dep:crc32fast", "dep:adler2"]
+import-apk = ["dep:armr-elf", "dep:armr-jni", "dep:flate2", "dep:crc32fast", "dep:adler2"]
