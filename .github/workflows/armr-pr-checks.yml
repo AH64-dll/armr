@@ -230,6 +230,7 @@ jobs:
           python3 tests/migration/managed_multi_dso_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_mixed_multidex_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_primitive_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/managed_primitive_multi_owner_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           framework=$(find "${ANDROID_HOME:?}/platforms" -type f -path '*/android.jar' | sort -V | tail -1)
           test -n "$framework" && test -f "$framework"
           python3 tests/migration/managed_sdk_info_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
@@ -433,6 +434,10 @@ jobs:
           python tests/migration/managed_mixed_multidex_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/managed_primitive_jni_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/managed_primitive_multi_owner_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/inherited_activity_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $framework = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'platforms') -Filter 'android.jar' -File -Recurse |
             Where-Object { $_.Directory.Name -match '^android-[0-9]+$' } |

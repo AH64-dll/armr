@@ -96,7 +96,7 @@ fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedFiel
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedActivityBase {
-    /// Linked DEX identity of the proven immediate package-owned base class.
+    /// Linked DEX identity of the proven immediate linked accessible base class.
     pub class: String,
     /// Linked method-reference ID for that base's `()V` constructor.
     pub constructor: usize,
@@ -139,9 +139,15 @@ pub struct ManagedProgram {
     pub helpers: BTreeMap<usize, (ManagedBody, bool)>,
     /// Linked DEX method-reference IDs proven in opt-in mode to be exact
     /// app-owned static native declarations in the bounded primitive
-    /// signature subset. This is declaration metadata only: no body, call
-    /// target or library load is implied.
+    /// signature subset across active root and same-package utility classes.
+    /// This is declaration metadata only: no body, call target or library
+    /// load is implied.
     pub native_jint: BTreeSet<usize>,
+    /// Subset of `native_jint` whose active declaration has exact public
+    /// visibility, including the root Activity. Only these linked IDs permit
+    /// public cross-owner exact calls; nonpublic cross-owner calls stay
+    /// rejected.
+    pub native_jint_public: BTreeSet<usize>,
 }
 // DEX code_item try_items refer to offsets inside the encoded handler list,
 // not to instructions or to offsets within an individual handler.
@@ -241,6 +247,7 @@ fn native_jint_id(
         || crate::static_primitive_signature(&method.descriptor).is_none()
         || method.name.starts_with('<')
         || method.access & (ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
+        || (method.access & 7).count_ones() > 1
         || ["java/", "javax/", "android/", "dalvik/"]
             .iter()
             .any(|prefix| owner.starts_with(prefix))
@@ -250,12 +257,47 @@ fn native_jint_id(
     refs.iter()
         .position(|r| r.class == owner && r.name == method.name && r.signature == method.descriptor)
 }
+fn native_jint_is_public(method: &DexMethod) -> bool {
+    method.access & 0x7 == 0x1
+}
+fn admit_native_jint(
+    owner: &str,
+    methods: &[DexMethod],
+    method: &DexMethod,
+    refs: &[ManagedRef],
+    enabled: bool,
+    native_jint: &mut BTreeSet<usize>,
+    native_jint_public: &mut BTreeSet<usize>,
+) -> Result<bool> {
+    if let Some(id) = native_jint_id(owner, method, refs, enabled) {
+        if methods
+            .iter()
+            .filter(|other| other.name == method.name)
+            .count()
+            != 1
+        {
+            return Err(unsupported("overloaded app JNI method name"));
+        }
+        if !native_jint.insert(id) {
+            return Err(bad("duplicate linked native-jint declaration"));
+        }
+        if native_jint_is_public(method) && !native_jint_public.insert(id) {
+            return Err(bad("duplicate linked public native-jint declaration"));
+        }
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
 fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
     let package = child_name.rsplit_once('/').map(|p| p.0);
+    let base_package = base_name.rsplit_once('/').map(|p| p.0);
+    let same_package = package.is_some() && package == base_package;
     if base.name != base_name
         || base_name == child_name
         || package.is_none()
-        || base_name.rsplit_once('/').map(|p| p.0) != package
+        || base_package.is_none()
+        || (!same_package && base.access & 0x1 == 0)
         || base.superclass.as_deref() != Some("android/app/Activity")
         || ["android/", "java/", "javax/", "dalvik/"]
             .iter()
@@ -267,7 +309,7 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         || base.methods.len() != 1
     {
         return Err(unsupported(
-            "Activity base must be one package-owned direct Activity class with only a constructor",
+            "Activity base must be one linked accessible direct Activity class with only a constructor",
         ));
     }
     let ctor = &base.methods[0];
@@ -277,6 +319,7 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         || ctor.access & CONSTRUCTOR == 0
         || (ctor.access & 7).count_ones() > 1
         || ctor.access & !(0x1 | 0x4 | CONSTRUCTOR | 0x1000) != 0
+        || (!same_package && ctor.access & (0x1 | 0x4) == 0)
     {
         return Err(unsupported(
             "Activity base must have one accessible concrete ()V constructor",
@@ -526,7 +569,7 @@ fn managed_program_parts_inner(
         Some(base_name) => {
             let base = meta.class(base_name).ok_or_else(|| {
                 unsupported(
-                    "managed Activity must extend android.app.Activity or one package-owned Activity base",
+                    "managed Activity must extend android.app.Activity or one linked accessible Activity base",
                 )
             })?;
             validate_activity_base_class(name, base_name, base)?;
@@ -548,7 +591,7 @@ fn managed_program_parts_inner(
             Some(info)
         }
         None => return Err(unsupported(
-            "managed Activity must extend android.app.Activity or one package-owned Activity base",
+            "managed Activity must extend android.app.Activity or one linked accessible Activity base",
         )),
     };
     // Follow actual instruction boundaries from the manifest Activity. Code in
@@ -557,6 +600,7 @@ fn managed_program_parts_inner(
     // its class initializer (still unsupported), not just the first path taken.
     let (mut active, mut calls) = (BTreeSet::new(), BTreeSet::new());
     let mut native_jint = BTreeSet::new();
+    let mut native_jint_public = BTreeSet::new();
     let mut pending = VecDeque::from([name]);
     let mut decoded = 0usize;
     while let Some(owner) = pending.pop_front() {
@@ -575,24 +619,18 @@ fn managed_program_parts_inner(
                 return Err(unsupported("more than 64 executable method declarations"));
             }
             if m.code_offset == 0 {
-                if let Some(id) =
-                    native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
-                {
-                    if c.methods
-                        .iter()
-                        .filter(|other| other.name == m.name)
-                        .count()
-                        != 1
-                    {
-                        return Err(unsupported("overloaded app JNI method name"));
-                    }
-                    if !native_jint.insert(id) {
-                        return Err(bad("duplicate linked native-jint declaration"));
-                    }
+                if admit_native_jint(
+                    owner,
+                    &c.methods,
+                    m,
+                    &refs,
+                    allow_native_jint,
+                    &mut native_jint,
+                    &mut native_jint_public,
+                )? {
                     continue;
                 }
                 if allow_native_jint
-                    && owner == name
                     && m.is_native()
                     && m.is_static()
                     && crate::static_primitive_signature(&m.descriptor).is_none()
@@ -680,7 +718,7 @@ fn managed_program_parts_inner(
         .flat_map(|c| c.methods.iter().map(move |m| (c.name.as_str(), m)))
     {
         if m.code_offset == 0
-            && native_jint_id(owner, m, &refs, allow_native_jint && owner == name)
+            && native_jint_id(owner, m, &refs, allow_native_jint)
                 .is_some_and(|id| native_jint.contains(&id))
         {
             continue;
@@ -809,6 +847,7 @@ fn managed_program_parts_inner(
         activity_base,
         helpers,
         native_jint,
+        native_jint_public,
         types,
         resources: None,
         strings,
@@ -908,6 +947,134 @@ mod native_jint_tests {
         with_code.code_offset = 8;
         assert_eq!(native_jint_id("demo/Main", &with_code, &refs, true), None);
     }
+
+    #[test]
+    fn active_native_admission_records_only_exact_public_ids_for_root_and_utility() {
+        let refs = vec![
+            ManagedRef {
+                class: "demo/Main".to_owned(),
+                name: "rootPublic".to_owned(),
+                signature: "(I)I".to_owned(),
+            },
+            ManagedRef {
+                class: "demo/Main".to_owned(),
+                name: "rootPrivate".to_owned(),
+                signature: "()V".to_owned(),
+            },
+            ManagedRef {
+                class: "demo/Util".to_owned(),
+                name: "utilPublic".to_owned(),
+                signature: "()I".to_owned(),
+            },
+            ManagedRef {
+                class: "demo/Util".to_owned(),
+                name: "utilPackage".to_owned(),
+                signature: "()V".to_owned(),
+            },
+        ];
+        let root = [
+            method("rootPublic", "(I)I", NATIVE | STATIC | 0x1),
+            method("rootPrivate", "()V", NATIVE | STATIC | 0x2),
+        ];
+        let util = [
+            method("utilPublic", "()I", NATIVE | STATIC | 0x1),
+            method("utilPackage", "()V", NATIVE | STATIC),
+        ];
+        let mut native_jint = BTreeSet::new();
+        let mut native_jint_public = BTreeSet::new();
+        for (owner, methods, index) in [
+            ("demo/Main", root.as_slice(), 0usize),
+            ("demo/Main", root.as_slice(), 1usize),
+            ("demo/Util", util.as_slice(), 0usize),
+            ("demo/Util", util.as_slice(), 1usize),
+        ] {
+            assert!(admit_native_jint(
+                owner,
+                methods,
+                &methods[index],
+                &refs,
+                true,
+                &mut native_jint,
+                &mut native_jint_public,
+            )
+            .unwrap());
+        }
+        assert_eq!(native_jint, BTreeSet::from([0usize, 1, 2, 3]));
+        assert_eq!(native_jint_public, BTreeSet::from([0usize, 2]));
+    }
+
+    #[test]
+    fn native_admission_keeps_visibility_overload_and_namespace_guards() {
+        let refs = vec![
+            ManagedRef {
+                class: "demo/Util".to_owned(),
+                name: "jit".to_owned(),
+                signature: "(I)I".to_owned(),
+            },
+            ManagedRef {
+                class: "demo/Util".to_owned(),
+                name: "other".to_owned(),
+                signature: "()V".to_owned(),
+            },
+        ];
+        let mut native_jint = BTreeSet::new();
+        let mut native_jint_public = BTreeSet::new();
+
+        let valid = [method("jit", "(I)I", NATIVE | STATIC | 0x1)];
+        assert!(!admit_native_jint(
+            "demo/Util",
+            &valid,
+            &valid[0],
+            &refs,
+            false,
+            &mut native_jint,
+            &mut native_jint_public,
+        )
+        .unwrap());
+        assert!(native_jint.is_empty() && native_jint_public.is_empty());
+
+        let reserved = [method("jit", "(I)I", NATIVE | STATIC | 0x1)];
+        assert!(!admit_native_jint(
+            "android/demo/Util",
+            &reserved,
+            &reserved[0],
+            &refs,
+            true,
+            &mut native_jint,
+            &mut native_jint_public,
+        )
+        .unwrap());
+        assert!(native_jint.is_empty() && native_jint_public.is_empty());
+
+        let overloaded = [
+            method("jit", "(I)I", NATIVE | STATIC | 0x1),
+            method("jit", "()V", NATIVE | STATIC | 0x1),
+        ];
+        assert!(admit_native_jint(
+            "demo/Util",
+            &overloaded,
+            &overloaded[0],
+            &refs,
+            true,
+            &mut native_jint,
+            &mut native_jint_public,
+        )
+        .is_err());
+        assert!(native_jint.is_empty() && native_jint_public.is_empty());
+
+        let ambiguous = [method("other", "()V", NATIVE | STATIC | 0x1 | 0x2)];
+        assert!(!admit_native_jint(
+            "demo/Util",
+            &ambiguous,
+            &ambiguous[0],
+            &refs,
+            true,
+            &mut native_jint,
+            &mut native_jint_public,
+        )
+        .unwrap());
+        assert!(native_jint.is_empty() && native_jint_public.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -961,7 +1128,17 @@ mod activity_base_tests {
             ..valid.clone()
         };
         assert!(validate_activity_base_class("demo/Main", "demo/Base", &concrete).is_ok());
-        assert!(validate_activity_base_class("other/Main", "demo/Base", &valid).is_err());
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &valid).is_ok());
+        let mut protected = valid.clone();
+        protected.methods[0].access = 0x4 | CONSTRUCTOR;
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &protected).is_ok());
+        let mut local_ctor = valid.clone();
+        local_ctor.methods[0].access = CONSTRUCTOR;
+        assert!(validate_activity_base_class("demo/Main", "demo/Base", &local_ctor).is_ok());
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &local_ctor).is_err());
+        let mut local_class = valid.clone();
+        local_class.access = ABSTRACT;
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &local_class).is_err());
 
         let mut wrong_super = valid.clone();
         wrong_super.superclass = Some("android/app/ListActivity".to_owned());

@@ -142,16 +142,25 @@ fn primitive_parameter_words(signature: &StaticPrimitiveSignature) -> usize {
     signature.words()
 }
 
-fn own_static_primitive(
+fn admitted_static_primitive(
     opcode: u8,
+    caller: &str,
     owner: &str,
-    target: &ManagedRef,
+    name: &str,
+    descriptor: &str,
     count: usize,
+    public: bool,
 ) -> Option<StaticPrimitiveSignature> {
-    if opcode != 0x71 || target.class != owner || target.name.is_empty() || count > 5 {
+    if opcode != 0x71
+        || caller.is_empty()
+        || owner.is_empty()
+        || name.is_empty()
+        || count > 5
+        || (caller != owner && !public)
+    {
         return None;
     }
-    let signature = static_primitive_signature(&target.signature)?;
+    let signature = static_primitive_signature(descriptor)?;
     (count == primitive_parameter_words(&signature)).then_some(signature)
 }
 
@@ -1183,14 +1192,16 @@ impl Host {
                             Some(id),
                         )?
                     } else if program.native_jint.contains(&id) {
-                        if code.owner != program.class {
-                            return Err(invalid(
-                                "static native call must originate in the app class",
-                            ));
-                        }
-                        let signature =
-                            own_static_primitive(call_op, &program.class, target, count)
-                                .ok_or_else(|| invalid("invalid static primitive native call"))?;
+                        let signature = admitted_static_primitive(
+                            call_op,
+                            &code.owner,
+                            &target.class,
+                            &target.name,
+                            &target.signature,
+                            count,
+                            program.native_jint_public.contains(&id),
+                        )
+                        .ok_or_else(|| invalid("invalid static primitive native call"))?;
                         let args = static_primitive_arguments(&signature, count, &slots, &values)?;
                         let provider = self
                             .jint_provider
@@ -1306,17 +1317,20 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                             target.class, target.name, target.signature
                         )));
                     }
-                    if body.owner != p.class {
-                        return Err(invalid(
-                            "static native call must originate in the app class",
-                        ));
-                    }
-                    let signature = own_static_primitive(call_op, &p.class, target, count)
-                        .ok_or_else(|| {
-                            invalid(
-                                "static native invocation must use an admitted own static primitive descriptor",
-                            )
-                        })?;
+                    let signature = admitted_static_primitive(
+                        call_op,
+                        &body.owner,
+                        &target.class,
+                        &target.name,
+                        &target.signature,
+                        count,
+                        p.native_jint_public.contains(&id),
+                    )
+                    .ok_or_else(|| {
+                        invalid(
+                            "static native invocation must use invoke-static, an exact descriptor/count, and same-owner or public cross-owner visibility",
+                        )
+                    })?;
                     primitive_argument_slots(&signature, count, &slots)?;
                 } else if host_method(call_op, target, p).is_none()
                     && !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
@@ -1735,6 +1749,7 @@ mod transparent_base_tests {
             foreground: foreground.map(Some),
             helpers: BTreeMap::new(),
             native_jint: BTreeSet::new(),
+            native_jint_public: BTreeSet::new(),
             activity_base: base.map(|c| armr_package::ManagedActivityBase {
                 class: c.to_owned(),
                 constructor: 0,
@@ -1854,5 +1869,35 @@ mod transparent_base_tests {
         assert!(provider
             .invoke_static_primitive("test/App", "plusOne", "(I)I", &[])
             .is_err());
+    }
+
+    #[test]
+    fn native_admission_allows_same_owner_private_or_public_cross_owner() {
+        let admitted = |caller: &str, owner: &str, public: bool| {
+            super::admitted_static_primitive(0x71, caller, owner, "native", "(I)I", 1, public)
+                .is_some()
+        };
+        assert!(admitted("test/App", "test/App", false));
+        assert!(!admitted("test/App", "test/Helper", false));
+        assert!(admitted("test/App", "test/Helper", true));
+        assert!(!admitted("test/App", "", true));
+    }
+
+    #[test]
+    fn native_admission_keeps_opcode_descriptor_and_count_exact() {
+        let admitted = |opcode: u8, descriptor: &str, count: usize, public: bool| {
+            super::admitted_static_primitive(
+                opcode, "test/App", "test/App", "native", descriptor, count, public,
+            )
+            .is_some()
+        };
+        assert!(!admitted(0x70, "(I)I", 1, false));
+        assert!(!admitted(0x6e, "(I)I", 1, true));
+        assert!(!admitted(0x71, "(I)I", 0, false));
+        assert!(!admitted(0x71, "(I)I", 2, false));
+        assert!(!admitted(0x71, "(J)J", 1, false));
+        assert!(admitted(0x71, "(J)J", 2, false));
+        assert!(!admitted(0x71, "(Ljava/lang/String;)I", 1, false));
+        assert!(!admitted(0x71, "(IIIIII)I", 6, true));
     }
 }

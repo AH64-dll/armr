@@ -1,0 +1,83 @@
+ARMR Linux runtime package
+==========================
+
+This archive contains ARMR's Linux x86-64 build outputs. It is not game
+data and not a self-contained Linux distribution. It was built and tested
+on Ubuntu 24.04 (x86-64, glibc); use a compatible glibc-based x86-64 host.
+
+The package deliberately does not bundle glibc, the dynamic loader,
+GPU/vendor drivers, X11/Wayland, sound servers, ALSA, SDL2, or LuaJIT.
+
+Host dependencies
+-----------------
+Install the runtime libraries from your distribution. The exact SONAMEs
+shown by ldd below are authoritative; package names vary by release.
+
+Required by ArmrCtrEntryProbe:
+* libluajit-5.1.so.2 (LuaJIT 2.1, Lua 5.1 ABI)
+  Debian 12 package: libluajit-5.1-2. Releases using the t64 transition
+  may name it libluajit-5.1-2t64; install the package that provides this
+  SONAME.
+
+Audio and graphics (libarmr_audio_host.so and ArmrCtrEntryProbe):
+* ALSA runtime, normally libasound.so.2 (Debian 12: libasound2; newer
+  releases may use libasound2t64).
+* SDL2 runtime for the Linux viewer, normally libSDL2-2.0.so.0 (Debian 12:
+  libsdl2-2.0-0; newer releases may use libsdl2-2.0-0t64).
+* The distribution's OpenGL/EGL stack and GPU driver (Mesa or the hardware
+  vendor's driver). The driver is not part of this archive.
+* glibc and ld-linux from the base system; do not copy them from the
+  build host.
+
+For example, Debian 12 package names (only dependencies; glibc
+compatibility of Ubuntu-built binaries must still be checked):
+
+    sudo apt-get update
+    sudo apt-get install --no-install-recommends \
+        libluajit-5.1-2 libasound2 libsdl2-2.0-0 libvorbisfile3 \
+        libegl1 libgles2 libstdc++6 libgcc-s1
+
+Adjust t64-suffixed names where apt reports no candidate. If ldd shows
+another SONAME, install the distribution package that provides it.
+
+Before running
+--------------
+Extract the archive and check every packaged ELF:
+
+    cd armr-linux-runtime
+    sha256sum --check SHA256SUMS
+    for f in armr ArmrCtrEntryProbe libarmr_audio_host.so \
+             owned_mixed_run owned_mixed_activity libarmr_dynarmic_owned.so; do
+        [ -e "$f" ] && ldd "$f"
+    done | tee /tmp/armr-ldd.txt
+    ! grep -F 'not found' /tmp/armr-ldd.txt
+
+No library should resolve inside a build checkout. The optional
+owned_mixed_* diagnostics are present only when the CI build produced
+them.
+
+Starting
+--------
+After the dependency and checksum checks pass, use the CLI with an APK
+that you own or are authorized to run. Import into a fresh library; do not
+overwrite a working installation. For an eligible native Activity:
+
+    export ARMR_BUILD_DIR="$PWD"
+    export ARMR_HOME="$HOME/.local/share/armr-pilot"
+    mkdir -p "$(dirname "$ARMR_HOME")"
+    ./armr prepare-native --trusted-local-apk /absolute/path/to/owned.apk "$ARMR_HOME"
+    ./armr list
+    ./armr run app --wait
+
+The destination library must not already exist for prepare-native. The
+prepare command only stages; it can refuse unsupported APKs. Keep APKs and
+saves separate from this package. For other bounded routes see ./armr --help.
+ArmrCtrEntryProbe is the runtime host, armr is the CLI, and the owned_mixed_*
+files are optional test diagnostics. This archive contains no game assets
+or Windows game profiles. Only supported bounded Android runtime paths
+are verified; this does not promise arbitrary APKs, real Google Play
+services, or hardware-specific performance.
+
+A missing-shared-library error from ArmrCtrEntryProbe, especially
+libluajit-5.1.so.2, means the distro package above is absent; it is not a
+missing file in the archive.

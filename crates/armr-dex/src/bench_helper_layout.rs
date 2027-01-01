@@ -117,6 +117,7 @@ fn test_program() -> ManagedProgram {
         resources: None,
         activity_base: None,
         native_jint: Default::default(),
+        native_jint_public: Default::default(),
         refs,
         constructor,
         on_create,

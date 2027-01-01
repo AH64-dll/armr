@@ -1,7 +1,8 @@
 //! Shared provider for the opt-in managed mixed-Activity route. It binds one
-//! immutable source DEX/ELF catalog to 1..=8 same-owner static primitive
-//! methods (I/J arguments, I/J/V result, at most five DEX register words) and
-//! maps at most one native session for an accepted matching library load.
+//! immutable source DEX/ELF catalog to 1..=8 selected static primitive methods
+//! identified by exact owner/name/descriptor (I/J arguments, I/J/V result, at
+//! most five DEX register words) and maps at most one native session for an
+//! accepted matching library load.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -64,8 +65,8 @@ impl OwnedMixedProviderHandle {
     }
 }
 
-/// One retained provider for the admitted Activity and its 1..=8 declared
-/// same-owner static primitive methods, retaining each exact admitted name and
+/// One retained provider for the admitted Activity and its 1..=8 selected
+/// static primitive methods, retaining each exact admitted owner, name and
 /// descriptor. Internal session/mapping state is never exposed.
 pub struct OwnedMixedProvider {
     state: Rc<ProviderState>,
@@ -74,13 +75,12 @@ pub struct OwnedMixedProvider {
     elf: Vec<u8>,
     logical: String,
     dependencies: BTreeMap<String, Vec<u8>>,
-    owner: String,
-    methods: Vec<(String, String)>,
+    methods: Vec<(String, String, String)>,
 }
 
 impl OwnedMixedProvider {
-    /// Validate the declared same-owner static primitive native methods and retain
-    /// exact name/descriptor pairs. The handle observes the same native session.
+    /// Validate the admitted static primitive native method IDs and retain exact
+    /// owner/name/descriptor triples. The handle observes the same native session.
     pub fn from_program(
         program: &ManagedProgram,
         dex: Vec<u8>,
@@ -113,35 +113,42 @@ impl OwnedMixedProvider {
         if logical.is_empty() {
             return Err(invalid("requested logical library name must not be empty"));
         }
-        if program.native_jint.is_empty()
-            || program.native_jint.len() > OWNED_STATIC_JINT_MAX_METHODS
-        {
+        if !program.native_jint_public.is_subset(&program.native_jint) {
+            return Err(invalid(
+                "public native IDs must be a subset of admitted declarations",
+            ));
+        }
+        let ids = &program.native_jint;
+        if ids.is_empty() || ids.len() > OWNED_STATIC_JINT_MAX_METHODS {
             return Err(invalid(
                 "need one to eight declared static primitive native methods",
             ));
         }
-        let mut methods: Vec<(String, String)> = Vec::with_capacity(program.native_jint.len());
-        for id in &program.native_jint {
+        let mut methods: Vec<(String, String, String)> = Vec::with_capacity(ids.len());
+        for id in ids {
             let declaration = program
                 .refs
                 .get(*id)
                 .ok_or_else(|| invalid("invalid linked method ID"))?;
-            if declaration.class != program.class
-                || static_primitive_signature(&declaration.signature).is_none()
-            {
+            if static_primitive_signature(&declaration.signature).is_none() {
                 return Err(invalid(
                     "JNI declaration is not an owned static primitive method",
                 ));
             }
             if methods
                 .iter()
-                .any(|(name, _)| name.as_str() == declaration.name.as_str())
+                .any(|(owner, name, _)| owner == &declaration.class && name == &declaration.name)
             {
-                return Err(invalid("declared native method names must be distinct"));
+                return Err(invalid(
+                    "declared native methods must have distinct owner/name pairs",
+                ));
             }
-            methods.push((declaration.name.clone(), declaration.signature.clone()));
+            methods.push((
+                declaration.class.clone(),
+                declaration.name.clone(),
+                declaration.signature.clone(),
+            ));
         }
-        let owner = program.class.clone();
         let state = Rc::new(ProviderState {
             session: RefCell::new(None),
             invocations: Cell::new(0),
@@ -159,7 +166,6 @@ impl OwnedMixedProvider {
                 elf,
                 logical,
                 dependencies,
-                owner,
                 methods,
             },
             handle,
@@ -196,11 +202,10 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         let mut parts: Vec<&[u8]> = Vec::with_capacity(1 + self.extra_dex.len());
         parts.push(self.dex.as_slice());
         parts.extend(self.extra_dex.iter().map(Vec::as_slice));
-        let native = OwnedStaticJint::open_primitive_catalog_parts(
+        let native = OwnedStaticJint::open_primitive_owner_catalog_parts(
             &parts,
             root_file.as_str(),
             &catalog,
-            &self.owner,
             &self.methods,
         )
         .map_err(|error| native_error("opening native session", error))?;
@@ -221,15 +226,14 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         descriptor: &str,
         args: &[StaticPrimitiveValue],
     ) -> Result<Option<StaticPrimitiveValue>> {
-        if owner != self.owner
-            || !self
-                .methods
-                .iter()
-                .any(|(name, admitted)| name.as_str() == method && admitted.as_str() == descriptor)
-        {
+        if !self.methods.iter().any(|(admitted_owner, name, admitted)| {
+            admitted_owner.as_str() == owner
+                && name.as_str() == method
+                && admitted.as_str() == descriptor
+        }) {
             return Err(invalid(format!(
-                "unexpected native call {owner}.{method}{descriptor}; declared owner {} methods {:?}",
-                self.owner, self.methods
+                "unexpected native call {owner}.{method}{descriptor}; admitted methods {:?}",
+                self.methods
             )));
         }
         let mut slot = self.state.session.borrow_mut();
@@ -237,7 +241,7 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
             .as_mut()
             .ok_or_else(|| invalid("native call before the declared library was loaded"))?;
         let result = native
-            .call_primitive_named(method, descriptor, args)
+            .call_primitive_owned(owner, method, descriptor, args)
             .map_err(|error| native_error("native static primitive call", error))?;
         self.state.invocations.set(self.state.invocations.get() + 1);
         Ok(result)

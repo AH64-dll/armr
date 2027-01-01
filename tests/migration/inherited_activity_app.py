@@ -18,7 +18,9 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         for variant, transparent in (("inherited-activity", True),
-                                     ("inherited-activity-unmodeled", False)):
+                                     ("inherited-activity-unmodeled", False),
+                                     ("inherited-activity-cross-package", True),
+                                     ("inherited-activity-cross-package-unmodeled", False)):
             apk = work / (variant + ".apk")
             library = work / (variant + "-library")
             checked("D8 compile " + variant, invoke([

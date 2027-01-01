@@ -30,7 +30,7 @@ pub enum OwnedStaticJintExportError {
 
 const OWNED_STATIC_JINT_BASE: u64 = 0x1000_0000;
 const OWNED_STATIC_JINT_DESCRIPTOR: &str = "(I)I";
-/// Bounded same-owner static JNI bindings per admitted Activity.
+/// Bounded static JNI bindings per admitted Activity launch.
 pub const OWNED_STATIC_JINT_MAX_METHODS: usize = 8;
 /// Maximum exact ARM64 images in the opt-in static JNI graph.
 pub const OWNED_STATIC_JINT_MAX_LIBRARIES: usize = 8;
@@ -82,10 +82,16 @@ pub fn owned_static_primitive_export_addresses(
     owned_static_primitive_export_addresses_impl(elf, owner, methods)
 }
 
-fn owned_static_primitive_export_addresses_impl(
+/// Validate one hook-free static JNI ELF once for 1..=8 app-owned static
+/// primitive methods. Each triple is owner, method name and canonical
+/// descriptor. Owner/name pairs must be globally unique; reserved platform
+/// namespaces and ambiguous namespaces or export symbols are rejected. Returns
+/// each exact JNI export name and guest virtual address in caller order.
+/// Prevalidates the exact executable range; the runtime still checks the
+/// actual mapped code identity.
+pub fn owned_static_primitive_catalog_export_addresses(
     elf: &[u8],
-    owner: &str,
-    methods: &[(String, String)],
+    methods: &[(String, String, String)],
 ) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
     validate_owned_static_primitive_methods(methods)?;
     let plan = armr_elf::LoadPlan::parse(elf, OWNED_STATIC_JINT_BASE)
@@ -105,7 +111,19 @@ fn owned_static_primitive_export_addresses_impl(
     if dynamic.export(b"JNI_OnLoad").is_some() || dynamic.export(b"JNI_OnUnload").is_some() {
         return Err(OwnedStaticJintExportError::Hook);
     }
-    owned_static_primitive_root_exports(&plan, |name| dynamic.export(name), owner, methods)
+    owned_static_primitive_root_exports(&plan, |name| dynamic.export(name), methods)
+}
+
+fn owned_static_primitive_export_addresses_impl(
+    elf: &[u8],
+    owner: &str,
+    methods: &[(String, String)],
+) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    let methods = methods
+        .iter()
+        .map(|(method, descriptor)| (owner.to_owned(), method.clone(), descriptor.clone()))
+        .collect::<Vec<_>>();
+    owned_static_primitive_catalog_export_addresses(elf, &methods)
 }
 
 /// Validate one hook-free static JNI graph once for 1..=8 same-Activity
@@ -146,11 +164,18 @@ pub fn owned_static_primitive_graph_export_addresses(
     owned_static_primitive_graph_export_addresses_impl(root, catalog, owner, methods)
 }
 
-fn owned_static_primitive_graph_export_addresses_impl(
+/// Validate one hook-free static JNI graph once for 1..=8 app-owned static
+/// primitive methods. Each triple is owner, method name and canonical
+/// descriptor. Owner/name pairs must be globally unique; reserved platform
+/// namespaces and ambiguous namespaces or export symbols are rejected. Only
+/// the supplied in-memory catalog is visible; every supplied module must be
+/// reachable and every module must be free of constructors, destructors, JNI
+/// lifecycle hooks and writable-executable mappings. Returns each exact root
+/// export name and its guest virtual address in caller order.
+pub fn owned_static_primitive_catalog_graph_export_addresses(
     root: &str,
     catalog: &BTreeMap<&str, &[u8]>,
-    owner: &str,
-    methods: &[(String, String)],
+    methods: &[(String, String, String)],
 ) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
     validate_owned_static_primitive_methods(methods)?;
     if catalog.is_empty() || catalog.len() > OWNED_STATIC_JINT_MAX_LIBRARIES {
@@ -203,21 +228,34 @@ fn owned_static_primitive_graph_export_addresses_impl(
     owned_static_primitive_root_exports(
         root_module.metadata.load_plan(),
         |name| root_module.metadata.export(name),
-        owner,
         methods,
     )
 }
 
-fn validate_owned_static_primitive_methods(
+fn owned_static_primitive_graph_export_addresses_impl(
+    root: &str,
+    catalog: &BTreeMap<&str, &[u8]>,
+    owner: &str,
     methods: &[(String, String)],
+) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    let methods = methods
+        .iter()
+        .map(|(method, descriptor)| (owner.to_owned(), method.clone(), descriptor.clone()))
+        .collect::<Vec<_>>();
+    owned_static_primitive_catalog_graph_export_addresses(root, catalog, &methods)
+}
+
+fn validate_owned_static_primitive_methods(
+    methods: &[(String, String, String)],
 ) -> std::result::Result<(), OwnedStaticJintExportError> {
     if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
         return Err(OwnedStaticJintExportError::InvalidName);
     }
     let mut unique_methods = BTreeSet::new();
-    for (method, descriptor) in methods {
+    for (owner, method, descriptor) in methods {
         if static_primitive_signature(descriptor).is_none()
-            || !unique_methods.insert(method.as_str())
+            || owned_static_primitive_reserved_owner(owner)
+            || !unique_methods.insert((owner.as_str(), method.as_str()))
         {
             return Err(OwnedStaticJintExportError::InvalidName);
         }
@@ -225,20 +263,52 @@ fn validate_owned_static_primitive_methods(
     Ok(())
 }
 
+fn owned_static_primitive_reserved_owner(owner: &str) -> bool {
+    ["java/", "javax/", "android/", "dalvik/"]
+        .iter()
+        .any(|prefix| owner.starts_with(prefix))
+}
+
+fn owned_static_primitive_same_package(program_class: &str, owner: &str) -> bool {
+    program_class == owner
+        || program_class.rsplit_once('/').is_some_and(|(package, _)| {
+            owner
+                .rsplit_once('/')
+                .is_some_and(|(other, _)| package == other)
+        })
+}
+
 fn owned_static_primitive_root_exports(
     plan: &armr_elf::LoadPlan<'_>,
     mut export: impl FnMut(&[u8]) -> Option<u64>,
-    owner: &str,
-    methods: &[(String, String)],
+    methods: &[(String, String, String)],
 ) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
     let mut exports = Vec::with_capacity(methods.len());
-    let mut unique_exports = BTreeSet::new();
-    for (method, descriptor) in methods {
-        if static_primitive_signature(descriptor).is_none() {
+    let mut candidate_names = BTreeSet::new();
+    let mut namespace_owners = BTreeMap::<String, String>::new();
+    for (owner, method, descriptor) in methods {
+        if static_primitive_signature(descriptor).is_none()
+            || owned_static_primitive_reserved_owner(owner)
+        {
             return Err(OwnedStaticJintExportError::InvalidName);
         }
         let names = export_names(owner, method.as_str(), descriptor, true)
             .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
+        let namespace = export_names(owner, "m", OWNED_STATIC_JINT_DESCRIPTOR, true)
+            .map_err(|_| OwnedStaticJintExportError::InvalidName)?
+            .short;
+        if let Some(existing) = namespace_owners.get(&namespace) {
+            if existing.as_str() != owner.as_str() {
+                return Err(OwnedStaticJintExportError::InvalidName);
+            }
+        } else {
+            namespace_owners.insert(namespace, owner.to_owned());
+        }
+        if !candidate_names.insert(names.short.clone())
+            || !candidate_names.insert(names.long.clone())
+        {
+            return Err(OwnedStaticJintExportError::InvalidName);
+        }
         let (candidate, address) = [names.short, names.long]
             .into_iter()
             .find_map(|name| export(name.as_bytes()).map(|address| (name, address)))
@@ -246,11 +316,7 @@ fn owned_static_primitive_root_exports(
         if address & 3 != 0 || plan.read(address, &mut [0; 4], armr_elf::EXECUTE).is_err() {
             return Err(OwnedStaticJintExportError::Header);
         }
-        let bytes = candidate.into_bytes();
-        if !unique_exports.insert(bytes.clone()) {
-            return Err(OwnedStaticJintExportError::InvalidName);
-        }
-        exports.push((bytes, address));
+        exports.push((candidate.into_bytes(), address));
     }
     Ok(exports)
 }
@@ -768,14 +834,18 @@ fn owned_managed_activity_common(
             let declaration = program.refs.get(native_id).ok_or_else(|| {
                 fail("mixed managed APK has an invalid native declaration reference")
             })?;
-            if declaration.class != program.class
+            if !owned_static_primitive_same_package(&program.class, &declaration.class)
                 || static_primitive_signature(&declaration.signature).is_none()
             {
                 return Err(fail(
                     "mixed managed APK native declaration is not an app-owned static primitive",
                 ));
             }
-            methods.push((declaration.name.clone(), declaration.signature.clone()));
+            methods.push((
+                declaration.class.clone(),
+                declaration.name.clone(),
+                declaration.signature.clone(),
+            ));
         }
         let mut parts = parts.into_iter();
         let dex = parts
@@ -784,7 +854,7 @@ fn owned_managed_activity_common(
         let extra_dex: Vec<Vec<u8>> = parts.collect();
         let (elf, logical_name, dependencies) = if let Some(target) = library_member.as_deref() {
             let elf = read(target)?;
-            let _exports = owned_static_primitive_export_addresses(&elf, &program.class, &methods)
+            let _exports = owned_static_primitive_catalog_export_addresses(&elf, &methods)
                 .map_err(|error| {
                     fail(match error {
                         OwnedStaticJintExportError::Header => {
@@ -850,7 +920,6 @@ fn owned_managed_activity_common(
                     match owned_static_primitive_root_exports(
                         &plan,
                         |symbol| dynamic.export(symbol),
-                        &program.class,
                         &methods,
                     ) {
                         Ok(_) => {
@@ -869,10 +938,9 @@ fn owned_managed_activity_common(
                 let root = selected.ok_or_else(|| {
                     fail("managed mixed APK has no root library with all exact static JNI exports")
                 })?;
-                owned_static_primitive_graph_export_addresses(
+                owned_static_primitive_catalog_graph_export_addresses(
                     root,
                     &catalog,
-                    &program.class,
                     &methods,
                 )
                     .map_err(|error| fail(match error {
@@ -917,6 +985,42 @@ mod tests {
         MANAGED_APK_ENTRIES, OWNED_STATIC_JINT_MAX_LIBRARIES,
     };
     use crate::archive::{discover_managed_libraries, ArchiveEntry};
+
+    #[test]
+    fn primitive_catalog_identity_is_owner_and_method_not_name_alone() {
+        let triple = |owner: &str, name: &str, descriptor: &str| {
+            (owner.to_owned(), name.to_owned(), descriptor.to_owned())
+        };
+        let a = triple("demo/Alpha", "same", "(I)I");
+        let b = triple("demo/Beta", "same", "(I)I");
+        assert!(super::validate_owned_static_primitive_methods(&[a.clone(), b]).is_ok());
+        assert!(super::validate_owned_static_primitive_methods(&[a.clone(), a.clone()]).is_err());
+        assert!(super::validate_owned_static_primitive_methods(&[
+            a.clone(),
+            triple("demo/Alpha", "same", "()I")
+        ])
+        .is_err());
+        assert!(super::validate_owned_static_primitive_methods(&[triple(
+            "android/Alpha",
+            "same",
+            "(I)I"
+        )])
+        .is_err());
+        assert!(super::validate_owned_static_primitive_methods(&[triple(
+            "demo/Alpha",
+            "same",
+            "(F)I"
+        )])
+        .is_err());
+        assert!(super::owned_static_primitive_same_package(
+            "demo/Launch",
+            "demo/Alpha"
+        ));
+        assert!(!super::owned_static_primitive_same_package(
+            "demo/Launch",
+            "other/Alpha"
+        ));
+    }
 
     #[test]
     fn managed_archive_envelope_is_separate_from_payload_budgets() {
