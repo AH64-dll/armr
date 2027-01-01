@@ -75,6 +75,7 @@ def main():
     p.add_argument("--sha256", required=True)
     p.add_argument("--render-seconds", type=int, required=True)
     p.add_argument("--gdi-present", choices=("default", "off"), default="default")
+    p.add_argument("--callback-trace", choices=("off", "on"), default="off")
     args = p.parse_args()
     if not 10 <= args.render_seconds <= 120:
         p.error("software Wine render budget must be 10..120 seconds")
@@ -219,11 +220,13 @@ def main():
         print(f"ARMR_WINE_RENDER_BUDGET={args.render_seconds}s (software backend, startup included)", flush=True)
         gdi_active = "0" if args.gdi_present == "off" else "1"
         print(f"ARMR_WINE_GDI_PRESENT_REQUESTED={args.gdi_present}", flush=True)
+        print(f"ARMR_WINE_CALLBACK_TRACE_REQUESTED={args.callback_trace}", flush=True)
         native_rc, out = call("native-game", [cli, "run", "app", "--wait",
                                       f"native-render-timeout={args.render_seconds}"],
                       home=native, allowed_failure=True, timeout=args.render_seconds + 120,
                       extra={"ISOMR_PRESENT_CAPTURE_INDEX":"18", "ISOMR_PRESENT_CAPTURE_BMP":win(frame),
                              "ISOMR_ALLOW_SOFTWARE_GLES":"1", "ISOMR_GDI_PRESENT":gdi_active,
+                             "ARMR_NATIVE_CALLBACK_TRACE":"1" if args.callback_trace == "on" else "0",
                              "WINEDEBUG":"+loaddll"})
         observed_gdi = re.findall(r"(?m)^ISOMR_GDI_PRESENT active=([01])\r?$", out)
         if not observed_gdi or set(observed_gdi) != {gdi_active}:
@@ -235,6 +238,18 @@ def main():
         print(f"ARMR_WINE_GDI_PRESENT=requested:{args.gdi_present} actual_active:{actual_gdi} "
               f"mode:{'off/nondefault-direct-presentation' if actual_gdi == '0' else 'default-gdi-presentation'}",
               flush=True)
+        begins = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=begin gen=(\d+) module_offset=(0x[0-9a-f]+)", out)
+        ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+)", out)
+        watchdog = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=watchdog gen=(\d+) elapsed_ms=(\d+) reason=([a-z-]+)", out)
+        if args.callback_trace == "on":
+            print(f"ARMR_WINE_CALLBACK_TRACE begins={len(begins)} ends={len(ends)} watchdogs={watchdog!r}", flush=True)
+            if not begins:
+                raise SystemExit("Requested actual native callback trace did not appear")
+            if native_rc == 0 and (begins != [(gen, offset) for gen, offset, _, _ in ends]
+                                  or watchdog or any(outcome != "ok" for _, _, _, outcome in ends)):
+                raise SystemExit("Successful native game did not have matched clean callback receipts")
+        elif begins or ends or watchdog:
+            raise SystemExit("Disabled native callback trace unexpectedly emitted receipts")
         if native_rc != 0:
             raise SystemExit(f"Wine native-game failed (exit {native_rc}); no video pass")
         presented = re.findall(r"(?m)^ARMR_NATIVE_ACTIVITY=pass frames=(\d+) exit=\S+ presentation=\S+", out)
@@ -269,6 +284,9 @@ def main():
             print("ARMR_WINE_DIAGNOSTIC_RESULT=pass; conditional off/nondefault Wine guest framebuffer only; "
                   "default Wine gate remains unverified, no visible HWND or physical proof; native Windows hardware and physical audio remain separate",
                   flush=True)
+        elif args.callback_trace == "on":
+            print("ARMR_WINE_DIAGNOSTIC_RESULT=pass; default GDI with callback tracing on; "
+                  "repeat exact uninstrumented default gate before owner release", flush=True)
         else:
             print("ARMR_WINE_RESULT=pass; native Windows hardware and physical audio remain separate", flush=True)
 

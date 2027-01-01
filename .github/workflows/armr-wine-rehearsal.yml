@@ -28,10 +28,13 @@ jobs:
           from pathlib import Path
           marker = json.loads(Path(".ci/wine-rehearsal").read_text())
           required = {"run", "commit", "sha256", "render_seconds"}
-          assert required <= set(marker) <= required | {"gdi_present"}
+          assert required <= set(marker) <= required | {"gdi_present", "callback_trace"}
           mode = marker.get("gdi_present", "default")
           assert mode in ("default", "off")
           marker["gdi_present"] = mode
+          trace = marker.get("callback_trace", "off")
+          assert trace in ("off", "on")
+          marker["callback_trace"] = trace
           assert type(marker["render_seconds"]) is int and 10 <= marker["render_seconds"] <= 120
           assert isinstance(marker["run"], int) and marker["run"] > 0
           assert re.fullmatch(r"[0-9a-f]{40}", marker["commit"])
@@ -57,6 +60,7 @@ jobs:
           ZIP_SHA256: ${{ steps.artifact.outputs.sha256 }}
           RENDER_SECONDS: ${{ steps.artifact.outputs.render_seconds }}
           GDI_PRESENT: ${{ steps.artifact.outputs.gdi_present }}
+          CALLBACK_TRACE: ${{ steps.artifact.outputs.callback_trace }}
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/tested-source" "$TESTED_COMMIT"
@@ -64,4 +68,4 @@ jobs:
             --source "$RUNNER_TEMP/tested-source" \
             --zip "$RUNNER_TEMP/windows-artifact/armr-windows-runtime.zip" \
             --sha256 "$ZIP_SHA256" --render-seconds "$RENDER_SECONDS" \
-            --gdi-present "$GDI_PRESENT"
+            --gdi-present "$GDI_PRESENT" --callback-trace "$CALLBACK_TRACE"
