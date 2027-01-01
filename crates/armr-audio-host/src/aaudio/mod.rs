@@ -500,7 +500,11 @@ impl Session {
                     GetRate => Ok(i64::from(s.layout.sample_rate)),
                     GetChannels | GetSamples => Ok(i64::from(s.layout.channels)),
                     GetFormat => Ok(i64::from(s.format)),
-                    GetCallbackFrames => Ok(i64::from(s.requested_frames)),
+                    GetCallbackFrames => Ok(i64::from(if s.callback[0] != 0 {
+                        s.callback_frames as i32
+                    } else {
+                        s.requested_frames
+                    })),
                     GetDirection => Ok(0),
                     GetSharing => Ok(i64::from(SHARED)),
                     GetPerformance => Ok(i64::from(PERFORMANCE_NONE)),

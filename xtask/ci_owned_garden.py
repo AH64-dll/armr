@@ -59,11 +59,13 @@ def exercise(cli, build, tmp, automated, callback_trace=False):
     result.check_returncode()
     trace_text = result.stdout + "\n" + result.stderr
     begins = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=begin gen=(\d+) module_offset=(0x[0-9a-f]+)", trace_text)
-    ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+)", trace_text)
+    ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+) imports_seen=(\d+)$", trace_text)
     if callback_trace:
-        if not begins or begins != [(gen, offset) for gen, offset, _, _ in ends] or any(
-                outcome != "ok" for _, _, _, outcome in ends):
+        if not begins or begins != [(gen, offset) for gen, offset, _, _, _ in ends] or any(
+                outcome != "ok" for _, _, _, outcome, _ in ends):
             raise RuntimeError("Expected matched real native callback begin/end receipts on the successful game")
+        if sum(int(seen) for _, _, _, _, seen in ends) == 0:
+            raise RuntimeError("Native callback trace observed no real import dispatch")
         if "ARMR_NATIVE_CALLBACK event=watchdog" in trace_text:
             raise RuntimeError("Native callback trace observed unexpected watchdog")
         print(f"Actual native callback trace verified {len(begins)} matched successful callbacks")

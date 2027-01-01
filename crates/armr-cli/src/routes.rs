@@ -27,6 +27,12 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
             "nested_members=not_inspected select_a_direct_apk_for_native_or_managed_inspection"
         );
     }
+    if inv.kind == armr_package::ArchiveKind::Apk {
+        println!(
+            "dex_apk_root_members={} dex_root_plain_bytes={} dex_root_packed_bytes={} dex_metadata=read_only dex_header_validation=not_performed execution=not_attempted",
+            inv.dex_root_member_count, inv.dex_root_plain_bytes, inv.dex_root_packed_bytes
+        );
+    }
     for item in inv.modules {
         match item.metadata {
             Ok(m) => {
@@ -71,6 +77,6 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
     } else {
         println!("managed_pilot=not_applicable scope=direct_apk_with_root_dex");
     }
-    println!("Static report only. Archive envelope limits do not set the bounded DEX/ELF pilot budgets; optional owned-fixture JNI diagnostics do not enable general Android JNI/Activity execution. An external library may be supplied by Android or the runtime; filename presence does not establish symbols or versions. Dynamic loading, actual execution, device drivers, audio and Google services are not verified.");
+    println!("Static report only. Archive envelope limits do not set the bounded DEX/ELF pilot budgets; optional owned-fixture JNI diagnostics do not enable general Android JNI/Activity execution. An external library may be supplied by Android or the runtime; filename presence does not establish symbols or versions. DEX root-member sizes/counts are read-only archive metadata, not validation or execution. No Google Play services provider is supplied or verified; offline missing-service/unavailable results are a provider-boundary fallback, not sign-in, integrity, DRM, or account support. Dynamic loading, actual execution, device drivers and audio are not verified.");
     Ok(())
 }

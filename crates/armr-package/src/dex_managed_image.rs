@@ -138,8 +138,9 @@ pub struct ManagedProgram {
     /// parameters, with a one-word int result or void, are admitted.
     pub helpers: BTreeMap<usize, (ManagedBody, bool)>,
     /// Linked DEX method-reference IDs proven in opt-in mode to be exact
-    /// app-owned `static native int m(int)` declarations. This is declaration
-    /// metadata only: no body, call target or library load is implied.
+    /// app-owned static native declarations in the bounded primitive
+    /// signature subset. This is declaration metadata only: no body, call
+    /// target or library load is implied.
     pub native_jint: BTreeSet<usize>,
 }
 // DEX code_item try_items refer to offsets inside the encoded handler list,
@@ -237,7 +238,7 @@ fn native_jint_id(
         || method.code_offset != 0
         || !method.is_native()
         || !method.is_static()
-        || method.descriptor != "(I)I"
+        || crate::static_primitive_signature(&method.descriptor).is_none()
         || method.name.starts_with('<')
         || method.access & (ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
         || ["java/", "javax/", "android/", "dalvik/"]
@@ -389,7 +390,7 @@ mod link;
 pub fn managed_program_parts(parts: &[&[u8]], name: &str) -> Result<ManagedProgram> {
     managed_program_parts_inner(parts, name, false)
 }
-/// Explicit opt-in to declaration-only app-owned `static native (I)I` targets.
+/// Explicit opt-in to declaration-only app-owned bounded static primitive native targets.
 /// Targets are recorded as linked method IDs in `ManagedProgram::native_jint`;
 /// no body is fabricated and no call or library load is authorized here.
 pub fn managed_program_parts_with_native_jint(
@@ -589,6 +590,17 @@ fn managed_program_parts_inner(
                         return Err(bad("duplicate linked native-jint declaration"));
                     }
                     continue;
+                }
+                if allow_native_jint
+                    && owner == name
+                    && m.is_native()
+                    && m.is_static()
+                    && crate::static_primitive_signature(&m.descriptor).is_none()
+                {
+                    return Err(ArmrError::new(
+                        ErrorKind::Unsupported,
+                        format!("unsupported static JNI signature: {}", m.descriptor),
+                    ));
                 }
                 return Err(unsupported("active class has an abstract or native method"));
             }
@@ -829,19 +841,32 @@ mod native_jint_tests {
     }
 
     #[test]
-    fn only_exact_opt_in_static_native_int_int_declarations_are_linked() {
-        let refs = vec![
-            ManagedRef {
+    fn only_bounded_opt_in_static_native_primitive_declarations_are_linked() {
+        let accepted = [
+            "(I)I", "()V", "()I", "()J", "(I)V", "(J)I", "(J)J", "(J)V", "(II)I", "(JIII)J",
+        ];
+        let refused = [
+            "(JJJ)I",
+            "(F)I",
+            "(Ljava/lang/String;)I",
+            "(I)Z",
+            "(I)",
+            "(V)V",
+        ];
+        let mut refs: Vec<_> = accepted
+            .iter()
+            .chain(refused.iter())
+            .map(|&signature| ManagedRef {
                 class: "demo/Main".to_owned(),
                 name: "jit".to_owned(),
-                signature: "(I)I".to_owned(),
-            },
-            ManagedRef {
-                class: "java/lang/System".to_owned(),
-                name: "jit".to_owned(),
-                signature: "(I)I".to_owned(),
-            },
-        ];
+                signature: signature.to_owned(),
+            })
+            .collect();
+        refs.push(ManagedRef {
+            class: "java/lang/System".to_owned(),
+            name: "jit".to_owned(),
+            signature: "(I)I".to_owned(),
+        });
         let valid = method("jit", "(I)I", NATIVE | STATIC);
         assert_eq!(native_jint_id("demo/Main", &valid, &refs, true), Some(0));
         assert_eq!(native_jint_id("demo/Main", &valid, &refs, false), None);
@@ -862,10 +887,18 @@ mod native_jint_tests {
             let candidate = method("jit", "(I)I", access);
             assert_eq!(native_jint_id("demo/Main", &candidate, &refs, true), None);
         }
-        for descriptor in ["(I)V", "(J)I", "()I"] {
+        for (index, &descriptor) in accepted.iter().enumerate() {
             let candidate = method("jit", descriptor, NATIVE | STATIC);
-            assert_eq!(native_jint_id("demo/Main", &candidate, &refs, true), None);
+            let id = native_jint_id("demo/Main", &candidate, &refs, true);
+            assert_eq!(id, Some(index), "{descriptor}");
         }
+        for descriptor in refused {
+            let candidate = method("jit", descriptor, NATIVE | STATIC);
+            let id = native_jint_id("demo/Main", &candidate, &refs, true);
+            assert_eq!(id, None, "{descriptor}");
+        }
+        let missing = method("jit", "(II)J", NATIVE | STATIC);
+        assert_eq!(native_jint_id("demo/Main", &missing, &refs, true), None);
         let ctor = method("<init>", "(I)I", NATIVE | STATIC | CONSTRUCTOR);
         assert_eq!(native_jint_id("demo/Main", &ctor, &refs, true), None);
         let clinit = method("<clinit>", "(I)I", NATIVE | STATIC);

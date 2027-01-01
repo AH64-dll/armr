@@ -2,7 +2,10 @@
 //! No native jumps, filesystem, network, arbitrary host lookup, or GMS bridge.
 #![forbid(unsafe_code)]
 use armr_android::{Activity, Event};
-use armr_package::{ManagedBody, ManagedProgram, ManagedRef, ResourceLocale};
+use armr_package::{
+    static_primitive_signature, ManagedBody, ManagedProgram, ManagedRef, ResourceLocale,
+    StaticPrimitiveSignature, StaticPrimitiveType, StaticPrimitiveValue,
+};
 use armr_types::{ArmrError, ErrorKind, Result};
 use std::{collections::BTreeMap, path::Path, rc::Rc};
 mod arrays;
@@ -105,6 +108,27 @@ fn unsupported(msg: impl Into<String>) -> ArmrError {
 pub trait VerifiedStaticIntNativeProvider {
     fn load_library(&mut self, logical: &str) -> Result<()>;
     fn invoke_static_int(&mut self, owner: &str, method: &str, argument: i32) -> Result<i32>;
+    /// Descriptor-aware entry point for admitted static primitive natives.
+    /// The default preserves providers that implement only the legacy `(I)I`
+    /// contract; it is not a wildcard fallback for wider descriptors.
+    fn invoke_static_primitive(
+        &mut self,
+        owner: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[StaticPrimitiveValue],
+    ) -> Result<Option<StaticPrimitiveValue>> {
+        if descriptor != "(I)I" {
+            return Err(unsupported(format!(
+                "native provider does not support static primitive descriptor {descriptor}"
+            )));
+        }
+        let [StaticPrimitiveValue::Int(argument)] = args else {
+            return Err(invalid("legacy native provider requires one int argument"));
+        };
+        self.invoke_static_int(owner, method, *argument)
+            .map(|value| Some(StaticPrimitiveValue::Int(value)))
+    }
 }
 
 fn system_load_call(opcode: u8, target: &ManagedRef) -> bool {
@@ -114,12 +138,120 @@ fn system_load_call(opcode: u8, target: &ManagedRef) -> bool {
         && target.signature == "(Ljava/lang/String;)V"
 }
 
-fn own_static_jint(opcode: u8, owner: &str, target: &ManagedRef, count: usize) -> bool {
-    opcode == 0x71
-        && target.class == owner
-        && !target.name.is_empty()
-        && target.signature == "(I)I"
-        && count == 1
+fn primitive_parameter_words(signature: &StaticPrimitiveSignature) -> usize {
+    signature.words()
+}
+
+fn own_static_primitive(
+    opcode: u8,
+    owner: &str,
+    target: &ManagedRef,
+    count: usize,
+) -> Option<StaticPrimitiveSignature> {
+    if opcode != 0x71 || target.class != owner || target.name.is_empty() || count > 5 {
+        return None;
+    }
+    let signature = static_primitive_signature(&target.signature)?;
+    (count == primitive_parameter_words(&signature)).then_some(signature)
+}
+
+fn primitive_argument_slots(
+    signature: &StaticPrimitiveSignature,
+    count: usize,
+    slots: &[usize; 5],
+) -> Result<()> {
+    let mut at = 0;
+    for ty in &signature.params {
+        let width = match ty {
+            StaticPrimitiveType::Int => 1,
+            StaticPrimitiveType::Long => 2,
+            StaticPrimitiveType::Void => 0,
+        };
+        if width == 0 || at + width > count || at + width > slots.len() {
+            return Err(invalid(
+                "static primitive argument count does not match descriptor",
+            ));
+        }
+        if matches!(ty, StaticPrimitiveType::Long)
+            && slots[at].checked_add(1) != Some(slots[at + 1])
+        {
+            return Err(invalid(
+                "wide static primitive argument requires adjacent low/high DEX registers",
+            ));
+        }
+        at += width;
+    }
+    if at != count {
+        return Err(invalid(
+            "static primitive argument count does not match descriptor",
+        ));
+    }
+    Ok(())
+}
+
+fn static_primitive_arguments(
+    signature: &StaticPrimitiveSignature,
+    count: usize,
+    slots: &[usize; 5],
+    values: &[Value; 5],
+) -> Result<Vec<StaticPrimitiveValue>> {
+    primitive_argument_slots(signature, count, slots)?;
+    let mut args = Vec::new();
+    let mut at = 0;
+    for ty in &signature.params {
+        match ty {
+            StaticPrimitiveType::Int => {
+                let Some(Value::Int(value)) = values.get(at) else {
+                    return Err(invalid(
+                        "static primitive int argument is missing or not an int",
+                    ));
+                };
+                args.push(StaticPrimitiveValue::Int(*value));
+                at += 1;
+            }
+            StaticPrimitiveType::Long => {
+                let Some(Value::Long(value)) = values.get(at) else {
+                    return Err(invalid(
+                        "static primitive long argument requires a wide long register pair",
+                    ));
+                };
+                if !matches!(values.get(at + 1), Some(Value::WideHigh)) {
+                    return Err(invalid(
+                        "static primitive long argument requires a wide long register pair",
+                    ));
+                }
+                args.push(StaticPrimitiveValue::Long(*value));
+                at += 2;
+            }
+            StaticPrimitiveType::Void => {
+                return Err(invalid("void cannot be a static primitive argument"));
+            }
+        }
+    }
+    if at != count {
+        return Err(invalid(
+            "static primitive argument count does not match descriptor",
+        ));
+    }
+    Ok(args)
+}
+
+fn static_primitive_result(
+    expected: StaticPrimitiveType,
+    value: Option<StaticPrimitiveValue>,
+) -> Result<Option<Value>> {
+    match (expected, value) {
+        (StaticPrimitiveType::Void, None) => Ok(None),
+        (StaticPrimitiveType::Int, Some(StaticPrimitiveValue::Int(value))) => {
+            Ok(Some(Value::Int(value)))
+        }
+        (StaticPrimitiveType::Long, Some(StaticPrimitiveValue::Long(value))) => {
+            Ok(Some(Value::Long(value)))
+        }
+        _ => Err(invalid(
+            "native static primitive result does not match declared descriptor",
+        )),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1051,23 +1183,26 @@ impl Host {
                             Some(id),
                         )?
                     } else if program.native_jint.contains(&id) {
-                        if code.owner != program.class
-                            || !own_static_jint(call_op, &program.class, target, count)
-                        {
-                            return Err(invalid("invalid static native integer call"));
+                        if code.owner != program.class {
+                            return Err(invalid(
+                                "static native call must originate in the app class",
+                            ));
                         }
-                        let [Value::Int(argument)] = &values[..count] else {
-                            return Err(invalid("native integer argument required"));
-                        };
+                        let signature =
+                            own_static_primitive(call_op, &program.class, target, count)
+                                .ok_or_else(|| invalid("invalid static primitive native call"))?;
+                        let args = static_primitive_arguments(&signature, count, &slots, &values)?;
                         let provider = self
                             .jint_provider
                             .as_mut()
                             .ok_or_else(|| unsupported("no native provider"))?;
-                        Some(Value::Int(provider.invoke_static_int(
+                        let returned = provider.invoke_static_primitive(
                             &target.class,
                             &target.name,
-                            *argument,
-                        )?))
+                            &target.signature,
+                            &args,
+                        )?;
+                        static_primitive_result(signature.result, returned)?
                     } else {
                         self.invoke(call_op, target, &values[..count], program, frame)?
                     };
@@ -1171,9 +1306,18 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                             target.class, target.name, target.signature
                         )));
                     }
-                    if body.owner != p.class || !own_static_jint(call_op, &p.class, target, count) {
-                        return Err(invalid("JNI int native invocation must be own static (I)I"));
+                    if body.owner != p.class {
+                        return Err(invalid(
+                            "static native call must originate in the app class",
+                        ));
                     }
+                    let signature = own_static_primitive(call_op, &p.class, target, count)
+                        .ok_or_else(|| {
+                            invalid(
+                                "static native invocation must use an admitted own static primitive descriptor",
+                            )
+                        })?;
+                    primitive_argument_slots(&signature, count, &slots)?;
                 } else if host_method(call_op, target, p).is_none()
                     && !(allow_jint_provider && system_load_call(call_op, target) && count == 1)
                 {
@@ -1191,7 +1335,8 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
 
 /// Opt-in admission for the explicit JNI provider route. Ordinary inspection
 /// remains strict; this accepts only exact `System.loadLibrary` calls and
-/// linker-declared own static `(I)I` method-ids.
+/// linker-declared own static primitive method-ids with canonical signatures
+/// accepted by the shared bounded primitive parser.
 pub fn validate_program_with_jint_provider(program: &ManagedProgram) -> Result<()> {
     validate_program_layouts(program, true)
 }
@@ -1615,5 +1760,99 @@ mod transparent_base_tests {
             run_program_input(program(Some("test/Middle"), true), &[], false, |_| Ok(None))
                 .is_err()
         );
+    }
+
+    struct LegacyJintProvider;
+
+    impl super::VerifiedStaticIntNativeProvider for LegacyJintProvider {
+        fn load_library(&mut self, _logical: &str) -> armr_types::Result<()> {
+            Ok(())
+        }
+
+        fn invoke_static_int(
+            &mut self,
+            _owner: &str,
+            _method: &str,
+            argument: i32,
+        ) -> armr_types::Result<i32> {
+            Ok(argument.wrapping_add(1))
+        }
+    }
+
+    #[test]
+    fn primitive_native_requires_adjacent_wide_pair_and_exact_types() {
+        let signature = armr_package::StaticPrimitiveSignature {
+            params: vec![
+                armr_package::StaticPrimitiveType::Long,
+                armr_package::StaticPrimitiveType::Int,
+            ],
+            result: armr_package::StaticPrimitiveType::Long,
+        };
+        let mut values = [super::Value::Unset; 5];
+        values[0] = super::Value::Long(-7);
+        values[1] = super::Value::WideHigh;
+        values[2] = super::Value::Int(3);
+        let args = super::static_primitive_arguments(&signature, 3, &[1, 2, 4, 0, 0], &values)
+            .expect("adjacent wide pair and int should be admitted");
+        match args.as_slice() {
+            [armr_package::StaticPrimitiveValue::Long(long), armr_package::StaticPrimitiveValue::Int(int)] =>
+            {
+                assert_eq!((*long, *int), (-7, 3))
+            }
+            _ => panic!("unexpected primitive argument shape"),
+        }
+        assert!(super::primitive_argument_slots(&signature, 3, &[1, 3, 4, 0, 0]).is_err());
+        values[1] = super::Value::Int(0);
+        assert!(
+            super::static_primitive_arguments(&signature, 3, &[1, 2, 4, 0, 0], &values).is_err()
+        );
+    }
+
+    #[test]
+    fn primitive_result_matches_declared_type_exactly() {
+        assert!(
+            super::static_primitive_result(armr_package::StaticPrimitiveType::Void, None)
+                .expect("void should accept no value")
+                .is_none()
+        );
+        assert!(super::static_primitive_result(
+            armr_package::StaticPrimitiveType::Void,
+            Some(armr_package::StaticPrimitiveValue::Int(1))
+        )
+        .is_err());
+        let value = super::static_primitive_result(
+            armr_package::StaticPrimitiveType::Long,
+            Some(armr_package::StaticPrimitiveValue::Long(9)),
+        )
+        .expect("long result should be accepted");
+        assert!(matches!(value, Some(super::Value::Long(9))));
+    }
+
+    #[test]
+    fn legacy_provider_default_only_handles_exact_i_i() {
+        let mut provider = LegacyJintProvider;
+        let result = provider
+            .invoke_static_primitive(
+                "test/App",
+                "plusOne",
+                "(I)I",
+                &[armr_package::StaticPrimitiveValue::Int(41)],
+            )
+            .expect("legacy (I)I fallback should work");
+        assert!(matches!(
+            result,
+            Some(armr_package::StaticPrimitiveValue::Int(42))
+        ));
+        assert!(provider
+            .invoke_static_primitive(
+                "test/App",
+                "plusOne",
+                "(J)J",
+                &[armr_package::StaticPrimitiveValue::Long(41)],
+            )
+            .is_err());
+        assert!(provider
+            .invoke_static_primitive("test/App", "plusOne", "(I)I", &[])
+            .is_err());
     }
 }

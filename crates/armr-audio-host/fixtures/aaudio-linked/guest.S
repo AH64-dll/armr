@@ -248,6 +248,40 @@ error_reported:
     mov x0,x21
     bl AAudioStream_close
     cbnz w0,fail
+    // A data callback with no requested callback frames gets the actual
+    // fixed negotiated quantum. No start or PCM output in this third stream.
+    mov x0,x19
+    bl AAudio_createStreamBuilder
+    cbnz w0,fail
+    ldr x20,[x19]
+    mov x0,x20
+    mov w1,44100
+    bl AAudioStreamBuilder_setSampleRate
+    mov x0,x20
+    mov w1,2
+    bl AAudioStreamBuilder_setChannelCount
+    mov x0,x20
+    mov w1,4
+    bl AAudioStreamBuilder_setFormat
+    mov x0,x20
+    adr x1,callback_local
+    mov x2,x19
+    bl AAudioStreamBuilder_setDataCallback
+    mov x0,x20
+    add x1,x19,8
+    bl AAudioStreamBuilder_openStream
+    cbnz w0,fail
+    ldr x21,[x19,8]
+    mov x0,x20
+    bl AAudioStreamBuilder_delete
+    cbnz w0,fail
+    mov x0,x21
+    bl AAudioStream_getFramesPerDataCallback
+    cmp w0,220
+    b.ne fail
+    mov x0,x21
+    bl AAudioStream_close
+    cbnz w0,fail
     mov w0,0
     b guest_halt
 fail:

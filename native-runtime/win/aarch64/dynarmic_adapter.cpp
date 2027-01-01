@@ -10,6 +10,7 @@
 #include "guest_heap.h"
 #include "guest_thread_stack.h"
 #include "import_registry.h"
+#include "native_import_probe.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1389,7 +1390,10 @@ public:
                                      DescribeFrameChain().c_str());
                 }
             }
-            dispatched = imports_->Dispatch("syscall", &sysregs, &error);
+            {
+                native_import_probe::DispatchScope probe(immediate);
+                dispatched = imports_->Dispatch("syscall", &sysregs, &error);
+            }
             if (dispatched) {
                 registers[0] = sysregs[0];
             } else if (error.empty()) {
@@ -1397,7 +1401,10 @@ public:
                         std::to_string(sysregs[0]);
             }
         } else {
-            dispatched = imports_->Dispatch(immediate, &registers, &error);
+            {
+                native_import_probe::DispatchScope probe(immediate);
+                dispatched = imports_->Dispatch(immediate, &registers, &error);
+            }
         }
         if (!dispatched) {
             error += " x0-producer=" +

@@ -187,6 +187,27 @@ fn float_output_survives_another_stream_closing_and_waits_cancel() {
 }
 
 #[test]
+fn default_callback_frames_report_the_actual_scheduled_quantum() {
+    for requested in [0, 8] {
+        let (s, _e, m, b) = setup();
+        s.managed.store(true, Ordering::Release);
+        s.call(Op::DataCallback, [b, 0x1000, 0, 0], &m).unwrap();
+        if requested != 0 {
+            s.call(Op::CallbackFrames, [b, requested, 0, 0], &m)
+                .unwrap();
+        }
+        let h = open(&s, &m, b);
+        let frames = s.call(Op::GetCallbackFrames, [h, 0, 0, 0], &m).unwrap();
+        assert_eq!(frames, if requested == 0 { 240 } else { 8 });
+        s.call(Op::Start, [h, 0, 0, 0], &m).unwrap();
+        let work = s.next_work(0).unwrap();
+        assert_eq!(i64::from(work.frames), frames);
+        s.finish_work(work, 1, &vec![0; work.bytes as usize]);
+        s.call(Op::Pause, [h, 0, 0, 0], &m).unwrap();
+        s.call(Op::Close, [h, 0, 0, 0], &m).unwrap();
+    }
+}
+#[test]
 fn callback_work_obeys_guest_stop_and_no_write_then_pause_restarts() {
     let (s, e, m, b) = setup();
     s.managed.store(true, Ordering::Release);

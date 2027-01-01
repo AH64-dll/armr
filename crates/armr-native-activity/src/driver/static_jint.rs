@@ -6,8 +6,10 @@ use super::{Driver, Fault};
 use crate::owned_assets::NoMedia;
 use armr_package::{
     owned_static_jint_export_addresses, owned_static_jint_graph_export_addresses,
-    parse_dex_metadata, DexClass, DexMetadata, OwnedStaticJintExportError,
-    OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
+    owned_static_primitive_export_addresses, owned_static_primitive_graph_export_addresses,
+    parse_dex_metadata, static_primitive_signature, DexClass, DexMetadata,
+    OwnedStaticJintExportError, StaticPrimitiveSignature, StaticPrimitiveType,
+    StaticPrimitiveValue, OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
 };
 
 const DESCRIPTOR: &str = "(I)I";
@@ -19,6 +21,7 @@ const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEX_CLASSES: usize = 16 * 1024;
 const MAX_DEX_METHODS: usize = 128 * 1024;
 const MAX_INPUTS: usize = 16;
+const UNSUPPORTED_NATIVE_FLAGS: u32 = 0x20 | 0x400 | 0x10000 | 0x20000;
 
 fn bounded_metadata(metadata: &DexMetadata) -> Result<(), Fault> {
     if metadata.len() > MAX_DEX_CLASSES {
@@ -83,14 +86,7 @@ fn matching_exports(
     } else {
         owned_static_jint_graph_export_addresses(root, catalog, class, methods)
     }
-    .map_err(|error| match error {
-        OwnedStaticJintExportError::Header => Fault::InvalidElf,
-        OwnedStaticJintExportError::Dependency => Fault::Dependency,
-        OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
-        OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
-        OwnedStaticJintExportError::InvalidName => Fault::Input,
-        OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
-    })?;
+    .map_err(export_error)?;
     if exports.len() != methods.len() {
         return Err(Fault::MissingEntry);
     }
@@ -103,25 +99,8 @@ fn call_one(
     entry: u64,
     value: i32,
 ) -> Result<i32, Fault> {
-    driver.jni.begin()?;
-    let outcome: Result<u64, Fault> = (|| {
-        let jclass = driver.jni.owned_declared_class(class)?;
-        let result = driver.call_inner(entry, &[crate::jni::ENV, jclass, u64::from(value as u32)]);
-        result.map_err(|error| {
-            driver
-                .last_fault
-                .take()
-                .unwrap_or_else(|| Fault::from(error))
-        })
-    })();
-    let ended = driver.jni.end();
-    match outcome {
-        Ok(raw) => {
-            ended?;
-            Ok(raw as u32 as i32)
-        }
-        Err(error) => Err(error),
-    }
+    let raw = call_raw(driver, class, entry, &[u64::from(value as u32)])?;
+    Ok(raw as u32 as i32)
 }
 
 fn validate_request(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<(), Fault> {
@@ -195,16 +174,206 @@ fn validate_request_parts(
     Ok(())
 }
 
-/// One explicitly app-owned set of 1..=8 same-owner static `(I)I` native
-/// bindings. The validated DEX metadata and the single mapped hook-free ELF
-/// graph driver are retained together; every named call reuses that mapping and its
-/// selected entry point. Dropping without `finish` never runs cleanup
-/// implicitly.
+fn primitive_native_class<'a>(
+    metadata: &'a DexMetadata,
+    class: &str,
+    name: &str,
+    descriptor: &str,
+) -> Result<&'a DexClass, Fault> {
+    let declared = metadata.class(class).ok_or(Fault::MissingEntry)?;
+    let mut matches = declared.methods.iter().filter(|method| method.name == name);
+    let method = matches.next().ok_or(Fault::MissingEntry)?;
+    if matches.next().is_some()
+        || method.descriptor != descriptor
+        || !method.is_native()
+        || !method.is_static()
+        || method.name.starts_with('<')
+        || method.access & UNSUPPORTED_NATIVE_FLAGS != 0
+    {
+        return Err(Fault::Input);
+    }
+    Ok(declared)
+}
+
+fn validate_primitive_request_parts(
+    parts: &[&[u8]],
+    elf: &[u8],
+    class: &str,
+    methods: &[(String, String)],
+) -> Result<Vec<StaticPrimitiveSignature>, Fault> {
+    if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(Fault::Bounds);
+    }
+    if parts.is_empty()
+        || parts.len() > MAX_DEX_PARTS
+        || elf.is_empty()
+        || elf.len() > MAX_ELF_BYTES
+    {
+        return Err(Fault::Bounds);
+    }
+    if parts.len() == 1 {
+        if parts[0].is_empty() || parts[0].len() > MAX_DEX_BYTES {
+            return Err(Fault::Bounds);
+        }
+    } else {
+        let mut total = 0usize;
+        for part in parts {
+            if part.is_empty() || part.len() > MAX_MULTI_DEX_PART_BYTES {
+                return Err(Fault::Bounds);
+            }
+            total = total.checked_add(part.len()).ok_or(Fault::Bounds)?;
+            if total > MAX_MULTI_DEX_BYTES {
+                return Err(Fault::Bounds);
+            }
+        }
+    }
+    let mut signatures = Vec::with_capacity(methods.len());
+    for (index, (name, descriptor)) in methods.iter().enumerate() {
+        validate_names(class, name)?;
+        if methods[..index].iter().any(|(other, _)| other == name) {
+            return Err(Fault::Input);
+        }
+        signatures.push(static_primitive_signature(descriptor).ok_or(Fault::Input)?);
+    }
+    Ok(signatures)
+}
+
+fn export_error(error: OwnedStaticJintExportError) -> Fault {
+    match error {
+        OwnedStaticJintExportError::Header => Fault::InvalidElf,
+        OwnedStaticJintExportError::Dependency => Fault::Dependency,
+        OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
+        OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
+        OwnedStaticJintExportError::InvalidName => Fault::Input,
+        OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
+    }
+}
+
+fn matching_primitive_exports(
+    root: &str,
+    catalog: &BTreeMap<&str, &[u8]>,
+    class: &str,
+    methods: &[(String, String)],
+) -> Result<Vec<(Vec<u8>, u64)>, Fault> {
+    let exports = if catalog.len() == 1 {
+        owned_static_primitive_export_addresses(
+            catalog.get(root).copied().ok_or(Fault::Dependency)?,
+            class,
+            methods,
+        )
+    } else {
+        owned_static_primitive_graph_export_addresses(root, catalog, class, methods)
+    }
+    .map_err(export_error)?;
+    if exports.len() != methods.len() {
+        return Err(Fault::MissingEntry);
+    }
+    Ok(exports)
+}
+
+fn map_admitted_exports(
+    root: &str,
+    catalog: &BTreeMap<&str, &[u8]>,
+    exports: &[(Vec<u8>, u64)],
+) -> Result<Driver<NoMedia>, Fault> {
+    let first = exports.first().ok_or(Fault::MissingEntry)?;
+    let driver = if catalog.len() == 1 {
+        Driver::load_catalog(root, catalog, &first.0, NoMedia)?
+    } else {
+        Driver::load_static_jint_catalog(root, catalog, &first.0, NoMedia)?
+    };
+    // Both paths place the supplied root at BASE. Never translate an
+    // admission address by a guessed mapping delta.
+    if driver.entry != first.1 {
+        return Err(Fault::MissingEntry);
+    }
+    for (_, pc) in exports {
+        if !driver.code.accepts(driver.cpu.memory(), *pc) {
+            return Err(Fault::MissingEntry);
+        }
+    }
+    Ok(driver)
+}
+
+fn call_raw(
+    driver: &mut Driver<NoMedia>,
+    class: &DexClass,
+    entry: u64,
+    args: &[u64],
+) -> Result<u64, Fault> {
+    driver.jni.begin()?;
+    let outcome: Result<u64, Fault> = (|| {
+        let jclass = driver.jni.owned_declared_class(class)?;
+        let mut registers = Vec::with_capacity(args.len() + 2);
+        registers.push(crate::jni::ENV);
+        registers.push(jclass);
+        registers.extend_from_slice(args);
+        let result = driver.call_inner(entry, &registers);
+        result.map_err(|error| {
+            driver
+                .last_fault
+                .take()
+                .unwrap_or_else(|| Fault::from(error))
+        })
+    })();
+    let ended = driver.jni.end();
+    match outcome {
+        Ok(raw) => {
+            ended?;
+            Ok(raw)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn primitive_register_args(
+    signature: &StaticPrimitiveSignature,
+    args: &[StaticPrimitiveValue],
+) -> Result<Vec<u64>, Fault> {
+    if args.len() != signature.params.len() {
+        return Err(Fault::Input);
+    }
+    let mut registers = Vec::with_capacity(args.len());
+    for (expected, value) in signature.params.iter().zip(args) {
+        match (expected, value) {
+            (StaticPrimitiveType::Int, StaticPrimitiveValue::Int(value)) => {
+                registers.push(u64::from(*value as u32));
+            }
+            (StaticPrimitiveType::Long, StaticPrimitiveValue::Long(value)) => {
+                registers.push(*value as u64);
+            }
+            _ => return Err(Fault::Input),
+        }
+    }
+    Ok(registers)
+}
+
+#[derive(Clone, Copy)]
+enum PrimitiveResult {
+    Int,
+    Long,
+    Void,
+}
+
+struct PrimitiveMethod {
+    name: String,
+    descriptor: String,
+    signature: StaticPrimitiveSignature,
+    entry: u64,
+}
+
+/// One explicitly app-owned set of 1..=8 same-owner static native bindings.
+/// The original constructors remain fixed to `(I)I`; the primitive constructor
+/// admits retained canonical integer/void descriptors. The validated DEX
+/// metadata and the single mapped hook-free ELF graph driver are retained
+/// together; every named call reuses that mapping and its selected entry point.
+/// Dropping without `finish` never runs cleanup implicitly.
 pub struct OwnedStaticJint {
     driver: Driver<NoMedia>,
     metadata: DexMetadata,
     class: String,
     methods: Vec<(String, u64)>,
+    primitive_methods: Vec<PrimitiveMethod>,
     calls_left: usize,
 }
 
@@ -274,22 +443,7 @@ impl OwnedStaticJint {
             let _ = native_method(&metadata, class, name)?;
         }
         let exports = matching_exports(root, catalog, class, methods)?;
-        let first = exports.first().ok_or(Fault::MissingEntry)?;
-        let driver = if catalog.len() == 1 {
-            Driver::load_catalog(root, catalog, &first.0, NoMedia)?
-        } else {
-            Driver::load_static_jint_catalog(root, catalog, &first.0, NoMedia)?
-        };
-        // Both paths place the supplied root at BASE. Never translate an
-        // admission address by a guessed mapping delta.
-        if driver.entry != first.1 {
-            return Err(Fault::MissingEntry);
-        }
-        for (_, pc) in &exports {
-            if !driver.code.accepts(driver.cpu.memory(), *pc) {
-                return Err(Fault::MissingEntry);
-            }
-        }
+        let driver = map_admitted_exports(root, catalog, &exports)?;
         let methods = methods
             .iter()
             .cloned()
@@ -300,6 +454,56 @@ impl OwnedStaticJint {
             metadata,
             class: class.to_owned(),
             methods,
+            primitive_methods: Vec::new(),
+            calls_left: MAX_INPUTS,
+        })
+    }
+
+    /// Descriptor-aware admission for canonical integer/void static native
+    /// methods. The original constructors remain fixed to `(I)I`.
+    pub fn open_primitive_catalog_parts(
+        parts: &[&[u8]],
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        class: &str,
+        methods: &[(String, String)],
+    ) -> Result<Self, Fault> {
+        validate_catalog(catalog)?;
+        let root_elf = catalog.get(root).copied().ok_or(Fault::Dependency)?;
+        let signatures = validate_primitive_request_parts(parts, root_elf, class, methods)?;
+        let mut metadata = parse_dex_metadata(parts[0]).map_err(|_| Fault::Input)?;
+        for part in &parts[1..] {
+            let parsed = parse_dex_metadata(part).map_err(|_| Fault::Input)?;
+            metadata.merge(parsed).map_err(|_| Fault::Input)?;
+        }
+        if parts.len() > 1 {
+            metadata.validate_hierarchy().map_err(|_| Fault::Input)?;
+        }
+        bounded_metadata(&metadata)?;
+        for (name, descriptor) in methods {
+            let _ = primitive_native_class(&metadata, class, name, descriptor)?;
+        }
+        let exports = matching_primitive_exports(root, catalog, class, methods)?;
+        let driver = map_admitted_exports(root, catalog, &exports)?;
+        let mut primitive_methods = Vec::with_capacity(methods.len());
+        for ((name, descriptor), (signature, (_, entry))) in methods
+            .iter()
+            .cloned()
+            .zip(signatures.into_iter().zip(exports))
+        {
+            primitive_methods.push(PrimitiveMethod {
+                name,
+                descriptor,
+                signature,
+                entry,
+            });
+        }
+        Ok(Self {
+            driver,
+            metadata,
+            class: class.to_owned(),
+            methods: Vec::new(),
+            primitive_methods,
             calls_left: MAX_INPUTS,
         })
     }
@@ -340,6 +544,57 @@ impl OwnedStaticJint {
         let declared = native_method(&self.metadata, &self.class, method)?;
         match call_one(&mut self.driver, declared, entry, value) {
             Ok(output) => Ok(output),
+            Err(error) => {
+                self.driver.stop();
+                Err(error)
+            }
+        }
+    }
+
+    /// Invoke one admitted primitive by exact name and descriptor. Arguments
+    /// are checked against the retained declaration before guest execution.
+    pub fn call_primitive_named(
+        &mut self,
+        method: &str,
+        descriptor: &str,
+        args: &[StaticPrimitiveValue],
+    ) -> Result<Option<StaticPrimitiveValue>, Fault> {
+        let (entry, result, registers) = {
+            let bound = self
+                .primitive_methods
+                .iter()
+                .find(|bound| bound.name == method && bound.descriptor == descriptor)
+                .ok_or(Fault::Input)?;
+            let result = match &bound.signature.result {
+                StaticPrimitiveType::Int => PrimitiveResult::Int,
+                StaticPrimitiveType::Long => PrimitiveResult::Long,
+                StaticPrimitiveType::Void => PrimitiveResult::Void,
+            };
+            let registers = primitive_register_args(&bound.signature, args)?;
+            (bound.entry, result, registers)
+        };
+        if self.driver.stopped {
+            return Err(Fault::Stopped);
+        }
+        if self.calls_left == 0 {
+            self.driver.stop();
+            return Err(Fault::Bounds);
+        }
+        if !self.driver.code.accepts(self.driver.cpu.memory(), entry) {
+            self.driver.stop();
+            return Err(Fault::MissingEntry);
+        }
+        self.calls_left -= 1;
+        let declared = self
+            .metadata
+            .class(&self.class)
+            .ok_or(Fault::MissingEntry)?;
+        match call_raw(&mut self.driver, declared, entry, &registers) {
+            Ok(raw) => Ok(match result {
+                PrimitiveResult::Int => Some(StaticPrimitiveValue::Int(raw as u32 as i32)),
+                PrimitiveResult::Long => Some(StaticPrimitiveValue::Long(raw as i64)),
+                PrimitiveResult::Void => None,
+            }),
             Err(error) => {
                 self.driver.stop();
                 Err(error)

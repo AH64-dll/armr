@@ -238,3 +238,18 @@ EI.49 source proposes the next bounded mixed graph diagnostic: the auto route ac
 [EI.51 #96](https://github.com/AH64-dll/armr/actions/runs/53077675801) accepted both hosted native/runtime pairs, with genuine two-DSO state retention/changed-dependency proof, ten cold and ten forced graph negative controls, and actual D8 Java division/exception behavior. The original constructor control was actually optimized away; the corrected NDK constructor's nonempty init array was independently observed and refused. This does not establish broad Android app compatibility.
 
 EI.52 source extends automatic mixed admission to up to four exact canonical root DEX entries under the existing selected budgets, with complete exact part retention and independently merged native declaration metadata. Real compiler-built two-DSO mixed Activity fixtures must run with its Helper and Activity definitions in separate DEX, reversed placements, third/fourth unused DEX, changed-only Helper update and all negative/transactional controls on both packaged hosts. Named single-DEX and previously accepted leaf/graph tests remain. Native Wine GDI-off diagnostic still failed before rendering; the next accepted exact artifact must exercise opt-in callback timing under normal default GDI, preserving full actual Wine gate rather than assuming GDI caused the watchdog. No publisher-game, real Google provider or final release claim.
+
+### EI.52 actual publisher-pair recheck (1 January 2027)
+
+All four unchanged official F-Droid APKs were downloaded to a fresh private disposable directory, and each matched the original recorded SHA256 above exactly. The independently verified actual EI.52 Linux package `1580fea76e2e56bec7b307a9cb121ec54c3dd962` (run 97, archive SHA256 `6b0cb4a707b1dba0d62daf975ee39d10ff751e2c4e6f8926e6f9be332155c671`) ran manifest-apk, inspect-routes, and prepare-native --trusted-local-apk to a distinct fresh library for all four. Manifest package/version/min21/target36 and ARM64 inventory passed. Both Mindustry variants still refuse native root DEX and exceed the managed pilot's total uncompressed DEX budget. Both Luanti variants still report eight case-distinct resource spellings and refuse unsafe host extraction; managed inspection exceeds the DEX member limit. All four preparations exited 1; none created a library. No publisher game was executed or upgraded.
+
+Independent read-only inspection of each original DEX's actual native declarations (not executing code or loading a library) measured:
+
+| APK | Canonical DEX bytes | Native count | Major static signature groups |
+| --- | ---: | ---: | --- |
+| Mindustry 1115 | 7,813,124 | 170 | (J)I 43; ()J 10; (J)J 10; ()I 9; (J)V 9; ()V 5 |
+| Mindustry 1116 | 7,822,516 | 176 | (J)I 45; ()J 12; (J)J 10; ()I 9; (J)V 9; ()V 5 |
+| Luanti 5180000 | 5,936,420 | 53 | ()V 12; ()I 3; (I)V 3; (I)I 2; (II)I 2 |
+| Luanti 5180001 | 5,936,432 | 53 | ()V 12; ()I 3; (I)V 3; (I)I 2; (II)I 2 |
+
+This guides a next shared primitive-signature bridge rather than a version profile or a blind execution-budget increase. Reference/object/instance JNI, actual Android/Java class behavior, initialization and external dependency contracts, larger DEX/resource execution and signed transactional updates all remain necessary. No APK or extracted publisher code is distributed.

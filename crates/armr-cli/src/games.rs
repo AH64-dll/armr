@@ -20,7 +20,7 @@ ARMR runs Android games on this computer. You need your own copy of a game.
   armr run <managed-profile> --trusted-owned-apk [--int-extra KEY VALUE]
                                         run an owned pilot Activity in this console; --show-view or --capture-view NEW.bmp for supported software content
   armr run <profile> --trusted-owned-mixed-apk [--wait]
-                                        run one supported same-APK single-library mixed Activity; not a general Android runtime
+                                        run a bounded same-APK app-owned mixed Activity graph (1-4 DEX); not a general Android runtime
   armr stop <game>                      end a running game
   armr remove <game> [--saves]          delete the game files (and saves)";
 

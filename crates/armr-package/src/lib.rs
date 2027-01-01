@@ -67,10 +67,18 @@ pub use managed_apk::{
     owned_managed_activity, owned_managed_activity_for_package,
     owned_mixed_activity_auto_for_package, owned_mixed_activity_for_package,
     owned_static_jint_export, owned_static_jint_export_addresses,
-    owned_static_jint_graph_export_addresses, OwnedMixedActivity, OwnedStaticJintExportError,
+    owned_static_jint_graph_export_addresses, owned_static_primitive_export_addresses,
+    owned_static_primitive_graph_export_addresses, OwnedMixedActivity, OwnedStaticJintExportError,
     MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES, MANAGED_APK_ARCHIVE_ENTRIES,
     MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
     OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
+};
+
+#[cfg(feature = "import-apk")]
+mod static_primitive;
+#[cfg(feature = "import-apk")]
+pub use static_primitive::{
+    static_primitive_signature, StaticPrimitiveSignature, StaticPrimitiveType, StaticPrimitiveValue,
 };
 
 #[cfg(feature = "import-apk")]

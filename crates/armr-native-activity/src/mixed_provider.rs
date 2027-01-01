@@ -1,12 +1,16 @@
 //! Shared provider for the opt-in managed mixed-Activity route. It binds one
-//! immutable source DEX/ELF catalog to 1..=8 same-owner static `(I)I` methods
-//! and maps at most one native session for an accepted matching library load.
+//! immutable source DEX/ELF catalog to 1..=8 same-owner static primitive
+//! methods (I/J arguments, I/J/V result, at most five DEX register words) and
+//! maps at most one native session for an accepted matching library load.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use armr_dex::{ManagedRun, VerifiedStaticIntNativeProvider};
-use armr_package::{ManagedProgram, OwnedMixedActivity, OWNED_STATIC_JINT_MAX_METHODS};
+use armr_package::{
+    static_primitive_signature, ManagedProgram, OwnedMixedActivity, StaticPrimitiveValue,
+    OWNED_STATIC_JINT_MAX_METHODS,
+};
 use armr_types::{ArmrError, ErrorKind, Result};
 
 use crate::OwnedStaticJint;
@@ -61,8 +65,8 @@ impl OwnedMixedProviderHandle {
 }
 
 /// One retained provider for the admitted Activity and its 1..=8 declared
-/// same-owner static `(I)I` native methods. Internal session/mapping state is
-/// never exposed.
+/// same-owner static primitive methods, retaining each exact admitted name and
+/// descriptor. Internal session/mapping state is never exposed.
 pub struct OwnedMixedProvider {
     state: Rc<ProviderState>,
     dex: Vec<u8>,
@@ -71,13 +75,12 @@ pub struct OwnedMixedProvider {
     logical: String,
     dependencies: BTreeMap<String, Vec<u8>>,
     owner: String,
-    methods: Vec<String>,
+    methods: Vec<(String, String)>,
 }
 
 impl OwnedMixedProvider {
-    /// Validate the admitted program's 1..=8 declared same-owner static `(I)I`
-    /// methods. The returned handle observes the same session retained by the
-    /// provider.
+    /// Validate the declared same-owner static primitive native methods and retain
+    /// exact name/descriptor pairs. The handle observes the same native session.
     pub fn from_program(
         program: &ManagedProgram,
         dex: Vec<u8>,
@@ -114,25 +117,29 @@ impl OwnedMixedProvider {
             || program.native_jint.len() > OWNED_STATIC_JINT_MAX_METHODS
         {
             return Err(invalid(
-                "need one to eight declared static native (I)I methods",
+                "need one to eight declared static primitive native methods",
             ));
         }
-        let mut methods: Vec<String> = Vec::with_capacity(program.native_jint.len());
+        let mut methods: Vec<(String, String)> = Vec::with_capacity(program.native_jint.len());
         for id in &program.native_jint {
             let declaration = program
                 .refs
                 .get(*id)
                 .ok_or_else(|| invalid("invalid linked method ID"))?;
-            if declaration.class != program.class || declaration.signature != SINGLE_JINT {
-                return Err(invalid("JNI declaration is not owned by the app Activity"));
+            if declaration.class != program.class
+                || static_primitive_signature(&declaration.signature).is_none()
+            {
+                return Err(invalid(
+                    "JNI declaration is not an owned static primitive method",
+                ));
             }
             if methods
                 .iter()
-                .any(|existing| existing.as_str() == declaration.name.as_str())
+                .any(|(name, _)| name.as_str() == declaration.name.as_str())
             {
                 return Err(invalid("declared native method names must be distinct"));
             }
-            methods.push(declaration.name.clone());
+            methods.push((declaration.name.clone(), declaration.signature.clone()));
         }
         let owner = program.class.clone();
         let state = Rc::new(ProviderState {
@@ -189,7 +196,7 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         let mut parts: Vec<&[u8]> = Vec::with_capacity(1 + self.extra_dex.len());
         parts.push(self.dex.as_slice());
         parts.extend(self.extra_dex.iter().map(Vec::as_slice));
-        let native = OwnedStaticJint::open_catalog_parts(
+        let native = OwnedStaticJint::open_primitive_catalog_parts(
             &parts,
             root_file.as_str(),
             &catalog,
@@ -207,15 +214,21 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         Ok(())
     }
 
-    fn invoke_static_int(&mut self, owner: &str, method: &str, value: i32) -> Result<i32> {
+    fn invoke_static_primitive(
+        &mut self,
+        owner: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[StaticPrimitiveValue],
+    ) -> Result<Option<StaticPrimitiveValue>> {
         if owner != self.owner
             || !self
                 .methods
                 .iter()
-                .any(|admitted| admitted.as_str() == method)
+                .any(|(name, admitted)| name.as_str() == method && admitted.as_str() == descriptor)
         {
             return Err(invalid(format!(
-                "unexpected native call {owner}.{method}; declared owner {} methods {:?}",
+                "unexpected native call {owner}.{method}{descriptor}; declared owner {} methods {:?}",
                 self.owner, self.methods
             )));
         }
@@ -224,10 +237,26 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
             .as_mut()
             .ok_or_else(|| invalid("native call before the declared library was loaded"))?;
         let result = native
-            .call_named(method, value)
-            .map_err(|error| native_error("native static int call", error))?;
+            .call_primitive_named(method, descriptor, args)
+            .map_err(|error| native_error("native static primitive call", error))?;
         self.state.invocations.set(self.state.invocations.get() + 1);
         Ok(result)
+    }
+
+    fn invoke_static_int(&mut self, owner: &str, method: &str, value: i32) -> Result<i32> {
+        let result = self.invoke_static_primitive(
+            owner,
+            method,
+            SINGLE_JINT,
+            &[StaticPrimitiveValue::Int(value)],
+        )?;
+        match result {
+            Some(StaticPrimitiveValue::Int(value)) => Ok(value),
+            Some(StaticPrimitiveValue::Long(_)) | None => Err(ArmrError::new(
+                ErrorKind::Protocol,
+                format!("{SINGLE_JINT} native call did not return an int"),
+            )),
+        }
     }
 }
 

@@ -32,6 +32,9 @@ pub struct NativeInventory {
     pub entries: usize,
     pub size_bytes: usize,
     pub dex_present: bool,
+    pub dex_root_member_count: usize,
+    pub dex_root_plain_bytes: u64,
+    pub dex_root_packed_bytes: u64,
     pub additional_case_resource_names: usize,
     pub dex_only_candidate: bool,
     pub native_count: usize,
@@ -63,6 +66,9 @@ pub fn inspect_native_inventory(path: &Path, list_imports: bool) -> Result<Nativ
         entries: archive.entries,
         size_bytes,
         dex_present: archive.has_dex,
+        dex_root_member_count: 0,
+        dex_root_plain_bytes: 0,
+        dex_root_packed_bytes: 0,
         additional_case_resource_names: additional_resource_spellings,
         dex_only_candidate: archive.kind == ArchiveKind::Apk
             && archive.has_dex
@@ -73,6 +79,14 @@ pub fn inspect_native_inventory(path: &Path, list_imports: bool) -> Result<Nativ
     if archive.kind != ArchiveKind::Apk {
         return Ok(out);
     }
+    for e in &entries {
+        if crate::archive::is_dex_file_name(&e.name) {
+            out.dex_root_member_count += 1;
+            out.dex_root_plain_bytes = out.dex_root_plain_bytes.saturating_add(e.plain);
+            out.dex_root_packed_bytes = out.dex_root_packed_bytes.saturating_add(e.packed);
+        }
+    }
+
     let mut selected = entries
         .iter()
         .filter_map(|e| Some((soname(&e.name)?, e)))
