@@ -24,22 +24,47 @@ pub(super) fn admit(
             "class initializer may only access its own static fields",
         ));
     }
-    if p.verified_root_base(&p.class) == Some(body.owner.as_str()) {
-        // The base body is authorized for its own symbolically named members,
-        // not root aliases or references to a child's storage.
+    if p.family_index(&body.owner).is_some_and(|i| i > 0) {
+        // A base body cannot name descendants or foreign app members through
+        // their symbolic aliases. Own or verified ancestor fields only.
         if matches!(
             f,
             ManagedField::Own { .. } | ManagedField::Inherited { .. } | ManagedField::Static { .. }
-        ) && p.field_symbolic_owners.get(id).map(String::as_str) != Some(body.owner.as_str())
-        {
-            return Err(invalid(
-                "base body must reference its exact symbolic field owner",
-            ));
+        ) {
+            let owner = p
+                .field_symbolic_owners
+                .get(id)
+                .ok_or_else(|| invalid("missing symbolic field owner"))?;
+            if owner != &body.owner && !p.is_ancestor(&body.owner, owner) {
+                return Err(invalid(
+                    "base body must reference its exact symbolic field owner or ancestor",
+                ));
+            }
         }
         if let ManagedField::Static { slot } = f {
-            if p.static_slots.get(slot).map(|s| s.owner.as_str()) != Some(body.owner.as_str()) {
+            let declared = p
+                .static_slots
+                .get(slot)
+                .ok_or_else(|| invalid("invalid static field slot"))?;
+            if declared.owner != body.owner && !p.is_ancestor(&body.owner, &declared.owner) {
                 return Err(invalid(
-                    "base body must access its own declared static field",
+                    "base body must access its own or ancestor declared static field",
+                ));
+            }
+            let caller = p
+                .family_index(&body.owner)
+                .ok_or_else(|| invalid("invalid base Activity class"))?;
+            let symbolic = p
+                .field_symbolic_owners
+                .get(id)
+                .and_then(|owner| p.family_index(owner))
+                .ok_or_else(|| invalid("invalid static symbolic field owner"))?;
+            let declaring = p
+                .family_index(&declared.owner)
+                .ok_or_else(|| invalid("invalid static declaring class"))?;
+            if caller > symbolic || symbolic > declaring {
+                return Err(invalid(
+                    "base body must resolve static field through its own or ancestor declaration",
                 ));
             }
         }
@@ -95,7 +120,7 @@ pub(super) fn admit(
                 let a = body.owner.rsplit_once('/').map(|p| p.0);
                 let b = s.owner.rsplit_once('/').map(|p| p.0);
                 let same_package = a.is_some() && a == b;
-                let root_reads_base = p.verified_root_base(&body.owner) == Some(s.owner.as_str());
+                let root_reads_base = p.is_ancestor(&body.owner, &s.owner);
                 let protected_base_access = root_reads_base && s.access & 0x4 != 0;
                 if s.access & 0x2 != 0
                     || (s.access & 0x1 == 0 && !same_package && !protected_base_access)
@@ -146,13 +171,34 @@ pub(super) fn admit(
         }
         ManagedField::Inherited {
             kind,
-            accessible,
-            base_reference,
+            declaring,
+            access,
             ..
         } => {
-            let base_own =
-                base_reference && p.verified_root_base(&p.class) == Some(body.owner.as_str());
-            if !(base_own || body.owner == p.class && accessible) {
+            let caller = p
+                .family_index(&body.owner)
+                .ok_or_else(|| invalid("inaccessible inherited Activity field"))?;
+            let symbolic = p
+                .field_symbolic_owners
+                .get(id)
+                .and_then(|owner| p.family_index(owner))
+                .ok_or_else(|| invalid("invalid inherited symbolic field owner"))?;
+            let declared = p
+                .family_name(declaring)
+                .ok_or_else(|| invalid("invalid inherited declaring class"))?;
+            let same_package = body
+                .owner
+                .rsplit_once('/')
+                .map(|v| v.0)
+                .is_some_and(|pkg| declared.rsplit_once('/').map(|v| v.0) == Some(pkg));
+            let access_ok = caller == declaring
+                || match access & 7 {
+                    1 => true,
+                    4 => caller < declaring || same_package,
+                    0 => same_package,
+                    _ => false,
+                };
+            if caller > symbolic || symbolic > declaring || !access_ok {
                 return Err(invalid("inaccessible inherited Activity field"));
             }
             let get = match kind {
@@ -193,7 +239,7 @@ pub(super) fn step(
             .get(&code.owner)
             .is_some_and(|init| std::ptr::eq(init, code));
         if in_initializer && code.owner != s.owner {
-            if op >= 0x67 || p.verified_root_base(&code.owner) != Some(s.owner.as_str()) {
+            if op >= 0x67 || !p.is_ancestor(&code.owner, &s.owner) {
                 return Err(invalid(
                     "class initializer may only read verified base static fields",
                 ));

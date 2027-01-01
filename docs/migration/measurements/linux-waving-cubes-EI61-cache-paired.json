@@ -1,0 +1,538 @@
+{
+  "scope": "Same exact staged runtime; unchanged raylib Waving Cubes APK, 3375 cubes, 8s guest budget, offscreen software EGL, LP_NUM_THREADS=2, audio disabled. Not commercial or hardware FPS.",
+  "build_commit": "93bc9d0a2ce686c425d57c9ad55cff35d2444cdf",
+  "archive_sha256": "1a8e46ec9e66e7a249cda9c1dc3265e3bf791917191f56771132c593dfb29e23",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "profile_sha256": "d07bdab2a59e0e41db51752a0d09c4dbc6902009e27c3a614499edfc714d16df",
+  "luajit_sha256": "5168c9cbd4caeb9d6a5220f8db2f9a97feef11d2cad649f10eff4b3dfc0a3981",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "native_host_sha256": "fa01a4e8c1791202540015364d98b1d5f1a3e7cf163fc0a1ff3a0c2d548754f7",
+  "cli_sha256": "075ba98de10e7b2fa3f1313109f38bd8ba6d1c191181b3ada45eeaf9405fef9f",
+  "warmups": [
+    {
+      "label": "warmup-True-0",
+      "ways": 0,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 18,
+      "cpu_seconds": 9.923414999999999,
+      "wall_seconds": 9.469475165000006,
+      "cpu_per_frame": 0.5513008333333332,
+      "first_swap_us": 1290652,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ]
+    },
+    {
+      "label": "warmup-True-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 16,
+      "cpu_seconds": 9.852538,
+      "wall_seconds": 9.211965821000035,
+      "cpu_per_frame": 0.615783625,
+      "first_swap_us": 1133514,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ]
+    },
+    {
+      "label": "warmup-False-0",
+      "ways": 0,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 29,
+      "cpu_seconds": 9.551224000000005,
+      "wall_seconds": 8.721874871000068,
+      "cpu_per_frame": 0.3293525517241381,
+      "first_swap_us": 659992,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ]
+    },
+    {
+      "label": "warmup-False-2",
+      "ways": 2,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 27,
+      "cpu_seconds": 9.722221000000005,
+      "wall_seconds": 8.875863433999939,
+      "cpu_per_frame": 0.3600822592592594,
+      "first_swap_us": 830968,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ]
+    }
+  ],
+  "timing_runs": [
+    {
+      "label": "pair-True-1-0",
+      "ways": 0,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 16,
+      "cpu_seconds": 9.717918999999998,
+      "wall_seconds": 9.015644221999992,
+      "cpu_per_frame": 0.6073699374999999,
+      "first_swap_us": 956660,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 1
+    },
+    {
+      "label": "pair-True-1-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 14,
+      "cpu_seconds": 9.630362000000002,
+      "wall_seconds": 8.802162811000017,
+      "cpu_per_frame": 0.6878830000000001,
+      "first_swap_us": 949781,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 1
+    },
+    {
+      "label": "pair-True-2-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 15,
+      "cpu_seconds": 9.799915000000006,
+      "wall_seconds": 9.127624587000014,
+      "cpu_per_frame": 0.6533276666666671,
+      "first_swap_us": 808659,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 2
+    },
+    {
+      "label": "pair-True-2-0",
+      "ways": 0,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 17,
+      "cpu_seconds": 9.635494999999999,
+      "wall_seconds": 8.981075111999985,
+      "cpu_per_frame": 0.5667938235294117,
+      "first_swap_us": 838508,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 2
+    },
+    {
+      "label": "pair-True-3-0",
+      "ways": 0,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 17,
+      "cpu_seconds": 9.413241999999997,
+      "wall_seconds": 8.763976729000092,
+      "cpu_per_frame": 0.5537201176470586,
+      "first_swap_us": 872859,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 3
+    },
+    {
+      "label": "pair-True-3-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 15,
+      "cpu_seconds": 9.865363000000002,
+      "wall_seconds": 9.088027938999971,
+      "cpu_per_frame": 0.6576908666666668,
+      "first_swap_us": 908066,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 3
+    },
+    {
+      "label": "pair-True-4-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 17,
+      "cpu_seconds": 9.572117000000006,
+      "wall_seconds": 8.91512763500009,
+      "cpu_per_frame": 0.5630657058823533,
+      "first_swap_us": 1022558,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 4
+    },
+    {
+      "label": "pair-True-4-0",
+      "ways": 0,
+      "checked": true,
+      "diagnostic": false,
+      "frames": 18,
+      "cpu_seconds": 9.741061000000002,
+      "wall_seconds": 9.038945399999989,
+      "cpu_per_frame": 0.5411700555555556,
+      "first_swap_us": 992330,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 4
+    },
+    {
+      "label": "pair-False-1-0",
+      "ways": 0,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 26,
+      "cpu_seconds": 9.822040999999999,
+      "wall_seconds": 8.847403525999994,
+      "cpu_per_frame": 0.37777080769230764,
+      "first_swap_us": 629580,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 1
+    },
+    {
+      "label": "pair-False-1-2",
+      "ways": 2,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 31,
+      "cpu_seconds": 9.786581999999996,
+      "wall_seconds": 8.935952985999961,
+      "cpu_per_frame": 0.31569619354838696,
+      "first_swap_us": 635358,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 1
+    },
+    {
+      "label": "pair-False-2-2",
+      "ways": 2,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 30,
+      "cpu_seconds": 9.666928000000013,
+      "wall_seconds": 8.899696417999962,
+      "cpu_per_frame": 0.32223093333333375,
+      "first_swap_us": 628393,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "pair": 2
+    },
+    {
+      "label": "pair-False-2-0",
+      "ways": 0,
+      "checked": false,
+      "diagnostic": false,
+      "frames": 25,
+      "cpu_seconds": 9.58950999999999,
+      "wall_seconds": 8.70285823800009,
+      "cpu_per_frame": 0.3835803999999996,
+      "first_swap_us": 715366,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "actual_cache_ways": [
+        0,
+        0
+      ],
+      "pair": 2
+    }
+  ],
+  "diagnostics": [
+    {
+      "label": "diagnostic-checked-1",
+      "ways": 1,
+      "checked": true,
+      "diagnostic": true,
+      "frames": 18,
+      "cpu_seconds": 9.500133999999974,
+      "wall_seconds": 9.048352452000017,
+      "cpu_per_frame": 0.5277852222222208,
+      "first_swap_us": 847356,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        1,
+        1
+      ],
+      "validation_totals": {
+        "read": {
+          "primary_hits": 33113515,
+          "secondary_hits": 0,
+          "capacity_fills": 6691391,
+          "empty_fills": 2,
+          "stale_fills": 716,
+          "noninstalls": 0,
+          "refused": 0
+        },
+        "write": {
+          "primary_hits": 35301382,
+          "secondary_hits": 0,
+          "capacity_fills": 13131267,
+          "empty_fills": 2,
+          "stale_fills": 708,
+          "noninstalls": 0,
+          "refused": 0
+        }
+      }
+    },
+    {
+      "label": "diagnostic-checked-2",
+      "ways": 2,
+      "checked": true,
+      "diagnostic": true,
+      "frames": 15,
+      "cpu_seconds": 9.793828000000019,
+      "wall_seconds": 9.070414559000028,
+      "cpu_per_frame": 0.652921866666668,
+      "first_swap_us": 945743,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "actual_cache_ways": [
+        2,
+        2
+      ],
+      "validation_totals": {
+        "read": {
+          "primary_hits": 27607874,
+          "secondary_hits": 103761,
+          "capacity_fills": 5471926,
+          "empty_fills": 690,
+          "stale_fills": 716,
+          "noninstalls": 0,
+          "refused": 0
+        },
+        "write": {
+          "primary_hits": 29435720,
+          "secondary_hits": 1190,
+          "capacity_fills": 10941427,
+          "empty_fills": 470,
+          "stale_fills": 708,
+          "noninstalls": 0,
+          "refused": 0
+        }
+      }
+    }
+  ],
+  "medians": {
+    "True": {
+      "0": {
+        "frames": 17.0,
+        "cpu_per_frame": 0.5602569705882352,
+        "first_swap_us": 914759.5
+      },
+      "2": {
+        "frames": 15.0,
+        "cpu_per_frame": 0.6555092666666669,
+        "first_swap_us": 928923.5
+      }
+    },
+    "False": {
+      "0": {
+        "frames": 25.5,
+        "cpu_per_frame": 0.3806756038461536,
+        "first_swap_us": 672473.0
+      },
+      "2": {
+        "frames": 30.5,
+        "cpu_per_frame": 0.31896356344086035,
+        "first_swap_us": 631875.5
+      }
+    }
+  },
+  "paired_comparisons": {
+    "forced_checked": {
+      "pairs": [
+        {
+          "pair": 1,
+          "legacy_frames": 16,
+          "pair_frames": 14,
+          "cpu_per_frame_ratio": 1.1325601705468016
+        },
+        {
+          "pair": 2,
+          "legacy_frames": 17,
+          "pair_frames": 15,
+          "cpu_per_frame_ratio": 1.152672523137975
+        },
+        {
+          "pair": 3,
+          "legacy_frames": 17,
+          "pair_frames": 15,
+          "cpu_per_frame_ratio": 1.1877676929301657
+        },
+        {
+          "pair": 4,
+          "legacy_frames": 18,
+          "pair_frames": 17,
+          "cpu_per_frame_ratio": 1.0404598334701278
+        }
+      ],
+      "candidate_cpu_per_frame_better": 0,
+      "median_paired_cpu_ratio": 1.1426163468423884
+    },
+    "direct_eligible": {
+      "pairs": [
+        {
+          "pair": 1,
+          "legacy_frames": 26,
+          "pair_frames": 31,
+          "cpu_per_frame_ratio": 0.8356818132054287
+        },
+        {
+          "pair": 2,
+          "legacy_frames": 25,
+          "pair_frames": 30,
+          "cpu_per_frame_ratio": 0.8400609972077147
+        }
+      ],
+      "candidate_cpu_per_frame_better": 2,
+      "median_paired_cpu_ratio": 0.8378714052065717
+    }
+  },
+  "validation_per_frame": {
+    "1": {
+      "read": {
+        "primary_hits": 1839639.7222222222,
+        "secondary_hits": 0.0,
+        "capacity_fills": 371743.94444444444,
+        "empty_fills": 0.1111111111111111,
+        "stale_fills": 39.77777777777778,
+        "noninstalls": 0.0,
+        "refused": 0.0
+      },
+      "write": {
+        "primary_hits": 1961187.888888889,
+        "secondary_hits": 0.0,
+        "capacity_fills": 729514.8333333334,
+        "empty_fills": 0.1111111111111111,
+        "stale_fills": 39.333333333333336,
+        "noninstalls": 0.0,
+        "refused": 0.0
+      }
+    },
+    "2": {
+      "read": {
+        "primary_hits": 1840524.9333333333,
+        "secondary_hits": 6917.4,
+        "capacity_fills": 364795.06666666665,
+        "empty_fills": 46.0,
+        "stale_fills": 47.733333333333334,
+        "noninstalls": 0.0,
+        "refused": 0.0
+      },
+      "write": {
+        "primary_hits": 1962381.3333333333,
+        "secondary_hits": 79.33333333333333,
+        "capacity_fills": 729428.4666666667,
+        "empty_fills": 31.333333333333332,
+        "stale_fills": 47.2,
+        "noninstalls": 0.0,
+        "refused": 0.0
+      }
+    }
+  },
+  "decision": "Keep legacy default. Forced checked candidate slower all four pairs; direct-eligible candidate faster in both guard pairs, promising but not a promotion decision with small sample or hardware evidence. Counter modes separate, no commercial FPS claim.",
+  "benchmark_integrity": {
+    "all_attempts_valid": true,
+    "timing_runs": 12,
+    "separate_diagnostics": 2,
+    "excluded_warmups": 4,
+    "same_archive_and_binary": true,
+    "serial_no_go_workers_or_builds": true
+  }
+}

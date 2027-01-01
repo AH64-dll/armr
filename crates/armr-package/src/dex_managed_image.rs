@@ -63,9 +63,9 @@ pub enum ManagedField {
     Inherited {
         slot: usize,
         kind: ManagedFieldKind,
-        accessible: bool,
-        // A base body may access its own exact declaration, not a child alias.
-        base_reference: bool,
+        // Index in the verified family (root=0, immediate base=1).
+        declaring: usize,
+        access: u32,
     },
 }
 fn static_field_modifiers_valid(access: u32) -> bool {
@@ -125,13 +125,13 @@ fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedFiel
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedActivityBase {
-    /// Linked DEX identity of the proven immediate linked accessible base class.
+    /// Linked DEX identity of one proven accessible app superclass.
     pub class: String,
     /// Linked method-reference ID for that base's `()V` constructor.
     pub constructor: usize,
-    /// Linked method-reference ID for the `android.app.Activity.<init>()V`
-    /// call proven to be the base constructor's first instruction.
-    pub activity_constructor: usize,
+    /// Exact immediate parent constructor (next app layer, or platform
+    /// Activity for the terminal layer), proven as first instruction.
+    pub super_constructor: usize,
 }
 pub struct ManagedProgram {
     /// References actually invoked by the selected bounded classes. Library method tables alone do not load resources.
@@ -154,11 +154,11 @@ pub struct ManagedProgram {
     /// Exact primitive-only initializer bodies, not ordinary call targets.
     pub class_initializers: BTreeMap<String, ManagedBody>,
     pub class: String,
-    /// Proven immediate base when the manifest Activity extends one in-APK
-    /// package-owned Activity wrapper; direct Activity subclasses keep None.
-    pub activity_base: Option<ManagedActivityBase>,
-    /// Executable body of the admitted immediate base constructor.
-    pub base_constructor: Option<ManagedBody>,
+    /// Verified app superclass chain, immediate parent to terminal direct
+    /// Activity subclass. Direct root Activity subclasses keep this empty.
+    pub activity_bases: Vec<ManagedActivityBase>,
+    /// Exact executable constructors in the same order as activity_bases.
+    pub base_constructors: Vec<ManagedBody>,
     pub strings: Vec<String>,
     pub types: Vec<String>,
     /// Optional bounded resource table read from the same base APK as the DEX.
@@ -189,13 +189,35 @@ pub struct ManagedProgram {
     pub native_jint_public: BTreeSet<usize>,
 }
 impl ManagedProgram {
-    /// The only modeled in-APK superclass relationship. Do not infer it
-    /// from matching names or apply it to unrelated helper classes.
-    pub fn verified_root_base(&self, owner: &str) -> Option<&str> {
-        if owner != self.class {
-            return None;
+    pub fn family_index(&self, owner: &str) -> Option<usize> {
+        if owner == self.class {
+            Some(0)
+        } else {
+            self.activity_bases
+                .iter()
+                .position(|base| base.class == owner)
+                .map(|i| i + 1)
         }
-        self.activity_base.as_ref().map(|base| base.class.as_str())
+    }
+    pub fn family_name(&self, index: usize) -> Option<&str> {
+        if index == 0 {
+            Some(self.class.as_str())
+        } else {
+            self.activity_bases
+                .get(index - 1)
+                .map(|base| base.class.as_str())
+        }
+    }
+    /// The proven immediate in-APK parent, including intermediate layers.
+    pub fn verified_root_base(&self, owner: &str) -> Option<&str> {
+        self.activity_bases
+            .get(self.family_index(owner)?)
+            .map(|base| base.class.as_str())
+    }
+    pub fn is_ancestor(&self, caller: &str, owner: &str) -> bool {
+        self.family_index(caller)
+            .zip(self.family_index(owner))
+            .is_some_and(|(c, d)| c < d)
     }
 }
 // DEX code_item try_items refer to offsets inside the encoded handler list,
@@ -386,7 +408,12 @@ fn family_instance_helper(method: &DexMethod) -> bool {
                 args.len() <= 4 && args.bytes().all(|b| b == b'I') && matches!(ret, "I" | "V")
             })
 }
-fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
+fn validate_activity_layer_class(
+    child_name: &str,
+    base_name: &str,
+    base: &DexClass,
+    expected_super: &str,
+) -> Result<()> {
     let package = child_name.rsplit_once('/').map(|p| p.0);
     let base_package = base_name.rsplit_once('/').map(|p| p.0);
     let same_package = package.is_some() && package == base_package;
@@ -395,7 +422,7 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         || package.is_none()
         || base_package.is_none()
         || (!same_package && base.access & 0x1 == 0)
-        || base.superclass.as_deref() != Some("android/app/Activity")
+        || base.superclass.as_deref() != Some(expected_super)
         || ["android/", "java/", "javax/", "dalvik/"]
             .iter()
             .any(|p| base_name.starts_with(p))
@@ -404,7 +431,7 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         || !base.interfaces.is_empty()
     {
         return Err(unsupported(
-            "Activity base must be one linked accessible direct Activity class",
+            "Activity base must be a linked accessible Activity family class",
         ));
     }
     let mut ctor = None;
@@ -482,6 +509,10 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
     }
     Ok(())
 }
+#[cfg(test)]
+fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
+    validate_activity_layer_class(child_name, base_name, base, "android/app/Activity")
+}
 fn in_same_package(left: &str, right: &str) -> bool {
     match (left.rsplit_once('/'), right.rsplit_once('/')) {
         (Some((left_package, _)), Some((right_package, _))) => left_package == right_package,
@@ -496,6 +527,63 @@ fn inherited_field_accessible(child_name: &str, base_name: &str, field: &DexFiel
         _ => false,
     }
 }
+fn resolve_family_instance_field(
+    family: &StaticFamily<'_>,
+    owner: &str,
+    field_name: &str,
+    ty: &str,
+) -> Result<ManagedField> {
+    let Some(start) = family.index(owner) else {
+        return Ok(ManagedField::Unsupported);
+    };
+    let mut slot_base = 0usize;
+    for (layer, (_, fields)) in family.layers.iter().enumerate() {
+        let instance_count = fields
+            .iter()
+            .filter(|field| field.access & STATIC == 0)
+            .count();
+        if layer >= start {
+            if let Some((slot, field)) = fields
+                .iter()
+                .filter(|field| field.access & STATIC == 0)
+                .enumerate()
+                .find(|(_, field)| field.name == field_name && field.descriptor == ty)
+            {
+                if layer == 0 {
+                    return Ok(ManagedField::Own {
+                        slot: slot_base + slot,
+                        kind: instance_kind(ty)
+                            .ok_or_else(|| unsupported("unsupported Activity field type"))?,
+                        private: field.access & PRIVATE != 0,
+                        final_field: field.access & 0x10 != 0,
+                    });
+                }
+                return Ok(ManagedField::Inherited {
+                    slot: slot_base + slot,
+                    kind: inherited_instance_kind(ty)
+                        .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
+                    declaring: layer,
+                    access: field.access,
+                });
+            }
+            // An exact declaration with opposite staticness still shadows
+            // ancestors. Never select a different declaration by opcode.
+            if fields
+                .iter()
+                .any(|f| f.name == field_name && f.descriptor == ty)
+            {
+                return Err(bad(
+                    "referenced Activity field has no exact declared instance member",
+                ));
+            }
+        }
+        slot_base += instance_count;
+    }
+    Err(bad(
+        "referenced Activity field has no exact declared member",
+    ))
+}
+#[cfg(test)]
 fn resolve_instance_field(
     root_name: &str,
     root_fields: &[DexField],
@@ -504,73 +592,9 @@ fn resolve_instance_field(
     field_name: &str,
     ty: &str,
 ) -> Result<ManagedField> {
-    let root_instance_slots = root_fields
-        .iter()
-        .filter(|field| field.access & STATIC == 0)
-        .count();
-    if owner == root_name {
-        if let Some((slot, field)) = root_fields
-            .iter()
-            .filter(|field| field.access & STATIC == 0)
-            .enumerate()
-            .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
-        {
-            return Ok(ManagedField::Own {
-                slot,
-                kind: instance_kind(ty)
-                    .ok_or_else(|| unsupported("unsupported Activity field type"))?,
-                private: field.access & PRIVATE != 0,
-                final_field: field.access & 0x10 != 0,
-            });
-        }
-        // An exact root declaration shadows the base even when the field
-        // kind does not match the instruction that will use it.
-        if root_fields
-            .iter()
-            .any(|field| field.name == field_name && field.descriptor == ty)
-        {
-            return Err(bad(
-                "referenced Activity field has no exact declared member",
-            ));
-        }
-        let Some((base_name, base_fields)) = base else {
-            return Err(bad(
-                "referenced Activity field has no exact declared member",
-            ));
-        };
-        let (base_slot, field) = base_fields
-            .iter()
-            .filter(|field| field.access & STATIC == 0)
-            .enumerate()
-            .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
-            .ok_or_else(|| bad("referenced Activity field has no exact declared member"))?;
-        return Ok(ManagedField::Inherited {
-            slot: root_instance_slots + base_slot,
-            kind: inherited_instance_kind(&field.descriptor)
-                .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
-            accessible: inherited_field_accessible(root_name, base_name, field),
-            base_reference: false,
-        });
-    }
-    let Some((base_name, base_fields)) = base else {
-        return Ok(ManagedField::Unsupported);
-    };
-    if owner != base_name {
-        return Ok(ManagedField::Unsupported);
-    }
-    let (base_slot, field) = base_fields
-        .iter()
-        .filter(|field| field.access & STATIC == 0)
-        .enumerate()
-        .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
-        .ok_or_else(|| bad("referenced Activity base field has no exact declared member"))?;
-    Ok(ManagedField::Inherited {
-        slot: root_instance_slots + base_slot,
-        kind: inherited_instance_kind(&field.descriptor)
-            .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
-        accessible: inherited_field_accessible(root_name, base_name, field),
-        base_reference: true,
-    })
+    let mut layers = vec![(root_name, root_fields)];
+    layers.extend(base);
+    resolve_family_instance_field(&StaticFamily { layers }, owner, field_name, ty)
 }
 fn declared_static_slot(
     meta: &DexMetadata,
@@ -599,13 +623,21 @@ fn declared_static_slot(
     })?;
     Ok(Some((base + ordinal, kind)))
 }
-// One proven immediate Activity family; not a general class loader.
+// Proven ordered family only, never an arbitrary Java class loader.
 struct StaticFamily<'a> {
-    root_name: &'a str,
-    root_fields: &'a [DexField],
-    base: Option<(&'a str, &'a [DexField])>,
+    layers: Vec<(&'a str, &'a [DexField])>,
 }
-// Returns (actual declaring owner, static slot, field kind).
+impl StaticFamily<'_> {
+    fn index(&self, name: &str) -> Option<usize> {
+        self.layers.iter().position(|(owner, _)| *owner == name)
+    }
+    fn is_ancestor(&self, caller: &str, owner: &str) -> bool {
+        self.index(caller)
+            .zip(self.index(owner))
+            .is_some_and(|(c, d)| c < d)
+    }
+}
+// Returns exact declaring owner, static slot and field kind.
 fn resolve_static_field(
     meta: &DexMetadata,
     static_slot_base: &BTreeMap<String, usize>,
@@ -614,29 +646,27 @@ fn resolve_static_field(
     field_name: &str,
     ty: &str,
 ) -> Result<Option<(String, usize, ManagedFieldKind)>> {
-    if let Some((slot, kind)) = declared_static_slot(meta, static_slot_base, owner, field_name, ty)?
-    {
-        return Ok(Some((owner.to_owned(), slot, kind)));
-    }
-    // Only a root symbolic owner may fall back to the verified base, and
-    // any exact root declaration (including instance) blocks that fallback.
-    if owner != family.root_name
-        || family
-            .root_fields
-            .iter()
-            .any(|field| field.name == field_name && field.descriptor == ty)
-    {
+    if let Some(start) = family.index(owner) {
+        for (layer, fields) in family.layers.iter().skip(start) {
+            if let Some((slot, kind)) =
+                declared_static_slot(meta, static_slot_base, layer, field_name, ty)?
+            {
+                return Ok(Some(((*layer).to_owned(), slot, kind)));
+            }
+            if fields
+                .iter()
+                .any(|f| f.name == field_name && f.descriptor == ty)
+            {
+                return Ok(None);
+            }
+        }
         return Ok(None);
     }
-    let Some((base_name, _)) = family.base else {
-        return Ok(None);
-    };
-    let Some((slot, kind)) =
-        declared_static_slot(meta, static_slot_base, base_name, field_name, ty)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some((base_name.to_owned(), slot, kind)))
+    // A stateless utility owns only its exact declared static fields.
+    Ok(
+        declared_static_slot(meta, static_slot_base, owner, field_name, ty)?
+            .map(|(slot, kind)| (owner.to_owned(), slot, kind)),
+    )
 }
 fn combined_instance_slots(root: usize, base: usize) -> Result<usize> {
     let total = root
@@ -654,8 +684,9 @@ fn direct_constructor_receiver(w: u16, third: u16) -> Option<u16> {
         _ => None,
     }
 }
-fn validate_activity_base_constructor(
+fn validate_activity_layer_constructor(
     base_name: &str,
+    expected_super: &str,
     body: &ManagedBody,
     refs: &[ManagedRef],
 ) -> Result<usize> {
@@ -685,12 +716,9 @@ fn validate_activity_base_constructor(
     let target = refs
         .get(id)
         .ok_or_else(|| bad("Activity base constructor has an invalid method reference"))?;
-    if target.class != "android/app/Activity"
-        || target.name != "<init>"
-        || target.signature != "()V"
-    {
+    if target.class != expected_super || target.name != "<init>" || target.signature != "()V" {
         return Err(unsupported(
-            "Activity base constructor must call android.app.Activity.<init>()V",
+            "Activity base constructor must call its exact immediate parent constructor",
         ));
     }
     // Only straight-line primitive operations on the same Activity are
@@ -714,6 +742,14 @@ fn validate_activity_base_constructor(
         at += width;
     }
     Ok(id)
+}
+#[cfg(test)]
+fn validate_activity_base_constructor(
+    base_name: &str,
+    body: &ManagedBody,
+    refs: &[ManagedRef],
+) -> Result<usize> {
+    validate_activity_layer_constructor(base_name, "android/app/Activity", body, refs)
 }
 fn validate_activity_child_constructor(
     body: &ManagedBody,
@@ -761,7 +797,7 @@ fn validate_activity_child_constructor(
                     ));
                 }
                 calls += 1;
-            } else if id == base.activity_constructor {
+            } else if id == base.super_constructor {
                 return Err(unsupported(
                     "Activity constructor must use the proven Activity base, not Activity.<init> directly",
                 ));
@@ -863,32 +899,38 @@ fn validate_class_initializer(
                     "class initializer static field opcode does not match its declaration",
                 ));
             }
+            // A family initializer may name its own class or an ancestor,
+            // never a descendant's alias or a foreign class. A utility
+            // initializer remains own-declarations only.
+            if field_owner != owner && !family.is_ancestor(owner, field_owner) {
+                return Err(unsupported(
+                    "class initializer may access only its own static fields or an ancestor symbol",
+                ));
+            }
             if actual_owner != owner {
-                let Some((base_name, base_fields)) = family.base else {
-                    return Err(unsupported(
-                        "class initializer may access only its own static fields",
-                    ));
-                };
-                if owner != family.root_name || actual_owner != base_name {
+                if !family.is_ancestor(owner, &actual_owner) {
                     return Err(unsupported(
                         "class initializer may access only its own static fields",
                     ));
                 }
-                let Some(base_field) = base_fields.iter().find(|field| {
-                    field.access & STATIC != 0
-                        && field.name == *field_name
-                        && field.descriptor == *ty
-                }) else {
-                    return Err(unsupported(
-                        "class initializer field has no exact static declaration",
-                    ));
-                };
                 if op != get {
                     return Err(unsupported(
                         "class initializer may only read a verified base static field",
                     ));
                 }
-                if !inherited_field_accessible(family.root_name, base_name, base_field) {
+                let ancestor = meta
+                    .class(&actual_owner)
+                    .ok_or_else(|| bad("initializer field owner missing"))?;
+                let field = ancestor
+                    .fields
+                    .iter()
+                    .find(|f| {
+                        f.access & STATIC != 0 && f.name == *field_name && f.descriptor == *ty
+                    })
+                    .ok_or_else(|| {
+                        bad("class initializer field has no exact static declaration")
+                    })?;
+                if !inherited_field_accessible(owner, &actual_owner, field) {
                     return Err(unsupported(
                         "class initializer cannot access an inaccessible base static field",
                     ));
@@ -1059,81 +1101,99 @@ fn managed_program_parts_inner(
             insns: unit.relocate(codes)?,
         })
     };
-    let (activity_base, base_constructor) = match class.superclass.as_deref() {
-        Some("android/app/Activity") => (None, None),
-        Some(base_name) => {
-            let base = meta.class(base_name).ok_or_else(|| {
-                unsupported(
-                    "managed Activity must extend android.app.Activity or one linked accessible Activity base",
-                )
-            })?;
-            validate_activity_base_class(name, base_name, base)?;
-            let base_ctor = base.methods.iter()
-                .find(|m| m.name == "<init>" && m.descriptor == "()V")
-                .ok_or_else(|| unsupported("Activity base must have one accessible concrete ()V constructor"))?;
-            let base_body = body(base_name, base_ctor, 1)?;
-            let activity_constructor =
-                validate_activity_base_constructor(base_name, &base_body, &refs)?;
-            let constructor = refs
-                .iter()
-                .position(|r| r.class == base_name && r.name == "<init>" && r.signature == "()V")
-                .ok_or_else(|| bad("Activity base constructor missing from linked method table"))?;
-            let info = ManagedActivityBase {
-                class: base_name.to_owned(),
-                constructor,
-                activity_constructor,
-            };
-            let child_ctor = body(name, ctor, 1)?;
-            validate_activity_child_constructor(&child_ctor, &info)?;
-            (Some(info), Some(base_body))
+    let mut activity_bases = Vec::new();
+    let mut base_constructors = Vec::new();
+    let mut family_classes = vec![class];
+    let mut child = name;
+    let mut superclass = class
+        .superclass
+        .as_deref()
+        .ok_or_else(|| unsupported("manifest Activity lacks a superclass"))?;
+    let mut seen = BTreeSet::from([name]);
+    while superclass != "android/app/Activity" {
+        if seen.len() >= 8 || !seen.insert(superclass) {
+            return Err(unsupported(
+                "Activity family exceeds existing class budget or has a cycle",
+            ));
         }
-        None => return Err(unsupported(
-            "managed Activity must extend android.app.Activity or one linked accessible Activity base",
-        )),
-    };
-    if let Some(base) = &activity_base {
-        let bc = meta
-            .class(&base.class)
-            .ok_or_else(|| bad("Activity base definition missing"))?;
-        for parent in bc
+        let base = meta.class(superclass).ok_or_else(|| unsupported(
+            "managed Activity must end at android.app.Activity through linked accessible Activity bases"))?;
+        let next = base
+            .superclass
+            .as_deref()
+            .ok_or_else(|| unsupported("Activity base lacks its parent"))?;
+        validate_activity_layer_class(child, superclass, base, next)?;
+        let ctor = base
             .methods
             .iter()
-            .filter(|m| family_instance_helper(m) && m.access & PRIVATE == 0)
-        {
-            if let Some(child) = class
+            .find(|m| m.name == "<init>" && m.descriptor == "()V")
+            .ok_or_else(|| {
+                unsupported("Activity base must have one accessible concrete ()V constructor")
+            })?;
+        let base_body = body(superclass, ctor, 1)?;
+        let super_constructor =
+            validate_activity_layer_constructor(superclass, next, &base_body, &refs)?;
+        let constructor = refs
+            .iter()
+            .position(|r| r.class == superclass && r.name == "<init>" && r.signature == "()V")
+            .ok_or_else(|| bad("Activity base constructor missing from linked method table"))?;
+        activity_bases.push(ManagedActivityBase {
+            class: superclass.to_owned(),
+            constructor,
+            super_constructor,
+        });
+        base_constructors.push(base_body);
+        family_classes.push(base);
+        child = superclass;
+        superclass = next;
+    }
+    if let Some(base) = activity_bases.first() {
+        validate_activity_child_constructor(&body(name, ctor, 1)?, base)?;
+    }
+    // Every descendant declaration must be a valid override of any visible
+    // admitted virtual ancestor. Private ancestor helpers are not inherited.
+    for (i, child) in family_classes.iter().enumerate() {
+        for parent in family_classes.iter().skip(i + 1) {
+            for ancestor in parent
                 .methods
                 .iter()
-                .find(|m| m.name == parent.name && m.descriptor == parent.descriptor)
+                .filter(|m| family_instance_helper(m) && m.access & PRIVATE == 0)
             {
-                if !family_instance_helper(child)
-                    || child.access & PRIVATE != 0
-                    || parent.access & 0x10 != 0
-                    || (parent.access & 1 != 0 && child.access & 1 == 0)
+                if let Some(m) = child
+                    .methods
+                    .iter()
+                    .find(|m| m.name == ancestor.name && m.descriptor == ancestor.descriptor)
                 {
-                    return Err(unsupported(
-                        "invalid Activity helper override or visibility",
-                    ));
+                    if !family_instance_helper(m)
+                        || m.access & PRIVATE != 0
+                        || ancestor.access & 0x10 != 0
+                        || (ancestor.access & 1 != 0 && m.access & 1 == 0)
+                    {
+                        return Err(unsupported(
+                            "invalid Activity helper override or visibility",
+                        ));
+                    }
                 }
             }
         }
     }
-    let base_fields = activity_base
-        .as_ref()
-        .map(|base| {
-            meta.class(&base.class)
-                .map(|base_class| (base.class.as_str(), base_class.fields.as_slice()))
-                .ok_or_else(|| bad("Activity base definition missing"))
-        })
-        .transpose()?;
-    let combined_slots = combined_instance_slots(
-        root_instance_slots,
-        base_fields.map_or(0, |(_, fields)| {
-            fields
-                .iter()
-                .filter(|field| field.access & STATIC == 0)
-                .count()
-        }),
-    )?;
+    let family = StaticFamily {
+        layers: family_classes
+            .iter()
+            .map(|c| (c.name.as_str(), c.fields.as_slice()))
+            .collect(),
+    };
+    let combined_slots =
+        family
+            .layers
+            .iter()
+            .skip(1)
+            .try_fold(root_instance_slots, |total, (_, fields)| {
+                combined_instance_slots(
+                    total,
+                    fields.iter().filter(|f| f.access & STATIC == 0).count(),
+                )
+            })?;
 
     // Follow actual instruction boundaries from the manifest Activity. Code in
     // unused classes is never initialized, decoded or sent to the interpreter.
@@ -1143,9 +1203,7 @@ fn managed_program_parts_inner(
     let mut native_jint = BTreeSet::new();
     let mut native_jint_public = BTreeSet::new();
     let mut pending = VecDeque::from([name]);
-    if let Some(base) = &activity_base {
-        pending.push_back(base.class.as_str());
-    }
+    pending.extend(activity_bases.iter().map(|base| base.class.as_str()));
     let mut decoded = 0usize;
     while let Some(owner) = pending.pop_front() {
         if !active.insert(owner) {
@@ -1211,14 +1269,16 @@ fn managed_program_parts_inner(
                             "direct class initializer invocation is unsupported",
                         ));
                     }
-                    if activity_base
-                        .as_ref()
-                        .is_some_and(|base| base.constructor == id)
-                        && !(owner == name && std::ptr::eq(m, ctor))
+                    if let Some(index) = activity_bases
+                        .iter()
+                        .position(|base| base.constructor == id)
                     {
-                        return Err(unsupported(
-                            "only the Activity constructor may invoke its proven Activity base constructor",
-                        ));
+                        if family.index(owner) != Some(index)
+                            || m.name != "<init>"
+                            || m.descriptor != "()V"
+                        {
+                            return Err(unsupported("only the exact child Activity constructor may invoke its proven immediate base constructor"));
+                        }
                     }
                     calls.insert(id);
                     if let Some(target) = meta.class(&r.class) {
@@ -1251,10 +1311,7 @@ fn managed_program_parts_inner(
         .classes()
         .filter(|owner| owner.name != name && active.contains(owner.name.as_str()))
     {
-        if activity_base
-            .as_ref()
-            .is_some_and(|base| base.class == owner.name)
-        {
+        if activity_bases.iter().any(|base| base.class == owner.name) {
             continue;
         }
         if package.is_none()
@@ -1282,17 +1339,13 @@ fn managed_program_parts_inner(
         }
     }
     let mut static_owners = vec![name];
-    if let Some(base) = &activity_base {
-        static_owners.push(base.class.as_str());
-    }
+    static_owners.extend(activity_bases.iter().map(|base| base.class.as_str()));
     static_owners.extend(
         meta.classes()
             .filter(|owner| {
                 owner.name.as_str() != name
                     && active.contains(owner.name.as_str())
-                    && activity_base
-                        .as_ref()
-                        .is_none_or(|base| base.class != owner.name)
+                    && !activity_bases.iter().any(|base| base.class == owner.name)
             })
             .map(|owner| owner.name.as_str()),
     );
@@ -1331,11 +1384,6 @@ fn managed_program_parts_inner(
             });
         }
     }
-    let family = StaticFamily {
-        root_name: name,
-        root_fields: &class.fields,
-        base: base_fields,
-    };
     let fields = field_refs
         .iter()
         .map(|(owner, field_name, ty)| {
@@ -1347,7 +1395,7 @@ fn managed_program_parts_inner(
             {
                 return Ok(ManagedField::Static { slot });
             }
-            resolve_instance_field(name, &class.fields, base_fields, owner, field_name, ty)
+            resolve_family_instance_field(&family, owner, field_name, ty)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -1365,9 +1413,9 @@ fn managed_program_parts_inner(
         {
             continue;
         }
-        if activity_base
-            .as_ref()
-            .is_some_and(|base| owner == base.class && m.name == "<init>" && m.descriptor == "()V")
+        if activity_bases
+            .iter()
+            .any(|base| owner == base.class && m.name == "<init>" && m.descriptor == "()V")
         {
             continue;
         }
@@ -1427,12 +1475,9 @@ fn managed_program_parts_inner(
             continue;
         }
         let instance = !m.is_static();
-        let in_activity_family = owner == name
-            || activity_base
-                .as_ref()
-                .is_some_and(|base| owner == base.class);
+        let in_activity_family = family.index(owner).is_some();
         let family_helper =
-            activity_base.is_some() && in_activity_family && family_instance_helper(m);
+            !activity_bases.is_empty() && in_activity_family && family_instance_helper(m);
         if (instance && !(family_helper || (owner == name && m.access & PRIVATE != 0)))
             || m.name.starts_with('<')
             || m.access & (NATIVE | ABSTRACT | CONSTRUCTOR | 0x20 | 0x20000) != 0
@@ -1493,8 +1538,8 @@ fn managed_program_parts_inner(
             .map(|(owner, _, _)| owner.clone())
             .collect(),
         class: name.to_owned(),
-        activity_base,
-        base_constructor,
+        activity_bases,
+        base_constructors,
         helpers,
         helper_access,
         native_jint,
@@ -1919,16 +1964,15 @@ mod activity_base_tests {
         meta.classes.insert(base.name.clone(), base.clone());
         let map = BTreeMap::from([(root_name.to_owned(), 0), (base.name.clone(), 1)]);
         let family = StaticFamily {
-            root_name,
-            root_fields: &root_fields,
-            base: Some((&base.name, &base.fields)),
+            layers: vec![(root_name, &root_fields), (&base.name, &base.fields)],
         };
+        let legacy_base = Some((base.name.as_str(), base.fields.as_slice()));
         let slot = |owner, field, ty| {
             resolve_static_field(&meta, &map, &family, owner, field, ty).unwrap()
         };
         assert_eq!(slot(root_name, "x", "I"), None); // exact root instance shadows base static
         assert!(matches!(
-            resolve_instance_field(root_name, &root_fields, family.base, root_name, "x", "I")
+            resolve_instance_field(root_name, &root_fields, legacy_base, root_name, "x", "I")
                 .unwrap(),
             ManagedField::Own { slot: 0, .. }
         ));
@@ -1941,20 +1985,21 @@ mod activity_base_tests {
             Some((root_name.into(), 0, ManagedFieldKind::Int))
         );
         assert!(
-            resolve_instance_field(root_name, &root_fields, family.base, root_name, "w", "I")
+            resolve_instance_field(root_name, &root_fields, legacy_base, root_name, "w", "I")
                 .is_err()
         );
         assert!(matches!(
-            resolve_instance_field(root_name, &root_fields, family.base, &base.name, "w", "I")
+            resolve_instance_field(root_name, &root_fields, legacy_base, &base.name, "w", "I")
                 .unwrap(),
             ManagedField::Inherited {
                 slot: 1,
-                accessible: true,
+                declaring: 1,
+                access: 0x4,
                 ..
             }
         ));
         assert!(
-            resolve_instance_field(root_name, &root_fields, family.base, &base.name, "x", "I")
+            resolve_instance_field(root_name, &root_fields, legacy_base, &base.name, "x", "I")
                 .is_err()
         );
     }
@@ -1965,18 +2010,19 @@ mod activity_base_tests {
             field: ManagedField,
             expected_slot: usize,
             expected_kind: ManagedFieldKind,
-            expected_accessible: bool,
+            expected_access: u32,
         ) {
             match field {
                 ManagedField::Inherited {
                     slot,
                     kind,
-                    accessible,
-                    ..
+                    declaring,
+                    access,
                 } => {
                     assert_eq!(slot, expected_slot);
                     assert_eq!(kind, expected_kind);
-                    assert_eq!(accessible, expected_accessible);
+                    assert_eq!(declaring, 1);
+                    assert_eq!(access, expected_access);
                 }
                 other => panic!("expected inherited field, got {other:?}"),
             }
@@ -2061,7 +2107,7 @@ mod activity_base_tests {
                 .unwrap(),
             root_fields.len() + 1,
             ManagedFieldKind::Long,
-            true,
+            0x1,
         );
         // An explicit base owner always resolves the base member, even when root shadows it.
         assert_inherited(
@@ -2069,35 +2115,35 @@ mod activity_base_tests {
                 .unwrap(),
             root_fields.len(),
             ManagedFieldKind::Int,
-            true,
+            0x1,
         );
         assert_inherited(
             resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "count", "J")
                 .unwrap(),
             root_fields.len() + 2,
             ManagedFieldKind::Long,
-            true,
+            0x4,
         );
         assert_inherited(
             resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "hidden", "I")
                 .unwrap(),
             root_fields.len() + 3,
             ManagedFieldKind::Int,
-            false,
+            PRIVATE,
         );
         assert_inherited(
             resolve_instance_field("demo/Main", &root_fields, base, "demo/Main", "local", "S")
                 .unwrap(),
             root_fields.len() + 4,
             ManagedFieldKind::Short,
-            true,
+            0,
         );
         assert_inherited(
             resolve_instance_field("other/Main", &root_fields, base, "other/Main", "local", "S")
                 .unwrap(),
             root_fields.len() + 4,
             ManagedFieldKind::Short,
-            false,
+            0,
         );
 
         assert!(resolve_instance_field(
@@ -2174,7 +2220,7 @@ mod activity_base_tests {
         let base = ManagedActivityBase {
             class: "demo/Base".to_owned(),
             constructor: 1,
-            activity_constructor: 0,
+            super_constructor: 0,
         };
         let valid = ctor_body("demo/Main", 2, vec![0x1070, 1, 1, 0x000e]);
         assert!(validate_activity_child_constructor(&valid, &base).is_ok());
