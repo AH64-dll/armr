@@ -92,6 +92,7 @@ pub(crate) struct Jni {
     assets: assets::Binding,
     env_mapping: armr_memory::MappingKey,
     pub(crate) calls: u64,
+    owned_instance_scope: bool,
 }
 fn fault() -> Fault {
     Fault::Service("JNI contract or unsupported slot")
@@ -144,6 +145,7 @@ impl Jni {
             assets: assets::Binding::default(),
             env_mapping: m.mapping_key(ENV, 8).map_err(|_| Fault::Memory)?,
             calls: 0,
+            owned_instance_scope: false,
         })
     }
     pub(crate) fn activity(&mut self) -> Result<u64, Fault> {
@@ -194,6 +196,49 @@ impl Jni {
         }
         Ok(local.raw())
     }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn begin_owned_instance(&mut self) -> Result<(), Fault> {
+        self.begin()?;
+        self.owned_instance_scope = true;
+        Ok(())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn owned_instance_identity(
+        &mut self,
+        owner: &str,
+    ) -> Result<armr_jni::vm::OwnedInstanceIdentity, Fault> {
+        self.vm.register_class(owner).map_err(|_| fault())?;
+        self.vm
+            .owned_instance_identity(self.t, self.e, owner)
+            .map_err(|_| fault())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn localize_owned_instance(
+        &mut self,
+        identity: &armr_jni::vm::OwnedInstanceIdentity,
+        owner: &str,
+    ) -> Result<u64, Fault> {
+        self.vm
+            .localize_owned_instance(self.t, self.e, identity, owner)
+            .map(Ref::raw)
+            .map_err(|_| fault())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn owned_instance_matches(
+        &self,
+        raw: u64,
+        identity: &armr_jni::vm::OwnedInstanceIdentity,
+        owner: &str,
+    ) -> Result<bool, Fault> {
+        self.vm
+            .current_native_identity_matches(self.t, self.e, Ref::from_raw(raw), identity, owner)
+            .map_err(|_| Fault::Service("invalid or non-current JNI instance return reference"))
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn end_owned_instance(&mut self) -> Result<(), Fault> {
+        self.owned_instance_scope = false;
+        self.end()
+    }
     pub(crate) fn begin(&mut self) -> Result<(), Fault> {
         self.vm.begin_native(self.t, self.e).map_err(|_| fault())
     }
@@ -222,6 +267,11 @@ impl Jni {
     ) -> Result<(), Fault> {
         let mut m = Mem(mem);
         if n == u32::from(JVM_TRAP) {
+            if self.owned_instance_scope {
+                return Err(Fault::Service(
+                    "JavaVM dispatch unavailable in owned instance JNI scope",
+                ));
+            }
             let slot = self.inv.slot(JVM_TRAP, r.pc, r.x[0]).map_err(|_| fault())?;
             r.x[0] = self
                 .inv
@@ -239,6 +289,15 @@ impl Jni {
                 .table
                 .resume_slot(TRAP, r.pc, r.x[0], self.t, self.e)
                 .map_err(|_| fault())?;
+            // Scoped ordinary identities do not expose fields, global refs,
+            // native registrations, host factories, or a JavaVM handle.
+            if self.owned_instance_scope
+                && !matches!(slot, 4 | 15 | 17 | 19 | 20 | 23 | 24 | 25 | 31 | 32 | 228)
+            {
+                return Err(Fault::Service(
+                    "unsupported JNI slot in owned instance scope",
+                ));
+            }
             if slot == 219 {
                 if r.x[1] == 0 || r.x[1] & 7 != 0 || !m.write(r.x[1], &VM.to_le_bytes()) {
                     return Err(Fault::Service("invalid GetJavaVM output"));

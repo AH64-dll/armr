@@ -53,7 +53,7 @@ fn run() -> armr_types::Result<()> {
         println!("guest_log tag={tag:?} message={message:?}");
     }
     println!(
-        "ARMR_OWNED_MIXED_RUN observed package={:?} logical={:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={}",
+        "ARMR_OWNED_MIXED_RUN observed package={:?} logical={:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={} instance_jni_calls={}",
         observed.manifest_package,
         observed.logical_name,
         observed.run.steps,
@@ -61,7 +61,7 @@ fn run() -> armr_types::Result<()> {
         observed.native_calls,
         observed.load_requests_ok,
         observed.sessions_opened,
-        observed.run.logs.len()
+        observed.run.logs.len(), observed.instance_jni_calls
     );
     Ok(())
 }

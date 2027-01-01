@@ -712,6 +712,11 @@ impl OwnedStaticJint {
     }
 }
 
+#[cfg(feature = "owned-mixed-activity")]
+mod instance_jni;
+#[cfg(feature = "owned-mixed-activity")]
+pub use instance_jni::OwnedInstanceJni;
+
 pub fn call_owned_static_jint(
     dex: &[u8],
     elf: &[u8],

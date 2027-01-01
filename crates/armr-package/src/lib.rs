@@ -58,11 +58,12 @@ pub use resources::{
 mod dex_metadata;
 #[cfg(feature = "import-apk")]
 pub use dex_metadata::{
-    managed_class_initializer_opcode, managed_program_parts_with_native_jint, parse_dex_metadata,
+    exact_owned_instance_native, managed_class_initializer_opcode,
+    managed_program_parts_with_native_jint, owned_instance_signature, parse_dex_metadata,
     verify_managed_object_constructor, DexClass, DexField, DexMetadata, DexMethod,
     ManagedActivityBase, ManagedBody, ManagedField, ManagedFieldKind, ManagedObjectClass,
-    ManagedObjectMethod, ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
-    DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
+    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef,
+    ManagedStaticSlot, DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
 };
 
 #[cfg(feature = "import-apk")]
@@ -74,9 +75,9 @@ pub use managed_opcodes::{managed_instruction_width, managed_item_span};
 mod managed_apk;
 #[cfg(feature = "import-apk")]
 pub use managed_apk::{
-    owned_managed_activity, owned_managed_activity_for_package,
-    owned_mixed_activity_auto_for_package, owned_mixed_activity_for_package,
-    owned_static_jint_export, owned_static_jint_export_addresses,
+    owned_instance_catalog_export_addresses, owned_managed_activity,
+    owned_managed_activity_for_package, owned_mixed_activity_auto_for_package,
+    owned_mixed_activity_for_package, owned_static_jint_export, owned_static_jint_export_addresses,
     owned_static_jint_graph_export_addresses, owned_static_primitive_catalog_export_addresses,
     owned_static_primitive_catalog_graph_export_addresses, owned_static_primitive_export_addresses,
     owned_static_primitive_graph_export_addresses,

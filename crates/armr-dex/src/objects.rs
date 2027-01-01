@@ -251,18 +251,18 @@ fn type_descriptor(p: &ManagedProgram, ty: T, target: &mut String) -> Result<()>
 }
 pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
     if p.app_objects.is_empty() {
-        if !p.object_methods.is_empty() {
+        if !p.object_methods.is_empty() || !p.native_objects.is_empty() {
             return Err(invalid("ordinary object method without object class"));
         }
         return Ok(());
     }
-    if allow_jint
+    if allow_jint == p.native_objects.is_empty()
         || !p.activity_bases.is_empty()
         || !p.native_jint.is_empty()
         || p.app_objects.len() > 7
     {
         return Err(invalid(
-            "ordinary app objects are only admitted in direct managed-only Activity",
+            "ordinary objects require the exact direct managed or instance-native provider route",
         ));
     }
     let mut names = std::collections::BTreeSet::new();
@@ -326,7 +326,66 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             armr_package::verify_managed_object_constructor(&m.body, &p.refs)?;
         }
     }
+    if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(invalid("ordinary native binding count exceeded"));
+    }
+    let mut pairs = std::collections::BTreeSet::new();
+    for (&id, m) in &p.native_objects {
+        let class = p
+            .app_objects
+            .get(m.class)
+            .ok_or_else(|| invalid("native object owner metadata"))?;
+        let r = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("native object method identity"))?;
+        if r.class != class.owner
+            || armr_package::owned_instance_signature(&r.class, &r.signature) != Some(m.returns_ref)
+            || m.access & 0x100 == 0
+            || m.access & !(0x100 | 0x7 | 0x10 | 0x1000) != 0
+            || (m.access & 7).count_ones() > 1
+            || r.name.is_empty()
+            || r.name.starts_with('<')
+            || !pairs.insert((&r.class, &r.name))
+            || p.helpers.contains_key(&id)
+            || p.object_methods.contains_key(&id)
+        {
+            return Err(invalid(
+                "inconsistent exact ordinary native method metadata",
+            ));
+        }
+    }
     Ok(())
+}
+pub(super) fn admit_native_call<'a>(
+    p: &'a ManagedProgram,
+    caller: &str,
+    op: u8,
+    id: usize,
+    count: usize,
+) -> Result<&'a armr_package::ManagedObjectNativeMethod> {
+    let m = p
+        .native_objects
+        .get(&id)
+        .ok_or_else(|| invalid("missing native instance declaration"))?;
+    let r = p
+        .refs
+        .get(id)
+        .ok_or_else(|| invalid("missing native instance reference"))?;
+    let c = p
+        .app_objects
+        .get(m.class)
+        .ok_or_else(|| invalid("missing native instance owner"))?;
+    if r.class != c.owner
+        || count != 3
+        || op != if m.access & 2 != 0 { 0x70 } else { 0x6e }
+        || !accessible(caller, &c.owner, m.access)
+    {
+        return Err(invalid(
+            "native instance invocation requires exact owner, opcode, access and count",
+        ));
+    }
+    Ok(m)
 }
 
 pub(super) fn admit_call<'a>(

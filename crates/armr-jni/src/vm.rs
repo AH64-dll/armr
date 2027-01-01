@@ -106,6 +106,7 @@ pub(crate) fn fresh() -> Result<u64, Error> {
 enum Object {
     Class(String),
     Instance(String),
+    OwnedInstance(String),
     Text(RetainedText),
     Throwable {
         class: String,
@@ -119,7 +120,7 @@ impl Object {
     fn java_type(&self) -> &str {
         match self {
             Self::Class(_) => "java/lang/Class",
-            Self::Instance(n) | Self::Throwable { class: n, .. } => n,
+            Self::Instance(n) | Self::OwnedInstance(n) | Self::Throwable { class: n, .. } => n,
             Self::Text(_) => "java/lang/String",
             Self::Array(a) => a.descriptor(),
             Self::Objects(a) => a.class(),
@@ -134,6 +135,12 @@ impl Identity {
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+/// Host-retained identity for an admitted managed object. No JNI reference
+/// token is exposed until localized inside the current native frame.
+pub struct OwnedInstanceIdentity {
+    env: Env,
+    object: Arc<Object>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefKind {
@@ -314,6 +321,16 @@ impl Vm {
         owner: Option<ThreadKey>,
         depth: usize,
     ) -> Result<Ref, Error> {
+        // An owned managed identity is only a temporary guest local. Even a
+        // future caller bypassing the scoped dispatcher cannot globalize it
+        // or publish it into an outer reference frame.
+        if matches!(&*value, Object::OwnedInstance(_))
+            && owner
+                .and_then(|t| self.threads.get(&t)?.native_floor)
+                .is_none_or(|floor| depth < floor)
+        {
+            return Err(Error::UnsupportedReferenceGraph);
+        }
         let promised = owner.is_some_and(|t| self.threads[&t].frames[depth].reserved() > 0);
         if !promised && self.available() == 0 {
             return Err(Error::Capacity);
@@ -449,6 +466,70 @@ impl Vm {
             return Err(Error::InvalidClass);
         }
         self.local(t, e, Arc::new(Object::Instance(name.to_owned())))
+    }
+    pub fn owned_instance_identity(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        name: &str,
+    ) -> Result<OwnedInstanceIdentity, Error> {
+        self.ready(t, e)?;
+        if name.starts_with('[') || !self.classes.contains_key(name) {
+            return Err(Error::InvalidClass);
+        }
+        Ok(OwnedInstanceIdentity {
+            env: e,
+            object: Arc::new(Object::OwnedInstance(name.to_owned())),
+        })
+    }
+    pub fn localize_owned_instance(
+        &mut self,
+        t: ThreadKey,
+        e: Env,
+        identity: &OwnedInstanceIdentity,
+        name: &str,
+    ) -> Result<Ref, Error> {
+        self.ready(t, e)?;
+        if self.state(t, e)?.native_floor.is_none() {
+            return Err(Error::NoFrame);
+        }
+        if identity.env != e {
+            return Err(Error::WrongEnvironment);
+        }
+        if !matches!(identity.object.as_ref(), Object::OwnedInstance(n) if n == name)
+            || !self.classes.contains_key(name)
+        {
+            return Err(Error::InvalidClass);
+        }
+        self.local(t, e, identity.object.clone())
+    }
+    pub fn current_native_identity_matches(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        reference: Ref,
+        identity: &OwnedInstanceIdentity,
+        owner: &str,
+    ) -> Result<bool, Error> {
+        self.ready(t, e)?;
+        let state = self.state(t, e)?;
+        let floor = state.native_floor.ok_or(Error::NoFrame)?;
+        if identity.env != e {
+            return Err(Error::WrongEnvironment);
+        }
+        if !matches!(identity.object.as_ref(), Object::OwnedInstance(n) if n == owner)
+            || !self.classes.contains_key(owner)
+        {
+            return Err(Error::InvalidClass);
+        }
+        if reference == Ref::NULL {
+            return Ok(false);
+        }
+        let entry = self.resolve(t, reference)?.ok_or(Error::InvalidRef)?;
+        if entry.owner != Some(t) || entry.depth < floor || entry.depth >= state.frames.len() {
+            return Err(Error::WrongKind);
+        }
+        Ok(Arc::ptr_eq(&entry.value, &identity.object))
     }
     pub fn object_type(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&str, Error> {
         self.ready(t, e)?;
@@ -766,5 +847,113 @@ impl ArrayLease {
             Object::Array(a) => a.set(kind, 0, self.count, bytes),
             _ => Err(Error::WrongKind),
         }
+    }
+}
+
+#[cfg(test)]
+mod owned_instance_identity_tests {
+    use super::*;
+    #[test]
+    fn pins_localize_to_distinct_and_aliased_current_native_refs_only() {
+        let mut vm = Vm::new();
+        let t = ThreadKey(1);
+        let e = vm.attach(t).unwrap();
+        vm.register_class("test/Parcel").unwrap();
+        vm.register_class("test/Other").unwrap();
+        let a = vm.owned_instance_identity(t, e, "test/Parcel").unwrap();
+        let b = vm.owned_instance_identity(t, e, "test/Parcel").unwrap();
+        assert_eq!(vm.reference_count(), 0);
+        assert_eq!(
+            vm.localize_owned_instance(t, e, &a, "test/Parcel"),
+            Err(Error::NoFrame)
+        );
+        let outer = vm.create_instance(t, e, "test/Parcel").unwrap();
+        let global = vm.new_global(t, e, outer).unwrap();
+        vm.begin_native(t, e).unwrap();
+        assert_eq!(
+            vm.localize_owned_instance(t, e, &a, "test/Other"),
+            Err(Error::InvalidClass)
+        );
+        let ar = vm.localize_owned_instance(t, e, &a, "test/Parcel").unwrap();
+        let br = vm.localize_owned_instance(t, e, &b, "test/Parcel").unwrap();
+        assert_ne!(ar, br);
+        assert!(!vm.same(t, e, ar, br).unwrap());
+        let alias = vm.new_local(t, e, ar).unwrap();
+        assert_ne!(ar, alias);
+        assert!(vm.same(t, e, ar, alias).unwrap());
+        assert_eq!(
+            vm.new_global(t, e, alias),
+            Err(Error::UnsupportedReferenceGraph)
+        );
+        let cls = vm.find_class(t, e, "test/Parcel").unwrap();
+        assert_eq!(
+            vm.new_object_array(t, e, 1, cls, alias),
+            Err(Error::UnsupportedReferenceGraph)
+        );
+        let arr = vm.new_object_array(t, e, 1, cls, Ref::NULL).unwrap();
+        assert_eq!(
+            vm.set_object_element(t, e, arr, 0, alias),
+            Err(Error::UnsupportedReferenceGraph)
+        );
+        assert_eq!(vm.get_object_element(t, e, arr, 0).unwrap(), Ref::NULL);
+        assert!(!vm
+            .current_native_identity_matches(t, e, Ref::NULL, &a, "test/Parcel")
+            .unwrap());
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, alias, &a, "test/Other"),
+            Err(Error::InvalidClass)
+        );
+        vm.delete(t, e, ar, RefKind::Local).unwrap();
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, ar, &a, "test/Parcel"),
+            Err(Error::InvalidRef)
+        );
+        assert!(vm
+            .current_native_identity_matches(t, e, alias, &a, "test/Parcel")
+            .unwrap());
+        assert!(!vm
+            .current_native_identity_matches(t, e, alias, &b, "test/Parcel")
+            .unwrap());
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, outer, &a, "test/Parcel"),
+            Err(Error::WrongKind)
+        );
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, global, &a, "test/Parcel"),
+            Err(Error::WrongKind)
+        );
+        assert_eq!(vm.pop_frame(t, e, alias), Err(Error::NoFrame));
+        vm.push_frame(t, e, 4).unwrap();
+        let nested = vm.new_local(t, e, alias).unwrap();
+        let promoted = vm.pop_frame(t, e, nested).unwrap();
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, nested, &a, "test/Parcel"),
+            Err(Error::InvalidRef)
+        );
+        assert!(vm
+            .current_native_identity_matches(t, e, promoted, &a, "test/Parcel")
+            .unwrap());
+        vm.end_native(t, e).unwrap();
+        assert_eq!(vm.reference_count(), 2);
+        vm.begin_native(t, e).unwrap();
+        let fresh = vm.localize_owned_instance(t, e, &a, "test/Parcel").unwrap();
+        assert_ne!(fresh, promoted);
+        assert_eq!(
+            vm.current_native_identity_matches(t, e, promoted, &a, "test/Parcel"),
+            Err(Error::InvalidRef)
+        );
+        assert!(vm
+            .current_native_identity_matches(t, e, fresh, &a, "test/Parcel")
+            .unwrap());
+        vm.end_native(t, e).unwrap();
+        let mut other = Vm::new();
+        let oe = other.attach(t).unwrap();
+        other.register_class("test/Parcel").unwrap();
+        other.begin_native(t, oe).unwrap();
+        assert_eq!(
+            other.localize_owned_instance(t, oe, &a, "test/Parcel"),
+            Err(Error::WrongEnvironment)
+        );
+        other.end_native(t, oe).unwrap();
     }
 }

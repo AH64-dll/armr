@@ -8,14 +8,27 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use armr_dex::{ManagedRun, VerifiedStaticIntNativeProvider};
+use armr_dex::{ManagedRun, NativeObjectResult, OwnedObjectId, VerifiedStaticIntNativeProvider};
 use armr_package::{
     static_primitive_signature, ManagedProgram, OwnedMixedActivity, StaticPrimitiveValue,
     OWNED_STATIC_JINT_MAX_METHODS,
 };
 use armr_types::{ArmrError, ErrorKind, Result};
 
-use crate::OwnedStaticJint;
+use crate::{OwnedInstanceJni, OwnedStaticJint};
+
+enum NativeSession {
+    Static(OwnedStaticJint),
+    Instance(OwnedInstanceJni),
+}
+impl NativeSession {
+    fn finish(self) -> std::result::Result<(), crate::Fault> {
+        match self {
+            Self::Static(s) => s.finish(),
+            Self::Instance(s) => s.finish(),
+        }
+    }
+}
 
 const SINGLE_JINT: &str = "(I)I";
 
@@ -28,7 +41,7 @@ fn native_error(action: &str, error: impl std::fmt::Debug) -> ArmrError {
 }
 
 struct ProviderState {
-    session: RefCell<Option<OwnedStaticJint>>,
+    session: RefCell<Option<NativeSession>>,
     invocations: Cell<usize>,
     successful_load_requests: Cell<usize>,
     sessions_opened: Cell<usize>,
@@ -51,6 +64,12 @@ impl OwnedMixedProviderHandle {
 
     pub fn sessions_opened(&self) -> usize {
         self.state.sessions_opened.get()
+    }
+    pub fn instance_jni_calls(&self) -> u64 {
+        match self.state.session.borrow().as_ref() {
+            Some(NativeSession::Instance(native)) => native.jni_calls(),
+            _ => 0,
+        }
     }
 
     /// Finish the opened native session exactly as the run requested. If no
@@ -81,6 +100,7 @@ pub struct OwnedMixedProvider {
     loaded_roots: BTreeSet<String>,
     multi_open_failed: bool,
     methods: Vec<(String, String, String)>,
+    instance_route: bool,
 }
 
 impl OwnedMixedProvider {
@@ -115,7 +135,8 @@ impl OwnedMixedProvider {
         logical: String,
         dependencies: BTreeMap<String, Vec<u8>>,
     ) -> Result<(Self, OwnedMixedProviderHandle)> {
-        let binding_roots = vec![logical.clone(); program.native_jint.len()];
+        let binding_roots =
+            vec![logical.clone(); program.native_jint.len() + program.native_objects.len()];
         Self::from_program_with_bindings(
             program,
             dex,
@@ -144,7 +165,17 @@ impl OwnedMixedProvider {
                 "public native IDs must be a subset of admitted declarations",
             ));
         }
-        let ids = &program.native_jint;
+        let instance_route = !program.native_objects.is_empty();
+        if instance_route && (!program.native_jint.is_empty() || !dependencies.is_empty()) {
+            return Err(invalid(
+                "instance JNI requires one standalone native root and no static bindings",
+            ));
+        }
+        let ids = if instance_route {
+            program.native_objects.keys().copied().collect::<Vec<_>>()
+        } else {
+            program.native_jint.iter().copied().collect::<Vec<_>>()
+        };
         if ids.is_empty() || ids.len() > OWNED_STATIC_JINT_MAX_METHODS {
             return Err(invalid(
                 "need one to eight declared static primitive native methods",
@@ -154,9 +185,14 @@ impl OwnedMixedProvider {
         for id in ids {
             let declaration = program
                 .refs
-                .get(*id)
+                .get(id)
                 .ok_or_else(|| invalid("invalid linked method ID"))?;
-            if static_primitive_signature(&declaration.signature).is_none() {
+            if if instance_route {
+                armr_package::owned_instance_signature(&declaration.class, &declaration.signature)
+                    .is_none()
+            } else {
+                static_primitive_signature(&declaration.signature).is_none()
+            } {
                 return Err(invalid(
                     "JNI declaration is not an owned static primitive method",
                 ));
@@ -187,6 +223,9 @@ impl OwnedMixedProvider {
             return Err(invalid(
                 "primary logical root must be first in a one- or two-root binding set",
             ));
+        }
+        if instance_route && logical_roots.len() != 1 {
+            return Err(invalid("instance JNI needs one exact root"));
         }
         if logical_roots.len() == 2 {
             for root in &logical_roots {
@@ -230,11 +269,12 @@ impl OwnedMixedProvider {
                 loaded_roots: BTreeSet::new(),
                 multi_open_failed: false,
                 methods,
+                instance_route,
             },
             handle,
         ))
     }
-    fn open_native_session(&self) -> Result<OwnedStaticJint> {
+    fn open_native_session(&self) -> Result<NativeSession> {
         let primary_file = format!("lib{}.so", self.logical);
         let mut catalog = self
             .dependencies
@@ -258,6 +298,11 @@ impl OwnedMixedProvider {
         let mut parts = Vec::with_capacity(1 + self.extra_dex.len());
         parts.push(self.dex.as_slice());
         parts.extend(self.extra_dex.iter().map(Vec::as_slice));
+        if self.instance_route {
+            return OwnedInstanceJni::open(&parts, &primary_file, &self.elf, &self.methods)
+                .map(NativeSession::Instance)
+                .map_err(|error| native_error("opening exact instance JNI session", error));
+        }
         let opened = if root_files.len() == 1 {
             OwnedStaticJint::open_primitive_owner_catalog_parts(
                 &parts,
@@ -280,7 +325,9 @@ impl OwnedMixedProvider {
                 &method_roots,
             )
         };
-        opened.map_err(|error| native_error("opening native session", error))
+        opened
+            .map(NativeSession::Static)
+            .map_err(|error| native_error("opening native session", error))
     }
 }
 
@@ -372,6 +419,9 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         let native = slot
             .as_mut()
             .ok_or_else(|| invalid("native call before the declared library was loaded"))?;
+        let NativeSession::Static(native) = native else {
+            return Err(invalid("static JNI call on instance session"));
+        };
         let result = native
             .call_primitive_owned(owner, method, descriptor, args)
             .map_err(|error| native_error("native static primitive call", error))?;
@@ -379,6 +429,36 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         Ok(result)
     }
 
+    fn invoke_instance_object(
+        &mut self,
+        owner: &str,
+        method: &str,
+        descriptor: &str,
+        receiver: OwnedObjectId,
+        argument: Option<OwnedObjectId>,
+        selector: i32,
+    ) -> Result<NativeObjectResult> {
+        if !self.instance_route
+            || !self
+                .methods
+                .iter()
+                .any(|(o, n, d)| o == owner && n == method && d == descriptor)
+        {
+            return Err(invalid("instance JNI method not in exact admitted catalog"));
+        }
+        if !self.loaded_roots.contains(&self.logical) {
+            return Err(invalid("instance JNI call before declared library loaded"));
+        }
+        let mut slot = self.state.session.borrow_mut();
+        let Some(NativeSession::Instance(native)) = slot.as_mut() else {
+            return Err(invalid("instance JNI call before declared library loaded"));
+        };
+        let result = native
+            .call(owner, method, descriptor, receiver, argument, selector)
+            .map_err(|error| native_error("native instance call", error))?;
+        self.state.invocations.set(self.state.invocations.get() + 1);
+        Ok(result)
+    }
     fn invoke_static_int(&mut self, owner: &str, method: &str, value: i32) -> Result<i32> {
         let result = self.invoke_static_primitive(
             owner,
@@ -406,6 +486,7 @@ pub struct OwnedMixedRun {
     pub load_requests_ok: usize,
     pub sessions_opened: usize,
     pub native_roots: usize,
+    pub instance_jni_calls: u64,
 }
 
 /// Run one already admitted `OwnedMixedActivity` through its single verified
@@ -435,11 +516,13 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         binding_roots,
     )?;
     let native_roots = provider.logical_roots.len();
+    let instance_route = provider.instance_route;
 
     let run_result = armr_dex::run_program_with_jint_provider(program, &[], provider);
     let native_calls = native.native_calls();
     let successful_load_requests = native.successful_load_requests();
     let sessions_opened = native.sessions_opened();
+    let instance_jni_calls = native.instance_jni_calls();
     let finish_result = native.finish();
     let run = match (run_result, finish_result) {
         (Ok(run), Ok(())) => run,
@@ -458,8 +541,10 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
     if run.steps == 0 {
         return Err(invalid("no managed guest instructions were observed"));
     }
-    if native_roots > 1 && (sessions_opened != 1 || native_calls == 0) {
-        return Err(invalid("multi-root managed run did not open one shared native session and execute native calls"));
+    if (native_roots > 1 || instance_route) && (sessions_opened != 1 || native_calls == 0) {
+        return Err(invalid(
+            "managed run did not open one shared native session and execute native calls",
+        ));
     }
     Ok(OwnedMixedRun {
         run,
@@ -469,5 +554,6 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         load_requests_ok: successful_load_requests,
         sessions_opened,
         native_roots,
+        instance_jni_calls,
     })
 }

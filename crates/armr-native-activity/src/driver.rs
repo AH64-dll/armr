@@ -22,6 +22,8 @@ mod namespace;
 mod static_jint;
 use armr_memory::stack::GuestStack;
 use namespace::Namespace;
+#[cfg(feature = "owned-mixed-activity")]
+pub use static_jint::OwnedInstanceJni;
 #[cfg(feature = "owned-jni-probe")]
 pub use static_jint::{call_owned_static_jint, OwnedStaticJint};
 const BASE: u64 = 0x1000_0000;
@@ -64,6 +66,10 @@ pub enum Fault {
     InvalidMedia,
     FinishPending,
     Service(&'static str),
+    NativeBoundaryCleanup {
+        call: Box<Fault>,
+        cleanup: Box<Fault>,
+    },
     Input,
     Stopped,
     Ownership,

@@ -143,7 +143,8 @@ pub struct ManagedActivityBase {
 #[path = "dex_objects.rs"]
 mod objects;
 pub use objects::{
-    verify_managed_object_constructor, ManagedObjectClass, ManagedObjectMethod, ManagedObjectType,
+    exact_owned_instance_native, owned_instance_signature, verify_managed_object_constructor,
+    ManagedObjectClass, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
 };
 
 pub struct ManagedProgram {
@@ -166,6 +167,7 @@ pub struct ManagedProgram {
     /// only in the direct managed-only executable route.
     pub app_objects: Vec<ManagedObjectClass>,
     pub object_methods: BTreeMap<usize, ManagedObjectMethod>,
+    pub native_objects: BTreeMap<usize, ManagedObjectNativeMethod>,
     /// Separate bounded static storage for the admitted classes.
     pub static_slots: Vec<ManagedStaticSlot>,
     /// Exact primitive-only initializer bodies, not ordinary call targets.
@@ -982,13 +984,33 @@ pub fn managed_program_parts_with_native_jint(
     parts: &[&[u8]],
     name: &str,
 ) -> Result<ManagedProgram> {
-    managed_program_parts_inner(parts, name, true, true)
+    // Keep established eager static-primitive admission first. Only an independently
+    // verified instance-only candidate may enter the new bounded route.
+    match managed_program_parts_inner(parts, name, true, true) {
+        Ok(program) => Ok(program),
+        Err(legacy) => managed_program_parts_mode(parts, name, false, true, true).or(Err(legacy)),
+    }
 }
 fn managed_program_parts_inner(
     parts: &[&[u8]],
     name: &str,
     allow_native_jint: bool,
     allow_reachable_selection: bool,
+) -> Result<ManagedProgram> {
+    managed_program_parts_mode(
+        parts,
+        name,
+        allow_native_jint,
+        allow_reachable_selection,
+        false,
+    )
+}
+fn managed_program_parts_mode(
+    parts: &[&[u8]],
+    name: &str,
+    allow_native_jint: bool,
+    allow_reachable_selection: bool,
+    allow_native_objects: bool,
 ) -> Result<ManagedProgram> {
     let link::Linked {
         meta,
@@ -1248,6 +1270,7 @@ fn managed_program_parts_inner(
     let (mut calls, mut used_fields) = (BTreeSet::new(), BTreeSet::new());
     let mut native_jint = BTreeSet::new();
     let mut native_jint_public = BTreeSet::new();
+    let mut selected_native_objects = BTreeMap::new();
     let mut selected_bodies = BTreeMap::new();
     let mut object_owners = BTreeSet::new();
     selection.activate(class)?;
@@ -1262,6 +1285,26 @@ fn managed_program_parts_inner(
             let c = meta
                 .class(owner)
                 .ok_or_else(|| bad("active DEX definition missing"))?;
+            if allow_native_objects
+                && objects::exact_owned_instance_native(c, &m.name, &m.descriptor)
+            {
+                // Allocation discovery is order independent; require a selected
+                // actual new-instance owner after closure completes.
+                let id = refs
+                    .iter()
+                    .position(|r| {
+                        r.class == owner && r.name == m.name && r.signature == m.descriptor
+                    })
+                    .ok_or_else(|| bad("ordinary native declaration missing linked identity"))?;
+                if selected_native_objects
+                    .insert(id, (owner.to_owned(), m.access))
+                    .is_some()
+                    || selected_native_objects.len() > crate::OWNED_STATIC_JINT_MAX_METHODS
+                {
+                    return Err(unsupported("ordinary native binding count or duplicate"));
+                }
+                continue;
+            }
             if admit_native_jint(
                 owner,
                 &c.methods,
@@ -1394,6 +1437,32 @@ fn managed_program_parts_inner(
             combined_instance_slots(declared_instance_slots, layout.instance_kinds.len())?;
         app_objects.push(layout);
     }
+    let mut native_objects = BTreeMap::new();
+    if allow_native_objects {
+        if !lazy || selected_native_objects.is_empty() || !activity_bases.is_empty() {
+            return Err(unsupported(
+                "instance JNI requires an actual selected direct Activity object binding",
+            ));
+        }
+        for (id, (owner, access)) in selected_native_objects {
+            let class = app_objects
+                .iter()
+                .position(|o| o.owner == owner)
+                .ok_or_else(|| {
+                    unsupported("instance JNI receiver class was not actually allocated")
+                })?;
+            let returns_ref = owned_instance_signature(&owner, &refs[id].signature)
+                .ok_or_else(|| unsupported("unsupported exact ordinary instance JNI descriptor"))?;
+            native_objects.insert(
+                id,
+                ManagedObjectNativeMethod {
+                    class,
+                    access,
+                    returns_ref,
+                },
+            );
+        }
+    }
     let package = name.rsplit_once('/').map(|p| p.0);
     for owner in meta
         .classes()
@@ -1518,6 +1587,15 @@ fn managed_program_parts_inner(
         .flat_map(|c| c.methods.iter().map(move |m| (c.name.as_str(), m)))
         .filter(|(owner, m)| selected.contains(&reachability::key(owner, m)))
     {
+        if !native_objects.is_empty()
+            && m.code_offset == 0
+            && refs
+                .iter()
+                .position(|r| r.class == owner && r.name == m.name && r.signature == m.descriptor)
+                .is_some_and(|id| native_objects.contains_key(&id))
+        {
+            continue;
+        }
         if m.code_offset == 0
             && native_jint_id(owner, m, &refs, allow_native_jint)
                 .is_some_and(|id| native_jint.contains(&id))
@@ -1676,6 +1754,7 @@ fn managed_program_parts_inner(
         instance_slots: combined_slots,
         app_objects,
         object_methods,
+        native_objects,
         static_slots,
         class_initializers,
         fields,

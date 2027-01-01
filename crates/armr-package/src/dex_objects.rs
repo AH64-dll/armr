@@ -15,6 +15,53 @@ pub struct ManagedObjectClass {
     pub instance_kinds: Vec<ManagedFieldKind>,
 }
 
+/// A declaration-only JNI instance binding, not a fabricated DEX body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagedObjectNativeMethod {
+    pub class: usize,
+    pub access: u32,
+    pub returns_ref: bool,
+}
+
+/// Initial native-object ABI admits precisely (Lowner;I)I or (Lowner;I)Lowner;.
+pub fn owned_instance_signature(owner: &str, descriptor: &str) -> Option<bool> {
+    if owner.is_empty()
+        || ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| owner.starts_with(p))
+        || owner
+            .split('/')
+            .any(|p| p.is_empty() || p.bytes().any(|b| matches!(b, b';' | b'[' | b'.' | 0)))
+    {
+        return None;
+    }
+    let prefix = format!("(L{owner};I)");
+    match descriptor.strip_prefix(&prefix)? {
+        "I" => Some(false),
+        tail if tail == format!("L{owner};") => Some(true),
+        _ => None,
+    }
+}
+
+pub fn exact_owned_instance_native(class: &DexClass, name: &str, descriptor: &str) -> bool {
+    let mut methods = class.methods.iter().filter(|m| m.name == name);
+    let Some(m) = methods.next() else {
+        return false;
+    };
+    methods.next().is_none()
+        && m.descriptor == descriptor
+        && m.is_native()
+        && !m.is_static()
+        && m.code_offset == 0
+        && m.access & !(NATIVE | 0x7 | 0x10 | 0x1000) == 0
+        && (m.access & 7).count_ones() <= 1
+        && owned_instance_signature(&class.name, descriptor).is_some()
+        && class.access & 0x10 != 0
+        && class.access & !(0x1 | 0x10 | 0x1000) == 0
+        && class.superclass.as_deref() == Some("java/lang/Object")
+        && class.interfaces.is_empty()
+}
+
 pub struct ManagedObjectMethod {
     pub class: usize,
     pub body: ManagedBody,

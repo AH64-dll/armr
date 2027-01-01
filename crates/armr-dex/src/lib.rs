@@ -108,8 +108,35 @@ fn unsupported(msg: impl Into<String>) -> ArmrError {
 /// Per-launch provider for the narrow declared-JNI route. The package linker
 /// supplies the implementation only after validating explicitly loaded
 /// libraries and DEX declarations. There is no default or fake provider.
+/// Opaque per-launch managed identities, minted only by the checked managed
+/// interpreter. These are not JNI handles or guest addresses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct OwnedObjectId(usize);
+impl OwnedObjectId {
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeObjectResult {
+    Int(i32),
+    Ref(Option<OwnedObjectId>),
+}
 pub trait VerifiedStaticIntNativeProvider {
     fn load_library(&mut self, logical: &str) -> Result<()>;
+    fn invoke_instance_object(
+        &mut self,
+        _owner: &str,
+        _method: &str,
+        _descriptor: &str,
+        _receiver: OwnedObjectId,
+        _argument: Option<OwnedObjectId>,
+        _selector: i32,
+    ) -> Result<NativeObjectResult> {
+        Err(unsupported(
+            "native provider has no owned instance JNI binding",
+        ))
+    }
     fn invoke_static_int(&mut self, owner: &str, method: &str, argument: i32) -> Result<i32>;
     /// Descriptor-aware entry point for admitted static primitive natives.
     /// The default preserves providers that implement only the legacy `(I)I`
@@ -1215,6 +1242,63 @@ impl Host {
         }
         Ok(())
     }
+    fn invoke_native_object(
+        &mut self,
+        p: &ManagedProgram,
+        body: &ManagedBody,
+        op: u8,
+        id: usize,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        use armr_package::ManagedObjectType as T;
+        let m = objects::admit_native_call(p, &body.owner, op, id, args.len())?;
+        if objects::is_null(args[0]) {
+            return Ok(Some(Value::Exception(JavaException::NullPointer)));
+        }
+        let Value::Object(receiver) = args[0] else {
+            return Err(invalid(
+                "native instance requires exact initialized managed receiver",
+            ));
+        };
+        self.objects.ready(receiver, m.class)?;
+        let argument = match self.objects.typed_value(T::Ref(m.class), args[1])? {
+            Value::Object(id) => Some(id),
+            Value::ObjectNull => None,
+            _ => return Err(invalid("native instance wrong reference argument")),
+        };
+        let Value::Int(selector) = args[2] else {
+            return Err(invalid("native instance requires exact int selector"));
+        };
+        let target = &p.refs[id];
+        let result = self
+            .jint_provider
+            .as_mut()
+            .ok_or_else(|| unsupported("missing instance JNI provider"))?
+            .invoke_instance_object(
+                &target.class,
+                &target.name,
+                &target.signature,
+                OwnedObjectId(receiver),
+                argument.map(OwnedObjectId),
+                selector,
+            )?;
+        let value = match (m.returns_ref, result) {
+            (false, NativeObjectResult::Int(value)) => Value::Int(value),
+            (true, NativeObjectResult::Ref(None)) => Value::ObjectNull,
+            (true, NativeObjectResult::Ref(Some(id)))
+                if id.index() == receiver || argument == Some(id.index()) =>
+            {
+                self.objects.ready(id.index(), m.class)?;
+                Value::Object(id.index())
+            }
+            _ => {
+                return Err(invalid(
+                    "native instance result is not exact declared kind or input identity",
+                ))
+            }
+        };
+        Ok(Some(value))
+    }
     fn invoke_object(
         &mut self,
         program: &ManagedProgram,
@@ -1726,6 +1810,8 @@ impl Host {
                         }
                         self.objects.parent(receiver, method.class)?;
                         None
+                    } else if program.native_objects.contains_key(&id) {
+                        self.invoke_native_object(program, code, call_op, id, &values[..count])?
                     } else if program.object_methods.contains_key(&id) {
                         self.invoke_object(program, code, call_op, id, &values[..count], depth)?
                     } else if let Some(resolved) =
@@ -2000,6 +2086,13 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     {
                         return Err(invalid("ordinary object constructor must first invoke Object.<init> on exact this"));
                     }
+                } else if p.native_objects.contains_key(&id) {
+                    if !allow_jint_provider {
+                        return Err(unsupported(
+                            "instance JNI requires explicit native provider",
+                        ));
+                    }
+                    objects::admit_native_call(p, &body.owner, call_op, id, count)?;
                 } else if p.object_methods.contains_key(&id) {
                     objects::admit_call(p, &body.owner, call_op, id, count)?;
                 } else if let Some(resolved) = resolve_app_helper(p, &body.owner, call_op, id)? {
@@ -2465,6 +2558,7 @@ mod transparent_base_tests {
             instance_slots: 0,
             app_objects: vec![],
             object_methods: BTreeMap::new(),
+            native_objects: BTreeMap::new(),
             static_slots: Vec::new(),
             class_initializers: BTreeMap::new(),
             class: "test/App".into(),

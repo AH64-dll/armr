@@ -92,7 +92,7 @@ impl ObjectArray {
 }
 fn check_value(want: &str, value: &Option<Arc<Object>>) -> Result<bool, Error> {
     let Some(v) = value else { return Ok(true) };
-    if matches!(&**v, Object::Objects(_)) {
+    if matches!(&**v, Object::Objects(_) | Object::OwnedInstance(_)) {
         return Err(Error::UnsupportedReferenceGraph);
     }
     Ok(modeled_assignable(v.java_type(), want))

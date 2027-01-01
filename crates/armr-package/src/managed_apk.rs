@@ -114,6 +114,62 @@ pub fn owned_static_primitive_catalog_export_addresses(
     owned_static_primitive_root_exports(&plan, |name| dynamic.export(name), methods)
 }
 
+/// Separate bounded exact instance JNI admission; legacy static APIs remain unchanged.
+pub fn owned_instance_catalog_export_addresses(
+    elf: &[u8],
+    methods: &[(String, String, String)],
+) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    use OwnedStaticJintExportError as E;
+    if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(E::InvalidName);
+    }
+    let plan = armr_elf::LoadPlan::parse(elf, OWNED_STATIC_JINT_BASE).map_err(|_| E::Header)?;
+    if owned_static_jint_plan_has_wx(&plan) {
+        return Err(E::Header);
+    }
+    let dynamic = plan.dynamic().map_err(|_| E::Header)?;
+    if !dynamic.needed().is_empty() {
+        return Err(E::Dependency);
+    }
+    let relocated = dynamic.relocate(|_| None).map_err(|_| E::Import)?;
+    if !relocated.initializers().is_empty()
+        || !relocated.finalizers().is_empty()
+        || dynamic.export(b"JNI_OnLoad").is_some()
+        || dynamic.export(b"JNI_OnUnload").is_some()
+    {
+        return Err(E::Hook);
+    }
+    let mut names = BTreeSet::new();
+    let mut namespaces = BTreeMap::new();
+    let mut exports = Vec::new();
+    for (owner, method, descriptor) in methods {
+        if crate::owned_instance_signature(owner, descriptor).is_none() {
+            return Err(E::InvalidName);
+        }
+        let ns = export_names(owner, "m", "(I)I", false)
+            .map_err(|_| E::InvalidName)?
+            .short;
+        if let Some(previous) = namespaces.insert(ns, owner) {
+            if previous != owner {
+                return Err(E::InvalidName);
+            }
+        }
+        let n = export_names(owner, method, descriptor, false).map_err(|_| E::InvalidName)?;
+        if !names.insert(n.short.clone()) || !names.insert(n.long.clone()) {
+            return Err(E::InvalidName);
+        }
+        let (symbol, address) = [n.short, n.long]
+            .into_iter()
+            .find_map(|n| dynamic.export(n.as_bytes()).map(|a| (n, a)))
+            .ok_or(E::MissingEntry)?;
+        if address & 3 != 0 || plan.read(address, &mut [0; 4], armr_elf::EXECUTE).is_err() {
+            return Err(E::Header);
+        }
+        exports.push((symbol.into_bytes(), address));
+    }
+    Ok(exports)
+}
+
 fn owned_static_primitive_export_addresses_impl(
     elf: &[u8],
     owner: &str,
@@ -999,18 +1055,38 @@ fn owned_managed_activity_common(
     program.explicit_window_theme = m.explicit_theme;
     program.manifest_package = Some(m.package);
     let native = if has_library {
-        if !(1..=OWNED_STATIC_JINT_MAX_METHODS).contains(&program.native_jint.len()) {
+        let instance_route = !program.native_objects.is_empty();
+        if instance_route
+            && (library_member.is_none()
+                || auto_libraries.is_some()
+                || !program.native_jint.is_empty())
+        {
+            return Err(fail(
+                "instance JNI currently requires one exact standalone ARM64 library",
+            ));
+        }
+        let ids = if instance_route {
+            program.native_objects.keys().copied().collect::<Vec<_>>()
+        } else {
+            program.native_jint.iter().copied().collect::<Vec<_>>()
+        };
+        if !(1..=OWNED_STATIC_JINT_MAX_METHODS).contains(&ids.len()) {
             return Err(fail(
                 "mixed managed APK needs one to eight declared static primitive native methods",
             ));
         }
-        let mut methods = Vec::with_capacity(program.native_jint.len());
-        for &native_id in &program.native_jint {
+        let mut methods = Vec::with_capacity(ids.len());
+        for native_id in ids {
             let declaration = program.refs.get(native_id).ok_or_else(|| {
                 fail("mixed managed APK has an invalid native declaration reference")
             })?;
             if !owned_static_primitive_same_package(&program.class, &declaration.class)
-                || static_primitive_signature(&declaration.signature).is_none()
+                || if instance_route {
+                    crate::owned_instance_signature(&declaration.class, &declaration.signature)
+                        .is_none()
+                } else {
+                    static_primitive_signature(&declaration.signature).is_none()
+                }
             {
                 return Err(fail(
                     "mixed managed APK native declaration is not an app-owned static primitive",
@@ -1031,29 +1107,37 @@ fn owned_managed_activity_common(
             library_member.as_deref()
         {
             let elf = read(target)?;
-            let _exports = owned_static_primitive_catalog_export_addresses(&elf, &methods)
-                .map_err(|error| {
-                    fail(match error {
-                        OwnedStaticJintExportError::Header => {
-                            "managed ARM64 ELF header, dynamic table, or export address is invalid"
-                        }
-                        OwnedStaticJintExportError::Dependency => {
-                            "managed ARM64 ELF declares external dependencies"
-                        }
-                        OwnedStaticJintExportError::Import => {
-                            "managed ARM64 ELF has unresolved imports or relocations"
-                        }
-                        OwnedStaticJintExportError::Hook => {
-                            "managed ARM64 ELF has unsupported hooks or initializers"
-                        }
-                        OwnedStaticJintExportError::InvalidName => {
-                            "managed ARM64 ELF JNI method list or export name is invalid"
-                        }
-                        OwnedStaticJintExportError::MissingEntry => {
+            let _exports = (if instance_route {
+                owned_instance_catalog_export_addresses(&elf, &methods)
+            } else {
+                owned_static_primitive_catalog_export_addresses(&elf, &methods)
+            })
+            .map_err(|error| {
+                fail(match error {
+                    OwnedStaticJintExportError::Header => {
+                        "managed ARM64 ELF header, dynamic table, or export address is invalid"
+                    }
+                    OwnedStaticJintExportError::Dependency => {
+                        "managed ARM64 ELF declares external dependencies"
+                    }
+                    OwnedStaticJintExportError::Import => {
+                        "managed ARM64 ELF has unresolved imports or relocations"
+                    }
+                    OwnedStaticJintExportError::Hook => {
+                        "managed ARM64 ELF has unsupported hooks or initializers"
+                    }
+                    OwnedStaticJintExportError::InvalidName => {
+                        "managed ARM64 ELF JNI method list or export name is invalid"
+                    }
+                    OwnedStaticJintExportError::MissingEntry => {
+                        if instance_route {
+                            "managed ARM64 ELF has no exact instance JNI export"
+                        } else {
                             "managed ARM64 ELF has no exact static JNI export"
                         }
-                    })
-                })?;
+                    }
+                })
+            })?;
             let logical_name = target
                 .strip_prefix("lib/arm64-v8a/lib")
                 .and_then(|name| name.strip_suffix(".so"))
