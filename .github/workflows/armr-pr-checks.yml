@@ -236,6 +236,7 @@ jobs:
           python3 tests/migration/owned_instance_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_shared_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_static_graph_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/owned_array_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/static_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_multi_native_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_multi_dso_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -475,6 +476,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/owned_shared_fields_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           python tests/migration/owned_static_graph_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          python tests/migration/owned_array_jni_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/static_fields_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

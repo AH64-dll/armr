@@ -35,6 +35,8 @@ pub enum ManagedFieldKind {
     View,
     /// Exact linked ordinary app-object reference class (never a host View).
     ObjectRef(usize),
+    /// Exact one-dimensional ordinary app object array; never an ordinary object or primitive array.
+    ArrayRef(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedStaticSlot {
@@ -100,7 +102,9 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
 }
 fn inherited_instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
     match instance_kind(descriptor)? {
-        ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) => None,
+        ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) | ManagedFieldKind::ArrayRef(_) => {
+            None
+        }
         kind => Some(kind),
     }
 }
@@ -955,7 +959,7 @@ fn validate_class_initializer(
                 ManagedFieldKind::Short => (0x66, 0x6d),
                 ManagedFieldKind::Long => (0x61, 0x68),
                 ManagedFieldKind::ObjectRef(_) => (0x62, 0x69),
-                ManagedFieldKind::View => {
+                ManagedFieldKind::View | ManagedFieldKind::ArrayRef(_) => {
                     return Err(unsupported("class initializer cannot use host View field"))
                 }
             };

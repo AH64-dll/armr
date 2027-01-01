@@ -3,10 +3,10 @@
 use super::*;
 use crate::jni::{Jni, ScopedFieldDispatch};
 use armr_dex::{
-    NativeFieldValue, NativeObjectCall, NativeObjectResult, OwnedFieldId, OwnedFields,
-    OwnedObjectId, OwnedStaticFieldId,
+    NativeFieldValue, NativeObjectCall, NativeObjectResult, OwnedArrayId, OwnedFieldId,
+    OwnedFields, OwnedObjectId, OwnedStaticFieldId,
 };
-use armr_jni::vm::OwnedInstanceIdentity;
+use armr_jni::vm::{OwnedArrayIdentity, OwnedInstanceIdentity};
 use armr_memory::AddressSpace;
 use armr_package::ManagedFieldKind as K;
 use armr_package::{
@@ -17,6 +17,7 @@ pub struct OwnedInstanceJni {
     driver: Driver<NoMedia>,
     entries: Vec<(String, String, String, u64)>,
     identities: BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
+    array_identities: BTreeMap<OwnedArrayId, OwnedArrayIdentity>,
     field_tokens: BTreeMap<u64, OwnedFieldId>,
     static_tokens: BTreeMap<u64, OwnedStaticFieldId>,
     calls_left: usize,
@@ -95,6 +96,7 @@ impl OwnedInstanceJni {
             driver,
             entries,
             identities: BTreeMap::new(),
+            array_identities: BTreeMap::new(),
             field_tokens: BTreeMap::new(),
             static_tokens: BTreeMap::new(),
             calls_left: MAX_INPUTS,
@@ -154,6 +156,7 @@ impl OwnedInstanceJni {
             let mut context = FieldContext {
                 fields,
                 identities: &mut self.identities,
+                array_identities: &mut self.array_identities,
                 tokens: &mut self.field_tokens,
                 static_tokens: &mut self.static_tokens,
             };
@@ -207,6 +210,7 @@ impl OwnedInstanceJni {
     }
     pub fn finish(mut self) -> Result<(), Fault> {
         self.identities.clear();
+        self.array_identities.clear();
         self.field_tokens.clear();
         self.static_tokens.clear();
         self.driver.finish_process().map(|_| ())
@@ -221,6 +225,7 @@ fn field_error(error: armr_types::ArmrError) -> Fault {
 struct FieldContext<'a, 'p> {
     fields: &'a mut OwnedFields<'p>,
     identities: &'a mut BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
+    array_identities: &'a mut BTreeMap<OwnedArrayId, OwnedArrayIdentity>,
     tokens: &'a mut BTreeMap<u64, OwnedFieldId>,
     static_tokens: &'a mut BTreeMap<u64, OwnedStaticFieldId>,
 }
@@ -231,6 +236,29 @@ impl FieldContext<'_, '_> {
             slot.insert(jni.owned_instance_identity(owner)?);
         }
         jni.localize_owned_instance(&self.identities[&id], owner)
+    }
+    fn localize_array(&mut self, jni: &mut Jni, id: OwnedArrayId) -> Result<u64, Fault> {
+        let component = self.fields.array_component(id).map_err(field_error)?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.array_identities.entry(id) {
+            slot.insert(jni.owned_array_identity(component)?);
+        }
+        jni.localize_owned_array(&self.array_identities[&id], component)
+    }
+    fn resolve_array(&self, jni: &Jni, raw: u64) -> Result<OwnedArrayId, Fault> {
+        if raw == 0 {
+            return Err(Fault::Service("JNI managed array receiver is null"));
+        }
+        for id in self.fields.exposed_arrays() {
+            if let Some(identity) = self.array_identities.get(&id) {
+                let component = self.fields.array_component(id).map_err(field_error)?;
+                if jni.owned_array_matches(raw, identity, component)? {
+                    return Ok(id);
+                }
+            }
+        }
+        Err(Fault::Service(
+            "JNI reference is not an exposed managed array identity",
+        ))
     }
     fn resolve(&self, jni: &Jni, raw: u64) -> Result<OwnedObjectId, Fault> {
         if raw == 0 {
@@ -275,7 +303,7 @@ fn cstring(mem: &AddressSpace, at: u64, cap: usize) -> Result<String, Fault> {
 }
 fn slot_get(kind: K) -> Option<u16> {
     Some(match kind {
-        K::ObjectRef(_) => 95,
+        K::ObjectRef(_) | K::ArrayRef(_) => 95,
         K::Boolean => 96,
         K::Byte => 97,
         K::Char => 98,
@@ -293,6 +321,34 @@ impl ScopedFieldDispatch for FieldContext<'_, '_> {
         raw: [u64; 3],
         mem: &AddressSpace,
     ) -> Result<u64, Fault> {
+        // Official JNI GetArrayLength 171, GetObjectArrayElement 173,
+        // SetObjectArrayElement 174. No native allocation or VM array mirror.
+        if matches!(slot, 171 | 173 | 174) {
+            let array = self.resolve_array(jni, raw[0])?;
+            return match slot {
+                171 => Ok(self.fields.array_length(array).map_err(field_error)? as u64),
+                173 => match self
+                    .fields
+                    .array_read(array, raw[1] as u32 as i32)
+                    .map_err(field_error)?
+                {
+                    Some(id) => self.localize(jni, id),
+                    None => Ok(0),
+                },
+                174 => {
+                    let value = if raw[2] == 0 {
+                        None
+                    } else {
+                        Some(self.resolve(jni, raw[2])?)
+                    };
+                    self.fields
+                        .array_write(array, raw[1] as u32 as i32, value)
+                        .map_err(field_error)?;
+                    Ok(0)
+                }
+                _ => unreachable!(),
+            };
+        }
         // Official JNI table slots: GetStaticFieldID 144,
         // GetStaticObjectField 145, SetStaticObjectField 154.
         if slot == 144 {
@@ -382,6 +438,8 @@ impl ScopedFieldDispatch for FieldContext<'_, '_> {
                 NativeFieldValue::Long(n) => Ok(n as u64),
                 NativeFieldValue::Ref(None) => Ok(0),
                 NativeFieldValue::Ref(Some(id)) => self.localize(jni, id),
+                NativeFieldValue::Array(None) => Ok(0),
+                NativeFieldValue::Array(Some(id)) => self.localize_array(jni, id),
             }
         } else {
             let value = match field.kind() {
@@ -389,6 +447,11 @@ impl ScopedFieldDispatch for FieldContext<'_, '_> {
                     None
                 } else {
                     Some(self.resolve(jni, raw[2])?)
+                }),
+                K::ArrayRef(_) => NativeFieldValue::Array(if raw[2] == 0 {
+                    None
+                } else {
+                    Some(self.resolve_array(jni, raw[2])?)
                 }),
                 K::Long => NativeFieldValue::Long(raw[2] as i64),
                 K::Int => NativeFieldValue::Int(raw[2] as u32 as i32),

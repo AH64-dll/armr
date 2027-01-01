@@ -235,6 +235,41 @@ impl Jni {
             .map_err(|_| fault())
     }
     #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn owned_array_identity(
+        &mut self,
+        component: &str,
+    ) -> Result<armr_jni::vm::OwnedArrayIdentity, Fault> {
+        self.vm.register_class(component).map_err(|_| fault())?;
+        self.vm
+            .register_class(&format!("[L{component};"))
+            .map_err(|_| fault())?;
+        self.vm
+            .owned_array_identity(self.t, self.e, component)
+            .map_err(|_| fault())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn localize_owned_array(
+        &mut self,
+        identity: &armr_jni::vm::OwnedArrayIdentity,
+        component: &str,
+    ) -> Result<u64, Fault> {
+        self.vm
+            .localize_owned_array(self.t, self.e, identity, component)
+            .map(Ref::raw)
+            .map_err(|_| fault())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn owned_array_matches(
+        &self,
+        raw: u64,
+        identity: &armr_jni::vm::OwnedArrayIdentity,
+        component: &str,
+    ) -> Result<bool, Fault> {
+        self.vm
+            .current_native_array_matches(self.t, self.e, Ref::from_raw(raw), identity, component)
+            .map_err(|_| Fault::Service("invalid or non-current JNI array reference"))
+    }
+    #[cfg(feature = "owned-mixed-activity")]
     pub(crate) fn current_field_class(&self, raw: u64) -> Result<String, Fault> {
         self.vm
             .current_native_class_name(self.t, self.e, Ref::from_raw(raw))
@@ -317,7 +352,9 @@ impl Jni {
             // Field access is only available through the synchronous checked
             // borrow for this native instance call, including exact static refs.
             // Other static fields, float/double, globals, and registrations remain denied.
-            if self.owned_instance_scope && matches!(slot,94..=101|104..=110|144|145|154) {
+            if self.owned_instance_scope
+                && matches!(slot,94..=101|104..=110|144|145|154|171|173|174)
+            {
                 let fields = field_dispatch
                     .ok_or(Fault::Service("missing authoritative managed field scope"))?;
                 r.x[0] = fields.call(self, slot, r.x[1..4].try_into().unwrap(), m.0)?;

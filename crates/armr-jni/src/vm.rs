@@ -107,6 +107,8 @@ enum Object {
     Class(String),
     Instance(String),
     OwnedInstance(String),
+    /// Identity-only pin for the borrowed managed heap; no VM element storage.
+    OwnedArray(String),
     Text(RetainedText),
     Throwable {
         class: String,
@@ -120,7 +122,10 @@ impl Object {
     fn java_type(&self) -> &str {
         match self {
             Self::Class(_) => "java/lang/Class",
-            Self::Instance(n) | Self::OwnedInstance(n) | Self::Throwable { class: n, .. } => n,
+            Self::Instance(n)
+            | Self::OwnedInstance(n)
+            | Self::OwnedArray(n)
+            | Self::Throwable { class: n, .. } => n,
             Self::Text(_) => "java/lang/String",
             Self::Array(a) => a.descriptor(),
             Self::Objects(a) => a.class(),
@@ -139,6 +144,11 @@ impl Identity {
 /// Host-retained identity for an admitted managed object. No JNI reference
 /// token is exposed until localized inside the current native frame.
 pub struct OwnedInstanceIdentity {
+    env: Env,
+    object: Arc<Object>,
+}
+/// Exact managed reference array identity, distinct from VM-owned object arrays.
+pub struct OwnedArrayIdentity {
     env: Env,
     object: Arc<Object>,
 }
@@ -324,7 +334,7 @@ impl Vm {
         // An owned managed identity is only a temporary guest local. Even a
         // future caller bypassing the scoped dispatcher cannot globalize it
         // or publish it into an outer reference frame.
-        if matches!(&*value, Object::OwnedInstance(_))
+        if matches!(&*value, Object::OwnedInstance(_) | Object::OwnedArray(_))
             && owner
                 .and_then(|t| self.threads.get(&t)?.native_floor)
                 .is_none_or(|floor| depth < floor)
@@ -503,6 +513,80 @@ impl Vm {
         }
         self.local(t, e, identity.object.clone())
     }
+    /// Only an exact registered component can receive a host-retained identity.
+    /// No element data or address is copied into this VM.
+    pub fn owned_array_identity(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        component: &str,
+    ) -> Result<OwnedArrayIdentity, Error> {
+        self.ready(t, e)?;
+        self.state(t, e)?.native_floor.ok_or(Error::NoFrame)?;
+        let name = format!("[L{component};");
+        if component.starts_with('[')
+            || component_name(&name) != Some(component)
+            || !self.classes.contains_key(component)
+            || !self.classes.contains_key(&name)
+        {
+            return Err(Error::InvalidClass);
+        }
+        Ok(OwnedArrayIdentity {
+            env: e,
+            object: Arc::new(Object::OwnedArray(name)),
+        })
+    }
+    pub fn localize_owned_array(
+        &mut self,
+        t: ThreadKey,
+        e: Env,
+        identity: &OwnedArrayIdentity,
+        component: &str,
+    ) -> Result<Ref, Error> {
+        self.ready(t, e)?;
+        self.state(t, e)?.native_floor.ok_or(Error::NoFrame)?;
+        if identity.env != e {
+            return Err(Error::WrongEnvironment);
+        }
+        let name = format!("[L{component};");
+        if !matches!(identity.object.as_ref(),Object::OwnedArray(n) if n==&name)
+            || !self.classes.contains_key(component)
+            || !self.classes.contains_key(&name)
+        {
+            return Err(Error::InvalidClass);
+        }
+        self.local(t, e, identity.object.clone())
+    }
+    pub fn current_native_array_matches(
+        &self,
+        t: ThreadKey,
+        e: Env,
+        reference: Ref,
+        identity: &OwnedArrayIdentity,
+        component: &str,
+    ) -> Result<bool, Error> {
+        self.ready(t, e)?;
+        let state = self.state(t, e)?;
+        let floor = state.native_floor.ok_or(Error::NoFrame)?;
+        if identity.env != e {
+            return Err(Error::WrongEnvironment);
+        }
+        let name = format!("[L{component};");
+        if !matches!(identity.object.as_ref(),Object::OwnedArray(n) if n==&name)
+            || !self.classes.contains_key(component)
+            || !self.classes.contains_key(&name)
+        {
+            return Err(Error::InvalidClass);
+        }
+        if reference == Ref::NULL {
+            return Ok(false);
+        }
+        let entry = self.resolve(t, reference)?.ok_or(Error::InvalidRef)?;
+        if entry.owner != Some(t) || entry.depth < floor || entry.depth >= state.frames.len() {
+            return Err(Error::WrongKind);
+        }
+        Ok(Arc::ptr_eq(&entry.value, &identity.object))
+    }
     /// Native member IDs share the monotonic token namespace with references;
     /// not a reference and never a guest address. Retention/lookup belongs to
     /// the exact declared member catalog of a live native session.
@@ -670,6 +754,16 @@ impl Vm {
         let frame = &frames[depth];
         let releasing = frame.reserved();
         let object = self.resolve(t, keep)?.map(|entry| entry.value.clone());
+        if object
+            .as_deref()
+            .is_some_and(|v| matches!(v, Object::OwnedInstance(_) | Object::OwnedArray(_)))
+            && self
+                .state(t, e)?
+                .native_floor
+                .is_none_or(|floor| depth - 1 < floor)
+        {
+            return Err(Error::UnsupportedReferenceGraph);
+        }
         let survivor = if object.is_some() {
             if self.available() + frame.live + releasing + frames[depth - 1].reserved() == 0 {
                 return Err(Error::Capacity);
@@ -913,6 +1007,76 @@ mod owned_instance_identity_tests {
             Err(Error::InvalidRef)
         );
         assert_ne!(vm.current_native_member_token(t, e).unwrap(), id);
+        vm.end_native(t, e).unwrap();
+    }
+    #[test]
+    fn owned_array_pin_is_exact_current_local_without_vm_array_storage() {
+        let mut vm = Vm::new();
+        let t = ThreadKey(1);
+        let e = vm.attach(t).unwrap();
+        for name in [
+            "test/Node",
+            "test/Token",
+            "[Ltest/Node;",
+            "[Ltest/Token;",
+            "java/lang/Object",
+        ] {
+            vm.register_class(name).unwrap();
+        }
+        assert!(matches!(
+            vm.owned_array_identity(t, e, "test/Node"),
+            Err(Error::NoFrame)
+        ));
+        vm.begin_native(t, e).unwrap();
+        let a = vm.owned_array_identity(t, e, "test/Node").unwrap();
+        let b = vm.owned_array_identity(t, e, "test/Node").unwrap();
+        assert!(matches!(
+            vm.owned_array_identity(t, e, "[Ltest/Node;"),
+            Err(Error::InvalidClass)
+        ));
+        assert_eq!(
+            vm.localize_owned_array(t, e, &a, "test/Token"),
+            Err(Error::InvalidClass)
+        );
+        let ar = vm.localize_owned_array(t, e, &a, "test/Node").unwrap();
+        let br = vm.localize_owned_array(t, e, &b, "test/Node").unwrap();
+        let alias = vm.new_local(t, e, ar).unwrap();
+        assert!(vm.same(t, e, ar, alias).unwrap());
+        assert!(!vm.same(t, e, ar, br).unwrap());
+        assert_eq!(vm.object_type(t, e, ar), Ok("[Ltest/Node;"));
+        assert!(vm
+            .current_native_array_matches(t, e, alias, &a, "test/Node")
+            .unwrap());
+        assert!(!vm
+            .current_native_array_matches(t, e, br, &a, "test/Node")
+            .unwrap());
+        assert_eq!(vm.array_length(t, e, ar), Err(Error::WrongKind));
+        assert_eq!(vm.get_object_element(t, e, ar, 0), Err(Error::WrongKind));
+        assert_eq!(
+            vm.new_global(t, e, ar),
+            Err(Error::UnsupportedReferenceGraph)
+        );
+        let cls = vm.find_class(t, e, "java/lang/Object").unwrap();
+        assert_eq!(
+            vm.new_object_array(t, e, 1, cls, ar),
+            Err(Error::UnsupportedReferenceGraph)
+        );
+        assert_eq!(vm.live_object_slots(), 0);
+        vm.push_frame(t, e, 2).unwrap();
+        let nested = vm.localize_owned_array(t, e, &a, "test/Node").unwrap();
+        let survivor = vm.pop_frame(t, e, nested).unwrap();
+        assert!(vm.same(t, e, ar, survivor).unwrap());
+        assert_eq!(vm.pop_frame(t, e, survivor), Err(Error::NoFrame));
+        vm.end_native(t, e).unwrap();
+        vm.begin_native(t, e).unwrap();
+        assert_eq!(
+            vm.current_native_array_matches(t, e, ar, &a, "test/Node"),
+            Err(Error::InvalidRef)
+        );
+        let next = vm.localize_owned_array(t, e, &a, "test/Node").unwrap();
+        assert!(vm
+            .current_native_array_matches(t, e, next, &a, "test/Node")
+            .unwrap());
         vm.end_native(t, e).unwrap();
     }
     #[test]

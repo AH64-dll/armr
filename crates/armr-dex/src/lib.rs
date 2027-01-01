@@ -15,7 +15,7 @@ mod control;
 mod fields;
 mod framework_text;
 mod objects;
-pub use objects::{NativeFieldValue, OwnedFieldId, OwnedFields, OwnedStaticFieldId};
+pub use objects::{NativeFieldValue, OwnedArrayId, OwnedFieldId, OwnedFields, OwnedStaticFieldId};
 mod view_types;
 mod views;
 pub use views::Surface;

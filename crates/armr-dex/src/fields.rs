@@ -112,7 +112,11 @@ pub(super) fn admit(
                 K::Char => 0x65,
                 K::Short => 0x66,
                 K::ObjectRef(_) => 0x62,
-                K::View => return Err(unsupported("static host View field is not modeled")),
+                K::View | K::ArrayRef(_) => {
+                    return Err(unsupported(
+                        "static host View or array field is not modeled",
+                    ))
+                }
             };
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid("field opcode does not match declared descriptor"));
@@ -153,7 +157,7 @@ pub(super) fn admit(
                 K::Int => 0x52,
                 K::Long => 0x53,
                 K::View => 0x54,
-                K::ObjectRef(_) => {
+                K::ObjectRef(_) | K::ArrayRef(_) => {
                     return Err(invalid(
                         "ordinary app reference cannot alias Activity field",
                     ))
@@ -210,7 +214,7 @@ pub(super) fn admit(
             let get = match kind {
                 K::Int => 0x52,
                 K::Long => 0x53,
-                K::View | K::ObjectRef(_) => {
+                K::View | K::ObjectRef(_) | K::ArrayRef(_) => {
                     return Err(unsupported("inherited reference field is not modeled"))
                 }
                 K::Boolean => 0x55,
@@ -259,7 +263,7 @@ pub(super) fn admit(
                 K::Byte => 0x56,
                 K::Char => 0x57,
                 K::Short => 0x58,
-                K::ObjectRef(_) => 0x54,
+                K::ObjectRef(_) | K::ArrayRef(_) => 0x54,
                 K::View => return Err(unsupported("ordinary object View field not modeled")),
             };
             if op != get + if put { 7 } else { 0 } {

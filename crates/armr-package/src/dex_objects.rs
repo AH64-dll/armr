@@ -103,13 +103,14 @@ pub(super) fn validate_object_class(root: &str, c: &DexClass) -> Result<()> {
                 ));
             }
         } else {
-            let candidate = class_name(&f.descriptor).is_some_and(|owner| {
-                owner != root
-                    && in_same_package(root, owner)
-                    && !["java/", "javax/", "android/", "dalvik/"]
-                        .iter()
-                        .any(|p| owner.starts_with(p))
-            });
+            let candidate = class_name(f.descriptor.strip_prefix('[').unwrap_or(&f.descriptor))
+                .is_some_and(|owner| {
+                    owner != root
+                        && in_same_package(root, owner)
+                        && !["java/", "javax/", "android/", "dalvik/"]
+                            .iter()
+                            .any(|p| owner.starts_with(p))
+                });
             if !primitive && !candidate {
                 return Err(unsupported("ordinary app object fields must be primitive or exact admitted ordinary app references"));
             }
@@ -139,11 +140,16 @@ pub(super) fn object_class(
         let kind = if let Some(kind) = inherited_instance_kind(&f.descriptor) {
             kind
         } else {
-            let owner =
-                class_name(&f.descriptor).ok_or_else(|| bad("ordinary object field descriptor"))?;
+            let array = f.descriptor.strip_prefix('[');
+            let owner = class_name(array.unwrap_or(&f.descriptor))
+                .ok_or_else(|| bad("ordinary object field descriptor"))?;
             let index = owners.iter().position(|&c| c == owner)
                     .ok_or_else(|| unsupported("ordinary app reference field target is not an actually allocated admitted class"))?;
-            ManagedFieldKind::ObjectRef(index)
+            if array.is_some() {
+                ManagedFieldKind::ArrayRef(index)
+            } else {
+                ManagedFieldKind::ObjectRef(index)
+            }
         };
         fields.push(ManagedObjectField {
             name: f.name.clone(),
