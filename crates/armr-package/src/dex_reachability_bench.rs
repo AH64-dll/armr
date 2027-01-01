@@ -106,7 +106,7 @@ fn normalized(body: &ManagedBody, p: &ManagedProgram) -> Vec<String> {
             let op = words[0] as u8;
             let value = match op {
                 0x1a => Some(format!("string {:?}", p.strings[usize::from(words[1])])),
-                0x1f | 0x20 | 0x22 | 0x23 => {
+                0x1c | 0x1f | 0x20 | 0x22 | 0x23 => {
                     Some(format!("type {:?}", p.types[usize::from(words[1])]))
                 }
                 0x52..=0x6d => {

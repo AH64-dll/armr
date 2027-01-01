@@ -223,6 +223,11 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         )
     {
         false // separate identity domains, even when numeric IDs coincide
+    } else if (matches!(left, Value::Class(_)) && reference(right))
+        || (matches!(right, Value::Class(_)) && reference(left))
+    {
+        // The modeled Class domain is distinct from ordinary object/view/etc.
+        left == right
     } else if matches!(
         (left, right),
         (Value::View(_), Value::View(_))
@@ -411,6 +416,7 @@ fn object_value(value: Value) -> bool {
             | Value::Resources
             | Value::ResourceText(_)
             | Value::Str(_)
+            | Value::Class(_)
     )
 }
 pub(super) fn move_registers(op: u8, w: u16, extra: &[u16]) -> Result<(u16, u16)> {

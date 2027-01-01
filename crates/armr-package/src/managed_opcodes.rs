@@ -42,6 +42,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x98..=0xa5
         | 0x13
         | 0x1a
+        | 0x1c
         | 0x29
         | 0x32..=0x3d
         | 0x90..=0x97

@@ -310,7 +310,7 @@ fn slot_get(kind: K) -> Option<u16> {
         K::Short => 99,
         K::Int => 100,
         K::Long => 101,
-        K::View => return None,
+        K::View | K::ActivityReference(_) => return None,
     })
 }
 impl ScopedFieldDispatch for FieldContext<'_, '_> {
@@ -459,7 +459,9 @@ impl ScopedFieldDispatch for FieldContext<'_, '_> {
                 K::Byte => NativeFieldValue::Int(i32::from(raw[2] as i8)),
                 K::Char => NativeFieldValue::Int(i32::from(raw[2] as u16)),
                 K::Short => NativeFieldValue::Int(i32::from(raw[2] as i16)),
-                K::View => return Err(Fault::Service("unsupported view field in native scope")),
+                K::View | K::ActivityReference(_) => {
+                    return Err(Fault::Service("unsupported Activity field in native scope"))
+                }
             };
             self.fields
                 .write(receiver, field, value)

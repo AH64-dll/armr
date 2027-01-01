@@ -30,6 +30,7 @@ pub(super) struct Pools {
     pub strings: Vec<String>,
     pub types: Vec<String>,
     pub field_refs: Vec<(String, String, String)>,
+    pub class_literals: BTreeSet<usize>,
     // Method identities must be canonical across every file. Other selected
     // operands retain their actual source-file identity, just as before.
     method_ids: BTreeMap<ManagedRef, u16>,
@@ -196,12 +197,20 @@ impl Unit<'_> {
             if !payload {
                 let op = code[at] as u8;
                 match op {
-                    0x1a | 0x1f | 0x20 | 0x22 | 0x23 | 0x52..=0x6d | 0x6e..=0x71 | 0x74..=0x77 => {
+                    0x1a
+                    | 0x1c
+                    | 0x1f
+                    | 0x20
+                    | 0x22
+                    | 0x23
+                    | 0x52..=0x6d
+                    | 0x6e..=0x71
+                    | 0x74..=0x77 => {
                         let operand = &mut code[at + 1];
                         *operand = if self.local.is_some() {
                             let kind = match op {
                                 0x1a => 0,
-                                0x1f | 0x20 | 0x22 | 0x23 => 1,
+                                0x1c | 0x1f | 0x20 | 0x22 | 0x23 => 1,
                                 0x52..=0x6d => 2,
                                 _ => 3,
                             };
@@ -209,13 +218,18 @@ impl Unit<'_> {
                         } else {
                             match op {
                                 0x1a => self.str_pool.index(*operand)?,
-                                0x1f | 0x20 | 0x22 | 0x23 => self.type_pool.index(*operand)?,
+                                0x1c | 0x1f | 0x20 | 0x22 | 0x23 => {
+                                    self.type_pool.index(*operand)?
+                                }
                                 0x52..=0x6d => self.field_pool.index(*operand)?,
                                 _ => *self.method_map.get(usize::from(*operand)).ok_or_else(
                                     || bad("method reference outside its declaring DEX"),
                                 )?,
                             }
                         };
+                        if op == 0x1c {
+                            pools.class_literals.insert(usize::from(*operand));
+                        }
                     }
                     _ => {}
                 }

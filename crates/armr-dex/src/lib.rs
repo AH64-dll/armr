@@ -45,6 +45,8 @@ enum Value {
     Long(i64),
     WideHigh,
     Str(usize),
+    /// Canonical admitted Class literal identity; never a guest pointer or reflective loader.
+    Class(usize),
     Resources,
     ResourceText(u32),
     View(usize),
@@ -1742,6 +1744,17 @@ impl Host {
                         .get_mut(usize::from(w >> 8))
                         .ok_or_else(|| invalid("invalid new-instance destination"))? = value;
                 }
+                0x1c => {
+                    let id = usize::from(fetch(pos)?);
+                    pos += 1;
+                    let class = *program.class_literals.get(&id).ok_or_else(|| {
+                        invalid("const-class has no admitted exact class identity")
+                    })?;
+                    *regs
+                        .get_mut(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("invalid const-class destination register"))? =
+                        Value::Class(class);
+                }
                 0x1a => {
                     // const-string 21c
                     let id = usize::from(fetch(pos)?);
@@ -2062,6 +2075,18 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 return Err(invalid(
                     "return-object requires an exact typed ordinary object method",
                 ));
+            }
+            if op == 0x1c {
+                let id = usize::from(body.insns[at + 1]);
+                if usize::from(word >> 8) >= body.registers
+                    || !p.class_literals.get(&id).is_some_and(|&canonical| {
+                        p.types.get(id).is_some()
+                            && p.types.get(id) == p.types.get(canonical)
+                            && p.class_literals.get(&canonical) == Some(&canonical)
+                    })
+                {
+                    return Err(invalid("invalid const-class register or exact identity"));
+                }
             }
             if matches!(op, 0x1f | 0x20) && p.object_type(usize::from(body.insns[at + 1])).is_none()
             {
@@ -2652,6 +2677,8 @@ mod transparent_base_tests {
             fields: Vec::new(),
             field_symbolic_owners: Vec::new(),
             instance_slots: 0,
+            activity_ref_types: Vec::new(),
+            class_literals: BTreeMap::new(),
             app_objects: vec![],
             object_methods: BTreeMap::new(),
             native_objects: BTreeMap::new(),

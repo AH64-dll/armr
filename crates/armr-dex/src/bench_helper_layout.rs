@@ -112,6 +112,8 @@ fn test_program() -> ManagedProgram {
         fields: vec![],
         field_symbolic_owners: vec![],
         instance_slots: 0,
+        activity_ref_types: Vec::new(),
+        class_literals: BTreeMap::new(),
         app_objects: vec![],
         object_methods: BTreeMap::new(),
         native_objects: BTreeMap::new(),

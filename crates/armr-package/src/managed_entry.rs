@@ -25,27 +25,15 @@ fn path(stack: &[Element], names: &[&str]) -> bool {
             .zip(names)
             .all(|(e, n)| e.ns.is_empty() && e.name == *n)
 }
-fn component(pkg: &str, raw: &str, strict: bool) -> Option<String> {
-    let dotted = if raw.starts_with('.') {
-        format!("{pkg}{raw}")
-    } else if raw.contains('.') {
-        raw.to_owned()
-    } else {
-        format!("{pkg}.{raw}")
-    };
-    if !dotted.starts_with(&format!("{pkg}."))
-        || (strict
-            && (dotted.len() > 512
-                || !dotted.split('.').all(|part| {
-                    let mut b = part.bytes();
-                    b.next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'$'))
-                        && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
-                })))
-    {
-        return None;
-    }
-    Some(dotted.replace('.', "/"))
+// Android application ID and Java class package are separate identities.
+// A foreign fully qualified spelling is only a *candidate*: the manifest
+// policy below and the exact owning APK DEX declaration must both pass.
+pub(super) fn component(pkg: &str, raw: &str, _strict: bool) -> Option<String> {
+    let name = diagnostic_component(pkg, raw)?;
+    (!["java/", "javax/", "android/", "dalvik/"]
+        .iter()
+        .any(|p| name.starts_with(p)))
+    .then_some(name)
 }
 fn component_parent(stack: &[Element], extra: &[&str]) -> bool {
     stack.len() == 3 + extra.len()
@@ -225,12 +213,16 @@ impl Entries {
             m.resolved_managed_launcher = true;
             return;
         }
-        if self.blocked || m.activity_count <= 1 || m.activity_count != self.rows.len() {
+        if self.blocked || m.activity_count == 0 || m.activity_count != self.rows.len() {
             return;
         }
         let mut result = None;
+        let package_prefix = m.package.replace('.', "/") + "/";
         for r in self.rows {
-            if !r.simple {
+            // The newly supported foreign Java spelling must not widen the
+            // existing component policy: require the strict attribute/child
+            // allowlist as well as the same simple, exact launcher selection.
+            if !r.simple || (!r.name.starts_with(&package_prefix) && !r.alias_compatible) {
                 return;
             }
             match (r.exported, r.count, r.main, r.launcher) {
@@ -257,6 +249,18 @@ pub(super) struct DiagnosticEntries {
     filter: Option<(bool, bool)>,
     candidates: BTreeSet<String>,
     saturated: bool,
+    policy: Option<DiagnosticPolicy>,
+    policies: Vec<String>,
+}
+struct DiagnosticPolicy {
+    target: String,
+    exported: &'static str,
+    enabled: &'static str,
+    launch_mode: String,
+    permission: bool,
+    process: bool,
+    filters: usize,
+    launcher_filters: usize,
 }
 fn diagnostic_component(pkg: &str, raw: &str) -> Option<String> {
     let dotted = if raw.starts_with('.') {
@@ -298,8 +302,43 @@ impl DiagnosticEntries {
                 _ => None,
             };
             self.filter = None;
+            let flag = |name| match attr(attrs, ANDROID_URI, name) {
+                Some(Value::Bool(true)) => "true",
+                Some(Value::Bool(false)) => "false",
+                None => "omitted",
+                _ => "unresolved",
+            };
+            self.policy = self.current.as_ref().map(|target| DiagnosticPolicy {
+                target: target.clone(),
+                exported: flag("exported"),
+                enabled: flag("enabled"),
+                launch_mode: match attr(attrs, ANDROID_URI, "launchMode") {
+                    None => "omitted".into(),
+                    Some(Value::Int(n)) => format!("literal_int:{n}"),
+                    Some(Value::Text(n))
+                        if matches!(
+                            n.as_str(),
+                            "standard"
+                                | "singleTop"
+                                | "singleTask"
+                                | "singleInstance"
+                                | "singleInstancePerTask"
+                        ) =>
+                    {
+                        n.clone()
+                    }
+                    _ => "unresolved_or_unmodeled".into(),
+                },
+                permission: attr(attrs, ANDROID_URI, "permission").is_some(),
+                process: attr(attrs, ANDROID_URI, "process").is_some(),
+                filters: 0,
+                launcher_filters: 0,
+            });
         } else if ns.is_empty() && tag == "intent-filter" && component_parent(stack, &[]) {
             self.filter = Some((false, false));
+            if let Some(policy) = self.policy.as_mut() {
+                policy.filters = policy.filters.saturating_add(1);
+            }
         } else if ns.is_empty() && component_parent(stack, &["intent-filter"]) {
             if let Some((main, launcher)) = self.filter.as_mut() {
                 match (tag, attr(attrs, ANDROID_URI, "name")) {
@@ -319,6 +358,9 @@ impl DiagnosticEntries {
     pub(super) fn end(&mut self, stack: &[Element]) {
         if component_parent(stack, &["intent-filter"]) {
             if self.filter.take() == Some((true, true)) {
+                if let Some(policy) = self.policy.as_mut() {
+                    policy.launcher_filters = policy.launcher_filters.saturating_add(1);
+                }
                 if let Some(target) = &self.current {
                     if self.candidates.len() >= 32 && !self.candidates.contains(target) {
                         self.saturated = true;
@@ -330,10 +372,20 @@ impl DiagnosticEntries {
         } else if component_parent(stack, &[]) {
             self.current = None;
             self.filter = None;
+            if let Some(p) = self.policy.take().filter(|p| p.launcher_filters > 0) {
+                if self.policies.len() >= 32 {
+                    self.saturated = true;
+                } else {
+                    self.policies.push(format!("target={:?} exported={} enabled={} launch_mode={} intent_filters={} launcher_filters={} permission_declared={} process_declared={} policy=unverified",p.target,p.exported,p.enabled,p.launch_mode,p.filters,p.launcher_filters,p.permission,p.process));
+                }
+            }
         }
     }
-    pub(super) fn finish(self) -> Option<Vec<String>> {
-        (!self.saturated).then(|| self.candidates.into_iter().collect())
+    pub(super) fn finish(self) -> (Option<Vec<String>>, Vec<String>) {
+        (
+            (!self.saturated).then(|| self.candidates.into_iter().collect()),
+            self.policies,
+        )
     }
 }
 
@@ -351,12 +403,16 @@ mod diagnostic_tests {
         BTreeMap::from([((ANDROID_URI.into(), name.into()), Value::Text(value.into()))])
     }
     #[test]
-    fn literal_external_class_does_not_authorize_managed_route() {
+    fn literal_external_class_is_a_candidate_not_a_boot_class() {
         assert_eq!(
             diagnostic_component("app.demo", "library.Launcher").as_deref(),
             Some("library/Launcher")
         );
-        assert!(component("app.demo", "library.Launcher", true).is_none());
+        assert_eq!(
+            component("app.demo", "library.Launcher", true).as_deref(),
+            Some("library/Launcher")
+        );
+        assert!(component("app.demo", "android.app.Activity", true).is_none());
         assert!(diagnostic_component("app.demo", "../Launcher").is_none());
     }
     #[test]
@@ -412,6 +468,11 @@ mod diagnostic_tests {
             pkg,
         );
         diagnostic.end(&stack);
-        assert_eq!(diagnostic.finish(), Some(vec!["other/Launcher".into()]));
+        stack.pop();
+        diagnostic.end(&stack);
+        let (roots, policies) = diagnostic.finish();
+        assert_eq!(roots, Some(vec!["other/Launcher".into()]));
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].contains("intent_filters=3 launcher_filters=1"));
     }
 }

@@ -79,7 +79,7 @@ impl Heap {
                 K::Long => Ok(Value::Long(0)),
                 K::Int | K::Boolean | K::Byte | K::Char | K::Short => Ok(Value::Int(0)),
                 K::ObjectRef(_) | K::ArrayRef(_) => Ok(Value::ObjectNull),
-                K::View => Err(invalid(
+                K::View | K::ActivityReference(_) => Err(invalid(
                     "unmodeled reference field in ordinary object layout",
                 )),
             })
@@ -944,7 +944,9 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                 .object_methods
                 .values()
                 .any(|m| m.class == class && m.constructor)
-            || c.instance_fields.iter().any(|f| f.kind == K::View)
+            || c.instance_fields
+                .iter()
+                .any(|f| matches!(f.kind, K::View | K::ActivityReference(_)))
         {
             return Err(invalid("inconsistent ordinary object class metadata"));
         }
@@ -971,7 +973,9 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                         .ok_or_else(|| invalid("ordinary array field component missing"))?
                         .owner
                 ),
-                K::View => return Err(invalid("ordinary View field not modeled")),
+                K::View | K::ActivityReference(_) => {
+                    return Err(invalid("ordinary Activity reference field not modeled"))
+                }
             };
             if descriptor != f.descriptor
                 || f.name.is_empty()

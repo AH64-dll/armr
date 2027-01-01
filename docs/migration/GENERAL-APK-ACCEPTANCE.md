@@ -366,3 +366,42 @@ and four strings. Actual local v1 and twice v2 launches each ran 44 instructions
 and finished/destroyed, saved original Unicode bytes across exact replacement,
 and refused cold and forced duplicate definitions, reserved dormant class and
 malformed selected call, preserving original archive and save bytes.
+
+## EI.70: exact class identity and real reference/hierarchy blockers
+
+The two original Mindustry and two Luanti APKs were again obtained from F-Droid
+and byte-for-byte SHA-256 matched the previously signature-v1/v2/v3-verified
+receipts. No APK bytes, APK-derived executable code, private saves or extracts
+were sent to a model or committed. The actual source-link probe now decodes
+Mindustry's `const-class` instruction at the genuine launcher, proving the
+exact `Lmindustry/game/EventType$ClientLoadEvent;` declaration. The next
+unsupported decoded opcode is 0x72 (invoke-interface); no call is fabricated.
+The Activity's exact declared reference fields (FileChooserDialog and Runnable)
+can now be represented as bounded typed instance storage, without creating or
+calling an unmodeled object. The full layout probe consequently advances from
+the prior unsupported root field descriptor to the real base-family refusal:
+`arc/backend/android/AndroidApplication` has 51 declared methods and one
+interface. This is not complete AndroidApplication/graphics/library support.
+
+The real original launcher also has `android:launchMode` typed integer 2
+(singleTask), one MAIN/LAUNCHER filter and three VIEW filters. The stricter
+foreign Java class candidate gate refuses its unmodeled launch/intent policy.
+The new generic route supports a straightforward exact fully qualified Java
+launcher defined inside the same APK DEX, independently of manifest package
+ID, not arbitrary foreign packages or component execution. Same APK original
+DEX declaration, literal exported enabled launcher policy, existing exact
+namespace rules, and actual verified class/family/body remain mandatory.
+
+All 21 actual reserved Luanti declarations are under `android/support/v4/`,
+including INotificationSideChannel, parcelizers and IResultReceiver families.
+The diagnostic lists their exact bounded class-name inventory separately from
+AndroidX and classifies legacy-support spellings as candidates, **not** proof
+of boot or app classloader ownership; runtime namespace policy still refuses
+every such definition. Both Luanti versions still need genuine boot-vs-app
+classloader resolution, AndroidX Activity family, component factory, exported
+second GameActivity, UnzipService, FileProvider, DocumentsProvider and
+InitializationProvider semantics, and a broader native module/lifecycle route.
+No blanket namespace exception, fake component provider, per-title profile
+or authorization bypass. The precise launcher policy/inventory and body probes
+are read-only; neither title launched or saved/updated. The larger app and
+native import envelopes and commercial/hardware/GMS gates remain independent.

@@ -81,6 +81,11 @@ def make_manifest(utf8=True, root=None, extra_integer_ids=None):
     # needs the framework attribute. Each new flag is a true typed boolean.
     if root is not None and any("{"+URI+"}required" in e.attrib for e in root.iter()):
         ids["required"] = 0x0101028e
+    if root is not None:
+        if any("{" + URI + "}permission" in e.attrib for e in root.iter()):
+            ids["permission"] = 0x01010006
+        if any("{" + URI + "}enabled" in e.attrib for e in root.iter()):
+            ids["enabled"] = 0x0101000e
     integers = INTEGER | set(extra_integer_ids or {})
     if root is None:
         root = ET.parse(HERE / "AndroidManifest.xml").getroot()
@@ -108,7 +113,7 @@ def make_manifest(utf8=True, root=None, extra_integer_ids=None):
         raw = id_for(v)
         ty, data = 3, raw  # TYPE_STRING
         name = strings[n]
-        if ns != ABSENT and (name in BOOLEAN or name == "required"):
+        if ns != ABSENT and (name in BOOLEAN or name in ("required", "enabled")):
             if v not in {"true", "false"}:
                 raise ValueError("expected literal boolean")
             ty,data = 0x12, 0xffffffff if v == "true" else 0

@@ -112,7 +112,7 @@ pub(super) fn admit(
                 K::Char => 0x65,
                 K::Short => 0x66,
                 K::ObjectRef(_) => 0x62,
-                K::View | K::ArrayRef(_) => {
+                K::View | K::ArrayRef(_) | K::ActivityReference(_) => {
                     return Err(unsupported(
                         "static host View or array field is not modeled",
                     ))
@@ -156,7 +156,7 @@ pub(super) fn admit(
             let get = match kind {
                 K::Int => 0x52,
                 K::Long => 0x53,
-                K::View => 0x54,
+                K::View | K::ActivityReference(_) => 0x54,
                 K::ObjectRef(_) | K::ArrayRef(_) => {
                     return Err(invalid(
                         "ordinary app reference cannot alias Activity field",
@@ -214,6 +214,7 @@ pub(super) fn admit(
             let get = match kind {
                 K::Int => 0x52,
                 K::Long => 0x53,
+                K::ActivityReference(_) => 0x54,
                 K::View | K::ObjectRef(_) | K::ArrayRef(_) => {
                     return Err(unsupported("inherited reference field is not modeled"))
                 }
@@ -264,7 +265,11 @@ pub(super) fn admit(
                 K::Char => 0x57,
                 K::Short => 0x58,
                 K::ObjectRef(_) | K::ArrayRef(_) => 0x54,
-                K::View => return Err(unsupported("ordinary object View field not modeled")),
+                K::View | K::ActivityReference(_) => {
+                    return Err(unsupported(
+                        "ordinary object Activity reference field not modeled",
+                    ))
+                }
             };
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid(
@@ -274,7 +279,66 @@ pub(super) fn admit(
         }
         _ => return Err(unsupported("unmodeled or read-only instance field")),
     }
+    if let ManagedField::Own {
+        kind: K::ActivityReference(id),
+        ..
+    }
+    | ManagedField::Inherited {
+        kind: K::ActivityReference(id),
+        ..
+    } = f
+    {
+        if p.activity_ref_types.get(id).is_none() {
+            return Err(invalid("missing exact Activity reference field descriptor"));
+        }
+    }
     Ok(f)
+}
+fn activity_reference_value(
+    host: &Host,
+    p: &ManagedProgram,
+    id: usize,
+    value: Value,
+) -> Result<Value> {
+    let descriptor = p
+        .activity_ref_types
+        .get(id)
+        .ok_or_else(|| invalid("invalid Activity reference field descriptor"))?;
+    let name = descriptor
+        .strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .ok_or_else(|| invalid("invalid Activity reference class descriptor"))?;
+    if crate::objects::is_null(value) {
+        return Ok(Value::ObjectNull);
+    }
+    let exact = match value {
+        Value::Object(index) => p
+            .app_objects
+            .get(host.objects.class(index)?)
+            .is_some_and(|class| class.owner == name),
+        Value::Class(canonical) => {
+            name == "java/lang/Class" && p.class_literals.get(&canonical) == Some(&canonical)
+        }
+        Value::Str(index) => name == "java/lang/String" && index < p.strings.len(),
+        Value::OwnPackage | Value::OwnVersionName => name == "java/lang/String",
+        Value::View(index) => crate::view_types::known(name) && host.views.class_is(index, name)?,
+        Value::Activity => {
+            host.constructed
+                && (p.family_index(name).is_some()
+                    || matches!(name, "android/app/Activity" | "android/content/Context"))
+        }
+        Value::Application => matches!(name, "android/app/Application" | "android/content/Context"),
+        Value::Resources => name == "android/content/res/Resources",
+        Value::Intent => name == "android/content/Intent",
+        // Known-but-unmodeled boot types have legitimate null storage;
+        // never fabricate non-null service objects or assign an unrelated token.
+        _ => false,
+    };
+    if exact {
+        Ok(value)
+    } else {
+        Err(invalid("incompatible exact Activity reference field value"))
+    }
 }
 pub(super) fn step(
     host: &mut Host,
@@ -369,16 +433,17 @@ pub(super) fn step(
         if obj != Value::Activity {
             return Err(unsupported("instance field receiver is not this Activity"));
         }
-        let v = host
+        let current = *host
             .fields
-            .get_mut(slot)
+            .get(slot)
             .ok_or_else(|| invalid("invalid instance field storage"))?;
         if op >= 0x59 {
             let raw = regs
                 .get(src)
                 .copied()
                 .ok_or_else(|| invalid("invalid field source register"))?;
-            *v = match (kind, raw) {
+            let value = match (kind, raw) {
+                (K::ActivityReference(id), value) => activity_reference_value(host, p, id, value)?,
                 (K::Long, _) => Value::Long(control::get_long(regs, src as u16)?),
                 (K::View, Value::Int(0) | Value::NullBundle) => Value::Int(0),
                 (K::View, Value::View(i)) if host.views.is_initialized_view(i) => raw,
@@ -389,16 +454,19 @@ pub(super) fn step(
                 (K::Short, Value::Int(n)) => Value::Int(i32::from(n as i16)),
                 _ => return Err(invalid("incompatible value for Activity field")),
             };
+            host.fields[slot] = value;
             return Ok(());
         }
-        let value = if *v == Value::Unset {
-            if kind == K::Long {
-                Value::Long(0)
-            } else {
-                Value::Int(0)
+        let value = if current == Value::Unset {
+            match kind {
+                K::Long => Value::Long(0),
+                K::ActivityReference(_) => Value::ObjectNull,
+                _ => Value::Int(0),
             }
+        } else if let K::ActivityReference(id) = kind {
+            activity_reference_value(host, p, id, current)?
         } else {
-            *v
+            current
         };
         if let Value::Long(n) = value {
             return control::put_long(regs, src as u16, n);

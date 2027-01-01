@@ -37,6 +37,9 @@ pub enum ManagedFieldKind {
     ObjectRef(usize),
     /// Exact one-dimensional ordinary app object array; never an ordinary object or primitive array.
     ArrayRef(usize),
+    /// Activity-owned reference slot: index into exact descriptor inventory.
+    /// This is not a second ordinary object heap or a native JNI handle.
+    ActivityReference(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedStaticSlot {
@@ -102,11 +105,170 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
 }
 fn inherited_instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
     match instance_kind(descriptor)? {
-        ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) | ManagedFieldKind::ArrayRef(_) => {
-            None
-        }
+        ManagedFieldKind::View
+        | ManagedFieldKind::ObjectRef(_)
+        | ManagedFieldKind::ArrayRef(_)
+        | ManagedFieldKind::ActivityReference(_) => None,
         kind => Some(kind),
     }
+}
+// Explicit modeled or known boot reference identities; an opaque identity
+// here allows null *storage*, not construction, service access or dispatch.
+// Never treat an arbitrary reference spelling as a supplied boot class.
+fn known_boot_reference(name: &str) -> bool {
+    matches!(
+        name,
+        "java/lang/String"
+            | "java/lang/Class"
+            | "java/lang/Runnable"
+            | "java/lang/Thread"
+            | "android/app/Activity"
+            | "android/app/Application"
+            | "android/content/Context"
+            | "android/content/ClipboardManager"
+            | "android/content/BroadcastReceiver"
+            | "android/content/SharedPreferences"
+            | "android/content/Intent"
+            | "android/content/res/Resources"
+            | "android/os/Handler"
+            | "android/os/Bundle"
+            | "android/view/View"
+            | "android/view/ViewGroup"
+            | "android/widget/TextView"
+            | "android/widget/EditText"
+            | "android/widget/FrameLayout"
+            | "android/widget/ProgressBar"
+    )
+}
+fn source_or_boot_class(meta: &DexMetadata, descriptor: &str) -> bool {
+    let Some(name) = class_name(descriptor) else {
+        return false;
+    };
+    if ["java/", "javax/", "android/", "dalvik/"]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
+        // A package definition must never impersonate even a known boot identity.
+        known_boot_reference(name) && meta.class(name).is_none()
+    } else {
+        meta.class(name).is_some()
+    }
+}
+fn exact_class_literal(
+    meta: &DexMetadata,
+    descriptor: &str,
+    memo: &mut BTreeMap<String, bool>,
+) -> bool {
+    let Some(root) = class_name(descriptor) else {
+        return false;
+    };
+    // Hierarchy was validated globally at index construction. Iterative
+    // postorder memoization visits each declaration/parent once across all
+    // selected literals; no recursive stack or repeated deep chain scan.
+    let mut pending = vec![(root, false)];
+    while let Some((name, expanded)) = pending.pop() {
+        if memo.contains_key(name) {
+            continue;
+        }
+        if ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            let valid = meta.class(name).is_none()
+                && (name == "java/lang/Object" || known_boot_reference(name));
+            memo.insert(name.to_owned(), valid);
+        } else if let Some(class) = meta.class(name) {
+            let mut parents = class
+                .superclass
+                .as_deref()
+                .into_iter()
+                .chain(class.interfaces.iter().map(String::as_str));
+            if expanded {
+                // Local hierarchy-kind checks are performed by the source
+                // metadata verifier. A known boot identity is not enough
+                // to turn a boot class into an interface or extend a final class.
+                let boot_interface = |n: &str| {
+                    matches!(
+                        n,
+                        "java/lang/Runnable" | "android/content/SharedPreferences"
+                    )
+                };
+                let valid_super = class.superclass.as_deref().is_some_and(|parent| {
+                    if let Some(c) = meta.class(parent) {
+                        c.access & 0x10 == 0 && !c.is_interface()
+                    } else {
+                        !boot_interface(parent)
+                            && !matches!(
+                                parent,
+                                "java/lang/String" | "java/lang/Class" | "android/os/Bundle"
+                            )
+                    }
+                });
+                let valid_interfaces = class.interfaces.iter().all(|interface| {
+                    meta.class(interface).is_some_and(DexClass::is_interface)
+                        || (meta.class(interface).is_none() && boot_interface(interface))
+                });
+                let valid = valid_super
+                    && valid_interfaces
+                    && parents.all(|name| memo.get(name) == Some(&true));
+                memo.insert(name.to_owned(), valid);
+            } else {
+                pending.push((name, true));
+                pending.extend(
+                    parents
+                        .filter(|name| !memo.contains_key(*name))
+                        .map(|name| (name, false)),
+                );
+            }
+        } else {
+            memo.insert(name.to_owned(), false);
+        }
+    }
+    memo.get(root) == Some(&true)
+}
+fn record_activity_kind(
+    descriptor: &str,
+    inherited: bool,
+    meta: &DexMetadata,
+    refs: &mut Vec<String>,
+) -> Option<ManagedFieldKind> {
+    let primitive = if inherited {
+        inherited_instance_kind(descriptor)
+    } else {
+        instance_kind(descriptor)
+    };
+    if primitive.is_some() {
+        return primitive;
+    }
+    if !source_or_boot_class(meta, descriptor) {
+        return None;
+    }
+    if let Some(id) = refs.iter().position(|s| s == descriptor) {
+        return Some(ManagedFieldKind::ActivityReference(id));
+    }
+    // Combined Activity instance slots still have the existing 32 count cap.
+    if refs.len() >= 32 {
+        return None;
+    }
+    let id = refs.len();
+    refs.push(descriptor.to_owned());
+    Some(ManagedFieldKind::ActivityReference(id))
+}
+fn family_instance_kind(
+    descriptor: &str,
+    inherited: bool,
+    refs: &[String],
+) -> Option<ManagedFieldKind> {
+    let primitive = if inherited {
+        inherited_instance_kind(descriptor)
+    } else {
+        instance_kind(descriptor)
+    };
+    primitive.or_else(|| {
+        refs.iter()
+            .position(|r| r == descriptor)
+            .map(ManagedFieldKind::ActivityReference)
+    })
 }
 // The initial metadata pass recognizes only candidate package-local references.
 fn candidate_static_ref(root: &str, descriptor: &str) -> bool {
@@ -191,6 +353,11 @@ pub struct ManagedProgram {
     /// Original symbolic DEX field owners, retained for base-body access checks.
     pub field_symbolic_owners: Vec<String>,
     pub instance_slots: usize,
+    /// Bounded exact reference descriptors used only by Activity instance slots.
+    pub activity_ref_types: Vec<String>,
+    /// Actual linked const-class operands -> canonical per-program class identity.
+    /// Source declarations/known boot identity only; no reflective loading.
+    pub class_literals: BTreeMap<usize, usize>,
     /// Ordinary app object type layouts and exact instance methods, admitted
     /// only in the direct managed or explicit instance-native executable route.
     pub app_objects: Vec<ManagedObjectClass>,
@@ -474,6 +641,8 @@ fn validate_activity_layer_class(
     base_name: &str,
     base: &DexClass,
     expected_super: &str,
+    meta: &DexMetadata,
+    activity_ref_types: &mut Vec<String>,
 ) -> Result<()> {
     let package = child_name.rsplit_once('/').map(|p| p.0);
     let base_package = base_name.rsplit_once('/').map(|p| p.0);
@@ -556,9 +725,19 @@ fn validate_activity_layer_class(
             }
             instance_fields += 1;
         }
-        if inherited_instance_kind(&field.descriptor).is_none() {
-            return Err(unsupported(
-                "unsupported Activity base field descriptor; supported: I, Z, B, C, S, J",
+        if (if field.access & STATIC != 0 {
+            inherited_instance_kind(&field.descriptor)
+        } else {
+            record_activity_kind(&field.descriptor, true, meta, activity_ref_types)
+        })
+        .is_none()
+        {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "unsupported Activity base field descriptor: {}.{} {}",
+                    base.name, field.name, field.descriptor
+                ),
             ));
         }
     }
@@ -572,7 +751,14 @@ fn validate_activity_layer_class(
 }
 #[cfg(test)]
 fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexClass) -> Result<()> {
-    validate_activity_layer_class(child_name, base_name, base, "android/app/Activity")
+    validate_activity_layer_class(
+        child_name,
+        base_name,
+        base,
+        "android/app/Activity",
+        &DexMetadata::default(),
+        &mut Vec::new(),
+    )
 }
 fn in_same_package(left: &str, right: &str) -> bool {
     match (left.rsplit_once('/'), right.rsplit_once('/')) {
@@ -593,6 +779,7 @@ fn resolve_family_instance_field(
     owner: &str,
     field_name: &str,
     ty: &str,
+    activity_ref_types: &[String],
 ) -> Result<ManagedField> {
     let Some(start) = family.index(owner) else {
         return Ok(ManagedField::Unsupported);
@@ -613,7 +800,7 @@ fn resolve_family_instance_field(
                 if layer == 0 {
                     return Ok(ManagedField::Own {
                         slot: slot_base + slot,
-                        kind: instance_kind(ty)
+                        kind: family_instance_kind(ty, false, activity_ref_types)
                             .ok_or_else(|| unsupported("unsupported Activity field type"))?,
                         private: field.access & PRIVATE != 0,
                         final_field: field.access & 0x10 != 0,
@@ -621,7 +808,7 @@ fn resolve_family_instance_field(
                 }
                 return Ok(ManagedField::Inherited {
                     slot: slot_base + slot,
-                    kind: inherited_instance_kind(ty)
+                    kind: family_instance_kind(ty, true, activity_ref_types)
                         .ok_or_else(|| unsupported("unsupported Activity base field type"))?,
                     declaring: layer,
                     access: field.access,
@@ -655,7 +842,7 @@ fn resolve_instance_field(
 ) -> Result<ManagedField> {
     let mut layers = vec![(root_name, root_fields)];
     layers.extend(base);
-    resolve_family_instance_field(&StaticFamily { layers }, owner, field_name, ty)
+    resolve_family_instance_field(&StaticFamily { layers }, owner, field_name, ty, &[])
 }
 fn declared_static_slot(
     meta: &DexMetadata,
@@ -959,7 +1146,9 @@ fn validate_class_initializer(
                 ManagedFieldKind::Short => (0x66, 0x6d),
                 ManagedFieldKind::Long => (0x61, 0x68),
                 ManagedFieldKind::ObjectRef(_) => (0x62, 0x69),
-                ManagedFieldKind::View | ManagedFieldKind::ArrayRef(_) => {
+                ManagedFieldKind::View
+                | ManagedFieldKind::ArrayRef(_)
+                | ManagedFieldKind::ActivityReference(_) => {
                     return Err(unsupported("class initializer cannot use host View field"))
                 }
             };
@@ -1176,6 +1365,7 @@ fn managed_program_from_index(
     {
         return Err(unsupported("managed Activity exceeds 32 static fields"));
     }
+    let mut activity_ref_types = Vec::new();
     for field in &class.fields {
         if field.access & 0x40 != 0 {
             return Err(unsupported("volatile Activity fields are not modeled"));
@@ -1191,8 +1381,15 @@ fn managed_program_from_index(
             }
             continue;
         }
-        if instance_kind(&field.descriptor).is_none() {
-            return Err(unsupported("unsupported Activity field descriptor; supported: I, Z, B, C, S, J, android.view.View"));
+        if record_activity_kind(&field.descriptor, false, &meta, &mut activity_ref_types).is_none()
+        {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "unsupported Activity field descriptor: {}.{} {}",
+                    class.name, field.name, field.descriptor
+                ),
+            ));
         }
         if field.access & !(0x7 | 0x10 | 0x80 | 0x1000) != 0 || (field.access & 7).count_ones() > 1
         {
@@ -1274,7 +1471,14 @@ fn managed_program_from_index(
             .superclass
             .as_deref()
             .ok_or_else(|| unsupported("Activity base lacks its parent"))?;
-        validate_activity_layer_class(child, superclass, base, next)?;
+        validate_activity_layer_class(
+            child,
+            superclass,
+            base,
+            next,
+            &meta,
+            &mut activity_ref_types,
+        )?;
         let ctor = base
             .methods
             .iter()
@@ -1551,8 +1755,25 @@ fn managed_program_from_index(
         strings,
         types,
         field_refs,
+        class_literals: selected_class_literals,
         ..
     } = pools;
+    let mut canonical_classes = BTreeMap::new();
+    let mut class_literals = BTreeMap::new();
+    let mut literal_memo = BTreeMap::new();
+    for id in selected_class_literals {
+        let descriptor = types
+            .get(id)
+            .ok_or_else(|| bad("invalid const-class type index"))?;
+        if !exact_class_literal(&meta, descriptor, &mut literal_memo) {
+            return Err(ArmrError::new(
+                ErrorKind::Unsupported,
+                format!("const-class has no exact APK or modeled boot declaration: {descriptor}"),
+            ));
+        }
+        let canonical = *canonical_classes.entry(descriptor.as_str()).or_insert(id);
+        class_literals.insert(id, canonical);
+    }
     let active = selection.active;
     let selected = selection.methods;
     let mut app_objects = Vec::new();
@@ -1701,7 +1922,7 @@ fn managed_program_from_index(
             {
                 return Ok(field);
             }
-            resolve_family_instance_field(&family, owner, field_name, ty)
+            resolve_family_instance_field(&family, owner, field_name, ty, &activity_ref_types)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -1897,6 +2118,8 @@ fn managed_program_from_index(
         version: 0,
         explicit_window_theme: None,
         instance_slots: combined_slots,
+        activity_ref_types,
+        class_literals,
         app_objects,
         object_methods,
         native_objects,
@@ -1955,9 +2178,36 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
             "refused"
         }
     ));
+    for c in linked
+        .meta
+        .classes()
+        .filter(|c| {
+            ["java/", "javax/", "android/", "dalvik/"]
+                .iter()
+                .any(|p| c.name.starts_with(p))
+        })
+        .take(32)
+    {
+        report.push(format!(
+            "dex_reserved_class name={:?} classification={} executable_policy=refused",
+            c.name,
+            if c.name.starts_with("android/support/") {
+                "legacy_support_candidate_not_boot_proven"
+            } else {
+                "reserved_namespace"
+            }
+        ));
+    }
+    if reserved > 32 {
+        report.push(format!(
+            "dex_reserved_inventory_truncated={}",
+            reserved - 32
+        ));
+    }
     // Inspect at most the existing eight-layer executable Activity bound.
     // Each sample has its own pools, so partial read-only probes never
     // contaminate the actual managed admission attempt.
+    let mut literal_memo = BTreeMap::new();
     for root in roots {
         report.push(format!(
             "literal_manifest_launcher_target={root:?} policy=unverified"
@@ -1975,6 +2225,22 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                 break;
             };
             report.push(format!("dex_hierarchy layer={depth} class={:?} superclass={:?} declared_methods={} declared_fields={} interfaces={}",c.name,c.superclass,c.methods.len(),c.fields.len(),c.interfaces.len()));
+            for f in c.fields.iter().take(32) {
+                let storage = if f.access & STATIC != 0 {
+                    if inherited_instance_kind(&f.descriptor).is_some() {
+                        "primitive_static"
+                    } else {
+                        "unverified_static"
+                    }
+                } else if instance_kind(&f.descriptor).is_some() {
+                    "modeled_instance"
+                } else if source_or_boot_class(&linked.meta, &f.descriptor) {
+                    "exact_reference_storage_candidate"
+                } else {
+                    "unmodeled"
+                };
+                report.push(format!("dex_declared_field owner={:?} name={:?} descriptor={:?} access={:#x} storage={storage}",c.name,f.name,f.descriptor,f.access));
+            }
             let unit = &linked.units[linked.owners[&c.name]];
             for (name, descriptor, args) in [
                 ("<init>", "()V", 1),
@@ -1994,6 +2260,11 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                 let mut pools = link::Pools::default();
                 pools.declaration(&c.name, m)?;
                 let result = selected_body(unit, &c.name, m, args, &mut pools);
+                for &id in &pools.class_literals {
+                    let descriptor = &pools.types[id];
+                    report.push(format!("dex_class_literal owner={:?} method={name:?} descriptor={descriptor:?} declaration={} execution=not_attempted",
+                        c.name, if exact_class_literal(&linked.meta, descriptor, &mut literal_memo) { "exact_source_or_known_boot" } else { "unresolved_or_reserved" }));
+                }
                 match result {
                     Ok(b)=>report.push(format!("dex_body_probe class={:?} method={name:?} result=linked_only instruction_words={} linked_methods={} linked_fields={} linked_types={} linked_strings={} linked_payload_bytes={} runtime_types=unverified",
                        c.name,b.insns.len(),pools.refs.len(),pools.field_refs.len(),pools.types.len(),pools.strings.len(),pools.payload_bytes())),
@@ -2332,9 +2603,25 @@ mod activity_base_tests {
         }
         assert!(validate_activity_base_class("demo/Main", "demo/Base", &primitive_fields).is_ok());
 
+        for descriptor in [
+            "Landroid/view/View;",
+            "Ljava/lang/String;",
+            "Ljava/lang/Class;",
+        ] {
+            let mut reference_field = valid.clone();
+            reference_field.fields.push(DexField {
+                name: "ref".into(),
+                descriptor: descriptor.into(),
+                access: 1,
+            });
+            assert!(
+                validate_activity_base_class("demo/Main", "demo/Base", &reference_field).is_ok()
+            );
+        }
         for (descriptor, access) in [
-            ("Landroid/view/View;", 0x1),
-            ("Ljava/lang/String;", 0x1),
+            ("Landroid/unmodeled/Provider;", 0x1),
+            ("Ljava/lang/Object;", 0x1),
+            ("Ldemo/Missing;", 0x1),
             ("I", STATIC | 0x40),
             ("I", 0x40),
             ("I", 0x10),

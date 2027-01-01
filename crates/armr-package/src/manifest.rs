@@ -65,6 +65,8 @@ pub struct ManifestInfo {
     /// Literal MAIN/LAUNCHER targets observed in one filter. Read-only
     /// structure only, not executable admission or an intent resolver.
     pub diagnostic_launcher_classes: Option<Vec<String>>,
+    /// Bounded literal component policy shape, never executable authorization.
+    pub diagnostic_launcher_policies: Vec<String>,
     // Direct NativeActivity prerequisites, separate from ordinary metadata.
     activity_count: usize,
     has_activity_alias: bool,
@@ -180,10 +182,18 @@ impl ManifestInfo {
             unsupported("managed probe requires one literal managed Activity class")
         })?;
         let prefix = self.package.replace('.', "/") + "/";
-        if !name.starts_with(&prefix) {
-            return Err(unsupported(
-                "managed Activity must belong to the supplied application package",
-            ));
+        // A literal foreign Java class must be the exact resolved launcher,
+        // not a guessed class from its name, a different installed package,
+        // or an intent target. The same APK's validated DEX must then
+        // declare this exact class before code can be admitted.
+        if !name.starts_with(&prefix)
+            && (!self.resolved_managed_launcher
+                || !self
+                    .diagnostic_launcher_classes
+                    .as_ref()
+                    .is_some_and(|roots| roots.len() == 1 && roots[0] == name))
+        {
+            return Err(unsupported("managed foreign Java Activity requires one exact explicit enabled exported MAIN/LAUNCHER in the supplied APK; additional filters/launchMode and unmodeled component policy remain unsupported"));
         }
         Ok(name)
     }
@@ -746,6 +756,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                         native_activities: vec![],
                         optional_shared_libraries: 0,
                         diagnostic_launcher_classes: None,
+                        diagnostic_launcher_policies: Vec::new(),
                         activity_count: 0,
                         has_activity_alias: false,
                         managed_candidate: None,
@@ -839,13 +850,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                 let n = v.text()?;
                                 if matches!(v, Value::Text(_)) && n != "android.app.NativeActivity"
                                 {
-                                    let name = if n.starts_with('.') {
-                                        format!("{}{}", m.package, n)
-                                    } else if n.contains('.') {
-                                        n.clone()
-                                    } else {
-                                        format!("{}.{}", m.package, n)
-                                    };
+                                    let name = managed_entry::component(&m.package, &n, true);
                                     if let Some(theme) = attr(&a, ANDROID_URI, "theme") {
                                         m.explicit_theme = match theme {
                                             Value::Resource(MetadataReference::Static(id)) => {
@@ -854,7 +859,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                                             _ => None,
                                         };
                                     }
-                                    m.managed_candidate = Some(name.replace('.', "/"));
+                                    m.managed_candidate = name;
                                 }
                                 if n == "android.app.NativeActivity" {
                                     if !matches!(v, Value::Text(_)) {
@@ -993,7 +998,10 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     }
     let mut result = info.ok_or_else(|| bad("manifest not found"))?;
     managed_entries.finish(&mut result);
-    result.diagnostic_launcher_classes = diagnostic_entries.finish();
+    (
+        result.diagnostic_launcher_classes,
+        result.diagnostic_launcher_policies,
+    ) = diagnostic_entries.finish();
     Ok(result)
 }
 #[cfg(test)]

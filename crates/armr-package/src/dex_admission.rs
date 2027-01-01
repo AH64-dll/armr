@@ -43,6 +43,9 @@ pub fn inspect_dex_admission(path: &Path) -> Result<Vec<String>> {
     let m = crate::parse_binary_manifest(&read(&mut file, manifest, MANIFEST_CAP as usize)?)?;
     let roots = m.diagnostic_launcher_classes.as_deref().unwrap_or(&[]);
     let mut report=vec![format!("dex_apk_package={:?} version_code={:?} literal_launcher_targets={:?} resource_case_additional={} signature=not_checked_here",m.package,m.version_code,m.diagnostic_launcher_classes,index.additional_resource_spellings)];
+    for policy in &m.diagnostic_launcher_policies {
+        report.push(format!("dex_manifest_launcher_policy {policy}"));
+    }
     match m.managed_probe_class() {
         Ok(owner) => report.push(format!(
             "manifest_managed_policy=admitted_literal_candidate class={owner:?}"
