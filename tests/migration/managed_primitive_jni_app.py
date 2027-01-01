@@ -100,8 +100,11 @@ extern "C" unsigned long long @COMBINE@(
     return 0;
 }
 #endif
+extern "C" void @SETWIDE@(void*, void*, unsigned long long value) {
+    mutated = value == 0x8000000100000002ULL ? 0x5A5A5A59 : 0;
+}
 extern "C" void @MUTATE@(void*, void*) {
-    mutated = 0x5A5A5A5A;
+    ++mutated;
 }
 extern "C" int @LEGACY@(void*, void*, int value) {
     if (value == 0x11111111 && mutated == 0x5A5A5A5A) {
@@ -124,6 +127,7 @@ extern "C" void* @FORBIDDEN@(void*, void*, void*) {
 for name, symbol in JNI.items():
     NATIVE_SOURCE = NATIVE_SOURCE.replace('@' + name.upper() + '@', symbol)
 NATIVE_SOURCE = NATIVE_SOURCE.replace('@FORBIDDEN@', JNI_PREFIX + 'forbidden')
+assert all(symbol in NATIVE_SOURCE for symbol in JNI.values()), 'fixture source missing expected JNI export'
 
 def die(message, text=None):
     if text is None:
