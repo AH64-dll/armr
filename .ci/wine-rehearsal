@@ -1,9 +1,10 @@
 {
-  "run": 53089367943,
-  "commit": "ae3e70ed635fb27300d8a6bca2f3e6a783bde5c8",
-  "sha256": "345da804249298a40331a4cd174aaca5d5e8f257d6144de9dbb6e4ac773a1352",
+  "run": 53094223849,
+  "commit": "6f0d5fed89ae4701570d197117159a429b68436b",
+  "sha256": "c2ff28ac19aaedd4018337ea0b40329a59a3cd330852361122802189d30c2430",
   "render_seconds": 120,
   "gdi_present": "default",
   "callback_trace": "on",
-  "import_probe": "required"
+  "import_probe": "required",
+  "callback_timing": "required"
 }
