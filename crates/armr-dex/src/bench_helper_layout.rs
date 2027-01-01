@@ -102,6 +102,8 @@ fn test_program() -> ManagedProgram {
     ManagedProgram {
         used_calls: Default::default(),
         manifest_package: None,
+        manifest_min_sdk: None,
+        manifest_target_sdk: None,
         version_name: None,
         version_name_unresolved: false,
         layouts: BTreeMap::new(),
@@ -203,5 +205,59 @@ fn bench_helper_layout_paired_release() {
         mb,
         b[0],
         b[b.len() - 1]
+    );
+}
+
+/// Before changing layout admission, measure its materiality inside the actual
+/// original SDK/D8 APK parse+validate call. This is a share-of-work observation,
+/// NOT an A/B optimization or frame-rate benchmark. Both use the unchanged
+/// production checker. APK bytes are read normally from the same warm local
+/// file; the layout-only scope holds one already parsed program.
+#[test]
+#[ignore = "release-only actual APK admission measurement; set ARMR_BENCH_APK"]
+fn measure_real_layout_admission_share() {
+    let apk = std::path::PathBuf::from(
+        std::env::var_os("ARMR_BENCH_APK").expect("path to genuine source-built managed APK"),
+    );
+    let parsed = armr_package::owned_managed_activity(&apk).expect("parse genuine APK");
+    let expected = super::inspect_owned_identity_layout(&apk).expect("actual layout admission");
+    let all = || {
+        let start = Instant::now();
+        let actual = super::inspect_owned_identity_layout(std::hint::black_box(&apk))
+            .expect("actual APK parse and layout admission");
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(actual, expected);
+        elapsed
+    };
+    let layout = || {
+        let start = Instant::now();
+        let result = super::validate_program_layouts(std::hint::black_box(&parsed), false);
+        let elapsed = start.elapsed().as_nanos();
+        result.expect("same actual parsed layout admission");
+        elapsed
+    };
+    for _ in 0..3 {
+        let _ = all();
+        let _ = layout();
+    }
+    let mut whole = Vec::with_capacity(31);
+    let mut layout_only = Vec::with_capacity(31);
+    for i in 0..31 {
+        if i % 2 == 0 {
+            whole.push(all());
+            layout_only.push(layout());
+        } else {
+            layout_only.push(layout());
+            whole.push(all());
+        }
+    }
+    let middle = |samples: &[u128]| {
+        let mut sorted = samples.to_vec();
+        sorted.sort_unstable();
+        sorted[sorted.len() / 2]
+    };
+    println!(
+        "ARMR_APK_LAYOUT_SHARE actual_package={:?} class={:?} method_bodies={} whole_median_ns={} layout_median_ns={} whole_raw_ns={:?} layout_raw_ns={:?}",
+        expected.0, expected.1, expected.2, middle(&whole), middle(&layout_only), whole, layout_only
     );
 }

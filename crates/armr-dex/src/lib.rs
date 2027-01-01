@@ -24,6 +24,7 @@ enum Value {
     PackageManager,
     OwnPackage,
     PackageInfo,
+    ApplicationInfo,
     OwnVersionName,
     Exception(JavaException),
     Unset,
@@ -194,6 +195,7 @@ enum HostMethod {
     GetApplicationContext,
     GetPackageManager,
     GetPackageName,
+    GetApplicationInfo,
     LookupInfo,
     LongVersion,
     ViewInit,
@@ -267,6 +269,14 @@ fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<
                     || owner == "android/app/Application" =>
             {
                 GetPackageName
+            }
+            (0x6e, owner, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;")
+                if owner == app
+                    || owner == BASE
+                    || owner == "android/content/Context"
+                    || owner == "android/app/Application" =>
+            {
+                GetApplicationInfo
             }
             (
                 0x6e,
@@ -524,6 +534,12 @@ impl Host {
             }
             (Some(GetPackageName), [_]) if self.constructed && context_receiver => {
                 return Ok(Some(OwnPackage));
+            }
+            (Some(GetApplicationInfo), [_]) if self.constructed && context_receiver => {
+                if program.manifest_package.is_none() {
+                    return Err(invalid("missing application package"));
+                }
+                return Ok(Some(ApplicationInfo));
             }
             (Some(LongVersion), [PackageInfo]) => return Ok(Some(Long(program.version as i64))),
             (Some(LookupInfo), [PackageManager, requested, Int(0)]) => {
@@ -921,6 +937,7 @@ impl Host {
                                     | Value::OwnPackage
                                     | Value::PackageManager
                                     | Value::PackageInfo
+                                    | Value::ApplicationInfo
                                     | Value::OwnVersionName
                                     | Value::Intent
                                     | Value::Activity
@@ -1536,6 +1553,8 @@ mod transparent_base_tests {
         ManagedProgram {
             used_calls: BTreeSet::new(),
             manifest_package: None,
+            manifest_min_sdk: None,
+            manifest_target_sdk: None,
             version_name: None,
             version_name_unresolved: false,
             layouts: BTreeMap::new(),

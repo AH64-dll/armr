@@ -1,1 +1,1 @@
-EI.46: Verify opt-in Windows mixed APK package and actual same-mapping multi-method JNI, D8 literal integer operations; prior #91 all green.
+EI.47: Retest fixed Windows DLL path order after actual #92 null argument; actual Linux shared multi JNI passed. Verify official SDK metadata, long bitwise/shift, dual-host game-owned Lantern Harbor update and performance materiality.

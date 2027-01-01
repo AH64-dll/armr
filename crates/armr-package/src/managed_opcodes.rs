@@ -20,6 +20,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x84
         | 0x8d..=0x8f
         | 0xbb..=0xbd
+        | 0xc0..=0xc5
         | 0x0e
         | 0x0f
         | 0x12
@@ -39,6 +40,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x4e..=0x51
         | 0x31
         | 0x98..=0x9d
+        | 0xa0..=0xa5
         | 0x13
         | 0x1a
         | 0x29
@@ -144,6 +146,19 @@ mod tests {
             assert_eq!(managed_instruction_width(0x1f00 | op).unwrap(), 2);
         }
         for op in [0xd3u16, 0xd4] {
+            assert!(managed_instruction_width(op).is_err());
+        }
+    }
+
+    #[test]
+    fn long_bitwise_and_shift_widths_admit_only_supported_forms() {
+        for op in 0xa0u16..=0xa5 {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+        for op in 0xc0u16..=0xc5 {
+            assert_eq!(managed_instruction_width(op).unwrap(), 1);
+        }
+        for op in [0x9eu16, 0x9f, 0xbe, 0xbf] {
             assert!(managed_instruction_width(op).is_err());
         }
     }

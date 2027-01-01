@@ -1,4 +1,4 @@
-"""Exercise ordinary Linux APK upgrading with this repository's own Lantern Harbor game.
+"""Exercise ordinary Linux and Windows hosted APK upgrading with this repository's own Lantern Harbor game.
 
 Inputs: a tested build directory containing armr/the native host and a prebuilt,
 unsigned Lantern Harbor v1 APK from the project's original sources. The v2 is
@@ -85,7 +85,7 @@ def main():
                     or save.read_bytes() != struct.pack("<II", visit, 2)):
                 raise RuntimeError(f"Missing genuine guest save/draw/restore at visit {visit}: {events!r}")
             print(f"Lantern Harbor: {events[0][0]} guest frames, game-reported and disk-verified visits={visit}, lane=2")
-        print("Owned unsigned Android v1→v2 game update and next relaunch passed; not a signed publisher update.")
+        print("Owned unsigned Android v1->v2 game update and next relaunch passed; not a signed publisher update.")
 
 
 if __name__ == "__main__":

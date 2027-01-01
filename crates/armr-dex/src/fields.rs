@@ -25,6 +25,23 @@ pub(super) fn admit(
         ManagedField::PackageVersionName => {
             return Err(invalid("PackageInfo.versionName only supports iget-object"));
         }
+        ManagedField::PackageApplicationInfo if op == 0x54 => {}
+        ManagedField::PackageApplicationInfo => {
+            return Err(invalid(
+                "PackageInfo.applicationInfo only supports iget-object",
+            ));
+        }
+        ManagedField::ApplicationPackageName if op == 0x54 => {}
+        ManagedField::ApplicationPackageName => {
+            return Err(invalid(
+                "ApplicationInfo.packageName only supports iget-object",
+            ));
+        }
+        ManagedField::ApplicationMinSdkVersion | ManagedField::ApplicationTargetSdkVersion
+            if op == 0x52 => {}
+        ManagedField::ApplicationMinSdkVersion | ManagedField::ApplicationTargetSdkVersion => {
+            return Err(invalid("ApplicationInfo SDK fields only support iget"));
+        }
         ManagedField::Own {
             kind,
             private,
@@ -144,6 +161,54 @@ pub(super) fn step(
         *regs
             .get_mut(src)
             .ok_or_else(|| invalid("invalid packageName destination"))? = Value::OwnPackage;
+        return Ok(());
+    }
+    if matches!(f, ManagedField::PackageApplicationInfo) {
+        if obj != Value::PackageInfo {
+            return Err(invalid("wrong PackageInfo.applicationInfo receiver"));
+        }
+        if p.manifest_package.is_none() {
+            return Err(invalid("missing application package"));
+        }
+        *regs
+            .get_mut(src)
+            .ok_or_else(|| invalid("invalid applicationInfo destination"))? =
+            Value::ApplicationInfo;
+        return Ok(());
+    }
+    if matches!(f, ManagedField::ApplicationPackageName) {
+        if obj != Value::ApplicationInfo {
+            return Err(invalid("wrong ApplicationInfo.packageName receiver"));
+        }
+        if p.manifest_package.is_none() {
+            return Err(invalid("missing application package"));
+        }
+        *regs
+            .get_mut(src)
+            .ok_or_else(|| invalid("invalid application packageName destination"))? =
+            Value::OwnPackage;
+        return Ok(());
+    }
+    if matches!(
+        f,
+        ManagedField::ApplicationMinSdkVersion | ManagedField::ApplicationTargetSdkVersion
+    ) {
+        if obj != Value::ApplicationInfo {
+            return Err(invalid("wrong ApplicationInfo SDK field receiver"));
+        }
+        if p.manifest_package.is_none() {
+            return Err(invalid("missing application package"));
+        }
+        let sdk = if matches!(f, ManagedField::ApplicationMinSdkVersion) {
+            p.manifest_min_sdk
+                .ok_or_else(|| unsupported("unresolved ApplicationInfo.minSdkVersion"))?
+        } else {
+            p.manifest_target_sdk
+                .ok_or_else(|| unsupported("unresolved ApplicationInfo.targetSdkVersion"))?
+        };
+        *regs
+            .get_mut(src)
+            .ok_or_else(|| invalid("invalid SDK field destination"))? = Value::Int(sdk);
         return Ok(());
     }
     if obj != Value::PackageInfo {

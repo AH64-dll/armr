@@ -56,6 +56,12 @@ jobs:
           cargo +1.85.1 test --locked --release -p armr-dex bench_helper_layout_paired_release -- --ignored --nocapture
           cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib measure_dex_suffix_paired -- --ignored --nocapture
           cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib asset_index_record_benchmark -- --ignored --nocapture
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
+          python3 fixtures/migration/dex-activity/build_d8_app.py --variant context-catalog --d8-classpath "$d8" --output "$tmp/actual.apk"
+          ARMR_BENCH_APK="$tmp/actual.apk" cargo +1.85.1 test --locked --release -p armr-dex measure_real_layout_admission_share -- --ignored --nocapture
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
@@ -221,6 +227,10 @@ jobs:
           python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_multi_native_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          framework=$(find "${ANDROID_HOME:?}/platforms" -type f -path '*/android.jar' | sort -V | tail -1)
+          test -n "$framework" && test -f "$framework"
+          python3 tests/migration/managed_sdk_info_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
+          python3 tests/migration/managed_long_arithmetic_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         run: |
@@ -241,6 +251,10 @@ jobs:
           tmp=$(mktemp -d)
           tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
           xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --generated-profile
+          python3 examples/lantern_harbor/build.py
+          xvfb-run -a python3 tests/migration/lantern_update_app.py \
+            --runtime-dir "$tmp/armr-linux-runtime" \
+            --owned-lantern-apk examples/lantern_harbor/build/lantern_harbor.apk
       - name: Upload the tested Linux runtime
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -374,6 +388,24 @@ jobs:
           if (-not $d8) { throw 'Installed Android build-tools D8 is required' }
           python tests/migration/managed_multi_native_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $framework = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'platforms') -Filter 'android.jar' -File -Recurse |
+            Where-Object { $_.Directory.Name -match '^android-[0-9]+$' } |
+            Sort-Object { [int]($_.Directory.Name -replace '^android-','') } -Descending |
+            Select-Object -First 1
+          if (-not $framework) { throw 'Installed Android platform android.jar is required' }
+          python tests/migration/managed_sdk_info_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName --android-framework $framework.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/managed_long_arithmetic_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName --android-framework $framework.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise the source-built unsigned Lantern Harbor update and relaunch on the packaged Windows host
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          python examples/lantern_harbor/build.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/lantern_update_app.py --runtime-dir "$env:RUNNER_TEMP/armr-windows-verified/armr-windows-runtime" --owned-lantern-apk examples/lantern_harbor/build/lantern_harbor.apk
+          exit $LASTEXITCODE
       - name: Upload the tested Windows runtime
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

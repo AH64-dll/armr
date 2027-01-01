@@ -15,6 +15,8 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $projectDir = Join-Path $repoRoot "native-runtime\win\aarch64"
 $nativeBuildRoot = Join-Path $repoRoot "native-runtime\win\build"
 $buildDir = Join-Path $nativeBuildRoot "aarch64"
+$ownedDynarmicOutput = Join-Path $buildDir "armr_dynarmic_owned.dll"
+$ownedDynarmicLibrary = Join-Path $buildDir "armr_dynarmic_owned.lib"
 $webpBuildDir = Join-Path $nativeBuildRoot "webp103"
 $output = Join-Path $buildDir "ArmrAarch64Smoke.exe"
 $elfOutput = Join-Path $buildDir "ArmrElf64Smoke.exe"
@@ -367,8 +369,6 @@ if ($OwnedMixedActivity) {
 # armr.exe (crates/armr-cli), which imports, runs and stops games.
 $audioHostOutput = Join-Path $buildDir "armr_audio_host.dll"
 $armrOutput = Join-Path $buildDir "armr.exe"
-$ownedDynarmicOutput = Join-Path $buildDir "armr_dynarmic_owned.dll"
-$ownedDynarmicLibrary = Join-Path $buildDir "armr_dynarmic_owned.lib"
 # rustup and Cargo read rust-toolchain.toml and .cargo\config.toml from the
 # current directory, so build from the repository root. The explicit target
 # directory overrides CARGO_TARGET_DIR, which would leave stale files here.

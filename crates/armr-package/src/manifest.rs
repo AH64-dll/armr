@@ -161,13 +161,14 @@ impl ManifestInfo {
         if self.has_activity_alias && !self.resolved_managed_launcher {
             return Err(unsupported("unresolved Android launcher alias: need one explicitly exported, enabled MAIN/LAUNCHER alias to an earlier same-app Activity without extra policy"));
         }
+        if self.min_sdk_resource.is_some() || self.target_sdk_resource.is_some() {
+            return Err(unsupported("managed route requires literal or omitted SDK metadata; minSdkVersion/targetSdkVersion resource references remain unsupported"));
+        }
         if !self.has_code
             || self.application_enabled != Some(true)
             || ((self.activity_count != 1 || self.has_activity_alias)
                 && !self.resolved_managed_launcher)
             || self.native_route_issue.is_some()
-            || self.min_sdk_resource.is_some()
-            || self.target_sdk_resource.is_some()
             || self.optional_shared_libraries != 0
         {
             return Err(unsupported("managed route requires a standalone Activity or one exported MAIN/LAUNCHER with private inactive siblings; component and provider requirements remain unsupported"));

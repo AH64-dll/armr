@@ -40,6 +40,10 @@ pub enum ManagedField {
     PackageVersion,
     PackageName,
     PackageVersionName,
+    PackageApplicationInfo,
+    ApplicationMinSdkVersion,
+    ApplicationTargetSdkVersion,
+    ApplicationPackageName,
     Own {
         slot: usize,
         kind: ManagedFieldKind,
@@ -71,6 +75,22 @@ fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedFiel
         ("android/content/pm/PackageInfo", "versionName", "Ljava/lang/String;") => {
             Some(ManagedField::PackageVersionName)
         }
+        (
+            "android/content/pm/PackageInfo",
+            "applicationInfo",
+            "Landroid/content/pm/ApplicationInfo;",
+        ) => Some(ManagedField::PackageApplicationInfo),
+        ("android/content/pm/ApplicationInfo", "minSdkVersion", "I") => {
+            Some(ManagedField::ApplicationMinSdkVersion)
+        }
+        ("android/content/pm/ApplicationInfo", "targetSdkVersion", "I") => {
+            Some(ManagedField::ApplicationTargetSdkVersion)
+        }
+        (
+            "android/content/pm/ApplicationInfo" | "android/content/pm/PackageItemInfo",
+            "packageName",
+            "Ljava/lang/String;",
+        ) => Some(ManagedField::ApplicationPackageName),
         _ => None,
     }
 }
@@ -91,6 +111,8 @@ pub struct ManagedProgram {
     pub manifest_package: Option<String>,
     pub version_name: Option<String>,
     pub version_name_unresolved: bool,
+    pub manifest_min_sdk: Option<i32>,
+    pub manifest_target_sdk: Option<i32>,
     pub layouts: BTreeMap<String, Vec<u8>>,
     pub version: u64,
     pub explicit_window_theme: Option<u32>,
@@ -739,6 +761,8 @@ fn managed_program_parts_inner(
         manifest_package: None,
         version_name: None,
         version_name_unresolved: false,
+        manifest_min_sdk: None,
+        manifest_target_sdk: None,
         layouts: BTreeMap::new(),
         version: 0,
         explicit_window_theme: None,
@@ -1037,9 +1061,58 @@ mod platform_package_name_tests {
             ),
             Some(ManagedField::PackageVersionName)
         ));
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/PackageInfo",
+                "applicationInfo",
+                "Landroid/content/pm/ApplicationInfo;"
+            ),
+            Some(ManagedField::PackageApplicationInfo)
+        ));
+        assert!(matches!(
+            platform_field("android/content/pm/ApplicationInfo", "minSdkVersion", "I"),
+            Some(ManagedField::ApplicationMinSdkVersion)
+        ));
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/ApplicationInfo",
+                "targetSdkVersion",
+                "I"
+            ),
+            Some(ManagedField::ApplicationTargetSdkVersion)
+        ));
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/ApplicationInfo",
+                "packageName",
+                "Ljava/lang/String;"
+            ),
+            Some(ManagedField::ApplicationPackageName)
+        ));
+        assert!(matches!(
+            platform_field(
+                "android/content/pm/PackageItemInfo",
+                "packageName",
+                "Ljava/lang/String;"
+            ),
+            Some(ManagedField::ApplicationPackageName)
+        ));
         for (owner, name, ty) in [
             ("android/content/pm/PackageInfo", "packageName", "I"),
             ("android/content/pm/PackageInfo", "versionName", "I"),
+            (
+                "android/content/pm/PackageInfo",
+                "applicationInfo",
+                "Ljava/lang/Object;",
+            ),
+            ("android/content/pm/ApplicationInfo", "minSdkVersion", "J"),
+            (
+                "android/content/pm/ApplicationInfo",
+                "targetSdkVersion",
+                "Ljava/lang/String;",
+            ),
+            ("android/content/pm/ApplicationInfo", "packageName", "I"),
+            ("android/content/pm/PackageInfo", "minSdkVersion", "I"),
             (
                 "android/content/pm/PackageInfo",
                 "versionName",

@@ -267,6 +267,7 @@ fn object_value(value: Value) -> bool {
             | Value::OwnPackage
             | Value::PackageManager
             | Value::PackageInfo
+            | Value::ApplicationInfo
             | Value::OwnVersionName
             | Value::Activity
             | Value::Application
@@ -330,6 +331,23 @@ fn long_arithmetic(op: u8, a: i64, b: i64) -> i64 {
         2 => a.wrapping_mul(b),
         _ => unreachable!(),
     }
+}
+fn long_bitwise(op: u8, a: i64, b: i64) -> i64 {
+    match op {
+        0 => a & b,
+        1 => a | b,
+        2 => a ^ b,
+        _ => unreachable!(),
+    }
+}
+fn long_shift(op: u8, a: i64, b: i32) -> Result<i64> {
+    let count = (b & 63) as u32;
+    Ok(match op {
+        0 => a.wrapping_shl(count),
+        1 => a.wrapping_shr(count),
+        2 => ((a as u64) >> count) as i64,
+        _ => return Err(unsupported("unsupported long shift")),
+    })
 }
 fn arithmetic(op: u8, a: i32, b: i32) -> Result<i32> {
     Ok(match op {
@@ -452,8 +470,28 @@ pub(super) fn step(
             );
             put_long(regs, dst, n)?;
         }
+        0xa0..=0xa5 => {
+            let src = code[*pos];
+            *pos += 1;
+            let left = get_long(regs, src & 255)?;
+            let n = if op <= 0xa2 {
+                long_bitwise(op - 0xa0, left, get_long(regs, src >> 8)?)
+            } else {
+                long_shift(op - 0xa3, left, get(regs, src >> 8)?)?
+            };
+            put_long(regs, dst, n)?;
+        }
         0xbb..=0xbd => {
             let n = long_arithmetic(op - 0xbb, get_long(regs, a)?, get_long(regs, b)?);
+            put_long(regs, a, n)?;
+        }
+        0xc0..=0xc5 => {
+            let left = get_long(regs, a)?;
+            let n = if op <= 0xc2 {
+                long_bitwise(op - 0xc0, left, get_long(regs, b)?)
+            } else {
+                long_shift(op - 0xc3, left, get(regs, b)?)?
+            };
             put_long(regs, a, n)?;
         }
         0x12 => put(regs, a, i32::from((w as i16) >> 12))?,
@@ -936,6 +974,123 @@ mod tests {
         let mut pos = 1;
         assert!(step(&mut longs, &code, 0, &mut pos, &layout).is_err());
         assert_eq!(get_long(&longs, 0).unwrap(), 1);
+    }
+
+    #[test]
+    fn long_bitwise_and_shift_forms_execute_for_23x_and_2addr() {
+        let mut regs = [Value::Unset; 8];
+        put_long(&mut regs, 2, 12).unwrap();
+        put_long(&mut regs, 4, 10).unwrap();
+        for (op, expected) in [(0xa0u16, 8i64), (0xa1, 14), (0xa2, 6)] {
+            let code = [op, 0x0402];
+            let layout = Layout::new(&code).unwrap();
+            let mut pos = 1;
+            assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+            assert_eq!(pos, 2);
+            assert_eq!(get_long(&regs, 0).unwrap(), expected);
+        }
+
+        put_long(&mut regs, 2, -8).unwrap();
+        put(&mut regs, 6, 1).unwrap();
+        for (op, expected) in [
+            (0xa3u16, -16i64),
+            (0xa4, -4),
+            (0xa5, 0x7fff_ffff_ffff_fffci64),
+        ] {
+            let code = [op, 0x0602];
+            let layout = Layout::new(&code).unwrap();
+            let mut pos = 1;
+            assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+            assert_eq!(pos, 2);
+            assert_eq!(get_long(&regs, 0).unwrap(), expected);
+        }
+
+        // The shift count is a single int register masked to 63, not a long pair.
+        put_long(&mut regs, 0, 1).unwrap();
+        put_long(&mut regs, 2, 1).unwrap();
+        put(&mut regs, 6, 65).unwrap();
+        let code = [0xa3u16, 0x0602];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get_long(&regs, 0).unwrap(), 2);
+
+        // Destination may alias the right long source; both sources must be read first.
+        put_long(&mut regs, 2, 12).unwrap();
+        put_long(&mut regs, 4, 10).unwrap();
+        let code = [0x04a0u16, 0x0402];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get_long(&regs, 4).unwrap(), 8);
+
+        put_long(&mut regs, 2, 10).unwrap();
+        for (op, expected) in [(0xc0u16, 8i64), (0xc1, 14), (0xc2, 6)] {
+            put_long(&mut regs, 0, 12).unwrap();
+            let code = [0x20c0u16 | op];
+            let layout = Layout::new(&code).unwrap();
+            let mut pos = 1;
+            assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+            assert_eq!(pos, 1);
+            assert_eq!(get_long(&regs, 0).unwrap(), expected);
+        }
+
+        put(&mut regs, 6, 1).unwrap();
+        for (op, expected) in [
+            (0xc3u16, -16i64),
+            (0xc4, -4),
+            (0xc5, 0x7fff_ffff_ffff_fffci64),
+        ] {
+            put_long(&mut regs, 0, -8).unwrap();
+            let code = [0x60c0u16 | op];
+            let layout = Layout::new(&code).unwrap();
+            let mut pos = 1;
+            assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+            assert_eq!(pos, 1);
+            assert_eq!(get_long(&regs, 0).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn long_bitwise_and_shift_reject_bad_pairs_types_and_unsupported_division() {
+        let mut regs = [Value::Unset; 8];
+        let code = [0x00a0u16, 0x0402];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        put(&mut regs, 2, 1).unwrap();
+        put_long(&mut regs, 4, 1).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        put_long(&mut regs, 2, 1).unwrap();
+        let code = [0x00a3u16, 0x0602];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+        put_long(&mut regs, 6, 1).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        put_long(&mut regs, 2, 1).unwrap();
+        put_long(&mut regs, 4, 1).unwrap();
+        let code = [0xfea0u16, 0x0402];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        let mut bad = [Value::Unset; 8];
+        put(&mut bad, 0, 1).unwrap();
+        let code = [0x20c0u16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut bad, &code, 0, &mut pos, &layout).is_err());
+
+        assert!(Layout::new(&[0x009eu16, 0x0402]).is_err());
+        assert!(Layout::new(&[0x009fu16, 0x0402]).is_err());
+        assert!(Layout::new(&[0x00beu16]).is_err());
+        assert!(Layout::new(&[0x00bfu16]).is_err());
     }
 
     #[test]

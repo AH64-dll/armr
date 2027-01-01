@@ -453,6 +453,8 @@ fn owned_managed_activity_common(
     program.version_name = m.version_name.clone();
     program.version_name_unresolved =
         m.version_name_resource.is_some() && program.version_name.is_none();
+    program.manifest_min_sdk = m.effective_min_sdk().map(|value| value as i32);
+    program.manifest_target_sdk = m.effective_target_sdk().map(|value| value as i32);
     program.version = (u64::from(m.version_code_major.unwrap_or(0)) << 32)
         | u64::from(m.version_code.unwrap_or(0));
     program.explicit_window_theme = m.explicit_theme;
