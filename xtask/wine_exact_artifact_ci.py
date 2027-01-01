@@ -74,6 +74,7 @@ def main():
     p.add_argument("--zip", type=Path, required=True)
     p.add_argument("--sha256", required=True)
     p.add_argument("--render-seconds", type=int, required=True)
+    p.add_argument("--gdi-present", choices=("default", "off"), default="default")
     args = p.parse_args()
     if not 10 <= args.render_seconds <= 120:
         p.error("software Wine render budget must be 10..120 seconds")
@@ -216,11 +217,29 @@ def main():
         call("native-auto-prepare", [cli, "prepare-native", "--trusted-local-apk", win(apk), win(native)])
         frame = native / "frame.bmp"
         print(f"ARMR_WINE_RENDER_BUDGET={args.render_seconds}s (software backend, startup included)", flush=True)
-        _, out = call("native-game", [cli, "run", "app", "--wait",
+        gdi_active = "0" if args.gdi_present == "off" else "1"
+        print(f"ARMR_WINE_GDI_PRESENT_REQUESTED={args.gdi_present}", flush=True)
+        native_rc, out = call("native-game", [cli, "run", "app", "--wait",
                                       f"native-render-timeout={args.render_seconds}"],
-                      home=native, timeout=args.render_seconds + 120,
+                      home=native, allowed_failure=True, timeout=args.render_seconds + 120,
                       extra={"ISOMR_PRESENT_CAPTURE_INDEX":"18", "ISOMR_PRESENT_CAPTURE_BMP":win(frame),
-                             "ISOMR_ALLOW_SOFTWARE_GLES":"1", "WINEDEBUG":"+loaddll"})
+                             "ISOMR_ALLOW_SOFTWARE_GLES":"1", "ISOMR_GDI_PRESENT":gdi_active,
+                             "WINEDEBUG":"+loaddll"})
+        observed_gdi = re.findall(r"(?m)^ISOMR_GDI_PRESENT active=([01])\r?$", out)
+        if not observed_gdi or set(observed_gdi) != {gdi_active}:
+            raise SystemExit(
+                f"Wine GDI presentation request {args.gdi_present!r} not confirmed by guest log; "
+                f"expected active={gdi_active}, observed {observed_gdi!r}"
+            )
+        actual_gdi = observed_gdi[0]
+        print(f"ARMR_WINE_GDI_PRESENT=requested:{args.gdi_present} actual_active:{actual_gdi} "
+              f"mode:{'off/nondefault-direct-presentation' if actual_gdi == '0' else 'default-gdi-presentation'}",
+              flush=True)
+        if native_rc != 0:
+            raise SystemExit(f"Wine native-game failed (exit {native_rc}); no video pass")
+        presented = re.findall(r"(?m)^ARMR_NATIVE_ACTIVITY=pass frames=(\d+) exit=\S+ presentation=\S+", out)
+        if len(presented) != 1 or int(presented[0]) < 18:
+            raise SystemExit(f"Wine actual native presentation count did not reach frame 18: {presented!r}")
         if not frame.is_file():
             raise SystemExit("Wine native frame 18 capture missing; no video pass")
         raw = frame.read_bytes()
@@ -231,6 +250,8 @@ def main():
         bpp = struct.unpack_from("<H",raw,28)[0]
         if not (128 <= w <= 8192 and 128 <= abs(h) <= 8192 and bpp in (24,32)):
             raise SystemExit("Wine guest capture dimensions/format invalid")
+        if (w, abs(h)) != (1280, 720):
+            raise SystemExit(f"Wine guest capture must be 1280x720, got {w}x{abs(h)}")
         stride = ((w*bpp+31)//32)*4
         if offset < 54 or offset + abs(h)*stride > len(raw):
             raise SystemExit("Wine guest capture truncated")
@@ -242,7 +263,14 @@ def main():
         audio_loaded = bool(re.search(r'loaddll.*armr_audio_host\.dll', out, re.I))
         print(f"ARMR_WINE_NATIVE_VIDEO=pass {w}x{abs(h)} sampled_colors={len(colors)}", flush=True)
         print(f"ARMR_WINE_AUDIO_DLL_LOAD={'observed' if audio_loaded else 'not observed'}; physical playback not tested", flush=True)
-        print("ARMR_WINE_RESULT=pass; native Windows hardware and physical audio remain separate", flush=True)
+        if actual_gdi == "0":
+            print("ARMR_WINE_GDI_PRESENT_SCOPE=conditional off/nondefault Wine guest framebuffer only; "
+                  "no visible HWND or physical proof", flush=True)
+            print("ARMR_WINE_DIAGNOSTIC_RESULT=pass; conditional off/nondefault Wine guest framebuffer only; "
+                  "default Wine gate remains unverified, no visible HWND or physical proof; native Windows hardware and physical audio remain separate",
+                  flush=True)
+        else:
+            print("ARMR_WINE_RESULT=pass; native Windows hardware and physical audio remain separate", flush=True)
 
 if __name__ == "__main__":
     main()

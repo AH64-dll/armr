@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import runpy
 import re
+import struct
 import tempfile
 import zipfile
 
@@ -17,7 +18,11 @@ DEP_SONAME = 'libarmr_graphdep.so'
 UNKNOWN_SONAME = 'libarmr_unknown.so'
 EXTRA_SONAME = 'libarmr_extra.so'
 
-DEP_SOURCE = '''static int state = 0;
+DEP_SOURCE = '''#ifdef DEP_CONSTRUCTOR
+static volatile int state = 0;
+#else
+static int state = 0;
+#endif
 #ifndef ADD_BIAS
 #define ADD_BIAS 0
 #endif
@@ -108,6 +113,97 @@ def compile_native(tool, source, output, soname, defines=(), links=(), require_d
     ]
     checked(f'compile {output.name}', invoke(argv))
     return output
+
+
+def elf_dynamic_metadata(path):
+    data = Path(path).read_bytes()
+    if len(data) < 64 or data[:4] != bytes((127, 69, 76, 70)) or data[4] != 2 or data[5] != 1:
+        die(f'not a little-endian ELF64 file: {path}')
+    e_type, machine = struct.unpack_from('<HH', data, 16)
+    if e_type != 3 or machine != 183:
+        die(f'not an AArch64 ET_DYN fixture: {path}')
+    phoff, = struct.unpack_from('<Q', data, 0x20)
+    phentsize, phnum = struct.unpack_from('<HH', data, 0x36)
+    if phentsize < 56 or phoff + phentsize * phnum > len(data):
+        die(f'invalid ELF program header table: {path}')
+    dynamic = None
+    for index in range(phnum):
+        offset = phoff + index * phentsize
+        p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from(
+            '<IIQQQQQQ', data, offset)
+        if p_offset + p_filesz > len(data):
+            die(f'out-of-bounds ELF segment: {path}')
+        if p_type == 2:
+            if dynamic is not None or p_filesz % 16:
+                die(f'invalid ELF PT_DYNAMIC: {path}')
+            dynamic = (p_offset, p_filesz)
+    if dynamic is None:
+        die(f'ELF has no PT_DYNAMIC: {path}')
+    names = {
+        12: 'INIT', 13: 'FINI', 25: 'INIT_ARRAY', 26: 'FINI_ARRAY',
+        27: 'INIT_ARRAYSZ', 28: 'FINI_ARRAYSZ',
+    }
+    result = {name: 0 for name in names.values()}
+    d_offset, d_size = dynamic
+    limit = d_offset + d_size
+    offset = d_offset
+    while offset + 16 <= limit:
+        tag, value = struct.unpack_from('<qQ', data, offset)
+        offset += 16
+        if tag == 0:
+            return result
+        name = names.get(tag)
+        if name is not None:
+            result[name] = value
+    die(f'ELF PT_DYNAMIC lacks a terminator: {path}')
+
+
+def readelf_text(tool, *args):
+    return checked('llvm-readelf ' + ' '.join(map(str, args)),
+                   invoke([str(tool), *map(str, args)])).stdout
+
+
+def bracket_value(line):
+    start = line.find('[')
+    end = line.find(']', start + 1) if start != -1 else -1
+    if start == -1 or end == -1:
+        return None
+    return line[start + 1:end].strip()
+
+
+def elf_dynamic(tool, path):
+    needed = []
+    sonames = []
+    for line in readelf_text(tool, '--dynamic', '--wide', path).splitlines():
+        if 'NEEDED' in line and 'Shared library:' in line:
+            value = bracket_value(line)
+            if value:
+                needed.append(value)
+        if 'SONAME' in line and 'Library soname:' in line:
+            value = bracket_value(line)
+            if value:
+                sonames.append(value)
+    return needed, sonames
+
+
+def elf_dynsym(tool, path):
+    table = {}
+    for line in readelf_text(tool, '--dyn-syms', '--wide', path).splitlines():
+        parts = line.split()
+        if (len(parts) >= 8 and parts[0].endswith(':')
+                and parts[0][:-1].isdigit()):
+            table.setdefault(parts[7], []).append((parts[4], parts[6]))
+    return table
+
+
+def defined_symbol(table, name):
+    return any(bind != 'LOCAL' and ndx != 'UND'
+               for bind, ndx in table.get(name, ()))
+
+
+def strong_undefined_symbol(table, name):
+    return any(bind == 'GLOBAL' and ndx == 'UND'
+               for bind, ndx in table.get(name, ()))
 
 
 def build_apk(path, manifest, dex, libraries):
@@ -211,6 +307,17 @@ def main():
         self_root_source.write_text(SELF_ROOT_SOURCE, encoding='utf-8')
         extra_source = work / 'extra.cpp'
         extra_source.write_text(EXTRA_SOURCE, encoding='utf-8')
+        legacy_ctor_source = work / 'legacy_ctor.cpp'
+        legacy_text = DEP_SOURCE.replace('''#ifdef DEP_CONSTRUCTOR
+static volatile int state = 0;
+#else
+static int state = 0;
+#endif
+''', '''static int state = 0;
+''')
+        if legacy_text == DEP_SOURCE:
+            die('could not derive optimized constructor control source')
+        legacy_ctor_source.write_text(legacy_text, encoding='utf-8')
 
         dep_elf = compile_native(
             native, dep_source, work / 'libarmr_graphdep.so', DEP_SONAME)
@@ -222,10 +329,25 @@ def main():
             native, dep_source, work / 'changed_dep.so', DEP_SONAME,
             defines=('-DADD_BIAS=1',),
         )
+        legacy_ctor_dep = compile_native(
+            native, legacy_ctor_source, work / 'legacy_ctor_dep.so', DEP_SONAME,
+            defines=('-DDEP_CONSTRUCTOR',),
+        )
         ctor_dep = compile_native(
             native, dep_source, work / 'ctor_dep.so', DEP_SONAME,
             defines=('-DDEP_CONSTRUCTOR',),
         )
+        legacy_ctor_meta = elf_dynamic_metadata(legacy_ctor_dep)
+        ctor_meta = elf_dynamic_metadata(ctor_dep)
+        print('DEP_CONSTRUCTOR ELF proof (original optimized control):',
+              legacy_ctor_meta, flush=True)
+        print('DEP_CONSTRUCTOR ELF proof (corrected volatile ctor):',
+              ctor_meta, flush=True)
+        if not (ctor_meta['INIT'] or
+                (ctor_meta['INIT_ARRAY'] and ctor_meta['INIT_ARRAYSZ'] >= 8
+                 and ctor_meta['INIT_ARRAYSZ'] % 8 == 0)):
+            die('corrected constructor has no nonempty ELF init metadata: '
+                + repr(ctor_meta))
         hook_dep = compile_native(
             native, dep_source, work / 'hook_dep.so', DEP_SONAME,
             defines=('-DDEP_HOOK',),
@@ -259,6 +381,76 @@ def main():
         extra_elf = compile_native(
             native, extra_source, work / 'libarmr_extra.so', EXTRA_SONAME)
 
+        readelf_candidates = [
+            native.with_name('llvm-readelf.exe'
+                             if native.name.lower().endswith('.exe')
+                             else 'llvm-readelf'),
+            native.with_name('llvm-readelf.exe'),
+            native.with_name('llvm-readelf'),
+        ]
+        readelf = next(
+            (path for path in readelf_candidates if path.is_file()), None)
+        if readelf is None:
+            die(f'installed sibling llvm-readelf not found next to {native}')
+
+        root_needed, root_sonames = elf_dynamic(readelf, root_elf)
+        dep_needed, dep_sonames = elf_dynamic(readelf, dep_elf)
+        changed_needed, changed_sonames = elf_dynamic(readelf, changed_dep)
+        cycle_needed, cycle_sonames = elf_dynamic(readelf, cycle_dep)
+        unknown_dep_sonames = elf_dynamic(readelf, unknown_dep)[1]
+        unknown_root_needed = elf_dynamic(readelf, unknown_root)[0]
+        missing_needed, missing_sonames = elf_dynamic(
+            readelf, missing_export_root)
+        disconnected_sonames = elf_dynamic(readelf, disconnected_root)[1]
+
+        if root_needed != [DEP_SONAME] or root_sonames != [base.SONAME]:
+            die(f'good root dynamic identity is wrong: '
+                f'{root_sonames}/{root_needed}')
+        if (dep_needed or changed_needed
+                or dep_sonames != [DEP_SONAME]
+                or changed_sonames != [DEP_SONAME]):
+            die('good/changed dependency dynamic identity is wrong')
+        if (base.SONAME not in cycle_needed
+                or cycle_sonames != [DEP_SONAME]):
+            die(f'cycle dependency lacks reciprocal DT_NEEDED: '
+                f'{cycle_sonames}/{cycle_needed}')
+        if (UNKNOWN_SONAME not in unknown_root_needed
+                or unknown_dep_sonames != [UNKNOWN_SONAME]):
+            die(f'unknown dependency fixture is wrong: '
+                f'{unknown_dep_sonames}/{unknown_root_needed}')
+        if (DEP_SONAME not in missing_needed
+                or missing_sonames != [base.SONAME]
+                or disconnected_sonames != [base.SONAME]):
+            die('missing export or duplicate root fixture SONAME/needed is wrong')
+
+        root_syms = elf_dynsym(readelf, root_elf)
+        good_dep_syms = elf_dynsym(readelf, dep_elf)
+        hook_syms = elf_dynsym(readelf, hook_dep)
+        unresolved_syms = elf_dynsym(readelf, unresolved_dep)
+        missing_syms = elf_dynsym(readelf, missing_export_root)
+        disconnected_syms = elf_dynsym(readelf, disconnected_root)
+
+        if not strong_undefined_symbol(
+                unresolved_syms, 'armr_unprovided_function'):
+            die('unresolved fixture lacks strong undefined symbol')
+        if not defined_symbol(hook_syms, 'JNI_OnLoad'):
+            die('hook dependency does not define JNI_OnLoad')
+        if defined_symbol(good_dep_syms, 'JNI_OnLoad'):
+            die('good dependency unexpectedly defines JNI_OnLoad')
+        if not (defined_symbol(root_syms, base.JNI_SET)
+                and defined_symbol(root_syms, base.JNI_ADD)):
+            die('good root lacks JNI exports')
+        if not (defined_symbol(missing_syms, base.JNI_SET)
+                and not defined_symbol(missing_syms, base.JNI_ADD)):
+            die('missing export fixture does not omit only JNI_ADD')
+        if not (defined_symbol(disconnected_syms, base.JNI_SET)
+                and defined_symbol(disconnected_syms, base.JNI_ADD)):
+            die('duplicate root fixture lacks both JNI exports')
+
+        print('Actual NDK ELF graph receipts: needed=', root_needed,
+              'cycle_needed=', cycle_needed, 'unknown_root_needed=', unknown_root_needed,
+              'strong undefined, JNI hook, missing/duplicate root exports verified',
+              flush=True)
         root_bytes = root_elf.read_bytes()
         dep_bytes = dep_elf.read_bytes()
         changed_dep_bytes = changed_dep.read_bytes()

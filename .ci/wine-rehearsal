@@ -2,5 +2,6 @@
   "run": 53070942247,
   "commit": "42b27c86ced112f372879a5549d0bbacefd7558e",
   "sha256": "7c4ac496c56f6a6fe2553e82fa41afb176f9dc5f3dca942b0fa74170d6b686ff",
-  "render_seconds": 120
+  "render_seconds": 120,
+  "gdi_present": "off"
 }
