@@ -196,7 +196,18 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         media: M,
     ) -> Result<Self, Fault> {
-        Self::build(root, catalog, export, media, false)
+        Self::build(root, catalog, export, media, false, true)
+    }
+    /// Strict static JNI graph: exactly the admitted catalog, no external
+    /// host-symbol relocation or initialization hooks. Existing guest JNI ABI
+    /// dispatch remains available; this is not a security sandbox.
+    fn load_static_jint_catalog(
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        export: &[u8],
+        media: M,
+    ) -> Result<Self, Fault> {
+        Self::build(root, catalog, export, media, false, false)
     }
     /// Opt-in owned-fixture namespace: startup graph and later dlopen both
     /// select only caller-supplied in-memory DSOs, never host paths or native libraries.
@@ -207,7 +218,7 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         media: M,
     ) -> Result<Self, Fault> {
-        Self::build(root, catalog, export, media, true)
+        Self::build(root, catalog, export, media, true, true)
     }
     fn build(
         root: &str,
@@ -215,6 +226,7 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         mut media: M,
         dynamic: bool,
+        allow_host_imports: bool,
     ) -> Result<Self, Fault> {
         let total = catalog
             .values()
@@ -262,6 +274,9 @@ impl<M: Media> Driver<M> {
             let mut unknown = None;
             let (modules, static_tls) = set
                 .link_static_tls(|name| {
+                    if !allow_host_imports {
+                        return None;
+                    }
                     let pos = imports.iter().position(|s| s.as_bytes() == name);
                     if pos.is_none() {
                         unknown = Some(String::from_utf8_lossy(name).into_owned())
@@ -269,6 +284,20 @@ impl<M: Media> Driver<M> {
                     pos.map(|i| TRAPS + 8 * i as u64)
                 })
                 .map_err(|_| unknown.map_or(Fault::InvalidElf, Fault::Import))?;
+            if !allow_host_imports {
+                if modules.modules().len() != catalog.len() {
+                    return Err(Fault::Dependency);
+                }
+                if modules.initializers().next().is_some()
+                    || modules.finalizers().next().is_some()
+                    || modules.modules().iter().any(|m| {
+                        m.metadata.export(b"JNI_OnLoad").is_some()
+                            || m.metadata.export(b"JNI_OnUnload").is_some()
+                    })
+                {
+                    return Err(Fault::UnexpectedInitializer);
+                }
+            }
             let CatalogImage {
                 memory: m,
                 code,

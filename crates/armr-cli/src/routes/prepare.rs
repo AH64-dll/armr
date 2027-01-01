@@ -263,6 +263,7 @@ fn prepare_mixed(apk: &Path, dest: &Path) -> Result<()> {
             || staged.logical_name != original.logical_name
             || staged.dex != original.dex
             || staged.elf != original.elf
+            || staged.dependencies != original.dependencies
         {
             return Err("Staged mixed Activity identity/layout changed; no code was run".into());
         }

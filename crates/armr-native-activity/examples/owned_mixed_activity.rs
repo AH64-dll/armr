@@ -45,6 +45,7 @@ fn run() -> armr_types::Result<()> {
         dex,
         elf,
         logical_name: logical,
+        dependencies,
     } = armr_package::owned_mixed_activity_for_package(
         &apk,
         Some(expected_package.as_str()),
@@ -56,8 +57,13 @@ fn run() -> armr_types::Result<()> {
         )));
     }
 
-    let (provider, native) =
-        OwnedMixedProvider::from_program(&program, dex, elf, expected_logical.clone())?;
+    let (provider, native) = OwnedMixedProvider::from_program_with_dependencies(
+        &program,
+        dex,
+        elf,
+        expected_logical.clone(),
+        dependencies,
+    )?;
 
     let run_result = armr_dex::run_program_with_jint_provider(program, &[], provider);
     let native_calls = native.native_calls();

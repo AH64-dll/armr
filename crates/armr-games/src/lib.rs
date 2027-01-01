@@ -154,9 +154,9 @@ pub fn with_owned_managed<T>(
 /// Run an imported mixed managed/native APK under the same payload and save
 /// lease as imports. The callback runs while that lease is held. The profile
 /// must use the mixed managed driver, and the APK must match the profile's
-/// package identity. Admission auto-discovers exactly one canonical direct
-/// ARM64 library from the same opened bounded APK; callers cannot supply a
-/// library path or logical library name.
+/// package identity. Admission auto-discovers one exact JNI root and its
+/// bounded canonical ARM64 catalog from the same opened APK; callers cannot
+/// supply a library path or logical library name.
 pub fn with_owned_mixed<T>(
     library: &Library,
     id: &str,

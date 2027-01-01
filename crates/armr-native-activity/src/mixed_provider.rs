@@ -1,7 +1,8 @@
 //! Shared provider for the opt-in managed mixed-Activity route. It binds one
-//! immutable source DEX/ELF pair to 1..=8 same-owner static `(I)I` methods
+//! immutable source DEX/ELF catalog to 1..=8 same-owner static `(I)I` methods
 //! and maps at most one native session for an accepted matching library load.
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use armr_dex::{ManagedRun, VerifiedStaticIntNativeProvider};
@@ -67,6 +68,7 @@ pub struct OwnedMixedProvider {
     dex: Vec<u8>,
     elf: Vec<u8>,
     logical: String,
+    dependencies: BTreeMap<String, Vec<u8>>,
     owner: String,
     methods: Vec<String>,
 }
@@ -80,6 +82,17 @@ impl OwnedMixedProvider {
         dex: Vec<u8>,
         elf: Vec<u8>,
         logical: String,
+    ) -> Result<(Self, OwnedMixedProviderHandle)> {
+        Self::from_program_with_dependencies(program, dex, elf, logical, BTreeMap::new())
+    }
+
+    /// Graph-aware constructor retaining exact dependency basenames and bytes.
+    pub fn from_program_with_dependencies(
+        program: &ManagedProgram,
+        dex: Vec<u8>,
+        elf: Vec<u8>,
+        logical: String,
+        dependencies: BTreeMap<String, Vec<u8>>,
     ) -> Result<(Self, OwnedMixedProviderHandle)> {
         if logical.is_empty() {
             return Err(invalid("requested logical library name must not be empty"));
@@ -124,6 +137,7 @@ impl OwnedMixedProvider {
                 dex,
                 elf,
                 logical,
+                dependencies,
                 owner,
                 methods,
             },
@@ -146,8 +160,26 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
                 .set(self.state.successful_load_requests.get() + 1);
             return Ok(());
         }
-        let native = OwnedStaticJint::open_many(&self.dex, &self.elf, &self.owner, &self.methods)
-            .map_err(|error| native_error("opening native session", error))?;
+        let root_file = format!("lib{}.so", self.logical);
+        let mut catalog: BTreeMap<&str, &[u8]> = self
+            .dependencies
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        if catalog.contains_key(root_file.as_str()) {
+            return Err(invalid(format!(
+                "dependency basename conflicts with root library {root_file:?}"
+            )));
+        }
+        catalog.extend([(root_file.as_str(), self.elf.as_slice())]);
+        let native = OwnedStaticJint::open_catalog(
+            &self.dex,
+            root_file.as_str(),
+            &catalog,
+            &self.owner,
+            &self.methods,
+        )
+        .map_err(|error| native_error("opening native session", error))?;
         *self.state.session.borrow_mut() = Some(native);
         self.state
             .sessions_opened
@@ -202,13 +234,19 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         dex,
         elf,
         logical_name,
+        dependencies,
     } = activity;
     let manifest_package = program
         .manifest_package
         .clone()
         .ok_or_else(|| invalid("admitted mixed Activity has no verified manifest package"))?;
-    let (provider, native) =
-        OwnedMixedProvider::from_program(&program, dex, elf, logical_name.clone())?;
+    let (provider, native) = OwnedMixedProvider::from_program_with_dependencies(
+        &program,
+        dex,
+        elf,
+        logical_name.clone(),
+        dependencies,
+    )?;
 
     let run_result = armr_dex::run_program_with_jint_provider(program, &[], provider);
     let native_calls = native.native_calls();

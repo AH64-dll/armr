@@ -150,13 +150,15 @@ fn canonical_managed_library(name: &str) -> bool {
         == Some(name)
 }
 
-/// Discover one and only one canonical direct ARM64 library from the already
-/// validated central index. Other ABIs are ignored; any ARM64 ambiguity or
-/// noncanonical ARM64 member fails rather than using a guessed candidate.
+/// Discover between one and eight exact canonical direct ARM64 library
+/// members from the already validated central index. Other ABIs are ignored;
+/// anomalous casing, noncanonical ARM64 members, case-insensitive duplicates,
+/// and count overflow all fail closed.
 #[cfg(feature = "import-apk")]
-pub(crate) fn discover_managed_library(entries: &[ArchiveEntry]) -> Result<String> {
+pub(crate) fn discover_managed_libraries(entries: &[ArchiveEntry]) -> Result<Vec<String>> {
     const ARM64_PREFIX: &str = "lib/arm64-v8a/";
-    let mut found: Option<&str> = None;
+    use crate::managed_apk::OWNED_STATIC_JINT_MAX_LIBRARIES;
+    let mut found: Vec<String> = Vec::new();
     for entry in entries {
         let name = entry.name.as_str();
         let bytes = name.as_bytes();
@@ -176,26 +178,41 @@ pub(crate) fn discover_managed_library(entries: &[ArchiveEntry]) -> Result<Strin
                 "managed APK has a noncanonical ARM64 library member",
             ));
         }
-        if found.replace(name).is_some() {
+        if found
+            .iter()
+            .any(|selected| selected.as_str().eq_ignore_ascii_case(name))
+        {
             return Err(unsupported(
-                "managed APK has multiple ARM64 library candidates",
+                "managed APK has duplicate ARM64 library candidates",
             ));
         }
+        if found.len() == OWNED_STATIC_JINT_MAX_LIBRARIES {
+            return Err(unsupported(
+                "managed APK has more than eight ARM64 library candidates",
+            ));
+        }
+        found.push(name.to_owned());
     }
-    found
-        .map(str::to_owned)
-        .ok_or_else(|| unsupported("managed APK has no canonical ARM64 library candidate"))
+    if found.is_empty() {
+        return Err(unsupported(
+            "managed APK has no canonical ARM64 library candidate",
+        ));
+    }
+    Ok(found)
 }
 
 #[cfg(feature = "import-apk")]
-fn retain_managed_entries(entries: &mut Vec<ArchiveEntry>, selected_library: Option<&str>) {
+fn retain_managed_entries(
+    entries: &mut Vec<ArchiveEntry>,
+    selected_library: impl Fn(&str) -> bool,
+) {
     entries.retain(|entry| {
         matches!(
             entry.name.as_str(),
             "AndroidManifest.xml" | "resources.arsc"
         ) || ascii_case_insensitive_ends_with(entry.name.as_str(), ".dex")
             || entry.name.starts_with("res/")
-            || selected_library.is_some_and(|library| entry.name == library)
+            || selected_library(entry.name.as_str())
     });
 }
 
@@ -206,7 +223,9 @@ fn managed_read_only_index_selected(
     selected_library: Option<&str>,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
     let (info, mut entries, _) = parse_index(f, limits, true)?;
-    retain_managed_entries(&mut entries, selected_library);
+    retain_managed_entries(&mut entries, |name| {
+        selected_library.is_some_and(|library| name == library)
+    });
     Ok((info, entries))
 }
 
@@ -243,17 +262,20 @@ pub(crate) fn managed_read_only_index_with_library(
     managed_read_only_index_selected(f, limits, Some(selected_library))
 }
 
-/// Opt-in auto discovery from one validated central index. The chosen exact
-/// member is the only library retained, and extraction still uses the caller's
-/// already-open file handle.
+/// Opt-in auto discovery from one validated central index. Only between one
+/// and eight exact canonical ARM64 members are retained, and extraction still
+/// uses the caller's already-open file handle. Combined selected-size limits
+/// remain downstream.
 #[cfg(feature = "import-apk")]
-pub(crate) fn managed_read_only_index_auto_library(
+pub(crate) fn managed_read_only_index_auto_libraries(
     f: &mut File,
     limits: InspectionLimits,
-) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, String)> {
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, Vec<String>)> {
     let (info, mut entries, _) = parse_index(f, limits, true)?;
-    let selected = discover_managed_library(&entries)?;
-    retain_managed_entries(&mut entries, Some(&selected));
+    let selected = discover_managed_libraries(&entries)?;
+    retain_managed_entries(&mut entries, |name| {
+        selected.iter().any(|library| library.as_str() == name)
+    });
     Ok((info, entries, selected))
 }
 fn parse_index(

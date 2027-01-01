@@ -1,10 +1,13 @@
-//! Retained static native `(I)I` bindings for one self-owned ELF.
+//! Retained static native `(I)I` bindings for one self-owned ELF graph.
 //! This is not NativeActivity integration and does not execute DEX invoke.
+use std::collections::BTreeMap;
+
 use super::{Driver, Fault};
 use crate::owned_assets::NoMedia;
 use armr_package::{
-    owned_static_jint_export_addresses, parse_dex_metadata, DexClass, DexMetadata,
-    OwnedStaticJintExportError, OWNED_STATIC_JINT_MAX_METHODS,
+    owned_static_jint_export_addresses, owned_static_jint_graph_export_addresses,
+    parse_dex_metadata, DexClass, DexMetadata, OwnedStaticJintExportError,
+    OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
 };
 
 const DESCRIPTOR: &str = "(I)I";
@@ -48,20 +51,43 @@ fn native_method<'a>(
     Ok(declared)
 }
 
+fn validate_catalog(catalog: &BTreeMap<&str, &[u8]>) -> Result<(), Fault> {
+    if catalog.is_empty() || catalog.len() > OWNED_STATIC_JINT_MAX_LIBRARIES {
+        return Err(Fault::Bounds);
+    }
+    let total = catalog
+        .values()
+        .try_fold(0usize, |sum, bytes| sum.checked_add(bytes.len()))
+        .ok_or(Fault::Bounds)?;
+    if total > MAX_ELF_BYTES {
+        return Err(Fault::Bounds);
+    }
+    Ok(())
+}
+
 fn matching_exports(
-    elf: &[u8],
+    root: &str,
+    catalog: &BTreeMap<&str, &[u8]>,
     class: &str,
     methods: &[String],
 ) -> Result<Vec<(Vec<u8>, u64)>, Fault> {
-    let exports =
-        owned_static_jint_export_addresses(elf, class, methods).map_err(|error| match error {
-            OwnedStaticJintExportError::Header => Fault::InvalidElf,
-            OwnedStaticJintExportError::Dependency => Fault::Dependency,
-            OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
-            OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
-            OwnedStaticJintExportError::InvalidName => Fault::Input,
-            OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
-        })?;
+    let exports = if catalog.len() == 1 {
+        owned_static_jint_export_addresses(
+            catalog.get(root).copied().ok_or(Fault::Dependency)?,
+            class,
+            methods,
+        )
+    } else {
+        owned_static_jint_graph_export_addresses(root, catalog, class, methods)
+    }
+    .map_err(|error| match error {
+        OwnedStaticJintExportError::Header => Fault::InvalidElf,
+        OwnedStaticJintExportError::Dependency => Fault::Dependency,
+        OwnedStaticJintExportError::Import => Fault::Import("unresolved import".into()),
+        OwnedStaticJintExportError::Hook => Fault::UnexpectedInitializer,
+        OwnedStaticJintExportError::InvalidName => Fault::Input,
+        OwnedStaticJintExportError::MissingEntry => Fault::MissingEntry,
+    })?;
     if exports.len() != methods.len() {
         return Err(Fault::MissingEntry);
     }
@@ -133,7 +159,7 @@ fn validate_request_many(
 
 /// One explicitly app-owned set of 1..=8 same-owner static `(I)I` native
 /// bindings. The validated DEX metadata and the single mapped hook-free ELF
-/// driver are retained together; every named call reuses that mapping and its
+/// graph driver are retained together; every named call reuses that mapping and its
 /// selected entry point. Dropping without `finish` never runs cleanup
 /// implicitly.
 pub struct OwnedStaticJint {
@@ -161,18 +187,37 @@ impl OwnedStaticJint {
         class: &str,
         methods: &[String],
     ) -> Result<Self, Fault> {
-        validate_request_many(dex, elf, class, methods)?;
+        let catalog = BTreeMap::from([("root.so", elf)]);
+        Self::open_catalog(dex, "root.so", &catalog, class, methods)
+    }
+
+    /// Validate one exact catalog root and its 1..=8 selected native images,
+    /// map the graph once, and retain every admitted export in that same CPU
+    /// memory image before accepting any call.
+    pub fn open_catalog(
+        dex: &[u8],
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        class: &str,
+        methods: &[String],
+    ) -> Result<Self, Fault> {
+        validate_catalog(catalog)?;
+        let root_elf = catalog.get(root).copied().ok_or(Fault::Dependency)?;
+        validate_request_many(dex, root_elf, class, methods)?;
         let metadata = parse_dex_metadata(dex).map_err(|_| Fault::Input)?;
         bounded_metadata(&metadata)?;
         for name in methods {
             let _ = native_method(&metadata, class, name)?;
         }
-        let exports = matching_exports(elf, class, methods)?;
+        let exports = matching_exports(root, catalog, class, methods)?;
         let first = exports.first().ok_or(Fault::MissingEntry)?;
-        let driver = Driver::load(elf, &first.0, NoMedia)?;
-        // Both paths parse the same single dependency-free root at BASE:
-        // PreparedModules uses BASE for the first/root image. Never translate
-        // an admission address by a guessed mapping delta.
+        let driver = if catalog.len() == 1 {
+            Driver::load_catalog(root, catalog, &first.0, NoMedia)?
+        } else {
+            Driver::load_static_jint_catalog(root, catalog, &first.0, NoMedia)?
+        };
+        // Both paths place the supplied root at BASE. Never translate an
+        // admission address by a guessed mapping delta.
         if driver.entry != first.1 {
             return Err(Fault::MissingEntry);
         }
