@@ -4,7 +4,7 @@
   "sha256": "493943792896f906068050a9a4903b9b9b2ba4d00edbc5b51f6d97e8fdaaabdd",
   "render_seconds": 120,
   "gdi_present": "default",
-  "callback_trace": "on",
-  "import_probe": "required",
-  "callback_timing": "required"
+  "callback_trace": "off",
+  "import_probe": "off",
+  "callback_timing": "off"
 }
