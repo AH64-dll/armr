@@ -1,1 +1,1 @@
-EI.43: repeat measured asset-index benchmarks, exact hook-free JNI export preflight before mixed replacement, actual D8 literal/null/unresolved PackageInfo.versionName, full Linux and Windows gates.
+EI.44: correct package ManagedField re-export path E0433 from run 90 and verify EI.43 exact JNI/version metadata/asset-index changes.

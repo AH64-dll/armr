@@ -370,12 +370,10 @@ fn owned_managed_activity_common(
         .any(|r| {
             r.name == "getLayoutInflater" || (r.name == "setContentView" && r.signature == "(I)V")
         });
-    let needs_version_name = program.fields.iter().any(|f| {
-        matches!(
-            f,
-            crate::dex_managed_image::ManagedField::PackageVersionName
-        )
-    });
+    let needs_version_name = program
+        .fields
+        .iter()
+        .any(|f| matches!(f, crate::ManagedField::PackageVersionName));
     let version_name_reference = needs_version_name && m.version_name_resource.is_some();
     if (uses_table || needs_layout || uses_widget_resource || version_name_reference)
         && items.iter().any(|e| e.name == "resources.arsc")
