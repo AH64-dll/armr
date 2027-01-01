@@ -203,7 +203,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
           (cd "$tmp/armr-linux-runtime" && sha256sum --check SHA256SUMS)
           test "$(cat "$tmp/armr-linux-runtime/BUILD-COMMIT")" = "$(git rev-parse HEAD)"
-          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime"
+          xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --legacy-memory-callback
       - name: Run managed APK with large unused assets from the packaged Linux host
         if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         timeout-minutes: 5
@@ -374,7 +374,7 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'armr-windows-verified'
           python xtask/package_windows_ci.py verify "$env:RUNNER_TEMP/armr-windows-runtime.zip" "$dest"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python xtask/ci_owned_garden.py --build-dir "$dest/armr-windows-runtime"
+          python xtask/ci_owned_garden.py --build-dir "$dest/armr-windows-runtime" --legacy-memory-callback
           exit $LASTEXITCODE
       - name: Exercise the automatically generated native route without an app profile
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'

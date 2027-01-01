@@ -640,6 +640,12 @@ impl Host {
         }
         self.static_states.insert(class.to_owned(), Initializing);
         let result = (|| {
+            // The proven immediate superclass must complete before the
+            // root's encoded fields and initializer. A failure is latched
+            // in both classes, not bypassed by a later root active use.
+            if let Some(base) = program.verified_root_base(class) {
+                self.ensure_static_init(program, base, false, depth + 1)?;
+            }
             // DEX encoded values are assigned exactly once before this class's
             // own initializer. No field storage from a prior launch is reused.
             for (index, slot) in program
@@ -654,9 +660,8 @@ impl Host {
                     .ok_or_else(|| invalid("invalid static field storage"))? =
                     static_initial_value(slot)?;
             }
-            // Admitted immediate Activity base is explicitly stateless and has
-            // no initializer; utilities extend only platform Object. Deeper
-            // or side-effecting superclass initialization stays unsupported.
+            // Only the exact declaring class's bounded initializer runs.
+            // Deeper inheritance and platform side effects remain unsupported.
             if let Some(init) = program.class_initializers.get(class) {
                 if init.owner != class
                     || !init.is_static
@@ -679,6 +684,13 @@ impl Host {
             if result.is_ok() { Ready } else { Failed },
         );
         result
+    }
+    fn require_static_ready(&self, class: &str) -> Result<()> {
+        match self.static_states.get(class).copied() {
+            Some(StaticInitState::Ready) => Ok(()),
+            Some(StaticInitState::Failed) => Err(invalid("class initialization previously failed")),
+            _ => Err(invalid("base class is not initialized")),
+        }
     }
 
     fn inflate(&mut self, p: &ManagedProgram, id: u32) -> Result<usize> {
@@ -2037,6 +2049,113 @@ mod transparent_base_tests {
             static_initial_value(&p.static_slots[0]),
             Ok(Value::Int(-5))
         ));
+    }
+
+    #[test]
+    fn failing_base_initializer_latches_both_classes_without_running_child() {
+        use armr_package::{ManagedField, ManagedFieldKind as K, ManagedStaticSlot};
+        let mut p = program(Some("test/Middle"), false);
+        p.static_slots = vec![
+            ManagedStaticSlot {
+                owner: "test/Middle".into(),
+                kind: K::Int,
+                access: 0x8,
+                initial: 0,
+            },
+            ManagedStaticSlot {
+                owner: "test/App".into(),
+                kind: K::Int,
+                access: 0x8,
+                initial: 0,
+            },
+        ];
+        p.fields = vec![
+            ManagedField::Static { slot: 0 },
+            ManagedField::Static { slot: 1 },
+        ];
+        let mut base = body(
+            2,
+            0,
+            0,
+            vec![0x1012, 0x0067, 0, 0x0112, 0x0093, 0x0100, 0x000e],
+        );
+        base.owner = "test/Middle".into();
+        base.is_static = true;
+        let mut root = body(1, 0, 0, vec![0x7012, 0x0067, 1, 0x000e]);
+        root.is_static = true;
+        p.class_initializers =
+            BTreeMap::from([(base.owner.clone(), base), (root.owner.clone(), root)]);
+        let mut h = Host {
+            locale: None,
+            app: Activity::new(MAIN),
+            constructed: false,
+            super_created: false,
+            super_destroyed: false,
+            super_foreground: false,
+            finish_requested: false,
+            steps: 0,
+            logs: Vec::new(),
+            log_bytes: 0,
+            extras: BTreeMap::new(),
+            fields: vec![],
+            static_values: vec![Value::Unset; 2],
+            static_states: BTreeMap::new(),
+            arrays: arrays::Heap::default(),
+            views: views::Views::default(),
+            helper_layouts: BTreeMap::new(),
+            cache_helpers: true,
+            jint_provider: None,
+        };
+        let error = h.ensure_static_init(&p, &p.class, false, 0).unwrap_err();
+        assert!(error.to_string().contains("ArithmeticException"));
+        assert!(matches!(
+            h.static_states.get("test/Middle"),
+            Some(StaticInitState::Failed)
+        ));
+        assert!(matches!(
+            h.static_states.get("test/App"),
+            Some(StaticInitState::Failed)
+        ));
+        assert!(matches!(h.static_values[0], Value::Int(1)));
+        assert!(matches!(h.static_values[1], Value::Unset)); // no root copy or body yet
+        let steps = h.steps;
+        assert!(h
+            .ensure_static_init(&p, &p.class, false, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("previously failed"));
+        assert_eq!(h.steps, steps);
+        assert!(h.require_static_ready("test/Middle").is_err());
+    }
+
+    #[test]
+    fn root_initializer_reads_only_accessible_verified_base_statics() {
+        use armr_package::{ManagedField, ManagedFieldKind as K, ManagedStaticSlot};
+        let mut p = program(Some("test/Middle"), false);
+        p.activity_base.as_mut().unwrap().class = "other/Base".into();
+        p.static_slots = vec![ManagedStaticSlot {
+            owner: "other/Base".into(),
+            kind: K::Long,
+            access: 0x8 | 0x4,
+            initial: 7,
+        }];
+        p.fields = vec![ManagedField::Static { slot: 0 }];
+        let mut root = body(2, 0, 0, vec![0x0061, 0, 0x000e]);
+        root.is_static = true;
+        p.class_initializers.insert(p.class.clone(), root);
+        let initializer = p.class_initializers.get(&p.class).unwrap();
+        assert!(super::fields::admit(&p, initializer, 0x61, 0).is_ok());
+        assert!(super::fields::admit(&p, initializer, 0x68, 0).is_err());
+        assert!(super::fields::admit(&p, &p.on_create, 0x61, 0).is_ok());
+        p.static_slots[0].access = 0x8 | 0x2;
+        assert!(
+            super::fields::admit(&p, p.class_initializers.get(&p.class).unwrap(), 0x61, 0).is_err()
+        );
+        p.static_slots[0].access = 0x8 | 0x1;
+        p.static_slots[0].owner = "other/Unrelated".into();
+        assert!(
+            super::fields::admit(&p, p.class_initializers.get(&p.class).unwrap(), 0x61, 0).is_err()
+        );
     }
 
     #[test]

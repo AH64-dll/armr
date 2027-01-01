@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -54,7 +54,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text(encoding="utf-8") if args.variant=="touchboard" else ""),
@@ -198,6 +198,65 @@ public final class LanternActivity extends BaseActivity {
 '''
         files["dev/armr/sharedbase/BaseActivity.java"]=base_source
         files["dev/armr/paperlantern/LanternActivity.java"]=child_source
+    if args.variant.startswith("inherited-activity-cross-package-statics"):
+        base_source='''package dev.armr.sharedbase;
+import android.app.Activity;
+public class BaseActivity extends Activity {
+    protected static int seed = 40;
+    protected static int shadowed = 5;
+    protected static long wide = 0x100000007L;
+    protected int inheritedCount;
+    protected long inheritedSpan;
+    static { seed = seed + 1; }
+    protected BaseActivity() { super(); }
+}
+'''
+        child_source='''package dev.armr.paperlantern;
+import android.os.Bundle;
+import android.util.Log;
+import dev.armr.sharedbase.BaseActivity;
+public final class LanternActivity extends BaseActivity {
+    private static int rootSeed;
+    private static long rootWide;
+    private static int shadowed = 9;
+    private int inheritedCount;
+    static { rootSeed = seed; rootWide = BaseActivity.wide; }
+    public LanternActivity() { super(); }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        int rootBefore = this.inheritedCount;
+        int baseBefore = super.inheritedCount;
+        long spanBefore = inheritedSpan;
+        this.inheritedCount = 7;
+        super.inheritedCount = 11;
+        inheritedSpan = 0x100000002L;
+        if (rootSeed == 41 && seed == 41 && shadowed == 9 && BaseActivity.shadowed == 5
+                && rootWide == 0x100000007L
+                && rootBefore == 0 && baseBefore == 0 && spanBefore == 0L
+                && this.inheritedCount == 7 && super.inheritedCount == 11
+                && inheritedSpan == 0x100000002L && super.inheritedSpan == inheritedSpan) {
+            seed = seed + 10;
+            if (seed == 51 && rootSeed == 41) {
+                Log.i("INHERITED_STATIC", "base ran before root; static and instance shadows distinct");
+            }
+        } else {
+            Log.i("INHERITED_FIELDS", "field check failed");
+        }
+        finish();
+    }
+}
+'''
+        if args.variant.endswith("-host-effect"):
+            base_source=base_source.replace(
+                "    protected static int seed = 40;",
+                '    protected static int seed = android.util.Log.i("INHERITED_FIELDS", "base static initializer");')
+        elif args.variant.endswith("-foreign-write"):
+            child_source=child_source.replace(
+                "    static { rootSeed = seed; rootWide = BaseActivity.wide; }",
+                "    static { seed = 7; rootSeed = seed; rootWide = BaseActivity.wide; }")
+        files["dev/armr/sharedbase/BaseActivity.java"]=base_source
+        files["dev/armr/paperlantern/LanternActivity.java"]=child_source
+
     if args.variant=="split-desk":
         files["dev/armr/paperlantern/LanternActivity.java"]=(here/"split_desk.java.inc").read_text(encoding="utf-8")
         files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text(encoding="utf-8")
@@ -294,7 +353,11 @@ public final class LanternActivity extends Activity {
     dex=root/"dex";dex.mkdir()
     owned=classes/"dev/armr/paperlantern"
     groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
-    if args.variant.startswith("inherited-activity-cross-package"):
+    if args.variant.startswith("inherited-activity-cross-package-statics"):
+        shared=sorted((classes/"dev/armr/sharedbase").glob("*.class"))
+        root=sorted(owned.glob("*.class"))
+        groups=[shared,root] if args.variant.endswith("-reverse") else [root,shared]
+    elif args.variant.startswith("inherited-activity-cross-package"):
         groups[0].extend(sorted((classes/"dev/armr/sharedbase").glob("*.class")))
     dex_parts={}
     for i,group in enumerate(groups,1):

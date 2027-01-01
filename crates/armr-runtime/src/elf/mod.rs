@@ -479,6 +479,174 @@ mod tests {
     }
 
     #[test]
+    fn fused_mapping_retains_relro_lifetime_and_pending_fallback() {
+        use crate::{
+            cpu::memory::{fast_read, fast_write},
+            heap::{Cache, Heap},
+        };
+        let base = 0x10000;
+        let heap = Heap::new(0x30000, 8192, [0; 3]).unwrap();
+        let old = image(base);
+        let graph = RwLock::new(Graph {
+            order: vec![old.clone()],
+            root: Some(old.clone()),
+            ..Graph::default()
+        });
+        let mut mapping = SessionMapping::default();
+        let mut cache = Cache::default();
+        let writable = base + 4096;
+        let mut bytes = [0; 4];
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                writable,
+                &[1, 2, 3, 4],
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert!(old.write(writable, &[7, 8, 9, 10]));
+        assert_eq!(
+            fast_read(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                writable,
+                &mut bytes,
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert_eq!(bytes, [7, 8, 9, 10]);
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                writable - 1,
+                &[5, 6],
+                Some(&mut cache)
+            ),
+            0
+        );
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                base,
+                &[1],
+                Some(&mut cache)
+            ),
+            0
+        );
+        assert_eq!(
+            fast_read(None, &heap, &graph, writable, &mut bytes, Some(&mut cache)),
+            3
+        );
+        assert_eq!(bytes, [7, 8, 9, 10]);
+        let replacement = image(base);
+        *graph.write().unwrap() = Graph {
+            order: vec![replacement.clone()],
+            root: Some(replacement.clone()),
+            ..Graph::default()
+        };
+        assert_eq!(
+            fast_read(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                writable,
+                &mut bytes,
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert_eq!(bytes, [0; 4]);
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                writable,
+                &[5; 4],
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert!(old.read(writable, &mut bytes, false));
+        assert_eq!(bytes, [7, 8, 9, 10]);
+        // No caching of pending images. The old checked fallback is still
+        // allowed until rollback; afterward the address is invalid.
+        let extra = image(base + STRIDE);
+        {
+            let mut g = graph.write().unwrap();
+            g.order.push(extra.clone());
+            g.pending = Some(Snapshot {
+                count: 1,
+                next: base + STRIDE,
+                used: BTreeSet::new(),
+            });
+        }
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                extra.base + 4096,
+                &[1],
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert_eq!(
+            fast_read(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                extra.base + 4096,
+                &mut bytes[..1],
+                Some(&mut cache)
+            ),
+            3
+        );
+        assert_eq!(bytes[0], 1);
+        graph.write().unwrap().finish(&[extra.base], false).unwrap();
+        assert_eq!(
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                extra.base + 4096,
+                &[2],
+                Some(&mut cache)
+            ),
+            0
+        );
+        let overlapping = Heap::new(base, 8192, [0; 3]).unwrap();
+        let baseline = crate::cpu::memory::read(
+            &overlapping,
+            &graph,
+            writable,
+            &mut bytes,
+            Some(&mut cache),
+            None,
+        );
+        let fused = fast_read(
+            Some(&mut mapping),
+            &overlapping,
+            &graph,
+            writable,
+            &mut bytes,
+            Some(&mut cache),
+        );
+        assert_eq!(fused, baseline);
+        assert_ne!(fused, 3); // never permit a module lookup to bypass heap precedence
+    }
+
+    #[test]
     fn transaction_mismatch_keeps_pending_load_until_rollback() {
         let root = image(STRIDE);
         let mut g = Graph {

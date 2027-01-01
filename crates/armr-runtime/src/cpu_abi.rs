@@ -467,6 +467,101 @@ unsafe extern "C" fn armr_cpu_mapping_write(
     .unwrap_or(0)
 }
 
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_fast_read(
+    mapping: *mut SessionMapping,
+    heap: &Heap,
+    graph: &GraphLock<ImageGraph>,
+    a: u64,
+    dst: *mut u8,
+    len: usize,
+    cache: *mut crate::heap::Cache,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if dst.is_null() || len == 0 || len > 16 {
+            return 0;
+        }
+        // SAFETY: native owner supplies one writable register and optional
+        // disjoint per-session cache/mapping.
+        unsafe {
+            cpu::memory::fast_read(
+                mapping.as_mut(),
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts_mut(dst, len),
+                cache.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn armr_cpu_fast_write(
+    mapping: *mut SessionMapping,
+    heap: &Heap,
+    graph: &GraphLock<ImageGraph>,
+    a: u64,
+    src: *const u8,
+    len: usize,
+    cache: *mut crate::heap::Cache,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if src.is_null() || len == 0 || len > 16 {
+            return 0;
+        }
+        // SAFETY: native owner supplies one readable register and optional
+        // disjoint per-session cache/mapping.
+        unsafe {
+            cpu::memory::fast_write(
+                mapping.as_mut(),
+                heap,
+                graph,
+                a,
+                std::slice::from_raw_parts(src, len),
+                cache.as_mut(),
+            )
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[test]
+fn fused_abi_refuses_invalid_length_and_null_buffer() {
+    let heap = Heap::new(0x10000, 8192, [0; 3]).unwrap();
+    let graph = GraphLock::new(ImageGraph::default());
+    let mut b = [7u8; 4];
+    let mapping = std::ptr::null_mut();
+    let cache = std::ptr::null_mut();
+    // SAFETY: valid live heap/graph with exactly one four-byte buffer.
+    // The deliberately invalid ABI arguments must be rejected before any
+    // out-of-bounds slice construction or pointer dereference.
+    unsafe {
+        assert_eq!(
+            armr_cpu_fast_read(mapping, &heap, &graph, 0, std::ptr::null_mut(), 4, cache),
+            0
+        );
+        assert_eq!(
+            armr_cpu_fast_write(mapping, &heap, &graph, 0, std::ptr::null(), 4, cache),
+            0
+        );
+        assert_eq!(
+            armr_cpu_fast_read(mapping, &heap, &graph, 0, b.as_mut_ptr(), 0, cache),
+            0
+        );
+        assert_eq!(
+            armr_cpu_fast_write(mapping, &heap, &graph, 0, b.as_ptr(), 17, cache),
+            0
+        );
+        assert_eq!(
+            armr_cpu_fast_read(mapping, &heap, &graph, 0, b.as_mut_ptr(), 4, cache),
+            4
+        );
+        assert_eq!(b, [0; 4]);
+    }
+}
+
 /// The native Android CPU counter is monotonic and shared by every guest thread.
 /// Anchor once to OS monotonic time when available, then advance with Instant;
 /// a clock read failure cannot switch epochs halfway through a process.

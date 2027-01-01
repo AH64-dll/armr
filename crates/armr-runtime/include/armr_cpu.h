@@ -79,6 +79,10 @@ ArmrSessionMapping* armr_cpu_mapping_create(void);
 void armr_cpu_mapping_destroy(ArmrSessionMapping*);
 uint32_t armr_cpu_mapping_read(ArmrSessionMapping*,const ArmrGraph*,const ArmrHeap*,uint64_t,void*,size_t);
 uint32_t armr_cpu_mapping_write(ArmrSessionMapping*,const ArmrGraph*,const ArmrHeap*,uint64_t,const void*,size_t);
+/* Fused checked transfer; mapping may be NULL. A mapped module success is 3,
+ * as in the checked module fallback, not a heap-validation counter. */
+uint32_t armr_cpu_fast_read(ArmrSessionMapping*,const ArmrHeap*,const ArmrGraph*,uint64_t,void*,size_t,ArmrHeapCache*);
+uint32_t armr_cpu_fast_write(ArmrSessionMapping*,const ArmrHeap*,const ArmrGraph*,uint64_t,const void*,size_t,ArmrHeapCache*);
 uint32_t armr_cpu_read(const ArmrHeap*, const ArmrGraph*, uint64_t, void*, size_t, ArmrHeapCache*, uint64_t*);
 uint32_t armr_cpu_write(const ArmrHeap*, const ArmrGraph*, uint64_t, const void*, size_t, ArmrHeapCache*);
 int armr_cpu_clear(const ArmrHeap*, uint64_t, uint64_t);

@@ -1,6 +1,6 @@
 //! Data accesses from Dynarmic. Instruction fetch never uses these zero pages.
 use crate::{
-    elf::Graph,
+    elf::{Graph, SessionMapping},
     heap::{Cache, Heap, WritePolicy},
 };
 use std::sync::RwLock;
@@ -11,20 +11,19 @@ fn fits(address: u64, length: usize, end: u64) -> bool {
         .is_some_and(|limit| limit <= end)
 }
 
-pub fn read(
+fn heap_read(
     heap: &Heap,
-    graph: &RwLock<Graph>,
     a: u64,
     out: &mut [u8],
     cache: Option<&mut Cache>,
     generation: Option<&mut u64>,
 ) -> u32 {
-    if heap.contains(a) {
-        return match cache {
-            Some(c) => heap.cpu_load(a, out, c),
-            None => heap.load(a, out, None, false, generation),
-        };
+    match cache {
+        Some(c) => heap.cpu_load(a, out, c),
+        None => heap.load(a, out, None, false, generation),
     }
+}
+fn direct_read(graph: &RwLock<Graph>, a: u64, out: &mut [u8]) -> u32 {
     if fits(a, out.len(), 65536) || (a >= TERMINAL && fits(a, out.len(), TERMINAL + 4096)) {
         out.fill(0);
         return 4;
@@ -40,25 +39,18 @@ pub fn read(
         0
     }
 }
-
-pub fn write(
-    heap: &Heap,
-    graph: &RwLock<Graph>,
-    a: u64,
-    bytes: &[u8],
-    cache: Option<&mut Cache>,
-) -> u32 {
-    if heap.contains(a) {
-        let fast = cache.is_some();
-        let result = heap.store(a, bytes, cache, WritePolicy::Checked, None, None);
-        if result == 0
-            && fast
-            && heap.store(a, bytes, None, WritePolicy::CommittedOnly, None, None) != 0
-        {
-            return 3;
-        }
-        return result;
+fn heap_write(heap: &Heap, a: u64, bytes: &[u8], cache: Option<&mut Cache>) -> u32 {
+    let fast = cache.is_some();
+    let result = heap.store(a, bytes, cache, WritePolicy::Checked, None, None);
+    if result == 0
+        && fast
+        && heap.store(a, bytes, None, WritePolicy::CommittedOnly, None, None) != 0
+    {
+        return 3;
     }
+    result
+}
+fn direct_write(graph: &RwLock<Graph>, a: u64, bytes: &[u8]) -> u32 {
     if fits(a, bytes.len(), 65536) {
         return 4;
     }
@@ -71,6 +63,81 @@ pub fn write(
         3
     } else {
         0
+    }
+}
+pub(crate) fn fast_read(
+    mapping: Option<&mut SessionMapping>,
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    out: &mut [u8],
+    cache: Option<&mut Cache>,
+) -> u32 {
+    if heap.contains(a) {
+        return heap_read(heap, a, out, cache, None);
+    }
+    if (65536..TERMINAL).contains(&a) {
+        if let Some(m) = mapping {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                m.read(graph, a, &mut *out) as u32
+            }))
+            .unwrap_or(0);
+            if r != 0 {
+                return 3;
+            }
+        }
+    }
+    direct_read(graph, a, out)
+}
+pub(crate) fn fast_write(
+    mapping: Option<&mut SessionMapping>,
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    bytes: &[u8],
+    cache: Option<&mut Cache>,
+) -> u32 {
+    if heap.contains(a) {
+        return heap_write(heap, a, bytes, cache);
+    }
+    if (65536..TERMINAL).contains(&a) {
+        if let Some(m) = mapping {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                m.write(graph, a, bytes) as u32
+            }))
+            .unwrap_or(0);
+            if r != 0 {
+                return 3;
+            }
+        }
+    }
+    direct_write(graph, a, bytes)
+}
+pub fn read(
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    out: &mut [u8],
+    cache: Option<&mut Cache>,
+    generation: Option<&mut u64>,
+) -> u32 {
+    if heap.contains(a) {
+        heap_read(heap, a, out, cache, generation)
+    } else {
+        direct_read(graph, a, out)
+    }
+}
+pub fn write(
+    heap: &Heap,
+    graph: &RwLock<Graph>,
+    a: u64,
+    bytes: &[u8],
+    cache: Option<&mut Cache>,
+) -> u32 {
+    if heap.contains(a) {
+        heap_write(heap, a, bytes, cache)
+    } else {
+        direct_write(graph, a, bytes)
     }
 }
 
@@ -114,4 +181,115 @@ fn data_windows_and_permissions() {
         5
     );
     assert_eq!(bytes, [0; 4]);
+}
+
+#[test]
+fn fused_heap_zero_and_permission_results_match_legacy_fallback() {
+    use crate::heap::Kind;
+    fn run(fused: bool) -> Vec<(u32, [u8; 4])> {
+        let heap = Heap::new(0x10000, 8192, [0; 3]).unwrap();
+        let graph = RwLock::new(Graph::default());
+        let mut mapping = SessionMapping::default();
+        let mut cache = Cache::default();
+        let mut result = Vec::new();
+        for a in [0, TERMINAL, 65535, TERMINAL + 4094, u64::MAX, 0x11fff] {
+            let mut bytes = [7; 4];
+            let code = if fused {
+                fast_read(
+                    Some(&mut mapping),
+                    &heap,
+                    &graph,
+                    a,
+                    &mut bytes,
+                    Some(&mut cache),
+                )
+            } else {
+                read(&heap, &graph, a, &mut bytes, Some(&mut cache), None)
+            };
+            result.push((code, bytes));
+            let code = if fused {
+                fast_write(
+                    Some(&mut mapping),
+                    &heap,
+                    &graph,
+                    a,
+                    &[1; 4],
+                    Some(&mut cache),
+                )
+            } else {
+                write(&heap, &graph, a, &[1; 4], Some(&mut cache))
+            };
+            result.push((code, [0; 4]));
+        }
+        let a = heap.write().alloc(4096, 4096, Kind::Mapping(3), 0);
+        let code = if fused {
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                a,
+                &[1; 4],
+                Some(&mut cache),
+            )
+        } else {
+            write(&heap, &graph, a, &[1; 4], Some(&mut cache))
+        };
+        result.push((code, [0; 4]));
+        for _ in 0..2 {
+            let mut bytes = [0; 4];
+            let code = if fused {
+                fast_read(
+                    Some(&mut mapping),
+                    &heap,
+                    &graph,
+                    a,
+                    &mut bytes,
+                    Some(&mut cache),
+                )
+            } else {
+                read(&heap, &graph, a, &mut bytes, Some(&mut cache), None)
+            };
+            assert_eq!(bytes, [1; 4]);
+            result.push((code, bytes));
+        }
+        heap.write().protect(a, 4096, 0, false).unwrap();
+        let mut bytes = [7; 4];
+        let code = if fused {
+            fast_read(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                a,
+                &mut bytes,
+                Some(&mut cache),
+            )
+        } else {
+            read(&heap, &graph, a, &mut bytes, Some(&mut cache), None)
+        };
+        assert_eq!(code, 0);
+        result.push((code, bytes));
+        let code = if fused {
+            fast_write(
+                Some(&mut mapping),
+                &heap,
+                &graph,
+                a,
+                &[2; 4],
+                Some(&mut cache),
+            )
+        } else {
+            write(&heap, &graph, a, &[2; 4], Some(&mut cache))
+        };
+        assert_eq!(code, 0);
+        result.push((code, [0; 4]));
+        let code = if fused {
+            fast_read(None, &heap, &graph, a + 4096, &mut bytes, Some(&mut cache))
+        } else {
+            read(&heap, &graph, a + 4096, &mut bytes, Some(&mut cache), None)
+        };
+        assert_eq!(code, 5);
+        result.push((code, bytes));
+        result
+    }
+    assert_eq!(run(false), run(true));
 }

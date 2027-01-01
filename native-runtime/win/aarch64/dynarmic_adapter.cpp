@@ -401,6 +401,9 @@ public:
         // sessions, including actual native_app_glue render threads. Default
         // off. No registers, pointers, call stacks, or guest data are reported.
         report_import_cost_ = host::Env("ARMR_REPORT_IMPORT_COST") == "1";
+        // Same-binary diagnostic opt-out keeps the original checked
+        // two-call ABI path for an exact paired performance comparison.
+        fused_memory_callbacks_ = host::Env("ARMR_DISABLE_FUSED_CALLBACK") != "1";
         // Expose the already-tested full-call memory counters and 1/1024
         // callback sample timing on real worker sessions for the separate
         // diagnostic run. No new hot-path overhead when neither flag is set.
@@ -417,6 +420,7 @@ public:
                 : (no_direct_table ? "checked-requested" : (table_bits != 0
                     ? "direct-eligible" : "checked-unavailable"));
             std::printf("ARMR_MEMORY_PATH mode=%s table_bits=%zu\n", path, table_bits);
+            std::printf("ARMR_MEMORY_CALLBACK path=%s\n",fused_memory_callbacks_?"fused":"legacy");
         }
         return true;
     }
@@ -2497,9 +2501,15 @@ private:
     }
     bool ReadFastMemory(std::uint64_t address, void* destination,
                         std::size_t size) {
-        if (module_mapping_ && armr_cpu_mapping_read(module_mapping_.get(),modules_->get(),heap_->get(),address,destination,size)) return true;
-        const auto result = armr_cpu_read(heap_->get(), modules_->get(), address,
-                                          destination, size, &read_access_cache_, nullptr);
+        std::uint32_t result = 0;
+        if (fused_memory_callbacks_) {
+            result=armr_cpu_fast_read(module_mapping_.get(),heap_->get(),modules_->get(),address,
+                destination,size,&read_access_cache_);
+        } else if (module_mapping_ && armr_cpu_mapping_read(module_mapping_.get(),modules_->get(),heap_->get(),address,destination,size)) {
+            return true;
+        } else {
+            result=armr_cpu_read(heap_->get(),modules_->get(),address,destination,size,&read_access_cache_,nullptr);
+        }
         if (full_call_telemetry_active_) {
             if (result == 2) ++last_call_telemetry_.heap_read_cache_hits;
             if (result == 1) ++last_call_telemetry_.heap_read_cache_validations;
@@ -2535,9 +2545,15 @@ private:
     }
     bool WriteFastMemory(std::uint64_t address, const void* source,
                          std::size_t size) {
-        if (module_mapping_ && armr_cpu_mapping_write(module_mapping_.get(),modules_->get(),heap_->get(),address,source,size)) return true;
-        const auto result = armr_cpu_write(heap_->get(), modules_->get(), address,
-                                           source, size, &write_access_cache_);
+        std::uint32_t result = 0;
+        if (fused_memory_callbacks_) {
+            result=armr_cpu_fast_write(module_mapping_.get(),heap_->get(),modules_->get(),address,
+                source,size,&write_access_cache_);
+        } else if (module_mapping_ && armr_cpu_mapping_write(module_mapping_.get(),modules_->get(),heap_->get(),address,source,size)) {
+            return true;
+        } else {
+            result=armr_cpu_write(heap_->get(),modules_->get(),address,source,size,&write_access_cache_);
+        }
         if (full_call_telemetry_active_) {
             if (result == 2) ++last_call_telemetry_.heap_write_cache_hits;
             if (result == 1) ++last_call_telemetry_.heap_write_cache_validations;
@@ -2627,6 +2643,7 @@ private:
     bool stopped_ = false;
     bool memory_capture_pending_ = false;
     bool forensic_memory_callbacks_ = false;
+    bool fused_memory_callbacks_ = true;
     unsigned compatibility_logs_ = 0;
     std::unique_ptr<ArmrSessionMapping,decltype(&armr_cpu_mapping_destroy)> module_mapping_{
         armr_cpu_mapping_create(),armr_cpu_mapping_destroy};

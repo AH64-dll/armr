@@ -1,0 +1,291 @@
+{
+  "scope": "Same exact accepted EI.56 Linux package and unchanged public raylib Waving Cubes APK. Existing eligible direct table vs forced checked path. Software llvmpipe, not hardware or commercial game FPS, not a version improvement. Full-call telemetry separately perturbs performance; callback counts are callback invocations, not all guest memory operations; every 1024th callback timed, sampled wall includes clocks and is not safely extrapolated.",
+  "kernel": "6.18.64",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "archive_sha256": "f3cfcc6031cf029423c21314edc4c21199873037371a22c0fc22a6161e20c2a1",
+  "build_commit": "3fec81f6bb21109daf4c9b2d99dbaf511c6f7773",
+  "legacy_luajit_soname_sha256": "5168c9cbd4caeb9d6a5220f8db2f9a97feef11d2cad649f10eff4b3dfc0a3981",
+  "profile_sha256": "d07bdab2a59e0e41db51752a0d09c4dbc6902009e27c3a614499edfc714d16df",
+  "render_timeout_s": 8,
+  "renderer": "llvmpipe LLVM19.1.7 software EGL, LP_NUM_THREADS=2, SDL offscreen, audio off",
+  "warmup": [
+    {
+      "mode": "direct",
+      "frames": 37,
+      "first_swap_us": 969472,
+      "elapsed_s": 9.034417070000018,
+      "waited_descendant_cpu_s": 9.60374,
+      "cpu_per_frame_s": 0.25956054054054056,
+      "path_receipts": [
+        "direct-eligible",
+        "direct-eligible"
+      ]
+    },
+    {
+      "mode": "checked",
+      "frames": 21,
+      "first_swap_us": 719700,
+      "elapsed_s": 8.859734555000045,
+      "waited_descendant_cpu_s": 9.255119999999998,
+      "cpu_per_frame_s": 0.4407199999999999,
+      "path_receipts": [
+        "checked-requested",
+        "checked-requested"
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "pair": 1,
+      "order": [
+        "direct",
+        "checked"
+      ],
+      "runs": [
+        {
+          "mode": "direct",
+          "frames": 34,
+          "first_swap_us": 580956,
+          "elapsed_s": 8.708755100999952,
+          "waited_descendant_cpu_s": 9.372647,
+          "cpu_per_frame_s": 0.27566608823529415,
+          "path_receipts": [
+            "direct-eligible",
+            "direct-eligible"
+          ]
+        },
+        {
+          "mode": "checked",
+          "frames": 20,
+          "first_swap_us": 724873,
+          "elapsed_s": 8.852148874000022,
+          "waited_descendant_cpu_s": 9.389528999999998,
+          "cpu_per_frame_s": 0.4694764499999999,
+          "path_receipts": [
+            "checked-requested",
+            "checked-requested"
+          ]
+        }
+      ]
+    },
+    {
+      "pair": 2,
+      "order": [
+        "checked",
+        "direct"
+      ],
+      "runs": [
+        {
+          "mode": "checked",
+          "frames": 23,
+          "first_swap_us": 732759,
+          "elapsed_s": 8.94396349100009,
+          "waited_descendant_cpu_s": 9.385624000000002,
+          "cpu_per_frame_s": 0.40807060869565226,
+          "path_receipts": [
+            "checked-requested",
+            "checked-requested"
+          ]
+        },
+        {
+          "mode": "direct",
+          "frames": 38,
+          "first_swap_us": 499734,
+          "elapsed_s": 8.833029523999926,
+          "waited_descendant_cpu_s": 9.496920000000005,
+          "cpu_per_frame_s": 0.24991894736842118,
+          "path_receipts": [
+            "direct-eligible",
+            "direct-eligible"
+          ]
+        }
+      ]
+    },
+    {
+      "pair": 3,
+      "order": [
+        "direct",
+        "checked"
+      ],
+      "runs": [
+        {
+          "mode": "direct",
+          "frames": 37,
+          "first_swap_us": 516805,
+          "elapsed_s": 8.843193924999923,
+          "waited_descendant_cpu_s": 9.529757000000004,
+          "cpu_per_frame_s": 0.2575610000000001,
+          "path_receipts": [
+            "direct-eligible",
+            "direct-eligible"
+          ]
+        },
+        {
+          "mode": "checked",
+          "frames": 19,
+          "first_swap_us": 1040027,
+          "elapsed_s": 8.756776656000056,
+          "waited_descendant_cpu_s": 9.19642099999999,
+          "cpu_per_frame_s": 0.48402215789473635,
+          "path_receipts": [
+            "checked-requested",
+            "checked-requested"
+          ]
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "order": [
+        "checked",
+        "direct"
+      ],
+      "runs": [
+        {
+          "mode": "checked",
+          "frames": 21,
+          "first_swap_us": 618160,
+          "elapsed_s": 8.763289903999976,
+          "waited_descendant_cpu_s": 9.20378800000001,
+          "cpu_per_frame_s": 0.4382756190476195,
+          "path_receipts": [
+            "checked-requested",
+            "checked-requested"
+          ]
+        },
+        {
+          "mode": "direct",
+          "frames": 33,
+          "first_swap_us": 681682,
+          "elapsed_s": 8.735800685000072,
+          "waited_descendant_cpu_s": 9.424838999999995,
+          "cpu_per_frame_s": 0.28560118181818167,
+          "path_receipts": [
+            "direct-eligible",
+            "direct-eligible"
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "direct": {
+      "frames": [
+        34,
+        38,
+        37,
+        33
+      ],
+      "median_frames": 35.5,
+      "median_cpu_per_frame_s": 0.26661354411764715,
+      "median_first_swap_us": 548880.5
+    },
+    "checked": {
+      "frames": [
+        20,
+        23,
+        19,
+        21
+      ],
+      "median_frames": 20.5,
+      "median_cpu_per_frame_s": 0.4538760345238097,
+      "median_first_swap_us": 728816.0
+    }
+  },
+  "memory_callback_attribution_separate_runs": [
+    {
+      "mode": "direct",
+      "frames": 32,
+      "first_swap_us": 1215881,
+      "elapsed_s": null,
+      "waited_descendant_cpu_s": null,
+      "cpu_per_frame_s": null,
+      "path_receipts": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "dominant_worker": {
+        "wall-ns": 8414709471,
+        "cpu-available": 1,
+        "cpu-100ns": 78168530,
+        "ticks": 549123874,
+        "runs": 6,
+        "code-reads": 6476,
+        "scalar-reads": 185397626,
+        "vector-reads": 867217,
+        "writes": 9422897,
+        "exclusive-writes": 0,
+        "svc": 452550,
+        "svc-wall-ns": 1384991326,
+        "cntpct": 0,
+        "heap-reads": 0,
+        "module-reads": 186264843,
+        "heap-writes": 0,
+        "module-writes": 9422897,
+        "heap-read-cache-hits": 0,
+        "heap-read-cache-validations": 0,
+        "heap-write-cache-hits": 0,
+        "heap-write-cache-validations": 0,
+        "heap-metadata-advances": 717,
+        "memory-samples": 191101,
+        "memory-sample-wall-ns": 12615245
+      },
+      "callback_per_frame": {
+        "heap-reads": 0.0,
+        "heap-writes": 0.0,
+        "module-reads": 5820776.34375,
+        "module-writes": 294465.53125
+      },
+      "heap_read_cache_hit_fraction": null,
+      "heap_write_cache_hit_fraction": null,
+      "sample_mean_ns": 66.01349548144698
+    },
+    {
+      "mode": "checked",
+      "frames": 19,
+      "first_swap_us": 986348,
+      "elapsed_s": null,
+      "waited_descendant_cpu_s": null,
+      "cpu_per_frame_s": null,
+      "path_receipts": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "dominant_worker": {
+        "wall-ns": 8682385579,
+        "cpu-available": 1,
+        "cpu-100ns": 81744800,
+        "ticks": 326307082,
+        "runs": 4,
+        "code-reads": 6476,
+        "scalar-reads": 151710702,
+        "vector-reads": 902588,
+        "writes": 56713146,
+        "exclusive-writes": 0,
+        "svc": 272671,
+        "svc-wall-ns": 1000439788,
+        "cntpct": 0,
+        "heap-reads": 42012470,
+        "module-reads": 110600820,
+        "heap-writes": 51117939,
+        "module-writes": 5595207,
+        "heap-read-cache-hits": 34948732,
+        "heap-read-cache-validations": 7063738,
+        "heap-write-cache-hits": 37256569,
+        "heap-write-cache-validations": 13861370,
+        "heap-metadata-advances": 717,
+        "memory-samples": 204420,
+        "memory-sample-wall-ns": 14167929
+      },
+      "callback_per_frame": {
+        "heap-reads": 2211182.6315789474,
+        "heap-writes": 2690417.8421052634,
+        "module-reads": 5821095.7894736845,
+        "module-writes": 294484.5789473684
+      },
+      "heap_read_cache_hit_fraction": 0.8318656817844797,
+      "heap_write_cache_hit_fraction": 0.7288355072374886,
+      "sample_mean_ns": 69.3079395362489
+    }
+  ]
+}

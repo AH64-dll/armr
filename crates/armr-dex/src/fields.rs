@@ -75,16 +75,18 @@ pub(super) fn admit(
                 let a = body.owner.rsplit_once('/').map(|p| p.0);
                 let b = s.owner.rsplit_once('/').map(|p| p.0);
                 let same_package = a.is_some() && a == b;
-                if s.access & 0x2 != 0 || (s.access & 0x1 == 0 && !same_package) {
+                let root_reads_base = p.verified_root_base(&body.owner) == Some(s.owner.as_str());
+                let protected_base_access = root_reads_base && s.access & 0x4 != 0;
+                if s.access & 0x2 != 0
+                    || (s.access & 0x1 == 0 && !same_package && !protected_base_access)
+                {
                     return Err(invalid(
                         "inaccessible static field used outside its declaring class",
                     ));
                 }
-            }
-            if in_initializer && body.owner != s.owner {
-                return Err(invalid(
-                    "class initializer may only access its own static fields",
-                ));
+                if in_initializer && (!root_reads_base || put) {
+                    return Err(invalid("class initializer may only read verified base static fields or access its own"));
+                }
             }
             if put
                 && s.access & 0x10 != 0
@@ -169,11 +171,24 @@ pub(super) fn step(
             .static_slots
             .get(slot)
             .ok_or_else(|| invalid("invalid static field slot"))?;
-        let own_initializer_access = code.owner == s.owner
-            && p.class_initializers
-                .get(&s.owner)
-                .is_some_and(|init| std::ptr::eq(init, code));
-        host.ensure_static_init(p, &s.owner, own_initializer_access, depth + 1)?;
+        let in_initializer = p
+            .class_initializers
+            .get(&code.owner)
+            .is_some_and(|init| std::ptr::eq(init, code));
+        if in_initializer && code.owner != s.owner {
+            if op >= 0x67 || p.verified_root_base(&code.owner) != Some(s.owner.as_str()) {
+                return Err(invalid(
+                    "class initializer may only read verified base static fields",
+                ));
+            }
+            // Never initialize a foreign class on demand while the root
+            // initializer is running: its already-initialized base is the
+            // only admitted cross-owner static read.
+            host.require_static_ready(&s.owner)?;
+        } else {
+            let own_initializer_access = in_initializer && code.owner == s.owner;
+            host.ensure_static_init(p, &s.owner, own_initializer_access, depth + 1)?;
+        }
         let reg = usize::from(w >> 8);
         let storage = host
             .static_values

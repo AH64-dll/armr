@@ -180,6 +180,16 @@ pub struct ManagedProgram {
     /// rejected.
     pub native_jint_public: BTreeSet<usize>,
 }
+impl ManagedProgram {
+    /// The only modeled in-APK superclass relationship. Do not infer it
+    /// from matching names or apply it to unrelated helper classes.
+    pub fn verified_root_base(&self, owner: &str) -> Option<&str> {
+        if owner != self.class {
+            return None;
+        }
+        self.activity_base.as_ref().map(|base| base.class.as_str())
+    }
+}
 // DEX code_item try_items refer to offsets inside the encoded handler list,
 // not to instructions or to offsets within an individual handler.
 fn handlers(
@@ -336,17 +346,45 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         || base.is_interface()
         || base.access & !(0x1 | ABSTRACT | 0x1000) != 0
         || !base.interfaces.is_empty()
-        || base.methods.len() != 1
-        || base.static_values_offset != 0
     {
         return Err(unsupported(
-            "Activity base must be one linked accessible direct Activity class with only fields and a constructor",
+            "Activity base must be one linked accessible direct Activity class",
         ));
     }
-    let ctor = &base.methods[0];
-    if ctor.name != "<init>"
-        || ctor.descriptor != "()V"
-        || ctor.code_offset == 0
+    let mut ctor = None;
+    let mut has_clinit = false;
+    for method in &base.methods {
+        match (method.name.as_str(), method.descriptor.as_str()) {
+            ("<init>", "()V") => {
+                if ctor.replace(method).is_some() {
+                    return Err(unsupported(
+                        "Activity base must have exactly one accessible concrete ()V constructor",
+                    ));
+                }
+            }
+            ("<clinit>", "()V") => {
+                if has_clinit
+                    || method.code_offset == 0
+                    || !method.is_static()
+                    || method.access & !(STATIC | CONSTRUCTOR | 0x1000) != 0
+                {
+                    return Err(unsupported(
+                        "Activity base class initializer must be one concrete static ()V method",
+                    ));
+                }
+                has_clinit = true;
+            }
+            _ => {
+                return Err(unsupported(
+                    "Activity base may contain only one accessible concrete ()V constructor and an optional primitive-only <clinit>()V",
+                ));
+            }
+        }
+    }
+    let ctor = ctor.ok_or_else(|| {
+        unsupported("Activity base must have one accessible concrete ()V constructor")
+    })?;
+    if ctor.code_offset == 0
         || ctor.access & CONSTRUCTOR == 0
         || (ctor.access & 7).count_ones() > 1
         || ctor.access & !(0x1 | 0x4 | CONSTRUCTOR | 0x1000) != 0
@@ -356,18 +394,34 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
             "Activity base must have one accessible concrete ()V constructor",
         ));
     }
-    if base.fields.len() > 32 {
-        return Err(unsupported("managed Activity exceeds 32 instance fields"));
-    }
+
+    let mut instance_fields = 0usize;
+    let mut static_fields = 0usize;
     for field in &base.fields {
-        if field.access & !(0x7 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
-            return Err(unsupported("unsupported Activity base field modifiers"));
+        if field.access & STATIC != 0 {
+            if !static_field_modifiers_valid(field.access) {
+                return Err(unsupported(
+                    "unsupported Activity base static field modifiers",
+                ));
+            }
+            static_fields += 1;
+        } else {
+            if field.access & !(0x7 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
+                return Err(unsupported("unsupported Activity base field modifiers"));
+            }
+            instance_fields += 1;
         }
         if inherited_instance_kind(&field.descriptor).is_none() {
             return Err(unsupported(
                 "unsupported Activity base field descriptor; supported: I, Z, B, C, S, J",
             ));
         }
+    }
+    if instance_fields > 32 {
+        return Err(unsupported("Activity base exceeds 32 instance fields"));
+    }
+    if static_fields > 32 {
+        return Err(unsupported("Activity base exceeds 32 static fields"));
     }
     Ok(())
 }
@@ -412,6 +466,16 @@ fn resolve_instance_field(
                 final_field: field.access & 0x10 != 0,
             });
         }
+        // An exact root declaration shadows the base even when the field
+        // kind does not match the instruction that will use it.
+        if root_fields
+            .iter()
+            .any(|field| field.name == field_name && field.descriptor == ty)
+        {
+            return Err(bad(
+                "referenced Activity field has no exact declared member",
+            ));
+        }
         let Some((base_name, base_fields)) = base else {
             return Err(bad(
                 "referenced Activity field has no exact declared member",
@@ -419,6 +483,7 @@ fn resolve_instance_field(
         };
         let (base_slot, field) = base_fields
             .iter()
+            .filter(|field| field.access & STATIC == 0)
             .enumerate()
             .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
             .ok_or_else(|| bad("referenced Activity field has no exact declared member"))?;
@@ -437,6 +502,7 @@ fn resolve_instance_field(
     }
     let (base_slot, field) = base_fields
         .iter()
+        .filter(|field| field.access & STATIC == 0)
         .enumerate()
         .find(|(_, entry)| entry.name == field_name && entry.descriptor == ty)
         .ok_or_else(|| bad("referenced Activity base field has no exact declared member"))?;
@@ -473,6 +539,45 @@ fn declared_static_slot(
         unsupported("unsupported static field descriptor; supported: I, Z, B, C, S, J")
     })?;
     Ok(Some((base + ordinal, kind)))
+}
+// One proven immediate Activity family; not a general class loader.
+struct StaticFamily<'a> {
+    root_name: &'a str,
+    root_fields: &'a [DexField],
+    base: Option<(&'a str, &'a [DexField])>,
+}
+// Returns (actual declaring owner, static slot, field kind).
+fn resolve_static_field(
+    meta: &DexMetadata,
+    static_slot_base: &BTreeMap<String, usize>,
+    family: &StaticFamily<'_>,
+    owner: &str,
+    field_name: &str,
+    ty: &str,
+) -> Result<Option<(String, usize, ManagedFieldKind)>> {
+    if let Some((slot, kind)) = declared_static_slot(meta, static_slot_base, owner, field_name, ty)?
+    {
+        return Ok(Some((owner.to_owned(), slot, kind)));
+    }
+    // Only a root symbolic owner may fall back to the verified base, and
+    // any exact root declaration (including instance) blocks that fallback.
+    if owner != family.root_name
+        || family
+            .root_fields
+            .iter()
+            .any(|field| field.name == field_name && field.descriptor == ty)
+    {
+        return Ok(None);
+    }
+    let Some((base_name, _)) = family.base else {
+        return Ok(None);
+    };
+    let Some((slot, kind)) =
+        declared_static_slot(meta, static_slot_base, base_name, field_name, ty)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((base_name.to_owned(), slot, kind)))
 }
 fn combined_instance_slots(root: usize, base: usize) -> Result<usize> {
     let total = root
@@ -611,6 +716,7 @@ fn validate_class_initializer(
     field_refs: &[(String, String, String)],
     meta: &DexMetadata,
     static_slot_base: &BTreeMap<String, usize>,
+    family: &StaticFamily<'_>,
 ) -> Result<()> {
     if body.owner != owner || !body.is_static || body.inputs != 0 || !body.tries.is_empty() {
         return Err(unsupported(
@@ -644,13 +750,8 @@ fn validate_class_initializer(
             let (field_owner, field_name, ty) = field_refs
                 .get(id)
                 .ok_or_else(|| bad("invalid class initializer field reference"))?;
-            if field_owner.as_str() != owner {
-                return Err(unsupported(
-                    "class initializer may access only its own static fields",
-                ));
-            }
-            let Some((_, kind)) =
-                declared_static_slot(meta, static_slot_base, field_owner, field_name, ty)?
+            let Some((actual_owner, _, kind)) =
+                resolve_static_field(meta, static_slot_base, family, field_owner, field_name, ty)?
             else {
                 return Err(unsupported(
                     "class initializer field has no exact static declaration",
@@ -673,6 +774,37 @@ fn validate_class_initializer(
                 return Err(unsupported(
                     "class initializer static field opcode does not match its declaration",
                 ));
+            }
+            if actual_owner != owner {
+                let Some((base_name, base_fields)) = family.base else {
+                    return Err(unsupported(
+                        "class initializer may access only its own static fields",
+                    ));
+                };
+                if owner != family.root_name || actual_owner != base_name {
+                    return Err(unsupported(
+                        "class initializer may access only its own static fields",
+                    ));
+                }
+                let Some(base_field) = base_fields.iter().find(|field| {
+                    field.access & STATIC != 0
+                        && field.name == *field_name
+                        && field.descriptor == *ty
+                }) else {
+                    return Err(unsupported(
+                        "class initializer field has no exact static declaration",
+                    ));
+                };
+                if op != get {
+                    return Err(unsupported(
+                        "class initializer may only read a verified base static field",
+                    ));
+                }
+                if !inherited_field_accessible(family.root_name, base_name, base_field) {
+                    return Err(unsupported(
+                        "class initializer cannot access an inaccessible base static field",
+                    ));
+                }
             }
         }
         at += width;
@@ -848,7 +980,9 @@ fn managed_program_parts_inner(
                 )
             })?;
             validate_activity_base_class(name, base_name, base)?;
-            let base_ctor = &base.methods[0];
+            let base_ctor = base.methods.iter()
+                .find(|m| m.name == "<init>" && m.descriptor == "()V")
+                .ok_or_else(|| unsupported("Activity base must have one accessible concrete ()V constructor"))?;
             let base_body = body(base_name, base_ctor, 1)?;
             let activity_constructor =
                 validate_activity_base_constructor(base_name, &base_body, &refs)?;
@@ -879,7 +1013,12 @@ fn managed_program_parts_inner(
         .transpose()?;
     let combined_slots = combined_instance_slots(
         root_instance_slots,
-        base_fields.map_or(0, |(_, fields)| fields.len()),
+        base_fields.map_or(0, |(_, fields)| {
+            fields
+                .iter()
+                .filter(|field| field.access & STATIC == 0)
+                .count()
+        }),
     )?;
 
     // Follow actual instruction boundaries from the manifest Activity. Code in
@@ -1026,6 +1165,9 @@ fn managed_program_parts_inner(
         }
     }
     let mut static_owners = vec![name];
+    if let Some(base) = &activity_base {
+        static_owners.push(base.class.as_str());
+    }
     static_owners.extend(
         meta.classes()
             .filter(|owner| {
@@ -1072,14 +1214,19 @@ fn managed_program_parts_inner(
             });
         }
     }
+    let family = StaticFamily {
+        root_name: name,
+        root_fields: &class.fields,
+        base: base_fields,
+    };
     let fields = field_refs
         .iter()
         .map(|(owner, field_name, ty)| {
             if let Some(field) = platform_field(owner, field_name, ty) {
                 return Ok(field);
             }
-            if let Some((slot, _)) =
-                declared_static_slot(&meta, &static_slot_base, owner, field_name, ty)?
+            if let Some((_, slot, _)) =
+                resolve_static_field(&meta, &static_slot_base, &family, owner, field_name, ty)?
             {
                 return Ok(ManagedField::Static { slot });
             }
@@ -1117,7 +1264,7 @@ fn managed_program_parts_inner(
                 ));
             }
             let b = body(owner, m, 0)?;
-            validate_class_initializer(owner, &b, &field_refs, &meta, &static_slot_base)?;
+            validate_class_initializer(owner, &b, &field_refs, &meta, &static_slot_base, &family)?;
             if class_initializers.insert(owner.to_owned(), b).is_some() {
                 return Err(bad("duplicate class initializer declaration"));
             }
@@ -1550,7 +1697,7 @@ mod activity_base_tests {
         for (descriptor, access) in [
             ("Landroid/view/View;", 0x1),
             ("Ljava/lang/String;", 0x1),
-            ("I", STATIC),
+            ("I", STATIC | 0x40),
             ("I", 0x40),
             ("I", 0x10),
             ("I", 0x80),
@@ -1564,6 +1711,25 @@ mod activity_base_tests {
             });
             assert!(validate_activity_base_class("demo/Main", "demo/Base", &bad_field).is_err());
         }
+
+        let mut static_base = valid.clone();
+        static_base.fields.push(DexField {
+            name: "shared".to_owned(),
+            descriptor: "J".to_owned(),
+            access: STATIC | 0x4,
+        });
+        static_base
+            .methods
+            .insert(0, dex_method("<clinit>", "()V", STATIC | CONSTRUCTOR, 2));
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &static_base).is_ok());
+        let mut duplicate = static_base.clone();
+        duplicate
+            .methods
+            .push(dex_method("<clinit>", "()V", STATIC | CONSTRUCTOR, 3));
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &duplicate).is_err());
+        let mut wrong_init = static_base.clone();
+        wrong_init.methods[0].access |= NATIVE;
+        assert!(validate_activity_base_class("other/Main", "demo/Base", &wrong_init).is_err());
 
         let mut interface = valid.clone();
         interface.interfaces.push("demo/Marker".to_owned());
@@ -1585,6 +1751,77 @@ mod activity_base_tests {
         assert_eq!(combined_instance_slots(20, 12).unwrap(), 32);
         assert!(combined_instance_slots(32, 1).is_err());
         assert!(combined_instance_slots(0, 33).is_err());
+    }
+
+    #[test]
+    fn inherited_static_lookup_respects_exact_instance_shadow_and_slot_kinds() {
+        fn field(name: &str, descriptor: &str, access: u32) -> DexField {
+            DexField {
+                name: name.into(),
+                descriptor: descriptor.into(),
+                access,
+            }
+        }
+        let mut base = base_class(vec![dex_method("<init>", "()V", 0x4 | CONSTRUCTOR, 1)]);
+        base.fields = vec![
+            field("x", "I", STATIC | 0x4),
+            field("x", "J", STATIC | 0x4),
+            field("w", "I", 0x4),
+        ];
+        let root_name = "other/Main";
+        let root_fields = vec![field("w", "I", STATIC), field("x", "I", 0)];
+        let root = DexClass {
+            name: root_name.into(),
+            superclass: Some(base.name.clone()),
+            interfaces: vec![],
+            access: 0x1,
+            fields: root_fields.clone(),
+            methods: vec![],
+            static_values_offset: 0,
+        };
+        let mut meta = DexMetadata::default();
+        meta.classes.insert(root.name.clone(), root);
+        meta.classes.insert(base.name.clone(), base.clone());
+        let map = BTreeMap::from([(root_name.to_owned(), 0), (base.name.clone(), 1)]);
+        let family = StaticFamily {
+            root_name,
+            root_fields: &root_fields,
+            base: Some((&base.name, &base.fields)),
+        };
+        let slot = |owner, field, ty| {
+            resolve_static_field(&meta, &map, &family, owner, field, ty).unwrap()
+        };
+        assert_eq!(slot(root_name, "x", "I"), None); // exact root instance shadows base static
+        assert!(matches!(
+            resolve_instance_field(root_name, &root_fields, family.base, root_name, "x", "I")
+                .unwrap(),
+            ManagedField::Own { slot: 0, .. }
+        ));
+        assert_eq!(
+            slot(root_name, "x", "J"),
+            Some((base.name.clone(), 2, ManagedFieldKind::Long))
+        );
+        assert_eq!(
+            slot(root_name, "w", "I"),
+            Some((root_name.into(), 0, ManagedFieldKind::Int))
+        );
+        assert!(
+            resolve_instance_field(root_name, &root_fields, family.base, root_name, "w", "I")
+                .is_err()
+        );
+        assert!(matches!(
+            resolve_instance_field(root_name, &root_fields, family.base, &base.name, "w", "I")
+                .unwrap(),
+            ManagedField::Inherited {
+                slot: 1,
+                accessible: true,
+                ..
+            }
+        ));
+        assert!(
+            resolve_instance_field(root_name, &root_fields, family.base, &base.name, "x", "I")
+                .is_err()
+        );
     }
 
     #[test]

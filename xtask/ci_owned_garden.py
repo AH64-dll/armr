@@ -17,15 +17,16 @@ def main():
     parser.add_argument("--build-dir", required=True, type=Path)
     parser.add_argument("--generated-profile", action="store_true", help="exercise the real app without a supplied profile")
     parser.add_argument("--callback-trace", action="store_true", help="validate the optional native callback stage timing")
+    parser.add_argument("--legacy-memory-callback", action="store_true", help="exercise original two-call checked memory callback route")
     args = parser.parse_args()
     build = args.build_dir.resolve(strict=True)
     cli = build / ("armr.exe" if os.name == "nt" else "armr")
     subprocess.run([sys.executable, str(SRC / "build.py")], cwd=ROOT, check=True, timeout=180)
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace)
+        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace, args.legacy_memory_callback)
 
 
-def exercise(cli, build, tmp, automated, callback_trace=False):
+def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_callback=False):
     home = tmp / "library"
     apk = SRC / "build/signal_garden.apk"
     if automated:
@@ -43,7 +44,9 @@ def exercise(cli, build, tmp, automated, callback_trace=False):
     env = dict(os.environ, ARMR_HOME=str(home), ARMR_BUILD_DIR=str(build),
                ISOMR_PRESENT_CAPTURE_INDEX="18", ISOMR_PRESENT_CAPTURE_BMP=str(frame),
                ISOMR_ALLOW_SOFTWARE_GLES="1",
-               ARMR_NATIVE_CALLBACK_TRACE="1" if callback_trace else "0")
+               ARMR_NATIVE_CALLBACK_TRACE="1" if callback_trace else "0",
+               ARMR_REPORT_MEMORY_PATH="1",
+               ARMR_DISABLE_FUSED_CALLBACK="1" if legacy_memory_callback else "0")
     if os.name != "nt":
         env.update(LIBGL_ALWAYS_SOFTWARE="1")
     def run(*argv, timeout):
@@ -58,6 +61,11 @@ def exercise(cli, build, tmp, automated, callback_trace=False):
     print(result.stderr, end="", file=sys.stderr, flush=True)
     result.check_returncode()
     trace_text = result.stdout + "\n" + result.stderr
+    memory_callbacks = re.findall(r"(?m)^ARMR_MEMORY_CALLBACK path=(fused|legacy)$", trace_text)
+    expected_callback = "legacy" if legacy_memory_callback else "fused"
+    if not memory_callbacks or any(path != expected_callback for path in memory_callbacks):
+        raise RuntimeError(f"Missing actual {expected_callback} memory callback path receipts")
+    print(f"Actual worker/owner memory callback route: {expected_callback}, {len(memory_callbacks)} session receipts")
     begins = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=begin gen=(\d+) module_offset=(0x[0-9a-f]+)", trace_text)
     ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+) imports_seen=(\d+)$", trace_text)
     if callback_trace:
