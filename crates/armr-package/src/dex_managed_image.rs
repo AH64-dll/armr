@@ -1053,15 +1053,83 @@ fn managed_program_parts_mode(
     allow_reachable_selection: bool,
     allow_native_objects: bool,
 ) -> Result<ManagedProgram> {
+    managed_program_parts_index_mode(
+        parts,
+        name,
+        allow_native_jint,
+        allow_reachable_selection,
+        allow_native_objects,
+        true,
+    )
+}
+fn selected_body(
+    unit: &link::Unit<'_>,
+    owner: &str,
+    method: &DexMethod,
+    args: usize,
+    pools: &mut link::Pools,
+) -> Result<ManagedBody> {
+    let bytes = unit.code(method.code_offset)?;
+    let registers = half(bytes, 0)? as usize;
+    let inputs = half(bytes, 2)? as usize;
+    let outputs = half(bytes, 4)? as usize;
+    if registers > 64 || inputs != args || inputs > registers || outputs > 5 {
+        return Err(unsupported("unsupported register frame or argument layout"));
+    }
+    let count = word(bytes, 12)? as usize;
+    if !(1..=2048).contains(&count) {
+        return Err(unsupported("managed method exceeds instruction budget"));
+    }
+    let codes = sub(bytes, 16, count * 2)?;
+    let (tries, consumed) = handlers(bytes, count, half(bytes, 6)? as usize, &unit.types)?;
+    let padding = &bytes[consumed..];
+    if padding.len() > 3 || padding.iter().any(|&v| v != 0) {
+        return Err(bad("noncanonical code item extent"));
+    }
+    Ok(ManagedBody {
+        tries,
+        owner: owner.to_owned(),
+        is_static: method.is_static(),
+        private: method.access & PRIVATE != 0,
+        registers,
+        inputs,
+        outputs,
+        insns: unit.relocate(codes, pools)?,
+    })
+}
+
+fn managed_program_parts_index_mode(
+    parts: &[&[u8]],
+    name: &str,
+    allow_native_jint: bool,
+    allow_reachable_selection: bool,
+    allow_native_objects: bool,
+    sparse: bool,
+) -> Result<ManagedProgram> {
+    let linked = link::collect(parts, sparse)?;
+    managed_program_from_index(
+        linked,
+        name,
+        allow_native_jint,
+        allow_reachable_selection,
+        allow_native_objects,
+    )
+}
+fn managed_program_from_index(
+    linked: link::Linked<'_>,
+    name: &str,
+    allow_native_jint: bool,
+    allow_reachable_selection: bool,
+    allow_native_objects: bool,
+) -> Result<ManagedProgram> {
     let link::Linked {
         meta,
         units,
         owners,
-        refs,
-        strings,
-        types,
-        field_refs,
-    } = link::collect(parts)?;
+        mut pools,
+        stats: _,
+    } = linked;
+    link::validate_executable_names(&meta)?;
     let class = meta
         .class(name)
         .ok_or_else(|| bad("manifest Activity not declared by DEX"))?;
@@ -1178,38 +1246,13 @@ fn managed_program_parts_mode(
         callback("onPause")?,
         callback("onStop")?,
     ];
-    let body = |owner: &str, method: &DexMethod, args| -> Result<ManagedBody> {
-        let unit = units
-            .get(*owners.get(owner).ok_or_else(|| bad("DEX owner missing"))?)
-            .ok_or_else(|| bad("DEX unit missing"))?;
-        let bytes = unit.code(method.code_offset)?;
-        let registers = half(bytes, 0)? as usize;
-        let inputs = half(bytes, 2)? as usize;
-        let outputs = half(bytes, 4)? as usize;
-        if registers > 64 || inputs != args || inputs > registers || outputs > 5 {
-            return Err(unsupported("unsupported register frame or argument layout"));
-        }
-        let count = word(bytes, 12)? as usize;
-        if !(1..=2048).contains(&count) {
-            return Err(unsupported("managed method exceeds instruction budget"));
-        }
-        let codes = sub(bytes, 16, count * 2)?;
-        let (tries, consumed) = handlers(bytes, count, half(bytes, 6)? as usize, &unit.types)?;
-        let padding = &bytes[consumed..];
-        if padding.len() > 3 || padding.iter().any(|&v| v != 0) {
-            return Err(bad("noncanonical code item extent"));
-        }
-        Ok(ManagedBody {
-            tries,
-            owner: owner.to_owned(),
-            is_static: method.is_static(),
-            private: method.access & PRIVATE != 0,
-            registers,
-            inputs,
-            outputs,
-            insns: unit.relocate(codes)?,
-        })
-    };
+    let body =
+        |owner: &str, method: &DexMethod, args, pools: &mut link::Pools| -> Result<ManagedBody> {
+            let unit = units
+                .get(*owners.get(owner).ok_or_else(|| bad("DEX owner missing"))?)
+                .ok_or_else(|| bad("DEX unit missing"))?;
+            selected_body(unit, owner, method, args, pools)
+        };
     let mut activity_bases = Vec::new();
     let mut base_constructors = Vec::new();
     let mut family_classes = vec![class];
@@ -1239,10 +1282,12 @@ fn managed_program_parts_mode(
             .ok_or_else(|| {
                 unsupported("Activity base must have one accessible concrete ()V constructor")
             })?;
-        let base_body = body(superclass, ctor, 1)?;
+        pools.declaration(superclass, ctor)?;
+        let base_body = body(superclass, ctor, 1, &mut pools)?;
         let super_constructor =
-            validate_activity_layer_constructor(superclass, next, &base_body, &refs)?;
-        let constructor = refs
+            validate_activity_layer_constructor(superclass, next, &base_body, &pools.refs)?;
+        let constructor = pools
+            .refs
             .iter()
             .position(|r| r.class == superclass && r.name == "<init>" && r.signature == "()V")
             .ok_or_else(|| bad("Activity base constructor missing from linked method table"))?;
@@ -1257,7 +1302,7 @@ fn managed_program_parts_mode(
         superclass = next;
     }
     if let Some(base) = activity_bases.first() {
-        validate_activity_child_constructor(&body(name, ctor, 1)?, base)?;
+        validate_activity_child_constructor(&body(name, ctor, 1, &mut pools)?, base)?;
     }
     // Every descendant declaration must be a valid override of any visible
     // admitted virtual ancestor. Private ancestor helpers are not inherited.
@@ -1322,6 +1367,10 @@ fn managed_program_parts_mode(
         )?;
     }
     while let Some((owner, m)) = selection.pop() {
+        // Definitions may be selected as lifecycle roots or initialization
+        // without being named by an instruction. Use their exact validated
+        // method identity before any native or helper binding lookup.
+        pools.declaration(owner, m)?;
         if m.code_offset == 0 {
             let c = meta
                 .class(owner)
@@ -1331,7 +1380,8 @@ fn managed_program_parts_mode(
             {
                 // Allocation discovery is order independent; require a selected
                 // actual new-instance owner after closure completes.
-                let id = refs
+                let id = pools
+                    .refs
                     .iter()
                     .position(|r| {
                         r.class == owner && r.name == m.name && r.signature == m.descriptor
@@ -1350,7 +1400,7 @@ fn managed_program_parts_mode(
                 owner,
                 &c.methods,
                 m,
-                &refs,
+                &pools.refs,
                 allow_native_jint,
                 &mut native_jint,
                 &mut native_jint_public,
@@ -1371,7 +1421,7 @@ fn managed_program_parts_mode(
         }
         let unit = &units[owners[owner]];
         let inputs = usize::from(half(unit.code(m.code_offset)?, 2)?);
-        let code = body(owner, m, inputs)?;
+        let code = body(owner, m, inputs, &mut pools)?;
         let mut at = 0usize;
         while at < code.insns.len() {
             let w = code.insns[at];
@@ -1386,9 +1436,13 @@ fn managed_program_parts_mode(
                 .ok_or_else(|| bad("truncated selected DEX instruction"))?;
             if m.name == "<clinit>" && matches!(w as u8, 0x22 | 0x70 | 0x76) {
                 let target = if w as u8 == 0x22 {
-                    types.get(usize::from(chunk[1])).and_then(|v| class_name(v))
+                    pools
+                        .types
+                        .get(usize::from(chunk[1]))
+                        .and_then(|v| class_name(v))
                 } else {
-                    let r = refs
+                    let r = pools
+                        .refs
                         .get(usize::from(chunk[1]))
                         .ok_or_else(|| bad("invalid initializer constructor reference"))?;
                     if r.name != "<init>" {
@@ -1410,7 +1464,8 @@ fn managed_program_parts_mode(
             }
             if lazy && w as u8 == 0x22 {
                 let type_id = usize::from(chunk[1]);
-                let descriptor = types
+                let descriptor = pools
+                    .types
                     .get(type_id)
                     .ok_or_else(|| bad("ordinary object type index out of bounds"))?;
                 if let Some(target) = class_name(descriptor).and_then(|name| meta.class(name)) {
@@ -1426,7 +1481,8 @@ fn managed_program_parts_mode(
             }
             if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
                 let id = usize::from(chunk[1]);
-                let r = refs
+                let r = pools
+                    .refs
                     .get(id)
                     .ok_or_else(|| bad("invalid selected method reference"))?;
                 if r.name == "<clinit>" {
@@ -1452,7 +1508,8 @@ fn managed_program_parts_mode(
             }
             if matches!(w as u8, 0x52..=0x6d) {
                 let id = usize::from(chunk[1]);
-                let (field_owner, field_name, field_type) = field_refs
+                let (field_owner, field_name, field_type) = pools
+                    .field_refs
                     .get(id)
                     .ok_or_else(|| bad("invalid selected field reference"))?;
                 used_fields.insert(id);
@@ -1489,6 +1546,13 @@ fn managed_program_parts_mode(
             return Err(bad("duplicate selected executable body"));
         }
     }
+    let link::Pools {
+        refs,
+        strings,
+        types,
+        field_refs,
+        ..
+    } = pools;
     let active = selection.active;
     let selected = selection.methods;
     let mut app_objects = Vec::new();
@@ -1866,6 +1930,96 @@ fn managed_program_parts_mode(
             out
         },
     })
+}
+
+/// Read-only, exact source-index diagnosis; does not authorize execution.
+pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec<String>> {
+    let linked = link::collect(parts, true)?;
+    let stats = linked.stats;
+    let mut report=vec![format!("dex_source_index=validated files={} bytes={} classes={} methods={} fields={} strings={} types={} code_items={} global_linked_operands_at_index={} execution=not_attempted",
+        parts.len(),stats.bytes,stats.classes,stats.methods,stats.fields,stats.strings,stats.types,stats.code_items,linked.pools.refs.len()+linked.pools.strings.len()+linked.pools.types.len()+linked.pools.field_refs.len())];
+    let reserved = linked
+        .meta
+        .classes()
+        .filter(|c| {
+            ["java/", "javax/", "android/", "dalvik/"]
+                .iter()
+                .any(|p| c.name.starts_with(p))
+        })
+        .count();
+    report.push(format!(
+        "reserved_platform_declarations={reserved} executable_namespace_policy={}",
+        if reserved == 0 {
+            "no_reserved_declarations"
+        } else {
+            "refused"
+        }
+    ));
+    // Inspect at most the existing eight-layer executable Activity bound.
+    // Each sample has its own pools, so partial read-only probes never
+    // contaminate the actual managed admission attempt.
+    for root in roots {
+        report.push(format!(
+            "literal_manifest_launcher_target={root:?} policy=unverified"
+        ));
+        let mut next = root.as_str();
+        let mut seen = BTreeSet::new();
+        for depth in 0..8 {
+            if !seen.insert(next) {
+                return Err(bad("unexpected hierarchy cycle after validation"));
+            }
+            let Some(c) = linked.meta.class(next) else {
+                report.push(format!(
+                    "dex_hierarchy layer={depth} class={next:?} declaration=external_or_platform"
+                ));
+                break;
+            };
+            report.push(format!("dex_hierarchy layer={depth} class={:?} superclass={:?} declared_methods={} declared_fields={} interfaces={}",c.name,c.superclass,c.methods.len(),c.fields.len(),c.interfaces.len()));
+            let unit = &linked.units[linked.owners[&c.name]];
+            for (name, descriptor, args) in [
+                ("<init>", "()V", 1),
+                ("onCreate", "(Landroid/os/Bundle;)V", 2),
+            ] {
+                let Some(m) = c
+                    .methods
+                    .iter()
+                    .find(|m| m.name == name && m.descriptor == descriptor && m.code_offset != 0)
+                else {
+                    report.push(format!(
+                        "dex_body_probe class={:?} method={name:?} result=no_exact_body",
+                        c.name
+                    ));
+                    continue;
+                };
+                let mut pools = link::Pools::default();
+                pools.declaration(&c.name, m)?;
+                let result = selected_body(unit, &c.name, m, args, &mut pools);
+                match result {
+                    Ok(b)=>report.push(format!("dex_body_probe class={:?} method={name:?} result=linked_only instruction_words={} linked_methods={} linked_fields={} linked_types={} linked_strings={} linked_payload_bytes={} runtime_types=unverified",
+                       c.name,b.insns.len(),pools.refs.len(),pools.field_refs.len(),pools.types.len(),pools.strings.len(),pools.payload_bytes())),
+                    Err(e)=>report.push(format!("dex_body_probe class={:?} method={name:?} result=refused reason={:?} partial_linked_methods={} partial_linked_fields={} partial_linked_types={} partial_linked_strings={} partial_linked_payload_bytes={}",
+                        c.name,e.message,pools.refs.len(),pools.field_refs.len(),pools.types.len(),pools.strings.len(),pools.payload_bytes())),
+                }
+            }
+            let Some(parent) = c.superclass.as_deref() else {
+                break;
+            };
+            next = parent;
+            if depth == 7 {
+                report.push("dex_hierarchy=stopped_at_existing_eight_layer_bound".into());
+            }
+        }
+    }
+    if let [name] = roots {
+        match managed_program_from_index(linked,name,false,true,false) {
+            Ok(p)=>report.push(format!("dex_sparse_admission=layout_candidate class={:?} linked_methods={} linked_fields={} linked_types={} linked_strings={} runtime_types=unverified native_libraries_loaded=0 execution=not_attempted",
+                p.class,p.refs.len(),p.fields.len(),p.types.len(),p.strings.len())),
+            Err(e)=>report.push(format!("dex_sparse_admission=refused reason={:?} execution=not_attempted",e.message)),
+        }
+    } else {
+        report.push("dex_sparse_admission=not_attempted reason=missing_or_ambiguous_literal_launcher_target".into());
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

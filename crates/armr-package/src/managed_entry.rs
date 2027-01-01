@@ -246,3 +246,172 @@ impl Entries {
         }
     }
 }
+
+/// Structural MAIN/LAUNCHER declarations for read-only diagnosis only.
+/// Unlike executable Entries, a publisher may name an external package's
+/// Activity or request permissions/processes. Report literal targets without
+/// pretending those policies are implemented or authorizing a launch.
+#[derive(Default)]
+pub(super) struct DiagnosticEntries {
+    current: Option<String>,
+    filter: Option<(bool, bool)>,
+    candidates: BTreeSet<String>,
+    saturated: bool,
+}
+fn diagnostic_component(pkg: &str, raw: &str) -> Option<String> {
+    let dotted = if raw.starts_with('.') {
+        format!("{pkg}{raw}")
+    } else if raw.contains('.') {
+        raw.to_owned()
+    } else {
+        format!("{pkg}.{raw}")
+    };
+    (dotted.len() <= 512
+        && dotted.split('.').all(|part| {
+            let mut b = part.bytes();
+            b.next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'$'))
+                && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
+        }))
+    .then(|| dotted.replace('.', "/"))
+}
+impl DiagnosticEntries {
+    pub(super) fn element(
+        &mut self,
+        stack: &[Element],
+        ns: &str,
+        tag: &str,
+        attrs: &Attrs,
+        pkg: &str,
+    ) {
+        if ns.is_empty()
+            && matches!(tag, "activity" | "activity-alias")
+            && path(stack, &["manifest", "application"])
+        {
+            let field = if tag == "activity-alias" {
+                "targetActivity"
+            } else {
+                "name"
+            };
+            self.current = match attr(attrs, ANDROID_URI, field) {
+                Some(Value::Text(raw)) => diagnostic_component(pkg, raw),
+                _ => None,
+            };
+            self.filter = None;
+        } else if ns.is_empty() && tag == "intent-filter" && component_parent(stack, &[]) {
+            self.filter = Some((false, false));
+        } else if ns.is_empty() && component_parent(stack, &["intent-filter"]) {
+            if let Some((main, launcher)) = self.filter.as_mut() {
+                match (tag, attr(attrs, ANDROID_URI, "name")) {
+                    ("action", Some(Value::Text(n))) if n == "android.intent.action.MAIN" => {
+                        *main = true
+                    }
+                    ("category", Some(Value::Text(n)))
+                        if n == "android.intent.category.LAUNCHER" =>
+                    {
+                        *launcher = true
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    pub(super) fn end(&mut self, stack: &[Element]) {
+        if component_parent(stack, &["intent-filter"]) {
+            if self.filter.take() == Some((true, true)) {
+                if let Some(target) = &self.current {
+                    if self.candidates.len() >= 32 && !self.candidates.contains(target) {
+                        self.saturated = true;
+                    } else {
+                        self.candidates.insert(target.clone());
+                    }
+                }
+            }
+        } else if component_parent(stack, &[]) {
+            self.current = None;
+            self.filter = None;
+        }
+    }
+    pub(super) fn finish(self) -> Option<Vec<String>> {
+        (!self.saturated).then(|| self.candidates.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    fn e(name: &str) -> Element {
+        Element {
+            ns: String::new(),
+            name: name.into(),
+            native: None,
+        }
+    }
+    fn attrs(name: &str, value: &str) -> Attrs {
+        BTreeMap::from([((ANDROID_URI.into(), name.into()), Value::Text(value.into()))])
+    }
+    #[test]
+    fn literal_external_class_does_not_authorize_managed_route() {
+        assert_eq!(
+            diagnostic_component("app.demo", "library.Launcher").as_deref(),
+            Some("library/Launcher")
+        );
+        assert!(component("app.demo", "library.Launcher", true).is_none());
+        assert!(diagnostic_component("app.demo", "../Launcher").is_none());
+    }
+    #[test]
+    fn main_and_launcher_must_match_the_same_literal_filter() {
+        let pkg = "dev.demo";
+        let mut diagnostic = DiagnosticEntries::default();
+        let mut stack = vec![e("manifest"), e("application")];
+        diagnostic.element(
+            &stack,
+            "",
+            "activity",
+            &attrs("name", "other.Launcher"),
+            pkg,
+        );
+        stack.push(e("activity"));
+        diagnostic.element(&stack, "", "intent-filter", &Attrs::default(), pkg);
+        stack.push(e("intent-filter"));
+        diagnostic.element(
+            &stack,
+            "",
+            "action",
+            &attrs("name", "android.intent.action.MAIN"),
+            pkg,
+        );
+        diagnostic.end(&stack);
+        stack.pop();
+        diagnostic.element(&stack, "", "intent-filter", &Attrs::default(), pkg);
+        stack.push(e("intent-filter"));
+        diagnostic.element(
+            &stack,
+            "",
+            "category",
+            &attrs("name", "android.intent.category.LAUNCHER"),
+            pkg,
+        );
+        diagnostic.end(&stack);
+        assert!(diagnostic.candidates.is_empty());
+        stack.pop();
+        diagnostic.element(&stack, "", "intent-filter", &Attrs::default(), pkg);
+        stack.push(e("intent-filter"));
+        diagnostic.element(
+            &stack,
+            "",
+            "action",
+            &attrs("name", "android.intent.action.MAIN"),
+            pkg,
+        );
+        diagnostic.element(
+            &stack,
+            "",
+            "category",
+            &attrs("name", "android.intent.category.LAUNCHER"),
+            pkg,
+        );
+        diagnostic.end(&stack);
+        assert_eq!(diagnostic.finish(), Some(vec!["other/Launcher".into()]));
+    }
+}

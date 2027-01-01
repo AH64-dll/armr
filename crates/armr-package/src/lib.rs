@@ -55,6 +55,10 @@ pub use resources::{
 };
 
 #[cfg(feature = "import-apk")]
+mod dex_admission;
+#[cfg(feature = "import-apk")]
+pub use dex_admission::inspect_dex_admission;
+#[cfg(feature = "import-apk")]
 mod dex_metadata;
 #[cfg(feature = "import-apk")]
 pub use dex_metadata::{

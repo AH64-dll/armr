@@ -99,7 +99,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}\n\n{HELP}", games::HELP);
             #[cfg(feature = "import-apk")]
             println!(
-                "Offline compatibility triage (no launch): armr inspect-routes <local-apk> [--imports]\nOptional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>\nHeadless managed pilot: armr run-owned-dex --trusted-owned-apk <apk> [--int-extra KEY VALUE]"
+                "Offline compatibility triage (no launch): armr inspect-routes <local-apk> [--imports]\nOptional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>\nRead-only source DEX admission: armr inspect-dex-admission <local-apk>\nHeadless managed pilot: armr run-owned-dex --trusted-owned-apk <apk> [--int-extra KEY VALUE]"
             );
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>\nUnified exact owned headless selection: armr run-owned-stage --trusted-owned-fixture <fresh-staged-dir>");
@@ -388,6 +388,13 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             }
             for note in &p.notes {
                 println!("Note: {note}");
+            }
+        }
+        #[cfg(feature = "import-apk")]
+        (Some("inspect-dex-admission"), 2) => {
+            println!("ARMR_DEX_ADMISSION_REPORT version=1 scope=read_only_source_index execution=not_attempted extraction=none");
+            for line in armr_package::inspect_dex_admission(path(1)?)? {
+                println!("{line}");
             }
         }
         #[cfg(feature = "import-apk")]

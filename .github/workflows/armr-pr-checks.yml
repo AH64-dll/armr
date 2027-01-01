@@ -66,6 +66,7 @@ jobs:
           mkdir "$tmp/reachable-dex"
           python3 -c 'from zipfile import ZipFile; import sys; z=ZipFile(sys.argv[1]); z.extractall(sys.argv[2], ["classes.dex","classes2.dex","classes3.dex"])' "$tmp/reachable-small.apk" "$tmp/reachable-dex"
           ARMR_REACHABLE_BENCH_DEX_DIR="$tmp/reachable-dex" cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib measure_reachable_admission_paired -- --ignored --nocapture
+          ARMR_REACHABLE_BENCH_DEX_DIR="$tmp/reachable-dex" cargo +1.85.1 test --locked --release -p armr-package --features import-apk --lib measure_sparse_admission_paired -- --ignored --nocapture
       - name: Build the audio library
         shell: bash
         run: cargo +1.85.1 build --locked --release -p armr-audio-host --lib --example tone
@@ -232,6 +233,7 @@ jobs:
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/deep_activity_family_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/reachable_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/sparse_large_dex_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/object_identity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_instance_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_shared_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -469,6 +471,7 @@ jobs:
           python tests/migration/deep_activity_family_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/reachable_activity_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          python tests/migration/sparse_large_dex_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/object_identity_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

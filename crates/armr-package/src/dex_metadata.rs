@@ -814,3 +814,5 @@ pub use managed_image::{
     ManagedFieldKind, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
     ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };
+
+pub(crate) use managed_image::sparse_dex_report;

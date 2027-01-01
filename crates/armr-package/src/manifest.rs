@@ -62,6 +62,9 @@ pub struct ManifestInfo {
     pub native_activities: Vec<NativeActivityInfo>,
     /// Explicit, literal optional library declarations; not capability grants.
     pub optional_shared_libraries: usize,
+    /// Literal MAIN/LAUNCHER targets observed in one filter. Read-only
+    /// structure only, not executable admission or an intent resolver.
+    pub diagnostic_launcher_classes: Option<Vec<String>>,
     // Direct NativeActivity prerequisites, separate from ordinary metadata.
     activity_count: usize,
     has_activity_alias: bool,
@@ -648,6 +651,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     let mut sdk_seen = false;
     let mut app_seen = false;
     let mut managed_entries = managed_entry::Entries::default();
+    let mut diagnostic_entries = managed_entry::DiagnosticEntries::default();
     while at < total {
         let (kind, head, size) = chunk(&data[at..])?;
         let c = &data[at..at + size];
@@ -741,6 +745,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                         application_enabled_resource: None,
                         native_activities: vec![],
                         optional_shared_libraries: 0,
+                        diagnostic_launcher_classes: None,
                         activity_count: 0,
                         has_activity_alias: false,
                         managed_candidate: None,
@@ -764,6 +769,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                 } else {
                     let m = info.as_mut().ok_or_else(|| bad("missing manifest root"))?;
                     managed_entries.element(&stack, &ns, &name, &a, &m.package);
+                    diagnostic_entries.element(&stack, &ns, &name, &a, &m.package);
                     match (parent.unwrap().name.as_str(), name.as_str(), ns.as_str()) {
                         ("manifest", "uses-sdk", "") if stack.len() == 1 => {
                             if sdk_seen {
@@ -966,6 +972,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
                 }
                 let ns = get_string(p, u32at(c, head)?)?.unwrap_or("");
                 let name = required_string(p, u32at(c, head + 4)?)?;
+                diagnostic_entries.end(&stack);
                 let e = stack
                     .pop()
                     .ok_or_else(|| bad("end element without start"))?;
@@ -986,6 +993,7 @@ pub fn parse_binary_manifest(data: &[u8]) -> Result<ManifestInfo> {
     }
     let mut result = info.ok_or_else(|| bad("manifest not found"))?;
     managed_entries.finish(&mut result);
+    result.diagnostic_launcher_classes = diagnostic_entries.finish();
     Ok(result)
 }
 #[cfg(test)]

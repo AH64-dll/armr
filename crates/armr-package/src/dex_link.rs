@@ -5,14 +5,147 @@
 use super::*;
 const FIELD_STATIC: u32 = 0x0008;
 const MAX_PRIMITIVE_STATIC_VALUES: usize = 32;
+/// Validated file-local declaration index; executable operand pools are
+/// deliberately separate and grow only from selected bodies in sparse mode.
 pub(super) struct Linked<'a> {
     pub meta: DexMetadata,
     pub units: Vec<Unit<'a>>,
     pub owners: BTreeMap<String, usize>,
+    pub pools: Pools,
+    pub stats: SourceStats,
+}
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct SourceStats {
+    pub bytes: usize,
+    pub strings: usize,
+    pub types: usize,
+    pub fields: usize,
+    pub methods: usize,
+    pub classes: usize,
+    pub code_items: usize,
+}
+#[derive(Default)]
+pub(super) struct Pools {
     pub refs: Vec<ManagedRef>,
     pub strings: Vec<String>,
     pub types: Vec<String>,
     pub field_refs: Vec<(String, String, String)>,
+    // Method identities must be canonical across every file. Other selected
+    // operands retain their actual source-file identity, just as before.
+    method_ids: BTreeMap<ManagedRef, u16>,
+    local_ids: BTreeMap<(usize, u8, u16), u16>,
+    bytes: usize,
+}
+impl Pools {
+    pub fn payload_bytes(&self) -> usize {
+        self.bytes
+    }
+    fn bounded_id(len: usize, cap: usize) -> Result<u16> {
+        if len >= cap {
+            return Err(unsupported("selected DEX operand pool budget exceeded"));
+        }
+        u16::try_from(len).map_err(|_| limit())
+    }
+    fn method(&mut self, key: ManagedRef) -> Result<u16> {
+        if let Some(id) = self.method_ids.get(&key) {
+            return Ok(*id);
+        }
+        let id = Self::bounded_id(self.refs.len(), 16384)?;
+        budget(
+            &mut self.bytes,
+            2 * (key.class.len() + key.name.len() + key.signature.len()),
+        )?;
+        self.refs.push(key.clone());
+        self.method_ids.insert(key, id);
+        Ok(id)
+    }
+    pub fn declaration(&mut self, owner: &str, m: &DexMethod) -> Result<u16> {
+        self.method(ManagedRef {
+            class: owner.to_owned(),
+            name: m.name.clone(),
+            signature: m.descriptor.clone(),
+        })
+    }
+    fn operand(&mut self, unit: &Unit<'_>, kind: u8, local: u16) -> Result<u16> {
+        let key = (unit.file, kind, local);
+        if let Some(id) = self.local_ids.get(&key) {
+            return Ok(*id);
+        }
+        let table = unit
+            .local
+            .as_ref()
+            .ok_or_else(|| bad("missing source-local DEX table"))?;
+        let idx = usize::from(local);
+        let id = match kind {
+            0 => {
+                let raw = table
+                    .strings
+                    .get(idx)
+                    .ok_or_else(|| bad("DEX string operand outside declaring file"))?;
+                if raw.len() > 4096 {
+                    return Err(limit());
+                }
+                let text = String::from_utf16(raw).map_err(|_| {
+                    unsupported("unpaired UTF16 literal not supported in managed pilot")
+                })?;
+                let id = Self::bounded_id(self.strings.len(), 16384)?;
+                budget(&mut self.bytes, text.len())?;
+                self.strings.push(text);
+                id
+            }
+            1 => {
+                let ty = unit
+                    .types
+                    .get(idx)
+                    .ok_or_else(|| bad("DEX type operand outside declaring file"))?;
+                let id = Self::bounded_id(self.types.len(), 65535)?;
+                budget(&mut self.bytes, ty.len())?;
+                self.types.push(ty.clone());
+                id
+            }
+            2 => {
+                let f = table
+                    .fields
+                    .get(idx)
+                    .ok_or_else(|| bad("DEX field operand outside declaring file"))?;
+                let owner = object_type(&unit.types, u32::from(f.class))?;
+                let name = string(&table.strings, f.name)?;
+                let ty = get_type(&unit.types, u32::from(f.ty))?;
+                let id = Self::bounded_id(self.field_refs.len(), 65535)?;
+                budget(&mut self.bytes, owner.len() + name.len() + ty.len())?;
+                self.field_refs
+                    .push((owner.to_owned(), name, ty.to_owned()));
+                id
+            }
+            3 => {
+                let m = table
+                    .methods
+                    .get(idx)
+                    .ok_or_else(|| bad("method reference outside its declaring DEX"))?;
+                let ty = get_type(&unit.types, u32::from(m.class))?;
+                let owner = class_name(ty).unwrap_or(ty);
+                let name = string(&table.strings, m.name)?;
+                let sig = table
+                    .protos
+                    .get(usize::from(m.proto))
+                    .ok_or_else(|| bad("DEX method prototype missing"))?;
+                self.method(ManagedRef {
+                    class: owner.to_owned(),
+                    name,
+                    signature: sig.clone(),
+                })?
+            }
+            _ => return Err(bad("invalid linked DEX operand kind")),
+        };
+        self.local_ids.insert(key, id);
+        Ok(id)
+    }
+}
+struct LocalTables {
+    strings: Vec<Vec<u16>>,
+    protos: Vec<String>,
+    fields: Vec<FieldId>,
+    methods: Vec<MethodId>,
 }
 struct Pool {
     base: usize,
@@ -29,6 +162,8 @@ impl Pool {
 }
 pub(super) struct Unit<'a> {
     data: &'a [u8],
+    file: usize,
+    local: Option<LocalTables>,
     starts: Vec<usize>,
     end: usize,
     pub types: Vec<String>,
@@ -47,7 +182,10 @@ impl Unit<'_> {
         let end = self.starts.get(i + 1).copied().unwrap_or(self.end);
         sub(self.data, start, end - start)
     }
-    pub fn relocate(&self, raw: &[u8]) -> Result<Vec<u16>> {
+    pub fn relocate(&self, raw: &[u8], pools: &mut Pools) -> Result<Vec<u16>> {
+        if raw.len() % 2 != 0 {
+            return Err(bad("unaligned DEX code bytes"));
+        }
         let mut code: Vec<u16> = raw
             .chunks_exact(2)
             .map(|p| u16::from_le_bytes([p[0], p[1]]))
@@ -60,14 +198,23 @@ impl Unit<'_> {
                 match op {
                     0x1a | 0x1f | 0x20 | 0x22 | 0x23 | 0x52..=0x6d | 0x6e..=0x71 | 0x74..=0x77 => {
                         let operand = &mut code[at + 1];
-                        *operand = match op {
-                            0x1a => self.str_pool.index(*operand)?,
-                            0x1f | 0x20 | 0x22 | 0x23 => self.type_pool.index(*operand)?,
-                            0x52..=0x6d => self.field_pool.index(*operand)?,
-                            _ => *self
-                                .method_map
-                                .get(usize::from(*operand))
-                                .ok_or_else(|| bad("method reference outside its declaring DEX"))?,
+                        *operand = if self.local.is_some() {
+                            let kind = match op {
+                                0x1a => 0,
+                                0x1f | 0x20 | 0x22 | 0x23 => 1,
+                                0x52..=0x6d => 2,
+                                _ => 3,
+                            };
+                            pools.operand(self, kind, *operand)?
+                        } else {
+                            match op {
+                                0x1a => self.str_pool.index(*operand)?,
+                                0x1f | 0x20 | 0x22 | 0x23 => self.type_pool.index(*operand)?,
+                                0x52..=0x6d => self.field_pool.index(*operand)?,
+                                _ => *self.method_map.get(usize::from(*operand)).ok_or_else(
+                                    || bad("method reference outside its declaring DEX"),
+                                )?,
+                            }
                         };
                     }
                     _ => {}
@@ -296,11 +443,23 @@ fn decode_primitive_static_value(descriptor: &str, data: &[u8], at: &mut usize) 
     }
 }
 
-pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
+/// The existing metadata parser envelope bounds retained source input. Sparse
+/// linking does not admit more executable methods/classes/operands. The old
+/// eager global-pool path remains for controlled comparisons only.
+pub(super) fn collect<'a>(parts: &[&'a [u8]], sparse: bool) -> Result<Linked<'a>> {
     let fail = || unsupported("managed app exceeds bounded multi-DEX declaration pool");
+    let (member_cap, total_cap) = if sparse {
+        (DEX_METADATA_FILE_CAP, DEX_METADATA_FILE_CAP)
+    } else {
+        (4 * 1024 * 1024, 6 * 1024 * 1024)
+    };
+    let total = parts
+        .iter()
+        .try_fold(0usize, |n, p| n.checked_add(p.len()))
+        .ok_or_else(fail)?;
     if !(1..=4).contains(&parts.len())
-        || parts.iter().any(|p| p.len() > 4 * 1024 * 1024)
-        || parts.iter().map(|p| p.len()).sum::<usize>() > 6 * 1024 * 1024
+        || parts.iter().any(|p| p.len() > member_cap)
+        || total > total_cap
     {
         return Err(fail());
     }
@@ -308,35 +467,32 @@ pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
         meta: DexMetadata::default(),
         units: Vec::new(),
         owners: BTreeMap::new(),
-        refs: Vec::new(),
-        strings: Vec::new(),
-        types: Vec::new(),
-        field_refs: Vec::new(),
+        pools: Pools::default(),
+        stats: SourceStats {
+            bytes: total,
+            ..SourceStats::default()
+        },
     };
-    let mut method_ids = BTreeMap::<ManagedRef, u16>::new();
-    let mut budget_bytes = 0;
     for (index, &data) in parts.iter().enumerate() {
         if !(data.starts_with(b"dex\n035\0") || data.starts_with(b"dex\n038\0")) {
             return Err(unsupported("managed app requires bounded DEX 035/038"));
         }
         let (meta, table) = decode_tables(data)?;
-        if meta.len() + joined.meta.len() > 2048
-            || table.strings.len() + joined.strings.len() > 16384
-            || table.methods.len() > 16384
-            || table.types.len() + joined.types.len() > 65535
-            || table.fields.len() + joined.field_refs.len() > 65535
+        if !sparse
+            && (meta.len() + joined.meta.len() > 2048
+                || table.strings.len() + joined.pools.strings.len() > 16384
+                || table.methods.len() > 16384
+                || table.types.len() + joined.pools.types.len() > 65535
+                || table.fields.len() + joined.pools.field_refs.len() > 65535)
         {
             return Err(fail());
         }
+        joined.stats.classes += meta.len();
+        joined.stats.strings += table.strings.len();
+        joined.stats.types += table.types.len();
+        joined.stats.fields += table.fields.len();
+        joined.stats.methods += table.methods.len();
         for c in meta.classes() {
-            if ["java/", "javax/", "android/", "dalvik/"]
-                .iter()
-                .any(|p| c.name.starts_with(p))
-            {
-                return Err(unsupported(
-                    "managed package declares a reserved platform class",
-                ));
-            }
             if joined.owners.insert(c.name.clone(), index).is_some() {
                 return Err(bad("duplicate class definition across DEX files"));
             }
@@ -345,88 +501,88 @@ pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
             .classes()
             .flat_map(|c| c.methods.iter().map(|m| m.code_offset).filter(|&a| a != 0))
             .collect();
-        if starts.len() > 16384 {
+        if !sparse && starts.len() > 16384 {
             return Err(fail());
         }
         starts.sort_unstable();
         starts.dedup();
+        joined.stats.code_items += starts.len();
         let end = match table.code {
-            Some(s)
-                if s.count == starts.len()
-                    && starts.first() == Some(&s.start)
-                    && starts.last().is_some_and(|a| *a < s.end) =>
+            Some(section)
+                if section.count == starts.len()
+                    && starts.first() == Some(&section.start)
+                    && starts.last().is_some_and(|a| *a < section.end) =>
             {
-                s.end
+                section.end
             }
             None if starts.is_empty() => 0,
             _ => return Err(bad("ambiguous file-local DEX code item extents")),
         };
         let str_pool = Pool {
-            base: joined.strings.len(),
+            base: joined.pools.strings.len(),
             len: table.strings.len(),
         };
         let type_pool = Pool {
-            base: joined.types.len(),
+            base: joined.pools.types.len(),
             len: table.types.len(),
         };
         let field_pool = Pool {
-            base: joined.field_refs.len(),
+            base: joined.pools.field_refs.len(),
             len: table.fields.len(),
         };
-        for s in &table.strings {
-            if s.len() > 4096 {
-                return Err(limit());
-            }
-            let text = String::from_utf16(s).map_err(|_| {
-                unsupported("unpaired UTF16 literal not supported in managed pilot")
-            })?;
-            budget(&mut budget_bytes, text.len())?;
-            joined.strings.push(text);
-        }
-        for ty in &table.types {
-            budget(&mut budget_bytes, ty.len())?;
-            joined.types.push(ty.clone());
-        }
-        for f in &table.fields {
-            let class = object_type(&table.types, u32::from(f.class))?;
-            let name = string(&table.strings, f.name)?;
-            let ty = get_type(&table.types, u32::from(f.ty))?;
-            budget(&mut budget_bytes, class.len() + name.len() + ty.len())?;
-            joined
-                .field_refs
-                .push((class.to_owned(), name, ty.to_owned()));
-        }
-        let mut method_map = Vec::with_capacity(table.methods.len());
-        for m in &table.methods {
-            let ty = get_type(&table.types, u32::from(m.class))?;
-            let owner = class_name(ty).unwrap_or(ty);
-            let name = string(&table.strings, m.name)?;
-            let sig = &table.protos[m.proto as usize];
-            let key = ManagedRef {
-                class: owner.to_owned(),
-                name,
-                signature: sig.clone(),
-            };
-            let id = if let Some(&id) = method_ids.get(&key) {
-                id
-            } else {
-                if joined.refs.len() >= 16384 {
-                    return Err(fail());
+        let mut method_map = Vec::new();
+        let encoded_arrays = table.encoded_arrays;
+        let local = if sparse {
+            Some(LocalTables {
+                strings: table.strings,
+                protos: table.protos,
+                fields: table.fields,
+                methods: table.methods,
+            })
+        } else {
+            for s in &table.strings {
+                if s.len() > 4096 {
+                    return Err(limit());
                 }
-                budget(
-                    &mut budget_bytes,
-                    2 * (owner.len() + key.name.len() + sig.len()),
-                )?;
-                let id = joined.refs.len() as u16;
-                joined.refs.push(key.clone());
-                method_ids.insert(key, id);
-                id
-            };
-            method_map.push(id);
-        }
+                let text = String::from_utf16(s).map_err(|_| {
+                    unsupported("unpaired UTF16 literal not supported in managed pilot")
+                })?;
+                budget(&mut joined.pools.bytes, text.len())?;
+                joined.pools.strings.push(text);
+            }
+            for ty in &table.types {
+                budget(&mut joined.pools.bytes, ty.len())?;
+                joined.pools.types.push(ty.clone());
+            }
+            for f in &table.fields {
+                let class = object_type(&table.types, u32::from(f.class))?;
+                let name = string(&table.strings, f.name)?;
+                let ty = get_type(&table.types, u32::from(f.ty))?;
+                budget(&mut joined.pools.bytes, class.len() + name.len() + ty.len())?;
+                joined
+                    .pools
+                    .field_refs
+                    .push((class.to_owned(), name, ty.to_owned()));
+            }
+            method_map.reserve(table.methods.len());
+            for m in &table.methods {
+                let ty = get_type(&table.types, u32::from(m.class))?;
+                let owner = class_name(ty).unwrap_or(ty);
+                let name = string(&table.strings, m.name)?;
+                let sig = &table.protos[m.proto as usize];
+                method_map.push(joined.pools.method(ManagedRef {
+                    class: owner.to_owned(),
+                    name,
+                    signature: sig.clone(),
+                })?);
+            }
+            None
+        };
         joined.meta.merge(meta)?;
         joined.units.push(Unit {
             data,
+            file: index,
+            local,
             starts,
             end,
             types: table.types,
@@ -434,11 +590,25 @@ pub(super) fn collect<'a>(parts: &[&'a [u8]]) -> Result<Linked<'a>> {
             type_pool,
             field_pool,
             method_map,
-            encoded_arrays: table.encoded_arrays,
+            encoded_arrays,
         });
     }
     joined.meta.validate_hierarchy()?;
     Ok(joined)
+}
+/// Preserve reserved namespace refusal for executable admission, independent
+/// of which bodies are selected. Read-only inspection may report the names.
+pub(super) fn validate_executable_names(meta: &DexMetadata) -> Result<()> {
+    if meta.classes().any(|c| {
+        ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
+    }) {
+        return Err(unsupported(
+            "managed package declares a reserved platform class",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -450,6 +620,8 @@ mod invoke_range_tests {
         for op in [0x74u8, 0x75, 0x76, 0x77] {
             let unit = Unit {
                 data: &[],
+                file: 0,
+                local: None,
                 starts: Vec::new(),
                 end: 0,
                 types: Vec::new(),
@@ -461,7 +633,7 @@ mod invoke_range_tests {
             };
             let raw = [op, 0x01, 0, 0, 0x10, 0];
             assert_eq!(
-                unit.relocate(&raw).unwrap(),
+                unit.relocate(&raw, &mut Pools::default()).unwrap(),
                 vec![u16::from(op) | 0x0100, 7, 0x0010]
             );
         }
@@ -475,6 +647,8 @@ mod primitive_static_values_tests {
     fn make_unit(data: &[u8], encoded_arrays: Option<Section>) -> Unit<'_> {
         Unit {
             data,
+            file: 0,
+            local: None,
             starts: Vec::new(),
             end: 0,
             types: Vec::new(),
@@ -629,5 +803,92 @@ mod primitive_static_values_tests {
         assert!(empty
             .primitive_static_values(&make_class(vec![field("i", "I")], 1))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod sparse_pool_tests {
+    use super::*;
+
+    fn unit(file: usize, owner: &str, literal: Vec<u16>) -> Unit<'static> {
+        Unit {
+            data: &[],
+            file,
+            local: Some(LocalTables {
+                strings: vec![
+                    literal,
+                    "f".encode_utf16().collect(),
+                    "m".encode_utf16().collect(),
+                ],
+                protos: vec!["()V".into()],
+                fields: vec![FieldId {
+                    class: 0,
+                    ty: 1,
+                    name: 1,
+                }],
+                methods: vec![MethodId {
+                    class: 0,
+                    proto: 0,
+                    name: 2,
+                }],
+            }),
+            starts: vec![],
+            end: 0,
+            types: vec![format!("L{owner};"), "I".into()],
+            str_pool: Pool { base: 0, len: 0 },
+            type_pool: Pool { base: 0, len: 0 },
+            field_pool: Pool { base: 0, len: 0 },
+            method_map: vec![],
+            encoded_arrays: None,
+        }
+    }
+    fn relocate(unit: &Unit<'_>, pools: &mut Pools) -> Vec<u16> {
+        // Same local indices in different files; data words not instructions.
+        let words = [
+            0x001au16, 0, 0x001f, 0, 0x0052, 0, 0x0071, 0, 0, 0x000e, 0x0100, 1, 0, 0, 0x006e, 0,
+        ];
+        unit.relocate(
+            &words
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+            pools,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn sparse_file_identity_and_exact_method_canonicalization() {
+        let mut pool = Pools::default();
+        let a = unit(0, "app/A", vec![65]);
+        let b = unit(1, "app/B", vec![66]);
+        let c = unit(2, "app/A", vec![67]);
+        let x = relocate(&a, &mut pool);
+        let y = relocate(&b, &mut pool);
+        let z = relocate(&c, &mut pool);
+        assert_eq!([x[1], x[3], x[5], x[7]], [0, 0, 0, 0]);
+        assert_eq!([y[1], y[3], y[5], y[7]], [1, 1, 1, 1]);
+        assert_eq!([z[1], z[3], z[5], z[7]], [2, 2, 2, 0]);
+        assert_eq!(&x[10..], &[0x0100, 1, 0, 0, 0x006e, 0]);
+        assert_eq!(pool.strings, ["A", "B", "C"]);
+        assert_eq!(pool.field_refs[1].0, "app/B");
+        assert_eq!(pool.refs.len(), 2);
+        assert_eq!(pool.refs[0].class, "app/A");
+        assert_eq!(relocate(&a, &mut pool), x);
+        assert_eq!(pool.strings.len(), 3);
+    }
+    #[test]
+    fn sparse_selected_operand_and_literal_validation() {
+        let mut pool = Pools::default();
+        let a = unit(0, "app/A", vec![0xd800]);
+        assert!(a.relocate(&[0x1a, 0, 0, 0], &mut pool).is_err());
+        assert!(a.relocate(&[0x1f, 0, 2, 0], &mut pool).is_err());
+        assert!(a.relocate(&[0x52, 0, 1, 0], &mut pool).is_err());
+        assert!(a.relocate(&[0x71, 0, 1, 0, 0, 0], &mut pool).is_err());
+        assert!(
+            pool.strings.is_empty()
+                && pool.refs.is_empty()
+                && pool.field_refs.is_empty()
+                && pool.types.is_empty()
+        );
     }
 }

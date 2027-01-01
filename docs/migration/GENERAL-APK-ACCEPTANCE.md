@@ -321,3 +321,48 @@ Require actual `tests/migration/owned_static_graph_app.py` through both packaged
 EI.67 #114 passed both packaged hosts and both exact archives are retained. Exact one-dimensional ordinary object-array instance fields now have separate component-typed metadata and nullable array identities; the same per-launch ordinary heap and unchanged 32-object/1024-cell budget serve DEX and native. Actual scoped JNI Get/SetObjectField and GetArrayLength/GetObjectArrayElement/SetObjectArrayElement share exact validated fields and elements, real native-floor identity-only array locals (no VM storage mirror), signed bounds, exact ready components, stable per-launch field IDs, no invalid-write mutation or native local escape. Native faults abort the call, not a general catchable JNI exception implementation. Static arrays, native NewObjectArray/global retention, nested/platform fields, arbitrary covariance, method-array ABI and GC still fail.
 
 Require `owned_array_jni_app.py` D8+NDK actual both packaged hosts: exact 114/114/118/118 local instruction counts, 3 native/89 JNI calls each, Node[]/Token[] fields, identity and class aliases, third-element-derived object return, JNI mutations read by Java and subsequent managed writes seen by native, changed v2 layout/native and preserved Unicode save. Five cold + ten forced structural and sixteen isolated native dynamic refusals, unchanged payload/save and valid relaunch. Previous array/static/instance/native and audio gates remain. Next measured engineering checkpoint targets actual signed publisher metadata/admission root hierarchy with bounded lazy/sparse source-local linking, rather than increasing arbitrary envelope caps or adding title profiles. No commercial launch, hardware FPS/audio, legitimate Google provider or final exact Wine success claimed here.
+
+## EI.69: actual publisher DEX structure, not a launch
+
+The original four F-Droid downloads were recovered from the official repository
+and independently rehashed against the previously verified v1/v2/v3 signature
+receipts above. The exact EI.68 packaged CLI's `inspect-routes` still refuses
+Mindustry at the managed total uncompressed budget and Luanti at the managed
+member diagnostic bound. EI.69 adds a **read-only** `inspect-dex-admission APK`
+command, using the existing independently bounded metadata envelope, canonical
+ZIP member index, same file handle, CRC-checked extraction into memory, strict
+DEX declaration/map validation and source-local lookup. No app staging, native
+library loading, execution or signature validation happens in that command.
+Literal MAIN/LAUNCHER candidates are diagnostic only (including an explicitly
+named foreign Java package and exact alias target); the existing strict
+manifest/root/component acceptance remains independent and unchanged.
+
+| Original version | Exact DEX inventories | Actual source-linked launcher probe |
+| --- | --- | --- |
+| Mindustry 1115 | 7,813,124 bytes; 6,220 classes; 57,153 method IDs | `mindustry/android/AndroidLauncher` 7-word constructor; `onCreate` stops at unsupported opcode 0x1c; direct parent `arc/backend/android/AndroidApplication` 41-word constructor; layout refuses unsupported Activity field descriptor |
+| Mindustry 1116 | 7,822,516 bytes; 6,224 classes; 57,224 method IDs | Same actual hierarchy/opcode/field blocker; existing manifest package policy refuses launcher outside application package |
+| Luanti 5180000 | 5,936,420 bytes; 4,559 classes; 41,433 method IDs | `net/minetest/minetest/MainActivity` 11-word constructor and 73-word onCreate link only; AndroidX AppCompatActivity → FragmentActivity → activity.ComponentActivity → core.app.ComponentActivity → Activity; 21 reserved-platform declarations still refuse execution |
+| Luanti 5180001 | 5,936,432 bytes; 4,559 classes; 41,433 method IDs | Same five-layer chain and refusal; existing manifest component/provider policy and eight exact-case additional resource spellings remain |
+
+Each read-only index reports **zero global linked operand entries at indexing**;
+chosen bodies alone resolve exact local IDs. Each partial probe uses its own
+pools, reports incomplete linkage explicitly and never supplies a fake body.
+The debug CLI process spent about 1.0–1.6 s and 36–45 MiB peak RSS per original
+APK on this local host; these are actual deeper diagnostic costs, not an
+improvement over EI.68's short-circuit refusals or a game speed benchmark.
+The executable import limits remain separate. Neither publisher title has
+launched or made a save; the update gate, broad AndroidX/API support, legitimate
+GMS, physical audio and native user-device verification remain OPEN. Never
+admit reserved platform definitions as executable substitutes. Investigate the
+exact field/type/hierarchy and opcode semantics, independent of publisher name,
+then make generic licensed/platform classloader and component distinctions.
+
+An owned D8 fixture independently crosses the former 2,048-class/16,384-method
+whole-pool limitation within the existing 4/6 MiB import byte envelope:
+2,054 classes, 18,599 file-local method IDs, 35,044 strings, four actual DEX
+members, 1,410,140/1,410,152 bytes v1/v2. Exact EI.68 refused both routes;
+EI.69 selects seven executable bodies and links 12 method IDs, two field IDs
+and four strings. Actual local v1 and twice v2 launches each ran 44 instructions
+and finished/destroyed, saved original Unicode bytes across exact replacement,
+and refused cold and forced duplicate definitions, reserved dormant class and
+malformed selected call, preserving original archive and save bytes.
