@@ -329,6 +329,11 @@ pub struct ManagedActivityBase {
     /// Activity for the terminal layer), proven as first instruction.
     pub super_constructor: usize,
 }
+#[path = "dex_family_methods.rs"]
+mod family_methods;
+pub use family_methods::{
+    activity_lifecycle_phase, ManagedFamilyCall, ManagedFamilyDispatch, ManagedFamilyTarget,
+};
 #[path = "dex_interfaces.rs"]
 mod interfaces;
 pub use interfaces::ManagedInterfaceTargets;
@@ -380,6 +385,11 @@ pub struct ManagedProgram {
     pub activity_bases: Vec<ManagedActivityBase>,
     /// Exact executable constructors in the same order as activity_bases.
     pub base_constructors: Vec<ManagedBody>,
+    /// Immutable exact source-resolved call sites for the selective family route.
+    /// Legacy direct/mixed routes do not use this new source index.
+    pub family_dispatch: Option<ManagedFamilyDispatch>,
+    /// Selected actual non-entry superclass lifecycle bodies by method identity.
+    pub family_lifecycles: BTreeMap<usize, (u8, ManagedBody)>,
     pub strings: Vec<String>,
     pub types: Vec<String>,
     /// Optional bounded resource table read from the same base APK as the DEX.
@@ -641,6 +651,11 @@ fn family_instance_helper(method: &DexMethod, allow_refs: bool) -> bool {
     family_instance_method_shape(method)
         && objects::method_word_shape(&method.descriptor, 4, allow_refs)
 }
+#[derive(Clone, Copy)]
+struct FamilyLayerPolicy {
+    allow_interfaces: bool,
+    selective: bool,
+}
 fn validate_activity_layer_class(
     child_name: &str,
     base_name: &str,
@@ -648,8 +663,12 @@ fn validate_activity_layer_class(
     expected_super: &str,
     meta: &DexMetadata,
     activity_ref_types: &mut Vec<String>,
-    allow_interfaces: bool,
+    policy: FamilyLayerPolicy,
 ) -> Result<()> {
+    let FamilyLayerPolicy {
+        allow_interfaces,
+        selective: selective_family,
+    } = policy;
     let package = child_name.rsplit_once('/').map(|p| p.0);
     let base_package = base_name.rsplit_once('/').map(|p| p.0);
     let same_package = package.is_some() && package == base_package;
@@ -696,10 +715,22 @@ fn validate_activity_layer_class(
                 }
                 has_clinit = true;
             }
-            _ if family_instance_helper(method, allow_interfaces) && base.methods.len() <= 16 => {}
+            _ if selective_family
+                && family_methods::activity_lifecycle_phase(&method.name, &method.descriptor)
+                    .is_some()
+                && family_methods::lifecycle_declaration(method) => {}
+            _ if selective_family
+                && family_methods::activity_lifecycle_phase(&method.name, &method.descriptor)
+                    .is_none()
+                && !reachability::modeled_virtual_collision(method)
+                && !(method.name == "onClick" && method.descriptor == "(Landroid/view/View;)V") => {
+            }
+            _ if !selective_family
+                && family_instance_helper(method, allow_interfaces)
+                && base.methods.len() <= 16 => {}
             _ => {
                 return Err(ArmrError::new(ErrorKind::Unsupported, format!(
-                    "Activity base may contain one accessible ()V constructor, primitive-only <clinit>()V and bounded concrete instance helpers: {}.{}{} access={:#x} has_body={} declared_methods={} eager_body_limit=16",
+                    "Activity base may contain one accessible ()V constructor, primitive-only <clinit>()V and bounded concrete instance helpers: {}.{}{} access={:#x} has_body={} declared_methods={} selective_family={selective_family}",
                     base.name, method.name, method.descriptor, method.access, method.code_offset != 0, base.methods.len()
                 )));
             }
@@ -731,7 +762,13 @@ fn validate_activity_layer_class(
             static_fields += 1;
         } else {
             if field.access & !(0x7 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
-                return Err(unsupported("unsupported Activity base field modifiers"));
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    format!(
+                        "unsupported Activity base field modifiers: {}.{} {} access={:#x}",
+                        base.name, field.name, field.descriptor, field.access
+                    ),
+                ));
             }
             instance_fields += 1;
         }
@@ -768,7 +805,10 @@ fn validate_activity_base_class(child_name: &str, base_name: &str, base: &DexCla
         "android/app/Activity",
         &DexMetadata::default(),
         &mut Vec::new(),
-        false,
+        FamilyLayerPolicy {
+            allow_interfaces: false,
+            selective: false,
+        },
     )
 }
 fn in_same_package(left: &str, right: &str) -> bool {
@@ -1333,13 +1373,16 @@ fn managed_program_from_index(
     let class = meta
         .class(name)
         .ok_or_else(|| bad("manifest Activity not declared by DEX"))?;
-    // The initial reachable route is deliberately limited to the existing
-    // managed-only direct platform Activity model. Mixed native binding and
-    // app superclass dispatch retain their original eager admission.
-    let lazy = allow_reachable_selection
+    // Keep the original direct-object and mixed/native behavior separate
+    // from the managed-only source-indexed family route.
+    let direct_lazy = allow_reachable_selection
         && !allow_native_jint
         && class.superclass.as_deref() == Some("android/app/Activity");
     let allow_interfaces = !allow_native_jint && !allow_native_objects;
+    let selective_family = allow_reachable_selection
+        && allow_interfaces
+        && class.superclass.as_deref() != Some("android/app/Activity");
+    let lazy = direct_lazy || selective_family;
     let legacy_root_interfaces = class.interfaces.is_empty()
         || class.interfaces.as_slice() == ["android/view/View$OnClickListener"];
     if !legacy_root_interfaces && allow_interfaces {
@@ -1388,7 +1431,7 @@ fn managed_program_from_index(
         }
         if field.access & STATIC != 0 {
             if inherited_instance_kind(&field.descriptor).is_none()
-                && !(lazy && candidate_static_ref(name, &field.descriptor))
+                && !(direct_lazy && candidate_static_ref(name, &field.descriptor))
             {
                 return Err(unsupported("unsupported exact static field descriptor"));
             }
@@ -1494,7 +1537,10 @@ fn managed_program_from_index(
             next,
             &meta,
             &mut activity_ref_types,
-            allow_interfaces,
+            FamilyLayerPolicy {
+                allow_interfaces,
+                selective: selective_family,
+            },
         )?;
         let ctor = base
             .methods
@@ -1552,6 +1598,42 @@ fn managed_program_from_index(
             }
         }
     }
+    let source_family = if selective_family {
+        let index = family_methods::FamilyIndex::new(&family_classes)?;
+        for &c in &family_classes {
+            if let Some(m) = c
+                .methods
+                .iter()
+                .find(|m| family_methods::unmodeled_lifecycle(m))
+            {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    format!(
+                        "unsupported Activity task/component lifecycle callback: {}.{}{}",
+                        c.name, m.name, m.descriptor
+                    ),
+                ));
+            }
+        }
+        Some(index)
+    } else {
+        None
+    };
+    // Each host lifecycle is a genuine root executable declaration. In a
+    // verified family, inherited no-arg callbacks also run at host entry.
+    let mut family_entries = [
+        Some((class, create)),
+        lifecycle[0].map(|m| (class, m)),
+        lifecycle[1].map(|m| (class, m)),
+        lifecycle[2].map(|m| (class, m)),
+        lifecycle[3].map(|m| (class, m)),
+        destroy.map(|m| (class, m)),
+    ];
+    if let Some(index) = &source_family {
+        for (phase, entry) in family_entries.iter_mut().enumerate() {
+            *entry = index.entry(phase as u8)?;
+        }
+    }
     let (activity_interfaces, activity_bindings) = if allow_interfaces {
         interfaces::activity_bindings(&meta, &family_classes)?
     } else {
@@ -1581,7 +1663,7 @@ fn managed_program_from_index(
 
     // Scan every actual selected body to closure, without branch pruning.
     // Class metadata remains fully decoded/unique; only executable bodies
-    // may be omitted. Legacy family/mixed routes still activate all methods.
+    // may be omitted. Explicit mixed and legacy comparison routes stay eager.
     let mut selection = reachability::Selection::new(name, lazy);
     let (mut calls, mut used_fields) = (BTreeSet::new(), BTreeSet::new());
     let mut native_jint = BTreeSet::new();
@@ -1590,12 +1672,26 @@ fn managed_program_from_index(
     let mut selected_bodies = BTreeMap::new();
     let mut object_owners = BTreeSet::new();
     let mut interface_calls = BTreeSet::new();
+    let mut source_calls = BTreeMap::new();
     selection.activate(class)?;
     for base in &activity_bases {
-        selection.activate(
-            meta.class(&base.class)
-                .ok_or_else(|| bad("base DEX definition missing"))?,
-        )?;
+        let c = meta
+            .class(&base.class)
+            .ok_or_else(|| bad("base DEX definition missing"))?;
+        selection.activate(c)?;
+        if selective_family {
+            let ctor = c
+                .methods
+                .iter()
+                .find(|m| m.name == "<init>" && m.descriptor == "()V")
+                .ok_or_else(|| bad("missing verified base constructor"))?;
+            selection.exact(c, ctor)?;
+        }
+    }
+    if selective_family {
+        for &(c, m) in family_entries.iter().flatten() {
+            selection.exact(c, m)?;
+        }
     }
     while let Some((owner, m)) = selection.pop() {
         // Definitions may be selected as lifecycle roots or initialization
@@ -1686,14 +1782,27 @@ fn managed_program_from_index(
                 let c = target.and_then(|owner| meta.class(owner)).ok_or_else(|| {
                     unsupported("class initializer cannot allocate or invoke platform object")
                 })?;
-                if !lazy {
+                if !direct_lazy {
                     return Err(unsupported(
                         "ordinary allocation in class initializer requires direct managed route",
                     ));
                 }
                 objects::validate_object_class(name, c, &meta, allow_interfaces)?;
             }
-            if lazy && w as u8 == 0x22 {
+            if selective_family
+                && w as u8 == 0x22
+                && pools
+                    .types
+                    .get(usize::from(chunk[1]))
+                    .and_then(|d| class_name(d))
+                    .and_then(|n| meta.class(n))
+                    .is_some()
+            {
+                return Err(unsupported(
+                    "ordinary app object allocation requires direct managed route",
+                ));
+            }
+            if direct_lazy && w as u8 == 0x22 {
                 let type_id = usize::from(chunk[1]);
                 let descriptor = pools
                     .types
@@ -1747,7 +1856,14 @@ fn managed_program_from_index(
                     .ok_or_else(|| bad("invalid selected interface method reference"))?;
                 calls.insert(id);
                 if interface_calls.insert(id) {
-                    let (_, decl) = interfaces::exact_method(&meta, r)?;
+                    let (declaring, decl) = interfaces::exact_method(&meta, r)?;
+                    if selective_family && activity_interfaces.contains(&r.class) {
+                        if let Some(&(c, m)) =
+                            activity_bindings.get(&reachability::key(&declaring.name, decl))
+                        {
+                            selection.exact(c, m)?;
+                        }
+                    }
                     if !objects::method_word_shape(&r.signature, 4, true) {
                         return Err(unsupported(
                             "interface selected call exceeds bounded exact int/reference/void ABI",
@@ -1794,7 +1910,26 @@ fn managed_program_from_index(
                     }
                 }
                 calls.insert(id);
-                if let Some(target) = meta.class(&r.class) {
+                let op = if w as u8 >= 0x74 {
+                    w as u8 - 6
+                } else {
+                    w as u8
+                };
+                let resolved = if let Some(index) = &source_family {
+                    index.resolve(owner, m, op, r)?
+                } else {
+                    None
+                };
+                if let Some(call) = resolved {
+                    use family_methods::SourceTarget;
+                    match call.target {
+                        SourceTarget::Body((c, m)) | SourceTarget::Lifecycle((c, m), _) => {
+                            selection.exact(c, m)?
+                        }
+                        SourceTarget::Host => {}
+                    }
+                    source_calls.insert((owner.to_owned(), op, id), call);
+                } else if let Some(target) = meta.class(&r.class) {
                     if target.is_interface() {
                         return Err(unsupported(
                             "interface declaration requires exact invoke-interface opcode",
@@ -1816,6 +1951,7 @@ fn managed_program_from_index(
                         // reference must name its actual static declaration
                         // before the owner can join the execution closure.
                         if lazy
+                            && !(selective_family && family.index(field_owner).is_some())
                             && !target.fields.iter().any(|f| {
                                 f.name == *field_name
                                     && f.descriptor == *field_type
@@ -1883,7 +2019,7 @@ fn managed_program_from_index(
     }
     let mut native_objects = BTreeMap::new();
     if allow_native_objects {
-        if !lazy || selected_native_objects.is_empty() || !activity_bases.is_empty() {
+        if !direct_lazy || selected_native_objects.is_empty() || !activity_bases.is_empty() {
             return Err(unsupported(
                 "instance JNI requires an actual selected direct Activity object binding",
             ));
@@ -2020,6 +2156,7 @@ fn managed_program_from_index(
         .collect::<Result<Vec<_>>>()?;
 
     let mut helpers = BTreeMap::new();
+    let mut family_lifecycles = BTreeMap::new();
     let mut object_methods = BTreeMap::new();
     let mut helper_access = BTreeMap::new();
     let mut class_initializers = BTreeMap::new();
@@ -2144,14 +2281,44 @@ fn managed_program_from_index(
             }
             continue;
         }
-        if owner == name
-            && [Some(ctor), Some(create), click, destroy]
+        if (owner == name
+            && [Some(ctor), click]
                 .into_iter()
                 .flatten()
-                .chain(lifecycle.iter().flatten().copied())
-                .any(|root| std::ptr::eq(m, root))
+                .any(|root| std::ptr::eq(m, root)))
+            || family_entries
+                .iter()
+                .flatten()
+                .any(|(c, root)| c.name == owner && std::ptr::eq(m, *root))
         {
             continue;
+        }
+        if selective_family && family.index(owner).is_some() {
+            if let Some(phase) = activity_lifecycle_phase(&m.name, &m.descriptor) {
+                if !family_methods::lifecycle_declaration(m) {
+                    return Err(unsupported(
+                        "unsupported exact selected family lifecycle body",
+                    ));
+                }
+                let id = refs
+                    .iter()
+                    .position(|r| {
+                        r.class == owner && r.name == m.name && r.signature == m.descriptor
+                    })
+                    .ok_or_else(|| {
+                        bad("selected family lifecycle method missing linked identity")
+                    })?;
+                family_lifecycles.insert(
+                    id,
+                    (phase, take_body(owner, m, if phase == 0 { 2 } else { 1 })?),
+                );
+                continue;
+            }
+            if m.is_static() && !family_methods::family_static_helper(m) {
+                return Err(unsupported(
+                    "selected family static helper requires exact bounded declaration",
+                ));
+            }
         }
         let instance = !m.is_static();
         let in_activity_family = family.index(owner).is_some();
@@ -2213,6 +2380,49 @@ fn managed_program_from_index(
             )
         })
         .collect::<BTreeMap<_, _>>();
+    let family_dispatch = if selective_family {
+        let mut out = ManagedFamilyDispatch::new();
+        for ((caller, op, id), call) in source_calls {
+            use family_methods::SourceTarget;
+            let target_id = |(c, m): (&DexClass, &DexMethod)| {
+                ref_ids
+                    .get(&reachability::key(&c.name, m))
+                    .copied()
+                    .ok_or_else(|| bad("selected family target missing linked identity"))
+            };
+            let target = match call.target {
+                SourceTarget::Host => ManagedFamilyTarget::Host,
+                SourceTarget::Body(d) => {
+                    let id = target_id(d)?;
+                    if !helpers.contains_key(&id) {
+                        return Err(bad("source-resolved family helper body not selected"));
+                    }
+                    ManagedFamilyTarget::Helper(id)
+                }
+                SourceTarget::Lifecycle(d, phase) => {
+                    let id = target_id(d)?;
+                    if !family_lifecycles.contains_key(&id) {
+                        return Err(bad("source-resolved family lifecycle body not selected"));
+                    }
+                    ManagedFamilyTarget::Lifecycle { method: id, phase }
+                }
+            };
+            let (declaring, access) = call
+                .declaring
+                .map_or((None, 0), |(c, m)| (Some(c.name.clone()), m.access));
+            out.entry(caller).or_default().insert(
+                (op, id),
+                ManagedFamilyCall {
+                    declaring,
+                    access,
+                    target,
+                },
+            );
+        }
+        Some(out)
+    } else {
+        None
+    };
     let mut interface_dispatch = BTreeMap::new();
     for id in interface_calls {
         let r = refs
@@ -2293,6 +2503,8 @@ fn managed_program_from_index(
         class: name.to_owned(),
         activity_bases,
         base_constructors,
+        family_dispatch,
+        family_lifecycles,
         helpers,
         helper_access,
         native_jint,
@@ -2302,13 +2514,18 @@ fn managed_program_from_index(
         strings,
         refs,
         constructor: take_body(name, ctor, 1)?,
-        on_create: take_body(name, create, 2)?,
-        on_destroy: destroy.map(|m| take_body(name, m, 1)).transpose()?,
+        on_create: family_entries[0]
+            .map(|(c, m)| take_body(&c.name, m, 2))
+            .transpose()?
+            .ok_or_else(|| bad("missing exact Activity create entry"))?,
+        on_destroy: family_entries[5]
+            .map(|(c, m)| take_body(&c.name, m, 1))
+            .transpose()?,
         on_click: click.map(|m| take_body(name, m, 2)).transpose()?,
         foreground: {
             let mut out = [None, None, None, None];
-            for (i, method) in lifecycle.into_iter().enumerate() {
-                out[i] = method.map(|m| take_body(name, m, 1)).transpose()?;
+            for (i, method) in family_entries[1..5].iter().copied().enumerate() {
+                out[i] = method.map(|(c, m)| take_body(&c.name, m, 1)).transpose()?;
             }
             out
         },
@@ -2385,6 +2602,23 @@ pub(crate) fn sparse_dex_report(parts: &[&[u8]], roots: &[String]) -> Result<Vec
                 break;
             };
             report.push(format!("dex_hierarchy layer={depth} class={:?} superclass={:?} declared_methods={} declared_fields={} interfaces={}",c.name,c.superclass,c.methods.len(),c.fields.len(),c.interfaces.len()));
+            report.push(format!("dex_family_source_declarations class={:?} methods={} static_methods={} instance_methods={} constructors={} initializers={} supported_callback_declarations={} source_only=true executable_selection=unverified",c.name,c.methods.len(),c.methods.iter().filter(|m|m.is_static()).count(),c.methods.iter().filter(|m|!m.is_static()).count(),c.methods.iter().filter(|m|m.name=="<init>").count(),c.methods.iter().filter(|m|m.name=="<clinit>").count(),c.methods.iter().filter(|m|activity_lifecycle_phase(&m.name,&m.descriptor).is_some()).count()));
+            for m in c
+                .methods
+                .iter()
+                .filter(|m| m.is_static() && m.access & 0x1000 != 0)
+                .take(8)
+            {
+                report.push(format!("dex_family_source_synthetic_static owner={:?} name={:?} descriptor={:?} access={:#x} has_body={} executable_selection=unverified",c.name,m.name,m.descriptor,m.access,m.code_offset!=0));
+            }
+            for m in c
+                .methods
+                .iter()
+                .filter(|m| family_methods::unmodeled_lifecycle(m))
+                .take(16)
+            {
+                report.push(format!("dex_family_unmodeled_lifecycle owner={:?} name={:?} descriptor={:?} access={:#x} execution=not_attempted",c.name,m.name,m.descriptor,m.access));
+            }
             for f in c.fields.iter().take(32) {
                 let storage = if f.access & STATIC != 0 {
                     if inherited_instance_kind(&f.descriptor).is_some() {

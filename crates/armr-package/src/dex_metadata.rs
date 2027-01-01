@@ -808,12 +808,13 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
 #[path = "dex_managed_image.rs"]
 mod managed_image;
 pub use managed_image::{
-    exact_owned_instance_native, managed_call_signature, managed_class_initializer_opcode,
-    managed_program_parts, managed_program_parts_with_native_jint, owned_instance_signature,
+    activity_lifecycle_phase, exact_owned_instance_native, managed_call_signature,
+    managed_class_initializer_opcode, managed_program_parts,
+    managed_program_parts_with_native_jint, owned_instance_signature,
     verify_managed_object_constructor, ManagedActivityBase, ManagedBody, ManagedCallSignature,
-    ManagedField, ManagedFieldKind, ManagedInterfaceTargets, ManagedObjectClass,
-    ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
-    ManagedProgram, ManagedRef, ManagedStaticSlot,
+    ManagedFamilyCall, ManagedFamilyDispatch, ManagedFamilyTarget, ManagedField, ManagedFieldKind,
+    ManagedInterfaceTargets, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
+    ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };
 
 pub(crate) use managed_image::sparse_dex_report;

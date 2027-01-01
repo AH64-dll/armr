@@ -13,6 +13,7 @@ mod arrays;
 #[cfg(test)]
 mod bench_helper_layout;
 mod control;
+mod family;
 mod fields;
 mod framework_text;
 mod interfaces;
@@ -412,6 +413,7 @@ struct Host {
     super_created: bool,
     super_destroyed: bool,
     super_foreground: bool,
+    family_lifecycle_started: std::collections::BTreeSet<(u8, usize)>,
     finish_requested: bool,
     steps: usize,
     logs: Vec<(String, String)>,
@@ -1164,8 +1166,12 @@ impl Host {
                     .map_err(|_| invalid("invalid Activity create transition"))?;
                 self.super_created = true;
             }
-            (Some(Destroy), [Activity]) if frame == Frame::Destroy => self.super_destroyed = true,
-            (Some(Foreground(level)), [Activity]) if frame == Frame::Foreground(level) => {
+            (Some(Destroy), [Activity]) if frame == Frame::Destroy && !self.super_destroyed => {
+                self.super_destroyed = true
+            }
+            (Some(Foreground(level)), [Activity])
+                if frame == Frame::Foreground(level) && !self.super_foreground =>
+            {
                 self.super_foreground = true;
             }
             (Some(IsFinishing), [Activity]) if self.constructed => {
@@ -1984,6 +1990,39 @@ impl Host {
                         self.invoke_native_object(program, code, call_op, id, &values[..count])?
                     } else if program.object_methods.contains_key(&id) {
                         self.invoke_object(program, code, call_op, id, &values[..count], depth)?
+                    } else if let Some(call) = family::admit(program, code, call_op, id, count)? {
+                        use armr_package::ManagedFamilyTarget;
+                        match call.target {
+                            ManagedFamilyTarget::Host => {
+                                self.invoke(call_op, target, &values[..count], program, frame)?
+                            }
+                            ManagedFamilyTarget::Helper(resolved) => self.invoke_exact_helper(
+                                program,
+                                resolved,
+                                &values[..count],
+                                depth,
+                            )?,
+                            ManagedFamilyTarget::Lifecycle { method, phase } => {
+                                let (_, body) =
+                                    program.family_lifecycles.get(&method).ok_or_else(|| {
+                                        invalid("missing source-selected lifecycle body")
+                                    })?;
+                                if family::frame_phase(frame) != Some(phase)
+                                    || values.first() != Some(&Value::Activity)
+                                    || (phase == 0 && values.get(1) != Some(&Value::NullBundle))
+                                    || !self.family_lifecycle_started.insert((phase, method))
+                                {
+                                    return Err(invalid("selected family lifecycle requires exact phase/receiver and once-only super call"));
+                                }
+                                self.method_internal(
+                                    program,
+                                    body,
+                                    frame,
+                                    &values[..count],
+                                    depth + 1,
+                                )?
+                            }
+                        }
                     } else if let Some(resolved) =
                         resolve_app_helper(program, &code.owner, call_op, id)?
                     {
@@ -2048,6 +2087,7 @@ pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
 fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Result<()> {
     objects::validate_metadata(p, allow_jint_provider)?;
     interfaces::validate(p, allow_jint_provider)?;
+    family::validate(p, allow_jint_provider)?;
     for (&id, (body, sig)) in &p.helpers {
         let r = p
             .refs
@@ -2122,6 +2162,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
         .chain(p.helpers.values().map(|(body, _)| body))
         .chain(p.object_methods.values().map(|m| &m.body))
         .chain(p.base_constructors.iter())
+        .chain(p.family_lifecycles.values().map(|(_, b)| b))
         .chain(p.class_initializers.values())
     {
         control::Layout::new(&body.insns)?.validate_tries(body)?;
@@ -2320,6 +2361,8 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     objects::admit_native_call(p, &body.owner, call_op, id, count)?;
                 } else if p.object_methods.contains_key(&id) {
                     objects::admit_call(p, &body.owner, call_op, id, count)?;
+                } else if family::admit(p, body, call_op, id, count)?.is_some() {
+                    // Complete source-resolved call witness validated above.
                 } else if let Some(resolved) = resolve_app_helper(p, &body.owner, call_op, id)? {
                     if count != p.helpers[&resolved].0.inputs {
                         return Err(invalid("helper argument count does not match declaration"));
@@ -2391,6 +2434,7 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
             + usize::from(p.on_click.is_some())
             + p.foreground.iter().flatten().count()
             + p.helpers.len()
+            + p.family_lifecycles.len()
             + p.object_methods.len()
             + p.base_constructors.len()
             + p.class_initializers.len(),
@@ -2556,6 +2600,7 @@ where
         super_created: false,
         super_destroyed: false,
         super_foreground: false,
+        family_lifecycle_started: Default::default(),
         finish_requested: false,
         steps: 0,
         logs: Vec::new(),
@@ -2812,6 +2857,8 @@ mod transparent_base_tests {
                 })
                 .into_iter()
                 .collect(),
+            family_dispatch: None,
+            family_lifecycles: Default::default(),
             base_constructors: base
                 .map(|class| {
                     let mut code = body(1, 1, 1, vec![0x1070, 8, 0, 0x000e]);
@@ -3081,6 +3128,7 @@ mod transparent_base_tests {
             super_created: false,
             super_destroyed: false,
             super_foreground: false,
+            family_lifecycle_started: Default::default(),
             finish_requested: false,
             steps: 0,
             logs: Vec::new(),

@@ -136,6 +136,8 @@ fn test_program() -> ManagedProgram {
         resources: None,
         activity_bases: vec![],
         base_constructors: vec![],
+        family_dispatch: None,
+        family_lifecycles: Default::default(),
         native_jint: Default::default(),
         native_jint_public: Default::default(),
         refs,

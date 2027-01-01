@@ -231,6 +231,7 @@ jobs:
           test -n "$d8" && test -f "$d8"
           python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/selective_activity_family_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/deep_activity_family_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/reachable_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/sparse_large_dex_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -470,6 +471,8 @@ jobs:
           python tests/migration/managed_primitive_multi_owner_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/inherited_activity_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/selective_activity_family_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/deep_activity_family_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

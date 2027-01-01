@@ -1,4 +1,4 @@
-//! Bounded executable selection for the managed-only direct Activity route.
+//! Bounded executable selection for the managed Activity route.
 //! All declarations still come from the same checked APK metadata. A work
 //! item is an exact owner/name/descriptor, never an inferred host alias.
 use super::*;
@@ -68,7 +68,7 @@ pub(super) fn modeled_virtual_collision(m: &DexMethod) -> bool {
 }
 
 pub(super) struct Selection<'a> {
-    /// Legacy family or mixed routes retain eager admission exactly.
+    /// Explicit mixed routes and legacy comparison retain eager admission.
     lazy: bool,
     root: &'a str,
     pub active: BTreeSet<&'a str>,
@@ -138,6 +138,10 @@ impl<'a> Selection<'a> {
             }
         }
         Ok(())
+    }
+    pub fn exact(&mut self, c: &'a DexClass, m: &'a DexMethod) -> Result<()> {
+        self.activate(c)?;
+        self.enqueue(c.name.as_str(), m)
     }
     pub fn pop(&mut self) -> Option<(&'a str, &'a DexMethod)> {
         self.pending.pop_front()
