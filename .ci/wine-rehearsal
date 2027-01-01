@@ -1,7 +1,8 @@
 {
-  "run": 53070942247,
-  "commit": "42b27c86ced112f372879a5549d0bbacefd7558e",
-  "sha256": "7c4ac496c56f6a6fe2553e82fa41afb176f9dc5f3dca942b0fa74170d6b686ff",
+  "run": 53081583938,
+  "commit": "1580fea76e2e56bec7b307a9cb121ec54c3dd962",
+  "sha256": "4e86e2d6c4f4901ad51f0013be84a724333e81a699f0f029a46ebdd695a2d3cc",
   "render_seconds": 120,
-  "gdi_present": "off"
+  "gdi_present": "default",
+  "callback_trace": "on"
 }
