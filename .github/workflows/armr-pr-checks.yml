@@ -308,7 +308,7 @@ jobs:
             $cache = Join-Path $env:RUNNER_TEMP 'armr-vcpkg-archives'
             New-Item -ItemType Directory -Path $cache -Force | Out-Null
             $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
-            ./xtask/windows_baseline.ps1 -Provision -PackageOutput "$env:RUNNER_TEMP/armr-windows-runtime.zip"
+            ./xtask/windows_baseline.ps1 -Provision -OwnedMixedActivity -PackageOutput "$env:RUNNER_TEMP/armr-windows-runtime.zip"
           } else {
             ./xtask/windows_baseline.ps1 -Provision
           }
@@ -337,7 +337,12 @@ jobs:
           key: armr-vcpkg-windows2022-x64-9eec002df1cd109f8f104cd966a763daf9751489-ports-r1
       - name: Exercise the Windows PowerShell import frontend against the installed CLI
         shell: powershell
-        run: ./windows/Test-ImportArmrGame.ps1
+        run: |
+          if ($env:GITHUB_REF -eq 'refs/heads/astra-rust-ei-ci-20261231') {
+            ./windows/Test-ImportArmrGame.ps1 -OwnedMixedActivity
+          } else {
+            ./windows/Test-ImportArmrGame.ps1
+          }
       - name: Exercise a source-built Android app on the Windows host
         if: github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         timeout-minutes: 6
@@ -348,6 +353,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python xtask/ci_owned_garden.py --build-dir "$dest/armr-windows-runtime"
           exit $LASTEXITCODE
+      - name: Exercise the automatically generated native route without an app profile
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        run: python xtask/ci_owned_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime" --generated-profile
+      - name: Exercise the installed mixed Activity route from the packaged Windows runtime
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'armr-windows-verified/armr-windows-runtime'
+          $env:ARMR_BUILD_DIR = $bundle
+          $env:ARMR_AUDIO_HOST_LIBRARY = Join-Path $bundle 'armr_audio_host.dll'
+          python tests/migration/auto_mixed_library.py --installed (Join-Path $bundle 'armr.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the tested Windows runtime
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -357,9 +375,6 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
-      - name: Exercise the automatically generated native route without an app profile
-        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
-        run: python xtask/ci_owned_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime" --generated-profile
       - name: Build and exercise the project's real ARM64 test game on Windows
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         # Reuse the published runner's installed Windows NDK. No downloaded

@@ -4,7 +4,8 @@ param(
     [string]$AngleRoot = $env:ISOMR_ANGLE_ROOT,
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$WebP103Source = $env:ISOMR_WEBP103_SOURCE,
-    [string]$RapidJson110Source = $env:ISOMR_RAPIDJSON110_SOURCE
+    [string]$RapidJson110Source = $env:ISOMR_RAPIDJSON110_SOURCE,
+    [switch]$OwnedMixedActivity
 )
 
 $ErrorActionPreference = "Stop"
@@ -428,7 +429,8 @@ if ((Select-String -LiteralPath @($builder, $jdkResolver, $source, $guestSession
 & $builder -CoreOnly -DynarmicSource $DynarmicSource -BoostInclude $BoostInclude `
     -AngleRoot $AngleRoot -JavaHome $jdk.Home `
     -WebP103Source $WebP103Source `
-    -RapidJson110Source $RapidJson110Source
+    -RapidJson110Source $RapidJson110Source `
+    -OwnedMixedActivity:$OwnedMixedActivity
 if ($LASTEXITCODE -ne 0) {
     throw "Native AArch64 build failed: $LASTEXITCODE"
 }

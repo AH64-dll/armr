@@ -27,7 +27,8 @@ jobs:
           import json, os, re
           from pathlib import Path
           marker = json.loads(Path(".ci/wine-rehearsal").read_text())
-          assert set(marker) == {"run", "commit", "sha256"}
+          assert set(marker) == {"run", "commit", "sha256", "render_seconds"}
+          assert type(marker["render_seconds"]) is int and 10 <= marker["render_seconds"] <= 120
           assert isinstance(marker["run"], int) and marker["run"] > 0
           assert re.fullmatch(r"[0-9a-f]{40}", marker["commit"])
           assert re.fullmatch(r"[0-9a-f]{64}", marker["sha256"])
@@ -50,10 +51,11 @@ jobs:
         env:
           TESTED_COMMIT: ${{ steps.artifact.outputs.commit }}
           ZIP_SHA256: ${{ steps.artifact.outputs.sha256 }}
+          RENDER_SECONDS: ${{ steps.artifact.outputs.render_seconds }}
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/tested-source" "$TESTED_COMMIT"
           xvfb-run -a -s '-screen 0 1920x1080x24' python3 xtask/wine_exact_artifact_ci.py \
             --source "$RUNNER_TEMP/tested-source" \
             --zip "$RUNNER_TEMP/windows-artifact/armr-windows-runtime.zip" \
-            --sha256 "$ZIP_SHA256"
+            --sha256 "$ZIP_SHA256" --render-seconds "$RENDER_SECONDS"

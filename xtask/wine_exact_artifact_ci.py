@@ -26,7 +26,10 @@ def main():
     p.add_argument("--source", type=Path, required=True)
     p.add_argument("--zip", type=Path, required=True)
     p.add_argument("--sha256", required=True)
+    p.add_argument("--render-seconds", type=int, required=True)
     args = p.parse_args()
+    if not 10 <= args.render_seconds <= 120:
+        p.error("software Wine render budget must be 10..120 seconds")
     source, archive = args.source.resolve(strict=True), args.zip.resolve(strict=True)
     if digest(archive) != args.sha256:
         raise SystemExit("Exact Windows ZIP digest mismatch")
@@ -103,10 +106,14 @@ def main():
         native = work / "native"
         call("native-auto-prepare", [cli, "prepare-native", "--trusted-local-apk", win(apk), win(native)])
         frame = native / "frame.bmp"
-        _, out = call("native-game", [cli, "run", "app", "--wait", "native-render-timeout=2"],
-                      home=native, timeout=120,
+        print(f"ARMR_WINE_RENDER_BUDGET={args.render_seconds}s (software backend, startup included)", flush=True)
+        _, out = call("native-game", [cli, "run", "app", "--wait",
+                                      f"native-render-timeout={args.render_seconds}"],
+                      home=native, timeout=args.render_seconds + 120,
                       extra={"ISOMR_PRESENT_CAPTURE_INDEX":"18", "ISOMR_PRESENT_CAPTURE_BMP":win(frame),
                              "ISOMR_ALLOW_SOFTWARE_GLES":"1", "WINEDEBUG":"+loaddll"})
+        if not frame.is_file():
+            raise SystemExit("Wine native frame 18 capture missing; no video pass")
         raw = frame.read_bytes()
         if len(raw) < 54 or raw[:2] != b"BM":
             raise SystemExit("Wine native capture missing")

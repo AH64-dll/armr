@@ -27,6 +27,9 @@ if(ARMR_WINDOWS_CROSS_HOST)
     return()
 endif()
 
+option(ISOMR_BUILD_OWNED_DYNARMIC_FFI
+    "Build the opt-in Rust-owned Dynarmic CPU bridge shared library" OFF)
+
 if((ISOMR_WEBP103_INCLUDE_DIR AND NOT ISOMR_WEBP103_LIBRARY) OR
    (ISOMR_WEBP103_LIBRARY AND NOT ISOMR_WEBP103_INCLUDE_DIR))
     message(FATAL_ERROR
@@ -162,6 +165,16 @@ add_subdirectory("${ISOMR_DYNARMIC_SOURCE}" dynarmic-build)
 add_executable(ArmrAarch64Smoke aarch64_smoke.cpp)
 target_compile_features(ArmrAarch64Smoke PRIVATE cxx_std_20)
 target_link_libraries(ArmrAarch64Smoke PRIVATE dynarmic)
+
+if(ISOMR_BUILD_OWNED_DYNARMIC_FFI)
+    # Reuse the already-created dynarmic target; do not add a second Dynarmic
+    # build through native/dynarmic-ffi/CMakeLists.txt.
+    add_library(armr_dynarmic_owned SHARED
+        ../../../native/dynarmic-ffi/owned.cpp)
+    target_compile_features(armr_dynarmic_owned PRIVATE cxx_std_20)
+    target_compile_definitions(armr_dynarmic_owned PRIVATE ARMR_BUILDING_OWNED)
+    target_link_libraries(armr_dynarmic_owned PRIVATE dynarmic)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/rust.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/windows-core-sources.cmake")

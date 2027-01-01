@@ -2,7 +2,11 @@
 
 Use the ZIP contents themselves for the subsequent hosted guest run. A strict
 file allowlist prevents runner data, games, credentials and test executables
-from entering the download. Microsoft Visual C++ x64 runtime is a prerequisite.
+from entering the download. The opt-in owned mixed route requires the
+PE-validated armr_dynarmic_owned.dll; its import library is not packaged.
+Microsoft Visual C++ x64 runtime is a prerequisite. Existing exact older
+ordinary packages are verified with the package_windows_ci.py from their own
+matching source snapshot.
 """
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
@@ -17,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "armr-windows-runtime"
 REQUIRED = (
     "armr.exe", "ArmrCtrEntryProbe.exe", "ArmrLauncher.exe",
-    "armr_audio_host.dll", "ArmrWebP103.dll", "libEGL.dll", "libGLESv2.dll",
-    "lua51.dll", "ogg.dll", "vorbis.dll", "vorbisfile.dll",
+    "armr_audio_host.dll", "armr_dynarmic_owned.dll", "ArmrWebP103.dll",
+    "libEGL.dll", "libGLESv2.dll", "lua51.dll", "ogg.dll", "vorbis.dll",
+    "vorbisfile.dll",
 )
 OPTIONAL = ("z.dll", "zlib1.dll", "imgui.dll")
 START = """ARMR Windows x64 development checkpoint
@@ -28,9 +33,15 @@ Visual C++ x64 redistributable. This is not an Android security sandbox.
 Use armr.exe --help and armr.exe inspect-routes YOUR.apk --imports for
 offline inspection. A narrow supported native-only route can be prepared:
   armr.exe prepare-native --trusted-local-apk YOUR.apk NEW_LIBRARY
+An explicitly trusted managed mixed APK can opt in with:
+  armr.exe prepare-managed --trusted-owned-mixed-apk YOUR.apk NEW_LIBRARY
 In a new Command Prompt, set ARMR_HOME to that new library's absolute path
 and ARMR_BUILD_DIR to this extracted directory's absolute path, then run:
   armr.exe run app --wait
+for the native-only route, or:
+  armr.exe run app --trusted-owned-mixed-apk
+for the managed mixed route. The managed mixed route uses the included
+armr_dynarmic_owned.dll. --trusted-owned-apk remains Java-only.
 Only execute a trusted APK. No APKs or credentials are included.
 The adjacent BUILD-COMMIT records the source. SHA256SUMS covers every file.
 Hosted runner tests do not verify every APK, physical inputs, real speakers,

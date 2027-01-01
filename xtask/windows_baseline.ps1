@@ -1,7 +1,7 @@
 # Windows/MSVC only. Fresh native dependency tree is created under TEMP; no game or account required.
 # Explicitly opting in may download a substantial compiler/dependency build. No publishing.
 [CmdletBinding()]
-param([switch]$Provision, [string]$AngleRoot=$env:ISOMR_ANGLE_ROOT, [string]$PackageOutput)
+param([switch]$Provision, [switch]$OwnedMixedActivity, [string]$AngleRoot=$env:ISOMR_ANGLE_ROOT, [string]$PackageOutput)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (-not $IsWindows -or [IntPtr]::Size -ne 8 -or $PSVersionTable.PSVersion.Major -lt 7) {
@@ -9,6 +9,7 @@ if (-not $IsWindows -or [IntPtr]::Size -ne 8 -or $PSVersionTable.PSVersion.Major
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $setup = @{}
+if ($OwnedMixedActivity) { $setup.OwnedMixedActivity = $true }
 function Fetch-Pin([string]$uri,[string]$rev,[string]$dst) {
     git init --quiet $dst
     git -C $dst fetch --quiet --depth=1 $uri $rev
@@ -54,7 +55,9 @@ Push-Location $root
 try {
     & ./windows/Build-ArmrAarch64.ps1 @setup
     $out = 'native-runtime/win/build/aarch64'
-    foreach ($name in @('ArmrLauncher.exe','ArmrCtrEntryProbe.exe','ArmrCandyEntryProbe.exe','ArmrNativeGlesSmoke.exe','ArmrChatHeadSmoke.exe')) {
+    $artifacts = @('ArmrLauncher.exe','ArmrCtrEntryProbe.exe','ArmrCandyEntryProbe.exe','ArmrNativeGlesSmoke.exe','ArmrChatHeadSmoke.exe')
+    if ($OwnedMixedActivity) { $artifacts += 'armr_dynarmic_owned.dll' }
+    foreach ($name in $artifacts) {
         $file = Join-Path $out $name
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Full native build omitted $name" }
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
@@ -65,6 +68,7 @@ try {
     Write-Host 'Zero-payload C++ core gate completed; separate physical display/input/audio and Rust parity are unverified.'
     if ($PackageOutput) {
         if (-not $Provision) { throw 'Checkpoint packaging requires the pinned dependency workspace.' }
+        if (-not $OwnedMixedActivity) { throw 'Checkpoint packaging requires -OwnedMixedActivity.' }
         & python xtask/package_windows_ci.py pack $out $PackageOutput $AngleRoot $setup.DynarmicSource $setup.WebP103Source
         if ($LASTEXITCODE -ne 0) { throw 'Windows checkpoint packaging failed.' }
     }

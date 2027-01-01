@@ -1,7 +1,7 @@
 #requires -Version 5.1
 # Only the repository's own synthetic APKs, a dedicated temp root and a copy
 # of the builder's CLI. Never reads or edits a developer's real game library.
-param([string]$BuildFolder = '')
+param([string]$BuildFolder = '', [switch]$OwnedMixedActivity)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not $BuildFolder) { $BuildFolder = Join-Path $repo 'native-runtime/win/build/aarch64' }
@@ -30,6 +30,13 @@ try {
     $cli = Join-Path $localBin 'armr.exe'
     Copy-Item -LiteralPath $originalCli -Destination $cli
     Copy-Item -LiteralPath "$originalCli.sha256" -Destination "$cli.sha256"
+    if ($OwnedMixedActivity) {
+        $bridge = Join-Path $BuildFolder 'armr_dynarmic_owned.dll'
+        if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) {
+            throw 'The opt-in mixed CLI requires its built Dynarmic bridge DLL.'
+        }
+        Copy-Item -LiteralPath $bridge -Destination (Join-Path $localBin 'armr_dynarmic_owned.dll')
+    }
     $receiptText = [IO.File]::ReadAllText("$cli.sha256")
     $profile = "name = Owned fixture`npayload_dir = apps/testgame/payload`ndata_dir = apps/testgame/data`nroot_lib = lib/arm64-v8a/libfixture.so`npackage_name = dev.armr.importfixture`n"
     [IO.File]::WriteAllText((Join-Path $copy 'games/testgame.profile'), $profile, [Text.Encoding]::ASCII)

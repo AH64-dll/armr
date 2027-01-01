@@ -6,7 +6,8 @@ param(
     [string]$WebP103Source = $env:ISOMR_WEBP103_SOURCE,
     [string]$RapidJson110Source = $env:ISOMR_RAPIDJSON110_SOURCE,
     [switch]$Clean,
-    [switch]$CoreOnly
+    [switch]$CoreOnly,
+    [switch]$OwnedMixedActivity
 )
 
 $ErrorActionPreference = "Stop"
@@ -262,6 +263,11 @@ $ctrExperimentalFlag = if ($CoreOnly) {
 } else {
     "-DISOMR_BUILD_EXPERIMENTAL_CTR=ON"
 }
+$ownedDynarmicFlag = if ($OwnedMixedActivity) {
+    "-DISOMR_BUILD_OWNED_DYNARMIC_FFI=ON"
+} else {
+    "-DISOMR_BUILD_OWNED_DYNARMIC_FFI=OFF"
+}
 $command = "call `"$vcvars64`" >NUL && " +
     "cmake -S `"$webp103`" -B `"$webpBuildDir`" -G Ninja " +
     "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF " +
@@ -274,6 +280,7 @@ $command = "call `"$vcvars64`" >NUL && " +
     "cmake -S `"$projectDir`" -B `"$buildDir`" -G Ninja " +
     "-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 " +
     "$ctrExperimentalFlag " +
+    "$ownedDynarmicFlag " +
     "-DISOMR_DYNARMIC_SOURCE=`"$dynarmic`" " +
     "-DISOMR_JAVA_HOME=`"$($jdk.Home)`" " +
     "-DISOMR_ANGLE_ROOT=`"$angle`" " +
@@ -347,21 +354,48 @@ if (-not $candyProbeProvenanceStatus.Current) {
         $candyProbeProvenanceStatus.Reason
 }
 
+if ($OwnedMixedActivity) {
+    foreach ($ownedFile in @($ownedDynarmicOutput, $ownedDynarmicLibrary)) {
+        if (-not (Test-Path -LiteralPath $ownedFile -PathType Leaf)) {
+            throw "Owned mixed native output is missing: $ownedFile"
+        }
+    }
+}
+
 # Two more Rust outputs next to the runtime: the sound library
 # (crates/armr-audio-host), which the runtime loads from its own folder, and
 # armr.exe (crates/armr-cli), which imports, runs and stops games.
 $audioHostOutput = Join-Path $buildDir "armr_audio_host.dll"
 $armrOutput = Join-Path $buildDir "armr.exe"
+$ownedDynarmicOutput = Join-Path $buildDir "armr_dynarmic_owned.dll"
+$ownedDynarmicLibrary = Join-Path $buildDir "armr_dynarmic_owned.lib"
 # rustup and Cargo read rust-toolchain.toml and .cargo\config.toml from the
 # current directory, so build from the repository root. The explicit target
 # directory overrides CARGO_TARGET_DIR, which would leave stale files here.
-Push-Location -LiteralPath $repoRoot
+$armrCliFeatures = "armr-cli/import-apk"
+if ($OwnedMixedActivity) {
+    $armrCliFeatures += ",armr-cli/owned-mixed-activity"
+}
+$previousEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
-    & cargo.exe build --locked --release -p armr-audio-host -p armr-cli --features armr-cli/import-apk `
-        --target-dir (Join-Path $repoRoot "target")
-    $cargoExitCode = $LASTEXITCODE
+    if ($OwnedMixedActivity) {
+        $linkFlags = "-L" + [char]0x1f + "native=" + $buildDir
+        $env:CARGO_ENCODED_RUSTFLAGS = if ([string]::IsNullOrEmpty($previousEncodedRustFlags)) {
+            $linkFlags
+        } else {
+            $previousEncodedRustFlags + [char]0x1f + $linkFlags
+        }
+    }
+    Push-Location -LiteralPath $repoRoot
+    try {
+        & cargo.exe build --locked --release -p armr-audio-host -p armr-cli --features $armrCliFeatures `
+            --target-dir (Join-Path $repoRoot "target")
+        $cargoExitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
 } finally {
-    Pop-Location
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousEncodedRustFlags
 }
 if ($cargoExitCode -ne 0) {
     throw "Rust audio host and armr build failed with exit code $cargoExitCode."
@@ -392,6 +426,8 @@ $armrDigest = (Get-FileHash -LiteralPath $armrOutput -Algorithm SHA256).Hash.ToL
     ThreadOutput = $threadOutput
     GuestJniDesktopOutput = $desktopJniOutput
     NativeGlesOutput = $nativeGlesOutput
+    OwnedDynarmicOutput = $ownedDynarmicOutput
+    OwnedDynarmicLibrary = $ownedDynarmicLibrary
     VorbisRuntimeOutputs = $vorbisRuntimeOutputs -join ";"
     ProbeClassPath = $probeClasses
     Jvm = $jdk.Jvm
