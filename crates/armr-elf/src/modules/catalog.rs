@@ -74,8 +74,7 @@ pub struct CatalogImage {
     pub finalizers: Vec<u64>,
 }
 impl ModuleSet<'_> {
-    /// Exact export of the original root, an explicit authorized dependency
-    /// graph and no assumptions about which 4GiB slot owns a callback.
+    /// Exact export of the original single root.
     pub fn catalog_image(
         &self,
         root_export: &[u8],
@@ -87,6 +86,34 @@ impl ModuleSet<'_> {
             .metadata
             .export(root_export)
             .ok_or(CatalogError::Entry)?;
+        self.catalog_image_at(entry, bytes, regions)
+    }
+    /// Exact named admitted image export. Multi-root caller proves selected
+    /// roots and entry ownership separately; no cross-module symbol lookup.
+    pub fn catalog_image_for(
+        &self,
+        root: &str,
+        root_export: &[u8],
+        bytes: usize,
+        regions: usize,
+    ) -> Result<CatalogImage, CatalogError> {
+        let module = self
+            .modules()
+            .iter()
+            .find(|m| m.name == root)
+            .ok_or(CatalogError::Entry)?;
+        let entry = module
+            .metadata
+            .export(root_export)
+            .ok_or(CatalogError::Entry)?;
+        self.catalog_image_at(entry, bytes, regions)
+    }
+    fn catalog_image_at(
+        &self,
+        entry: u64,
+        bytes: usize,
+        regions: usize,
+    ) -> Result<CatalogImage, CatalogError> {
         let memory = self
             .address_space(bytes, regions)
             .map_err(CatalogError::Map)?;

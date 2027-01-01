@@ -267,6 +267,7 @@ fn prepare_mixed(apk: &Path, dest: &Path) -> Result<()> {
             || staged.extra_dex != original.extra_dex
             || staged.elf != original.elf
             || staged.dependencies != original.dependencies
+            || staged.binding_roots != original.binding_roots
         {
             return Err("Staged mixed Activity identity/layout changed; no code was run".into());
         }

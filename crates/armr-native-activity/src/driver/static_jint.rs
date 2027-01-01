@@ -7,7 +7,8 @@ use crate::owned_assets::NoMedia;
 use armr_package::{
     owned_static_jint_export_addresses, owned_static_jint_graph_export_addresses,
     owned_static_primitive_catalog_export_addresses,
-    owned_static_primitive_catalog_graph_export_addresses, parse_dex_metadata,
+    owned_static_primitive_catalog_graph_export_addresses,
+    owned_static_primitive_multi_graph_export_addresses, parse_dex_metadata,
     static_primitive_signature, DexClass, DexMetadata, OwnedStaticJintExportError,
     StaticPrimitiveSignature, StaticPrimitiveType, StaticPrimitiveValue,
     OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
@@ -253,6 +254,27 @@ fn export_error(error: OwnedStaticJintExportError) -> Fault {
     }
 }
 
+fn prepare_primitive_metadata(
+    parts: &[&[u8]],
+    root_elf: &[u8],
+    methods: &[(String, String, String)],
+) -> Result<(DexMetadata, Vec<StaticPrimitiveSignature>), Fault> {
+    let signatures = validate_primitive_owner_request_parts(parts, root_elf, methods)?;
+    let mut metadata = parse_dex_metadata(parts[0]).map_err(|_| Fault::Input)?;
+    for part in &parts[1..] {
+        let parsed = parse_dex_metadata(part).map_err(|_| Fault::Input)?;
+        metadata.merge(parsed).map_err(|_| Fault::Input)?;
+    }
+    if parts.len() > 1 {
+        metadata.validate_hierarchy().map_err(|_| Fault::Input)?;
+    }
+    bounded_metadata(&metadata)?;
+    for (owner, name, descriptor) in methods {
+        let _ = primitive_native_class(&metadata, owner, name, descriptor)?;
+    }
+    Ok((metadata, signatures))
+}
+
 fn matching_primitive_owner_exports(
     root: &str,
     catalog: &BTreeMap<&str, &[u8]>,
@@ -493,21 +515,67 @@ impl OwnedStaticJint {
     ) -> Result<Self, Fault> {
         validate_catalog(catalog)?;
         let root_elf = catalog.get(root).copied().ok_or(Fault::Dependency)?;
-        let signatures = validate_primitive_owner_request_parts(parts, root_elf, methods)?;
-        let mut metadata = parse_dex_metadata(parts[0]).map_err(|_| Fault::Input)?;
-        for part in &parts[1..] {
-            let parsed = parse_dex_metadata(part).map_err(|_| Fault::Input)?;
-            metadata.merge(parsed).map_err(|_| Fault::Input)?;
-        }
-        if parts.len() > 1 {
-            metadata.validate_hierarchy().map_err(|_| Fault::Input)?;
-        }
-        bounded_metadata(&metadata)?;
-        for (owner, name, descriptor) in methods {
-            let _ = primitive_native_class(&metadata, owner, name, descriptor)?;
-        }
+        let (metadata, signatures) = prepare_primitive_metadata(parts, root_elf, methods)?;
         let exports = matching_primitive_owner_exports(root, catalog, methods)?;
         let driver = map_admitted_exports(root, catalog, &exports)?;
+        Self::from_primitive_entries(driver, metadata, methods, signatures, exports)
+    }
+
+    /// Exact two-root static primitive graph. Metadata is checked first;
+    /// every root address is checked against the actual mapped image.
+    pub fn open_primitive_owner_multi_catalog_parts(
+        parts: &[&[u8]],
+        roots: &[&str],
+        catalog: &BTreeMap<&str, &[u8]>,
+        methods: &[(String, String, String)],
+        method_roots: &[String],
+    ) -> Result<Self, Fault> {
+        validate_catalog(catalog)?;
+        if roots.len() != 2 || method_roots.len() != methods.len() {
+            return Err(Fault::Input);
+        }
+        let root_elf = catalog.get(roots[0]).copied().ok_or(Fault::Dependency)?;
+        let (metadata, signatures) = prepare_primitive_metadata(parts, root_elf, methods)?;
+        let exports = owned_static_primitive_multi_graph_export_addresses(
+            roots,
+            catalog,
+            methods,
+            method_roots,
+        )
+        .map_err(export_error)?;
+        if exports.len() != methods.len() {
+            return Err(Fault::MissingEntry);
+        }
+        let first = exports.first().ok_or(Fault::MissingEntry)?;
+        let entry_root = method_roots.first().ok_or(Fault::MissingEntry)?;
+        let expected = method_roots
+            .iter()
+            .zip(&exports)
+            .map(|(root, (symbol, pc))| (root.as_str(), symbol.as_slice(), *pc))
+            .collect::<Vec<_>>();
+        let driver = Driver::load_static_jint_roots(
+            roots, catalog, entry_root, &first.0, &expected, NoMedia,
+        )?;
+        if driver.entry != first.1 {
+            return Err(Fault::MissingEntry);
+        }
+        Self::from_primitive_entries(driver, metadata, methods, signatures, exports)
+    }
+    fn from_primitive_entries(
+        driver: Driver<NoMedia>,
+        metadata: DexMetadata,
+        methods: &[(String, String, String)],
+        signatures: Vec<StaticPrimitiveSignature>,
+        exports: Vec<(Vec<u8>, u64)>,
+    ) -> Result<Self, Fault> {
+        if methods.len() != signatures.len()
+            || methods.len() != exports.len()
+            || exports
+                .iter()
+                .any(|(_, pc)| !driver.code.accepts(driver.cpu.memory(), *pc))
+        {
+            return Err(Fault::MissingEntry);
+        }
         let mut primitive_methods = Vec::with_capacity(methods.len());
         for (((owner, name, descriptor), signature), (_, entry)) in
             methods.iter().cloned().zip(signatures).zip(exports)

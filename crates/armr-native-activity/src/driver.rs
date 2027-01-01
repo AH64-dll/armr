@@ -179,6 +179,11 @@ pub struct Driver<M: Media> {
     on_unload: Option<u64>,
     last_fault: Option<Fault>,
 }
+// Only the new strict static JNI route supplies this admission plan.
+struct MultiRootLoad<'a> {
+    roots: &'a [&'a str],
+    expected_exports: &'a [(&'a str, &'a [u8], u64)],
+}
 impl<M: Media> Driver<M> {
     pub fn load(elf: &[u8], export: &[u8], media: M) -> Result<Self, Fault> {
         Self::load_catalog(
@@ -196,7 +201,7 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         media: M,
     ) -> Result<Self, Fault> {
-        Self::build(root, catalog, export, media, false, true)
+        Self::build(root, catalog, export, media, false, true, None)
     }
     /// Strict static JNI graph: exactly the admitted catalog, no external
     /// host-symbol relocation or initialization hooks. Existing guest JNI ABI
@@ -207,7 +212,40 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         media: M,
     ) -> Result<Self, Fault> {
-        Self::build(root, catalog, export, media, false, false)
+        Self::build(root, catalog, export, media, false, false, None)
+    }
+    /// Bounded independent static JNI graph mapped exactly once. Check each
+    /// expected symbol/address in its actual mapped module, not arbitrary code.
+    #[cfg(feature = "owned-jni-probe")]
+    fn load_static_jint_roots(
+        roots: &[&str],
+        catalog: &BTreeMap<&str, &[u8]>,
+        entry_root: &str,
+        export: &[u8],
+        expected_exports: &[(&str, &[u8], u64)],
+        media: M,
+    ) -> Result<Self, Fault> {
+        if roots.len() != 2
+            || expected_exports.is_empty()
+            || !roots.contains(&entry_root)
+            || expected_exports
+                .iter()
+                .any(|(owner, _, _)| !roots.contains(owner))
+        {
+            return Err(Fault::Input);
+        }
+        Self::build(
+            entry_root,
+            catalog,
+            export,
+            media,
+            false,
+            false,
+            Some(MultiRootLoad {
+                roots,
+                expected_exports,
+            }),
+        )
     }
     /// Opt-in owned-fixture namespace: startup graph and later dlopen both
     /// select only caller-supplied in-memory DSOs, never host paths or native libraries.
@@ -218,7 +256,7 @@ impl<M: Media> Driver<M> {
         export: &[u8],
         media: M,
     ) -> Result<Self, Fault> {
-        Self::build(root, catalog, export, media, true, true)
+        Self::build(root, catalog, export, media, true, true, None)
     }
     fn build(
         root: &str,
@@ -227,6 +265,7 @@ impl<M: Media> Driver<M> {
         mut media: M,
         dynamic: bool,
         allow_host_imports: bool,
+        multi: Option<MultiRootLoad<'_>>,
     ) -> Result<Self, Fault> {
         let total = catalog
             .values()
@@ -265,12 +304,16 @@ impl<M: Media> Driver<M> {
             let (p, t) = namespace::Pending::stage(root, catalog, &imports, &mut m)?;
             (m, t, None, 0, vec![], vec![], None, None, Some(p))
         } else {
-            let set = PreparedModules::prepare(root, catalog, BASE, &BTreeSet::new()).map_err(
-                |e| match e {
-                    ModuleError::Missing(_) => Fault::Dependency,
-                    _ => Fault::InvalidElf,
-                },
-            )?;
+            let set = match multi.as_ref() {
+                Some(plan) => {
+                    PreparedModules::prepare_roots(plan.roots, catalog, BASE, &BTreeSet::new())
+                }
+                None => PreparedModules::prepare(root, catalog, BASE, &BTreeSet::new()),
+            }
+            .map_err(|e| match e {
+                ModuleError::Missing(_) => Fault::Dependency,
+                _ => Fault::InvalidElf,
+            })?;
             let mut unknown = None;
             let (modules, static_tls) = set
                 .link_static_tls(|name| {
@@ -298,15 +341,38 @@ impl<M: Media> Driver<M> {
                     return Err(Fault::UnexpectedInitializer);
                 }
             }
+            if let Some(plan) = multi.as_ref() {
+                for &(owner, symbol, pc) in plan.expected_exports {
+                    let actual = modules
+                        .modules()
+                        .iter()
+                        .find(|module| module.name == owner)
+                        .and_then(|module| module.metadata.export(symbol));
+                    if actual != Some(pc) {
+                        return Err(Fault::MissingEntry);
+                    }
+                }
+            }
+            let image = if multi.is_some() {
+                modules.catalog_image_for(root, export, 16 * 1024 * 1024, 256)
+            } else {
+                modules.catalog_image(export, 16 * 1024 * 1024, 256)
+            }
+            .map_err(|_| Fault::MissingEntry)?;
+            if multi.as_ref().is_some_and(|plan| {
+                plan.expected_exports
+                    .iter()
+                    .any(|&(_, _, pc)| !image.code.accepts(&image.memory, pc))
+            }) {
+                return Err(Fault::MissingEntry);
+            }
             let CatalogImage {
                 memory: m,
                 code,
                 entry,
                 initializers,
                 finalizers,
-            } = modules
-                .catalog_image(export, 16 * 1024 * 1024, 256)
-                .map_err(|_| Fault::MissingEntry)?;
+            } = image;
 
             let load = modules.root().metadata.export(b"JNI_OnLoad");
             let unload = modules.root().metadata.export(b"JNI_OnUnload");

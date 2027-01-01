@@ -232,6 +232,198 @@ pub fn owned_static_primitive_catalog_graph_export_addresses(
     )
 }
 
+/// Validate the existing bounded exact canonical native APK catalog without
+/// admitting any system/host library lookup or changing size/count limits.
+fn validate_multi_catalog(
+    catalog: &BTreeMap<&str, &[u8]>,
+) -> std::result::Result<(), OwnedStaticJintExportError> {
+    if !(2..=OWNED_STATIC_JINT_MAX_LIBRARIES).contains(&catalog.len()) {
+        return Err(OwnedStaticJintExportError::InvalidName);
+    }
+    let mut folded = BTreeSet::new();
+    for name in catalog.keys() {
+        if managed_library_parts(&format!("lib/arm64-v8a/{name}")).is_none()
+            || !folded.insert(name.to_ascii_lowercase())
+        {
+            return Err(OwnedStaticJintExportError::InvalidName);
+        }
+    }
+    let total = catalog
+        .values()
+        .try_fold(0usize, |sum, bytes| sum.checked_add(bytes.len()))
+        .ok_or(OwnedStaticJintExportError::InvalidName)?;
+    if total > 8 * 1024 * 1024 {
+        return Err(OwnedStaticJintExportError::InvalidName);
+    }
+    Ok(())
+}
+
+/// Partition actual exact JNI declarations over exactly two independent root
+/// candidates. Call only after the old complete single-root path finds none.
+/// Every method belongs to one physical catalog image; dependency-only and
+/// cross-image ambiguous bindings are refused during graph admission.
+pub(crate) fn discover_owned_static_primitive_roots(
+    catalog: &BTreeMap<&str, &[u8]>,
+    methods: &[(String, String, String)],
+) -> std::result::Result<(Vec<String>, Vec<String>), OwnedStaticJintExportError> {
+    validate_multi_catalog(catalog)?;
+    let candidates = owned_static_primitive_export_candidates(methods)?;
+    let mut bindings = vec![None::<String>; methods.len()];
+    for (&module_name, &bytes) in catalog {
+        let plan = armr_elf::LoadPlan::parse(bytes, OWNED_STATIC_JINT_BASE)
+            .map_err(|_| OwnedStaticJintExportError::Header)?;
+        let dynamic = plan
+            .dynamic()
+            .map_err(|_| OwnedStaticJintExportError::Header)?;
+        for (index, (short, long)) in candidates.iter().enumerate() {
+            // Preserve JNI's established short-before-long lookup in one
+            // image. Either spelling in another image is ambiguous.
+            if let Some(pc) = dynamic
+                .export(short.as_bytes())
+                .or_else(|| dynamic.export(long.as_bytes()))
+            {
+                if pc & 3 != 0 || plan.read(pc, &mut [0; 4], armr_elf::EXECUTE).is_err() {
+                    return Err(OwnedStaticJintExportError::Header);
+                }
+                if bindings[index].replace(module_name.to_owned()).is_some() {
+                    return Err(OwnedStaticJintExportError::InvalidName);
+                }
+            }
+        }
+    }
+    let method_roots = bindings
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(OwnedStaticJintExportError::MissingEntry)?;
+    let roots = method_roots
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if roots.len() != 2 {
+        return Err(OwnedStaticJintExportError::MissingEntry);
+    }
+    Ok((roots, method_roots))
+}
+
+/// Admit exactly two independent hook-free roots with one scoped dependency
+/// graph. Return each exact native entry in declaration order, tied to its
+/// explicitly bound root, not to any similarly named DLL or ELF symbol.
+pub fn owned_static_primitive_multi_graph_export_addresses(
+    roots: &[&str],
+    catalog: &BTreeMap<&str, &[u8]>,
+    methods: &[(String, String, String)],
+    method_roots: &[String],
+) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    validate_multi_catalog(catalog)?;
+    let candidates = owned_static_primitive_export_candidates(methods)?;
+    if roots.len() != 2
+        || roots[0] >= roots[1]
+        || method_roots.len() != methods.len()
+        || method_roots.iter().any(|r| !roots.contains(&r.as_str()))
+        || roots
+            .iter()
+            .any(|root| !method_roots.iter().any(|r| r == root))
+    {
+        return Err(OwnedStaticJintExportError::InvalidName);
+    }
+    let prepared = armr_elf::modules::PreparedModules::prepare_roots(
+        roots,
+        catalog,
+        OWNED_STATIC_JINT_BASE,
+        &BTreeSet::new(),
+    )
+    .map_err(owned_static_jint_prepare_error)?;
+    if !prepared.host_dependencies().is_empty() {
+        return Err(OwnedStaticJintExportError::Dependency);
+    }
+    let (modules, _tls) = prepared
+        .link_static_tls(|_| None)
+        .map_err(owned_static_jint_link_error)?;
+    if modules.modules().len() != catalog.len() {
+        return Err(OwnedStaticJintExportError::Dependency);
+    }
+    if modules.initializers().next().is_some() || modules.finalizers().next().is_some() {
+        return Err(OwnedStaticJintExportError::Hook);
+    }
+    for module in modules.modules() {
+        if module.metadata.export(b"JNI_OnLoad").is_some()
+            || module.metadata.export(b"JNI_OnUnload").is_some()
+        {
+            return Err(OwnedStaticJintExportError::Hook);
+        }
+        if owned_static_jint_plan_has_wx(module.metadata.load_plan()) {
+            return Err(OwnedStaticJintExportError::Header);
+        }
+    }
+    let mut exports = Vec::with_capacity(methods.len());
+    for ((short, long), bound_root) in candidates.iter().zip(method_roots) {
+        let mut found = None;
+        for module in modules.modules() {
+            let selected = [short, long].into_iter().find_map(|symbol| {
+                module
+                    .metadata
+                    .export(symbol.as_bytes())
+                    .map(|pc| (symbol, pc))
+            });
+            if let Some((symbol, pc)) = selected {
+                if pc & 3 != 0
+                    || module
+                        .metadata
+                        .load_plan()
+                        .read(pc, &mut [0; 4], armr_elf::EXECUTE)
+                        .is_err()
+                {
+                    return Err(OwnedStaticJintExportError::Header);
+                }
+                if found
+                    .replace((module.name, symbol.as_bytes().to_vec(), pc))
+                    .is_some()
+                {
+                    return Err(OwnedStaticJintExportError::InvalidName);
+                }
+            }
+        }
+        let (actual_root, symbol, pc) = found.ok_or(OwnedStaticJintExportError::MissingEntry)?;
+        if actual_root != bound_root.as_str() {
+            return Err(OwnedStaticJintExportError::MissingEntry);
+        }
+        exports.push((symbol, pc));
+    }
+    Ok(exports)
+}
+
+fn owned_static_primitive_export_candidates(
+    methods: &[(String, String, String)],
+) -> std::result::Result<Vec<(String, String)>, OwnedStaticJintExportError> {
+    validate_owned_static_primitive_methods(methods)?;
+    let mut candidates = Vec::with_capacity(methods.len());
+    let mut candidate_names = BTreeSet::new();
+    let mut namespace_owners = BTreeMap::<String, String>::new();
+    for (owner, method, descriptor) in methods {
+        let names = export_names(owner, method.as_str(), descriptor, true)
+            .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
+        let namespace = export_names(owner, "m", OWNED_STATIC_JINT_DESCRIPTOR, true)
+            .map_err(|_| OwnedStaticJintExportError::InvalidName)?
+            .short;
+        if let Some(existing) = namespace_owners.get(&namespace) {
+            if existing.as_str() != owner.as_str() {
+                return Err(OwnedStaticJintExportError::InvalidName);
+            }
+        } else {
+            namespace_owners.insert(namespace, owner.to_owned());
+        }
+        if !candidate_names.insert(names.short.clone())
+            || !candidate_names.insert(names.long.clone())
+        {
+            return Err(OwnedStaticJintExportError::InvalidName);
+        }
+        candidates.push((names.short, names.long));
+    }
+    Ok(candidates)
+}
+
 fn owned_static_primitive_graph_export_addresses_impl(
     root: &str,
     catalog: &BTreeMap<&str, &[u8]>,
@@ -283,33 +475,10 @@ fn owned_static_primitive_root_exports(
     mut export: impl FnMut(&[u8]) -> Option<u64>,
     methods: &[(String, String, String)],
 ) -> std::result::Result<Vec<(Vec<u8>, u64)>, OwnedStaticJintExportError> {
+    let candidates = owned_static_primitive_export_candidates(methods)?;
     let mut exports = Vec::with_capacity(methods.len());
-    let mut candidate_names = BTreeSet::new();
-    let mut namespace_owners = BTreeMap::<String, String>::new();
-    for (owner, method, descriptor) in methods {
-        if static_primitive_signature(descriptor).is_none()
-            || owned_static_primitive_reserved_owner(owner)
-        {
-            return Err(OwnedStaticJintExportError::InvalidName);
-        }
-        let names = export_names(owner, method.as_str(), descriptor, true)
-            .map_err(|_| OwnedStaticJintExportError::InvalidName)?;
-        let namespace = export_names(owner, "m", OWNED_STATIC_JINT_DESCRIPTOR, true)
-            .map_err(|_| OwnedStaticJintExportError::InvalidName)?
-            .short;
-        if let Some(existing) = namespace_owners.get(&namespace) {
-            if existing.as_str() != owner.as_str() {
-                return Err(OwnedStaticJintExportError::InvalidName);
-            }
-        } else {
-            namespace_owners.insert(namespace, owner.to_owned());
-        }
-        if !candidate_names.insert(names.short.clone())
-            || !candidate_names.insert(names.long.clone())
-        {
-            return Err(OwnedStaticJintExportError::InvalidName);
-        }
-        let (candidate, address) = [names.short, names.long]
+    for (short, long) in candidates {
+        let (candidate, address) = [short, long]
             .into_iter()
             .find_map(|name| export(name.as_bytes()).map(|address| (name, address)))
             .ok_or(OwnedStaticJintExportError::MissingEntry)?;
@@ -402,6 +571,9 @@ pub struct OwnedMixedActivity {
     pub elf: Vec<u8>,
     pub logical_name: String,
     pub dependencies: BTreeMap<String, Vec<u8>>,
+    /// Exact logical root for each program.native_jint declaration in its
+    /// deterministic linked-ID order. Single-root routes repeat their root.
+    pub binding_roots: Vec<String>,
 }
 
 struct OwnedNativePayload {
@@ -410,6 +582,7 @@ struct OwnedNativePayload {
     elf: Vec<u8>,
     logical_name: String,
     dependencies: BTreeMap<String, Vec<u8>>,
+    binding_roots: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -504,6 +677,7 @@ fn finish_mixed_activity(
         elf: payload.elf,
         logical_name: payload.logical_name,
         dependencies: payload.dependencies,
+        binding_roots: payload.binding_roots,
     })
 }
 
@@ -520,7 +694,8 @@ pub fn owned_mixed_activity_for_package(
     finish_mixed_activity(program, payload)
 }
 
-/// Discover one exact JNI root and its bounded canonical ARM64 graph from
+/// Discover one complete exact JNI root or a narrow unique two-root partition
+/// and its bounded canonical ARM64 graph from
 /// the same opened APK handle. Ambiguous roots or anomalous paths are rejected.
 pub fn owned_mixed_activity_auto_for_package(
     path: &Path,
@@ -852,7 +1027,9 @@ fn owned_managed_activity_common(
             .next()
             .ok_or_else(|| fail("mixed managed APK needs at least one root DEX"))?;
         let extra_dex: Vec<Vec<u8>> = parts.collect();
-        let (elf, logical_name, dependencies) = if let Some(target) = library_member.as_deref() {
+        let (elf, logical_name, binding_roots, dependencies) = if let Some(target) =
+            library_member.as_deref()
+        {
             let elf = read(target)?;
             let _exports = owned_static_primitive_catalog_export_addresses(&elf, &methods)
                 .map_err(|error| {
@@ -882,7 +1059,8 @@ fn owned_managed_activity_common(
                 .and_then(|name| name.strip_suffix(".so"))
                 .ok_or_else(|| fail("managed mixed APK library member is not canonical"))?
                 .to_owned();
-            (elf, logical_name, BTreeMap::new())
+            let binding_roots = vec![logical_name.clone(); methods.len()];
+            (elf, logical_name, binding_roots, BTreeMap::new())
         } else {
             let libraries = auto_libraries
                 .as_deref()
@@ -905,7 +1083,7 @@ fn owned_managed_activity_common(
             }
             // Find one unambiguous root by its complete exact JNI export list.
             // Only that candidate receives the full dependency/relocation pass.
-            let root = {
+            let (root, method_roots) = {
                 let catalog = bytes_by_basename
                     .iter()
                     .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
@@ -935,10 +1113,8 @@ fn owned_managed_activity_common(
                         }
                     }
                 }
-                let root = selected.ok_or_else(|| {
-                    fail("managed mixed APK has no root library with all exact static JNI exports")
-                })?;
-                owned_static_primitive_catalog_graph_export_addresses(
+                if let Some(root) = selected {
+                    owned_static_primitive_catalog_graph_export_addresses(
                     root,
                     &catalog,
                     &methods,
@@ -951,17 +1127,70 @@ fn owned_managed_activity_common(
                         OwnedStaticJintExportError::InvalidName => "managed ARM64 ELF dependency graph or JNI export name is invalid",
                         OwnedStaticJintExportError::MissingEntry => "managed ARM64 ELF root has no exact static JNI export",
                     }))?;
-                root.to_owned()
+                    let root = root.to_owned();
+                    let method_roots = vec![root.clone(); methods.len()];
+                    (root, method_roots)
+                } else {
+                    let (roots,method_roots)=discover_owned_static_primitive_roots(&catalog,&methods)
+                        .map_err(|error| fail(match error {
+                            OwnedStaticJintExportError::Header => "managed ARM64 ELF multi-root discovery header, dynamic table or export address is invalid",
+                            OwnedStaticJintExportError::Dependency => "managed ARM64 ELF multi-root discovery has missing, cyclic, unreachable or external libraries",
+                            OwnedStaticJintExportError::Import => "managed ARM64 ELF multi-root discovery has unresolved imports or relocations",
+                            OwnedStaticJintExportError::Hook => "managed ARM64 ELF multi-root discovery has unsupported hooks or initializers",
+                            OwnedStaticJintExportError::InvalidName => "managed ARM64 ELF multi-root discovery JNI export name is invalid or ambiguous",
+                            OwnedStaticJintExportError::MissingEntry => "managed mixed APK has no root library with all exact static JNI exports and no exact two-root JNI partition",
+                        }))?;
+                    let root_refs = roots.iter().map(String::as_str).collect::<Vec<_>>();
+                    owned_static_primitive_multi_graph_export_addresses(
+                        &root_refs,&catalog,&methods,&method_roots
+                    ).map_err(|error| fail(match error {
+                        OwnedStaticJintExportError::Header => "managed ARM64 ELF multi-root graph header, dynamic table or export address is invalid",
+                        OwnedStaticJintExportError::Dependency => "managed ARM64 ELF multi-root graph has missing, cyclic, unreachable, dependent roots or external libraries",
+                        OwnedStaticJintExportError::Import => "managed ARM64 ELF multi-root graph has unresolved imports or relocations",
+                        OwnedStaticJintExportError::Hook => "managed ARM64 ELF multi-root graph has unsupported hooks or initializers",
+                        OwnedStaticJintExportError::InvalidName => "managed ARM64 ELF multi-root graph or JNI export name is invalid or ambiguous",
+                        OwnedStaticJintExportError::MissingEntry => "managed ARM64 ELF multi-root graph is missing an exact static JNI export",
+                    }))?;
+                    // Select the primary logical name, not caller load order.
+                    let mut logical_roots = roots
+                        .iter()
+                        .map(|root| {
+                            let logical = root
+                                .strip_prefix("lib")
+                                .and_then(|name| name.strip_suffix(".so"))
+                                .ok_or_else(|| {
+                                    fail("managed mixed APK root library is not canonical")
+                                })?;
+                            Ok((logical, root))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    logical_roots.sort_by_key(|(logical, _)| *logical);
+                    let primary = logical_roots
+                        .first()
+                        .ok_or_else(|| fail("managed mixed APK has no ARM64 root library"))?
+                        .1
+                        .clone();
+                    (primary, method_roots)
+                }
             };
             let logical_name = root
                 .strip_prefix("lib")
                 .and_then(|name| name.strip_suffix(".so"))
                 .ok_or_else(|| fail("managed mixed APK root library is not canonical"))?
                 .to_owned();
+            let binding_roots = method_roots
+                .iter()
+                .map(|root| {
+                    root.strip_prefix("lib")
+                        .and_then(|name| name.strip_suffix(".so"))
+                        .map(str::to_owned)
+                        .ok_or_else(|| fail("managed mixed APK root library is not canonical"))
+                })
+                .collect::<Result<Vec<_>>>()?;
             let elf = bytes_by_basename
                 .remove(&root)
                 .ok_or_else(|| fail("managed mixed APK root library is missing"))?;
-            (elf, logical_name, bytes_by_basename)
+            (elf, logical_name, binding_roots, bytes_by_basename)
         };
         Some(OwnedNativePayload {
             dex,
@@ -969,6 +1198,7 @@ fn owned_managed_activity_common(
             elf,
             logical_name,
             dependencies,
+            binding_roots,
         })
     } else {
         None

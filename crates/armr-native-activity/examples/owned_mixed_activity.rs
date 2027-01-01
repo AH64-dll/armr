@@ -47,6 +47,7 @@ fn run() -> armr_types::Result<()> {
         elf,
         logical_name: logical,
         dependencies,
+        binding_roots: _,
     } = armr_package::owned_mixed_activity_for_package(
         &apk,
         Some(expected_package.as_str()),

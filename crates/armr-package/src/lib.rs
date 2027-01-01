@@ -78,9 +78,10 @@ pub use managed_apk::{
     owned_static_jint_export, owned_static_jint_export_addresses,
     owned_static_jint_graph_export_addresses, owned_static_primitive_catalog_export_addresses,
     owned_static_primitive_catalog_graph_export_addresses, owned_static_primitive_export_addresses,
-    owned_static_primitive_graph_export_addresses, OwnedMixedActivity, OwnedStaticJintExportError,
-    MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES, MANAGED_APK_ARCHIVE_ENTRIES,
-    MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
+    owned_static_primitive_graph_export_addresses,
+    owned_static_primitive_multi_graph_export_addresses, OwnedMixedActivity,
+    OwnedStaticJintExportError, MANAGED_APK_ADVERTISED_BYTES, MANAGED_APK_ARCHIVE_BYTES,
+    MANAGED_APK_ARCHIVE_ENTRIES, MANAGED_APK_BYTES, MANAGED_APK_CENTRAL_BYTES, MANAGED_APK_ENTRIES,
     OWNED_STATIC_JINT_MAX_LIBRARIES, OWNED_STATIC_JINT_MAX_METHODS,
 };
 

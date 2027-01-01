@@ -2,9 +2,10 @@
 //! immutable source DEX/ELF catalog to 1..=8 selected static primitive methods
 //! identified by exact owner/name/descriptor (I/J arguments, I/J/V result, at
 //! most five DEX register words) and maps at most one native session for an
-//! accepted matching library load.
+//! accepted one-root or narrow two-independent-root load set.
+//! A two-root session is deliberately deferred until both real requests.
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use armr_dex::{ManagedRun, VerifiedStaticIntNativeProvider};
@@ -75,6 +76,10 @@ pub struct OwnedMixedProvider {
     elf: Vec<u8>,
     logical: String,
     dependencies: BTreeMap<String, Vec<u8>>,
+    binding_roots: Vec<String>,
+    logical_roots: BTreeSet<String>,
+    loaded_roots: BTreeSet<String>,
+    multi_open_failed: bool,
     methods: Vec<(String, String, String)>,
 }
 
@@ -109,6 +114,27 @@ impl OwnedMixedProvider {
         elf: Vec<u8>,
         logical: String,
         dependencies: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(Self, OwnedMixedProviderHandle)> {
+        let binding_roots = vec![logical.clone(); program.native_jint.len()];
+        Self::from_program_with_bindings(
+            program,
+            dex,
+            extra_dex,
+            elf,
+            logical,
+            dependencies,
+            binding_roots,
+        )
+    }
+    /// Per-declaration exact logical binding, in the linked method ID order.
+    pub fn from_program_with_bindings(
+        program: &ManagedProgram,
+        dex: Vec<u8>,
+        extra_dex: Vec<Vec<u8>>,
+        elf: Vec<u8>,
+        logical: String,
+        dependencies: BTreeMap<String, Vec<u8>>,
+        binding_roots: Vec<String>,
     ) -> Result<(Self, OwnedMixedProviderHandle)> {
         if logical.is_empty() {
             return Err(invalid("requested logical library name must not be empty"));
@@ -149,6 +175,39 @@ impl OwnedMixedProvider {
                 declaration.signature.clone(),
             ));
         }
+        if binding_roots.len() != methods.len() || binding_roots.iter().any(String::is_empty) {
+            return Err(invalid(
+                "binding roots must align with exact declared static primitive methods",
+            ));
+        }
+        let logical_roots = binding_roots.iter().cloned().collect::<BTreeSet<_>>();
+        if !(1..=2).contains(&logical_roots.len())
+            || logical_roots.iter().next().map(String::as_str) != Some(logical.as_str())
+        {
+            return Err(invalid(
+                "primary logical root must be first in a one- or two-root binding set",
+            ));
+        }
+        if logical_roots.len() == 2 {
+            for root in &logical_roots {
+                if root.len() > 240
+                    || matches!(root.as_str(), "." | "..")
+                    || !root.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'.')
+                    })
+                {
+                    return Err(invalid("multi-root logical library name is not canonical"));
+                }
+                let file = format!("lib{root}.so");
+                if (root == &logical && dependencies.contains_key(&file))
+                    || (root != &logical && !dependencies.contains_key(&file))
+                {
+                    return Err(invalid(
+                        "missing or conflicting exact multi-root catalog image",
+                    ));
+                }
+            }
+        }
         let state = Rc::new(ProviderState {
             session: RefCell::new(None),
             invocations: Cell::new(0),
@@ -166,49 +225,108 @@ impl OwnedMixedProvider {
                 elf,
                 logical,
                 dependencies,
+                binding_roots,
+                logical_roots,
+                loaded_roots: BTreeSet::new(),
+                multi_open_failed: false,
                 methods,
             },
             handle,
         ))
     }
+    fn open_native_session(&self) -> Result<OwnedStaticJint> {
+        let primary_file = format!("lib{}.so", self.logical);
+        let mut catalog = self
+            .dependencies
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<BTreeMap<_, _>>();
+        if catalog
+            .insert(primary_file.as_str(), self.elf.as_slice())
+            .is_some()
+        {
+            return Err(invalid(format!(
+                "dependency basename conflicts with root library {primary_file:?}"
+            )));
+        }
+        let mut root_files = self
+            .logical_roots
+            .iter()
+            .map(|root| format!("lib{root}.so"))
+            .collect::<Vec<_>>();
+        root_files.sort_unstable();
+        let mut parts = Vec::with_capacity(1 + self.extra_dex.len());
+        parts.push(self.dex.as_slice());
+        parts.extend(self.extra_dex.iter().map(Vec::as_slice));
+        let opened = if root_files.len() == 1 {
+            OwnedStaticJint::open_primitive_owner_catalog_parts(
+                &parts,
+                primary_file.as_str(),
+                &catalog,
+                &self.methods,
+            )
+        } else {
+            let root_views = root_files.iter().map(String::as_str).collect::<Vec<_>>();
+            let method_roots = self
+                .binding_roots
+                .iter()
+                .map(|root| format!("lib{root}.so"))
+                .collect::<Vec<_>>();
+            OwnedStaticJint::open_primitive_owner_multi_catalog_parts(
+                &parts,
+                &root_views,
+                &catalog,
+                &self.methods,
+                &method_roots,
+            )
+        };
+        opened.map_err(|error| native_error("opening native session", error))
+    }
 }
 
 impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
     fn load_library(&mut self, logical: &str) -> Result<()> {
-        if logical != self.logical {
-            return Err(invalid(format!(
-                "unexpected native library {logical:?}; requested {:?}",
-                self.logical
-            )));
+        if !self.logical_roots.contains(logical) {
+            let message = if self.logical_roots.len() == 1 {
+                format!(
+                    "unexpected native library {logical:?}; requested {:?}",
+                    self.logical
+                )
+            } else {
+                format!(
+                    "unexpected native library {logical:?}; requested one of {:?}",
+                    self.logical_roots
+                )
+            };
+            return Err(invalid(message));
         }
-        if self.state.session.borrow().is_some() {
+        if self.multi_open_failed {
+            return Err(invalid("multi-root native session previously failed"));
+        }
+        let multi = self.logical_roots.len() > 1;
+        if self.state.session.borrow().is_some() || self.loaded_roots.contains(logical) {
             self.state
                 .successful_load_requests
                 .set(self.state.successful_load_requests.get() + 1);
             return Ok(());
         }
-        let root_file = format!("lib{}.so", self.logical);
-        let mut catalog: BTreeMap<&str, &[u8]> = self
-            .dependencies
-            .iter()
-            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-            .collect();
-        if catalog.contains_key(root_file.as_str()) {
-            return Err(invalid(format!(
-                "dependency basename conflicts with root library {root_file:?}"
-            )));
+        if self.loaded_roots.len() + 1 < self.logical_roots.len() {
+            // No constructors/JNI hooks are admitted; remember this authorized
+            // request but never permit native invocation before the full set.
+            self.loaded_roots.insert(logical.to_owned());
+            self.state
+                .successful_load_requests
+                .set(self.state.successful_load_requests.get() + 1);
+            return Ok(());
         }
-        catalog.extend([(root_file.as_str(), self.elf.as_slice())]);
-        let mut parts: Vec<&[u8]> = Vec::with_capacity(1 + self.extra_dex.len());
-        parts.push(self.dex.as_slice());
-        parts.extend(self.extra_dex.iter().map(Vec::as_slice));
-        let native = OwnedStaticJint::open_primitive_owner_catalog_parts(
-            &parts,
-            root_file.as_str(),
-            &catalog,
-            &self.methods,
-        )
-        .map_err(|error| native_error("opening native session", error))?;
+        let native = match self.open_native_session() {
+            Ok(session) => session,
+            Err(error) => {
+                self.multi_open_failed = multi;
+                return Err(error);
+            }
+        };
+        self.loaded_roots.insert(logical.to_owned());
         *self.state.session.borrow_mut() = Some(native);
         self.state
             .sessions_opened
@@ -226,15 +344,29 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
         descriptor: &str,
         args: &[StaticPrimitiveValue],
     ) -> Result<Option<StaticPrimitiveValue>> {
-        if !self.methods.iter().any(|(admitted_owner, name, admitted)| {
-            admitted_owner.as_str() == owner
-                && name.as_str() == method
-                && admitted.as_str() == descriptor
-        }) {
-            return Err(invalid(format!(
-                "unexpected native call {owner}.{method}{descriptor}; admitted methods {:?}",
-                self.methods
-            )));
+        let method_index = self
+            .methods
+            .iter()
+            .position(|(admitted_owner, name, admitted)| {
+                admitted_owner.as_str() == owner
+                    && name.as_str() == method
+                    && admitted.as_str() == descriptor
+            })
+            .ok_or_else(|| {
+                invalid(format!(
+                    "unexpected native call {owner}.{method}{descriptor}; admitted methods {:?}",
+                    self.methods
+                ))
+            })?;
+        if self.logical_roots.len() > 1
+            && (self.loaded_roots.len() != self.logical_roots.len()
+                || !self
+                    .loaded_roots
+                    .contains(&self.binding_roots[method_index]))
+        {
+            return Err(invalid(
+                "native call before all declared root libraries were loaded",
+            ));
         }
         let mut slot = self.state.session.borrow_mut();
         let native = slot
@@ -273,6 +405,7 @@ pub struct OwnedMixedRun {
     pub native_calls: usize,
     pub load_requests_ok: usize,
     pub sessions_opened: usize,
+    pub native_roots: usize,
 }
 
 /// Run one already admitted `OwnedMixedActivity` through its single verified
@@ -286,19 +419,22 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         elf,
         logical_name,
         dependencies,
+        binding_roots,
     } = activity;
     let manifest_package = program
         .manifest_package
         .clone()
         .ok_or_else(|| invalid("admitted mixed Activity has no verified manifest package"))?;
-    let (provider, native) = OwnedMixedProvider::from_program_with_parts(
+    let (provider, native) = OwnedMixedProvider::from_program_with_bindings(
         &program,
         dex,
         extra_dex,
         elf,
         logical_name.clone(),
         dependencies,
+        binding_roots,
     )?;
+    let native_roots = provider.logical_roots.len();
 
     let run_result = armr_dex::run_program_with_jint_provider(program, &[], provider);
     let native_calls = native.native_calls();
@@ -322,6 +458,9 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
     if run.steps == 0 {
         return Err(invalid("no managed guest instructions were observed"));
     }
+    if native_roots > 1 && (sessions_opened != 1 || native_calls == 0) {
+        return Err(invalid("multi-root managed run did not open one shared native session and execute native calls"));
+    }
     Ok(OwnedMixedRun {
         run,
         manifest_package,
@@ -329,5 +468,6 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         native_calls,
         load_requests_ok: successful_load_requests,
         sessions_opened,
+        native_roots,
     })
 }

@@ -1,0 +1,155 @@
+{
+  "baseline_native_package_commit": "403b154b31f90f09ce7938bef02633d3c9ac4591",
+  "baseline_linux_archive_sha256": "3c56a129dfc29c8922f1c44c137132ac4fc464293aaf836eedb03814931b04a2",
+  "unchanged_native_jit_sha256": "6c12bc8820c8c822c2f713445a87b57612feecf702a79aeaf4f3f64e39101b9a",
+  "local_candidate_rust_cli_sha256": "607d27a27442d40a796cc8bb2feca1e65ab5831446ff49bf4ec129996cbc7715",
+  "compiler": "rustc 1.85.1 (4eb161250 2025-03-15)",
+  "guest_target": "aarch64-linux-android; original no_std Rust compiled ELF objects, linked with official Rust LLD; real Java source through D8 8.3.37; Linux x86_64 Rust CLI linked against exact accepted existing native JIT library, no native toolchain rebuild",
+  "d8_sha256": "900dfbc649519969fc5a4c7520d6b7355338e565fa1249874e0190b8d61b1199",
+  "apk_hashes": {
+    "both_no_calls.apk": "4e277e73b2f33e31d9c3b210a473ae5501d69040a340105faf76c27e997eba8a",
+    "cross.apk": "9e7e4c4bb2bd021ab139d66a285dd58da95b07d302958e9909f102e2c43fa72e",
+    "dependent.apk": "f0d07739e56a114b7c4258777a4586a8262650e79176a4f71064a1328cf6f246",
+    "duplicate.apk": "30477bb61d6e089c339e2bd5409fcf6f62ce691bf5aec48fcc3a2bb8995498a8",
+    "early.apk": "35e6281ea69c6c9f1b1bf646711064466ea9348b3781196b3ff5fc7b4f242136",
+    "extra.apk": "bd5bc3cb34718ac1d5ead9e2ce2754fed3c06d0b5e75afb10bc5e2abd2714c3e",
+    "good.apk": "fa164341b854f967db948b21f0a6476bff0d2ecdfbdf24021dda65101ec75c22",
+    "missing-dep.apk": "2129c6d660bfc1e29ae309a47f0e12e8f34f1cbf5d8fa9e2f564ff1a145636f4",
+    "missing-root.apk": "78f028697f9c60cffa3b660a5a7fadfa36cc5dde8f1c04d46f9d568979592d78",
+    "partial_finish.apk": "58b5a7e55cf1b8e1d0683f1b62440216fe479ccea51c3ce056533d502273d283",
+    "reverse.apk": "cfee23ed96e1f387eaf496c34d0cbf3b3039b02bc7b0e1ab32f41f47decf30f6",
+    "update.apk": "1b9b8a123ca7cf2b3156dc657a33a54e41110321315174071ca38492f1de94b6",
+    "wrong.apk": "46dc310fd0b5d39e7032be45aad51ddb6714ddb3af29d6776d8476f9193c5dbb"
+  },
+  "elf_hashes": {
+    "a.so": "23f482b6e2a223fdd35045984fe10c47bd44c7904c99b60e24fb5e89afa9993b",
+    "b.so": "654b09d46bca126658e681ef1ea1bb413915c07233d76db257b01bf85aecdd4d",
+    "ca.so": "eeee53f27557c295e0fcb65689415f5605bc290a45400b4b66b7f92391353d80",
+    "cb.so": "ad04e33460c655ad826bf7ef075274570c7bdda7e123a574d2c1b0df7c6aad8c",
+    "db.so": "cfedf204b9b5d6a8311d518d204c1db02db65bff214f9d5ab2c08e21a15683c7",
+    "dep.so": "cef9d4cf84a1738dcc33d8945cbbad9be3d029d53e949a1e9d5eeb2c1fc3d504",
+    "dep2.so": "496be56ad0f41cdd147b26a12ebc82f3226fb135b06a15865adfffc22b21d343",
+    "dup.so": "88aacc62f6fb43f760a686390e9797c9d4007634df78a65de46c7dadc41eea2d",
+    "extra.so": "aac90ddb1352ea0bba935911d754b5bdd30cbb45f2d8199cbce3ed6a5c59169a"
+  },
+  "actual_graph": "Root A and B each DT_NEEDED libarmr_shared.so; one shared ordinary static STATE. Actual strong undefined armr_root_a_only in later root B without A in DT_NEEDED refused; dependent B variant with A in DT_NEEDED refused. ELF machine and actual tables checked by readelf.",
+  "observations": [
+    {
+      "case": "normal",
+      "managed_steps": 26,
+      "native_calls": 3,
+      "load_requests_ok": 2,
+      "native_roots": 2,
+      "sessions_opened": 1,
+      "guest_marker": "set=5 add=8 add=12",
+      "finished": true
+    },
+    {
+      "case": "fresh restart",
+      "managed_steps": 26,
+      "native_calls": 3,
+      "load_requests_ok": 2,
+      "native_roots": 2,
+      "sessions_opened": 1,
+      "guest_marker": "set=5 add=8 add=12",
+      "finished": true
+    },
+    {
+      "case": "actual forced shared-dependency update",
+      "managed_steps": 26,
+      "native_calls": 3,
+      "load_requests_ok": 2,
+      "native_roots": 2,
+      "sessions_opened": 1,
+      "guest_marker": "set=5 add=108 add=212",
+      "finished": true,
+      "save_byte_identical": true
+    },
+    {
+      "case": "reverse and duplicate load requests",
+      "managed_steps": 27,
+      "native_calls": 3,
+      "load_requests_ok": 3,
+      "native_roots": 2,
+      "sessions_opened": 1,
+      "guest_marker": "set=5 add=8 add=12",
+      "finished": true
+    }
+  ],
+  "structural_controls": [
+    {
+      "case": "duplicate",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    },
+    {
+      "case": "missing-dep",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    },
+    {
+      "case": "missing-root",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    },
+    {
+      "case": "extra",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    },
+    {
+      "case": "cross",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    },
+    {
+      "case": "dependent",
+      "cold_prepare_refused": true,
+      "forced_import_refused": true,
+      "previous_payload_and_save_byte_identical": true
+    }
+  ],
+  "runtime_controls": [
+    {
+      "case": "early",
+      "prepared": true,
+      "run_refused": true,
+      "success_summary_or_marker_absent": true
+    },
+    {
+      "case": "wrong",
+      "prepared": true,
+      "run_refused": true,
+      "success_summary_or_marker_absent": true
+    },
+    {
+      "case": "partial_finish",
+      "prepared": true,
+      "run_refused": true,
+      "success_summary_or_marker_absent": true
+    },
+    {
+      "case": "both_no_calls",
+      "prepared": true,
+      "run_refused": true,
+      "success_summary_or_marker_absent": true
+    }
+  ],
+  "limits": "Owned synthetic app and actual Linux JIT proof only; NDK C++-compiled fixture, hosted Linux/Windows native packages and exact later Wine gate pending. No publisher app, general Java/native ABI, audio hardware or GMS claim.",
+  "legacy_control": {
+    "apk_sha256": "1e6b45bc8c394f6971e4a33cbfb450ef0a90fdbee7ff5882b72e9022ff4e321b",
+    "managed_steps": 31,
+    "native_calls": 3,
+    "load_requests_ok": 2,
+    "sessions_opened": 1,
+    "native_roots": 1,
+    "guest_logs": 1,
+    "finished": true,
+    "guest_marker": "set=5 add=8 add=12"
+  }
+}

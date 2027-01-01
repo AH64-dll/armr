@@ -207,7 +207,7 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
                 println!("guest_log tag={tag:?} message={message:?}");
             }
             println!(
-                "ARMR_OWNED_MIXED_RUN observed package={:?} logical={:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={}",
+                "ARMR_OWNED_MIXED_RUN observed package={:?} logical={:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={} native_roots={}",
                 observed.manifest_package,
                 observed.logical_name,
                 observed.run.steps,
@@ -215,7 +215,8 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
                 observed.native_calls,
                 observed.load_requests_ok,
                 observed.sessions_opened,
-                observed.run.logs.len()
+                observed.run.logs.len(),
+                observed.native_roots
             );
             return Ok(ExitCode::SUCCESS);
         }
