@@ -3,9 +3,14 @@
 #![forbid(unsafe_code)]
 mod archive;
 mod asset_index;
+mod virtual_asset_index;
 pub use asset_index::{
     reserved_asset_index_path, AssetIndex, AssetIndexBuilder, StoredAsset, ASSET_INDEX_CAP,
     ASSET_INDEX_NAME,
+};
+pub use virtual_asset_index::{
+    VirtualAssetEntry, VirtualAssetIndex, VIRTUAL_ASSET_DATA_NAME, VIRTUAL_ASSET_INDEX_NAME,
+    VIRTUAL_ASSET_MEMBER_CAP,
 };
 mod compat;
 pub use compat::{inspect_compat, CompatInspection};
@@ -22,7 +27,7 @@ pub use profile_edit::copy_edit_profile;
 #[cfg(feature = "import-apk")]
 mod stage;
 #[cfg(feature = "import-apk")]
-pub use stage::{manifest_from_apk, stage_apk, StageReceipt};
+pub use stage::{manifest_from_apk, stage_apk, stage_virtual_native_payload, StageReceipt};
 #[cfg(feature = "import-apk")]
 mod universal;
 #[cfg(feature = "import-apk")]
@@ -30,7 +35,10 @@ pub use universal::stage_universal_apk;
 #[cfg(feature = "import-apk")]
 mod preflight;
 #[cfg(feature = "import-apk")]
-pub use preflight::{inspect_apk_preflight, ApkCodeKind, ApkPreflight, MetadataCheck};
+pub use preflight::{
+    inspect_apk_preflight, inspect_native_virtual_preflight, ApkCodeKind, ApkPreflight,
+    MetadataCheck,
+};
 
 mod manifest;
 pub use manifest::{

@@ -21,13 +21,26 @@ impl JavaDescriptor {
     }
 }
 impl Files {
-    fn asset_package(&self) -> Result<&Mount> {
+    pub(super) fn asset_package(&self) -> Result<&Mount> {
         let mut package = self.mounts.iter().filter(|m| m.prefix == "/app");
         let mount = package.next().filter(|m| !m.writable).ok_or(13)?;
         if package.next().is_some()
             || self.mounts.iter().any(|m| {
                 m.prefix.strip_prefix("/app/").is_some_and(|p| {
-                    p == "assets" || p.starts_with("assets/") || p == armr_package::ASSET_INDEX_NAME
+                    let reserved = |name: &str| {
+                        p.split('/').next().is_some_and(|part| {
+                            armr_platform::contained::names_equivalent(
+                                part.as_bytes(),
+                                name.as_bytes(),
+                            )
+                            .unwrap_or(true)
+                        })
+                    };
+                    reserved("assets")
+                        || reserved("res")
+                        || reserved(armr_package::ASSET_INDEX_NAME)
+                        || reserved(armr_package::VIRTUAL_ASSET_INDEX_NAME)
+                        || reserved(armr_package::VIRTUAL_ASSET_DATA_NAME)
                 })
             })
         {
@@ -68,6 +81,24 @@ impl Files {
         let mount = self.asset_package()?;
         if name.len() > 4096 || !name.split('/').all(super::portable_java_component) {
             return Err(13);
+        }
+        let full_name = format!("assets/{name}");
+        if let Some(entry) = self.virtual_entry(&full_name)? {
+            // Compressed package members support an independent read cursor,
+            // not Android's direct descriptor capability.
+            if !entry.stored {
+                return Err(13);
+            }
+            if entry.length > VERIFY_LIMIT {
+                return Err(75);
+            }
+            let (file, verified) = self.virtual_asset_file(&full_name)?.ok_or(2)?;
+            if entry != verified {
+                return Err(13);
+            }
+            let mut owned = Open::new(Source::Disk(file), true, false);
+            owned.mount = self.mounts.iter().position(|m| std::ptr::eq(m, mount));
+            return Ok((owned, entry.length));
         }
         let root =
             Directory::new(mount.dir.try_clone().map_err(errno)?.into_std_file()).map_err(errno)?;
@@ -187,6 +218,9 @@ impl Files {
         if path.len() > self.max_path as usize {
             return Err(36);
         }
+        if let Some(names) = self.virtual_asset_catalog(name, include_dirs)? {
+            return Ok(names);
+        }
         let mount = self.asset_package()?;
         let loc = self.location(&path)?;
         if !std::ptr::eq(loc.mount, mount) {
@@ -226,10 +260,10 @@ impl Files {
         Ok(names)
     }
     pub(crate) fn java_asset(&self, name: &str) -> Result<JavaAsset> {
-        let (base, rel) = if let Some(s) = name.strip_prefix("/app/") {
-            ("/app/", s)
+        let (base, rel, virtual_name) = if let Some(s) = name.strip_prefix("/app/") {
+            ("/app/", s, s.to_owned())
         } else {
-            ("/app/assets/", name)
+            ("/app/assets/", name, format!("assets/{name}"))
         };
         if rel.split('/').any(|c| matches!(c, "" | "." | "..")) || rel.contains(['\0', '\\', ':']) {
             return Err(13);
@@ -238,23 +272,34 @@ impl Files {
             return Err(36);
         }
         let path = format!("{base}{rel}");
-        let loc = self.location(&path)?;
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = loc
-            .mount
-            .dir
-            .open_with(loc.path, &options)
-            .map_err(errno)?
-            .into_std();
-        if !file.metadata().map_err(errno)?.is_file() {
-            return Err(13);
-        }
+        let virtual_file =
+            if virtual_name.starts_with("assets/") || virtual_name.starts_with("res/") {
+                self.virtual_asset_file(&virtual_name)?
+            } else {
+                None
+            };
+        let file = if let Some((file, _)) = virtual_file {
+            file
+        } else {
+            let loc = self.location(&path)?;
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            let file = loc
+                .mount
+                .dir
+                .open_with(loc.path, &options)
+                .map_err(errno)?
+                .into_std();
+            if !file.metadata().map_err(errno)?.is_file() {
+                return Err(13);
+            }
+            file
+        };
         self.java_opened.fetch_add(1, Ordering::Relaxed);
         let audit = (path.contains("catalog.json") || path.ends_with(".bundle")).then_some((
             path,

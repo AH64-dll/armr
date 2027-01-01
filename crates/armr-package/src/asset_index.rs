@@ -22,8 +22,10 @@ fn valid(name: &str) -> bool {
 
 pub fn reserved_asset_index_path(path: &str) -> bool {
     path.split('/').next().is_some_and(|p| {
-        p.trim_end_matches([' ', '.'])
-            .eq_ignore_ascii_case(ASSET_INDEX_NAME)
+        let p = p.trim_end_matches([' ', '.']);
+        p.eq_ignore_ascii_case(ASSET_INDEX_NAME)
+            || p.eq_ignore_ascii_case(crate::VIRTUAL_ASSET_INDEX_NAME)
+            || p.eq_ignore_ascii_case(crate::VIRTUAL_ASSET_DATA_NAME)
     })
 }
 

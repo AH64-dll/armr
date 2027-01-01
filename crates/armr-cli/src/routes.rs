@@ -60,6 +60,9 @@ pub(super) fn inspect(path: &Path, list_imports: bool) -> Result<()> {
     }
     if inv.additional_case_resource_names != 0 {
         println!("resource_backend=case_sensitive_archive_required host_staging=refused");
+        if inv.kind == armr_package::ArchiveKind::Apk && !inv.dex_present {
+            println!("native_virtual_asset_staging=requires_verified_native_only_preflight numbered_backing_files=true");
+        }
     }
     if inv.dex_present && inv.native_count != 0 {
         println!("managed_native_calls=unsupported reason=shared_managed_native_runtime_required");

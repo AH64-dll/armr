@@ -1,0 +1,471 @@
+{
+  "commit": "2497cbb8852d392019d25736fbd9219d9f453caf",
+  "package_sha256": "85645eb25ecfa285c6de7b21e34edfa45784fbb8c78cb0facf0bccad06853ce5",
+  "apk_sha256": "3205b997a7a158e010265a327314c4094499cde25df822f8d03952ce400c712d",
+  "profile_sha256": "d07bdab2a59e0e41db51752a0d09c4dbc6902009e27c3a614499edfc714d16df",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "workload": "unchanged raylib Waving Cubes, 3375 cubes, 8 s guest render budget, SDL offscreen Mesa software EGL, LP_NUM_THREADS=2, audio disabled; same exact binary and APK.",
+  "order": "two warmups per memory path excluded; four checked and two direct counterbalanced pairs; separate instrumented runs excluded from all timing",
+  "method": "waited child process CPU rusage delta, divided by actual presented/published/swapped frame count; clean shutdown and CLI ready after each; startup receipt measured separately.",
+  "result": "No meaningful checked benefit; 2/2 direct pairs slower with fused. Retain legacy as default, fused opt-in. No hardware/commercial/gamewide FPS claim.",
+  "medians": {
+    "checked": {
+      "legacy": {
+        "frames": 20.0,
+        "cpu_per_frame": 0.4672214250000002,
+        "first_swap_us": 794368.5
+      },
+      "fused": {
+        "frames": 20.0,
+        "cpu_per_frame": 0.4685191942355889,
+        "first_swap_us": 814024.0
+      }
+    },
+    "direct": {
+      "legacy": {
+        "frames": 34.0,
+        "cpu_per_frame": 0.2765763732638886,
+        "first_swap_us": 640721.5
+      },
+      "fused": {
+        "frames": 28.5,
+        "cpu_per_frame": 0.3302025394088678,
+        "first_swap_us": 652785.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "label": "warmup-checked-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 15,
+      "wall_seconds": 9.50840184499998,
+      "cpu_seconds": 10.167572999999999,
+      "cpu_per_frame": 0.6778382,
+      "first_swap_us": 1435072,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "warmup-checked-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 20,
+      "wall_seconds": 8.898747060000005,
+      "cpu_seconds": 9.397468000000002,
+      "cpu_per_frame": 0.4698734000000001,
+      "first_swap_us": 696198,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-1-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 19,
+      "wall_seconds": 8.897702004999928,
+      "cpu_seconds": 9.408127,
+      "cpu_per_frame": 0.49516457894736843,
+      "first_swap_us": 914907,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-1-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 21,
+      "wall_seconds": 8.794082043000003,
+      "cpu_seconds": 9.234901,
+      "cpu_per_frame": 0.4397571904761905,
+      "first_swap_us": 709813,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-2-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 20,
+      "wall_seconds": 9.059047195999938,
+      "cpu_seconds": 9.548300000000005,
+      "cpu_per_frame": 0.47741500000000026,
+      "first_swap_us": 830460,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-2-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 21,
+      "wall_seconds": 8.820210663000012,
+      "cpu_seconds": 9.279349999999997,
+      "cpu_per_frame": 0.4418738095238094,
+      "first_swap_us": 767992,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-3-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 22,
+      "wall_seconds": 9.131861410999932,
+      "cpu_seconds": 9.608545999999995,
+      "cpu_per_frame": 0.4367520909090907,
+      "first_swap_us": 811263,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-3-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 18,
+      "wall_seconds": 9.045661739000025,
+      "cpu_seconds": 9.639839999999996,
+      "cpu_per_frame": 0.5355466666666664,
+      "first_swap_us": 1046587,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-4-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 20,
+      "wall_seconds": 8.691747135000014,
+      "cpu_seconds": 9.140557000000003,
+      "cpu_per_frame": 0.4570278500000001,
+      "first_swap_us": 758277,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "checked-pair-4-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 18,
+      "wall_seconds": 8.688854909999918,
+      "cpu_seconds": 9.217059999999996,
+      "cpu_per_frame": 0.5120588888888887,
+      "first_swap_us": 816785,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "warmup-direct-legacy",
+      "forced_checked": false,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 32,
+      "wall_seconds": 8.887409950999995,
+      "cpu_seconds": 9.578613000000004,
+      "cpu_per_frame": 0.29933165625000013,
+      "first_swap_us": 676098,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "warmup-direct-fused",
+      "forced_checked": false,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 25,
+      "wall_seconds": 8.676639795000028,
+      "cpu_seconds": 9.351971999999993,
+      "cpu_per_frame": 0.3740788799999997,
+      "first_swap_us": 521405,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "direct-pair-1-fused",
+      "forced_checked": false,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 29,
+      "wall_seconds": 8.753312808999908,
+      "cpu_seconds": 9.41145100000001,
+      "cpu_per_frame": 0.3245327931034486,
+      "first_swap_us": 663106,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "direct-pair-1-legacy",
+      "forced_checked": false,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 32,
+      "wall_seconds": 8.719982578999975,
+      "cpu_seconds": 9.344374999999989,
+      "cpu_per_frame": 0.29201171874999965,
+      "first_swap_us": 719748,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "direct-pair-2-legacy",
+      "forced_checked": false,
+      "legacy": true,
+      "instrumented": false,
+      "frames": 36,
+      "wall_seconds": 8.815111584000078,
+      "cpu_seconds": 9.401076999999992,
+      "cpu_per_frame": 0.26114102777777753,
+      "first_swap_us": 561695,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "direct-pair-2-fused",
+      "forced_checked": false,
+      "legacy": false,
+      "instrumented": false,
+      "frames": 28,
+      "wall_seconds": 8.733561503000033,
+      "cpu_seconds": 9.404424000000036,
+      "cpu_per_frame": 0.335872285714287,
+      "first_swap_us": 642464,
+      "memory_paths": [
+        "direct-eligible",
+        "direct-eligible"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true
+    },
+    {
+      "label": "diagnostic-checked-legacy",
+      "forced_checked": true,
+      "legacy": true,
+      "instrumented": true,
+      "frames": 19,
+      "wall_seconds": 8.742824530000007,
+      "cpu_seconds": 9.062172000000002,
+      "cpu_per_frame": 0.4769564210526317,
+      "first_swap_us": 921225,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "legacy",
+        "legacy"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true,
+      "telemetry": [
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=154768644 cpu-available=1 cpu-100ns=913410 ticks=168 runs=1 code-reads=168 scalar-reads=21 vector-reads=0 writes=25 exclusive-writes=0 svc=11 svc-wall-ns=63814354 cntpct=0 heap-reads=10 module-reads=11 heap-writes=25 module-writes=0 heap-read-cache-hits=5 heap-read-cache-validations=5 heap-write-cache-hits=21 heap-write-cache-validations=4 heap-metadata-advances=5 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=1577282 cpu-available=1 cpu-100ns=3650 ticks=77 runs=1 code-reads=52 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=1175705 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=537722 cpu-available=1 cpu-100ns=1110 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=431803 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=672756 cpu-available=1 cpu-100ns=2930 ticks=81 runs=1 code-reads=46 scalar-reads=19 vector-reads=0 writes=10 exclusive-writes=0 svc=5 svc-wall-ns=375098 cntpct=0 heap-reads=14 module-reads=5 heap-writes=10 module-writes=0 heap-read-cache-hits=10 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=629921 cpu-available=1 cpu-100ns=4260 ticks=86 runs=1 code-reads=55 scalar-reads=20 vector-reads=0 writes=10 exclusive-writes=0 svc=5 svc-wall-ns=125260 cntpct=0 heap-reads=15 module-reads=5 heap-writes=10 module-writes=0 heap-read-cache-hits=11 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=151599 cpu-available=1 cpu-100ns=650 ticks=37 runs=1 code-reads=24 scalar-reads=7 vector-reads=0 writes=4 exclusive-writes=0 svc=2 svc-wall-ns=12048 cntpct=0 heap-reads=5 module-reads=2 heap-writes=4 module-writes=0 heap-read-cache-hits=2 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=472033 cpu-available=1 cpu-100ns=890 ticks=59 runs=1 code-reads=34 scalar-reads=16 vector-reads=1 writes=7 exclusive-writes=0 svc=4 svc-wall-ns=16164 cntpct=0 heap-reads=13 module-reads=4 heap-writes=7 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=6 heap-write-cache-hits=4 heap-write-cache-validations=3 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=235256 cpu-available=1 cpu-100ns=960 ticks=42 runs=1 code-reads=29 scalar-reads=8 vector-reads=0 writes=5 exclusive-writes=0 svc=2 svc-wall-ns=13370 cntpct=0 heap-reads=6 module-reads=2 heap-writes=5 module-writes=0 heap-read-cache-hits=3 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=148745 cpu-available=1 cpu-100ns=680 ticks=37 runs=1 code-reads=24 scalar-reads=7 vector-reads=0 writes=4 exclusive-writes=0 svc=2 svc-wall-ns=11447 cntpct=0 heap-reads=5 module-reads=2 heap-writes=4 module-writes=0 heap-read-cache-hits=2 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=384891 cpu-available=1 cpu-100ns=10980 ticks=42 runs=1 code-reads=0 scalar-reads=8 vector-reads=0 writes=5 exclusive-writes=0 svc=2 svc-wall-ns=63095 cntpct=0 heap-reads=6 module-reads=2 heap-writes=5 module-writes=0 heap-read-cache-hits=3 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=23073390 cpu-available=1 cpu-100ns=3620 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=22678151 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=5196929 cpu-available=1 cpu-100ns=1970 ticks=80 runs=1 code-reads=17 scalar-reads=18 vector-reads=0 writes=9 exclusive-writes=0 svc=5 svc-wall-ns=4930055 cntpct=0 heap-reads=13 module-reads=5 heap-writes=9 module-writes=0 heap-read-cache-hits=9 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=1679787 cpu-available=1 cpu-100ns=2880 ticks=97 runs=1 code-reads=29 scalar-reads=21 vector-reads=0 writes=9 exclusive-writes=0 svc=6 svc-wall-ns=1417942 cntpct=0 heap-reads=15 module-reads=6 heap-writes=9 module-writes=0 heap-read-cache-hits=11 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=4200294 cpu-available=1 cpu-100ns=1360 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=4019721 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=8412292578 cpu-available=1 cpu-100ns=78643800 ticks=326305706 runs=4 code-reads=6476 scalar-reads=151710530 vector-reads=902588 writes=56713146 exclusive-writes=0 svc=272587 svc-wall-ns=982258160 cntpct=0 heap-reads=42012466 module-reads=110600652 heap-writes=51117939 module-writes=5595207 heap-read-cache-hits=34948728 heap-read-cache-validations=7063738 heap-write-cache-hits=37256570 heap-write-cache-validations=13861369 heap-metadata-advances=717 memory-samples=204420 memory-sample-wall-ns=11619341",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=358392075 cpu-available=1 cpu-100ns=3490 ticks=104 runs=1 code-reads=65 scalar-reads=19 vector-reads=0 writes=4 exclusive-writes=0 svc=10 svc-wall-ns=357976366 cntpct=0 heap-reads=9 module-reads=10 heap-writes=4 module-writes=0 heap-read-cache-hits=4 heap-read-cache-validations=5 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=237 memory-samples=0 memory-sample-wall-ns=0"
+      ]
+    },
+    {
+      "label": "diagnostic-checked-fused",
+      "forced_checked": true,
+      "legacy": false,
+      "instrumented": true,
+      "frames": 20,
+      "wall_seconds": 8.78545718800001,
+      "cpu_seconds": 9.14799099999997,
+      "cpu_per_frame": 0.45739954999999843,
+      "first_swap_us": 751126,
+      "memory_paths": [
+        "checked-requested",
+        "checked-requested"
+      ],
+      "callback_paths": [
+        "fused",
+        "fused"
+      ],
+      "returncode": 0,
+      "clean_shutdown": true,
+      "ready": true,
+      "telemetry": [
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=120230263 cpu-available=1 cpu-100ns=913760 ticks=168 runs=1 code-reads=168 scalar-reads=21 vector-reads=0 writes=25 exclusive-writes=0 svc=11 svc-wall-ns=32386971 cntpct=0 heap-reads=10 module-reads=11 heap-writes=25 module-writes=0 heap-read-cache-hits=5 heap-read-cache-validations=5 heap-write-cache-hits=21 heap-write-cache-validations=4 heap-metadata-advances=5 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=2356984 cpu-available=1 cpu-100ns=7790 ticks=77 runs=1 code-reads=52 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=1955289 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=485443 cpu-available=1 cpu-100ns=4340 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=307134 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=671925 cpu-available=1 cpu-100ns=4540 ticks=81 runs=1 code-reads=46 scalar-reads=19 vector-reads=0 writes=10 exclusive-writes=0 svc=5 svc-wall-ns=296919 cntpct=0 heap-reads=14 module-reads=5 heap-writes=10 module-writes=0 heap-read-cache-hits=10 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=958168 cpu-available=1 cpu-100ns=6360 ticks=86 runs=1 code-reads=55 scalar-reads=20 vector-reads=0 writes=10 exclusive-writes=0 svc=5 svc-wall-ns=420725 cntpct=0 heap-reads=15 module-reads=5 heap-writes=10 module-writes=0 heap-read-cache-hits=11 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=250268 cpu-available=1 cpu-100ns=0 ticks=37 runs=1 code-reads=24 scalar-reads=7 vector-reads=0 writes=4 exclusive-writes=0 svc=2 svc-wall-ns=23505 cntpct=0 heap-reads=5 module-reads=2 heap-writes=4 module-writes=0 heap-read-cache-hits=2 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=318340 cpu-available=1 cpu-100ns=0 ticks=59 runs=1 code-reads=34 scalar-reads=16 vector-reads=1 writes=7 exclusive-writes=0 svc=4 svc-wall-ns=21982 cntpct=0 heap-reads=13 module-reads=4 heap-writes=7 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=6 heap-write-cache-hits=4 heap-write-cache-validations=3 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=260553 cpu-available=1 cpu-100ns=0 ticks=42 runs=1 code-reads=29 scalar-reads=8 vector-reads=0 writes=5 exclusive-writes=0 svc=2 svc-wall-ns=13540 cntpct=0 heap-reads=6 module-reads=2 heap-writes=5 module-writes=0 heap-read-cache-hits=3 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=226282 cpu-available=1 cpu-100ns=0 ticks=37 runs=1 code-reads=24 scalar-reads=7 vector-reads=0 writes=4 exclusive-writes=0 svc=2 svc-wall-ns=13670 cntpct=0 heap-reads=5 module-reads=2 heap-writes=4 module-writes=0 heap-read-cache-hits=2 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=205430 cpu-available=1 cpu-100ns=0 ticks=42 runs=1 code-reads=0 scalar-reads=8 vector-reads=0 writes=5 exclusive-writes=0 svc=2 svc-wall-ns=38027 cntpct=0 heap-reads=6 module-reads=2 heap-writes=5 module-writes=0 heap-read-cache-hits=3 heap-read-cache-validations=3 heap-write-cache-hits=4 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=117283341 cpu-available=1 cpu-100ns=13100 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=117005072 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=0 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=4011799 cpu-available=1 cpu-100ns=4630 ticks=80 runs=1 code-reads=17 scalar-reads=18 vector-reads=0 writes=9 exclusive-writes=0 svc=5 svc-wall-ns=3822623 cntpct=0 heap-reads=13 module-reads=5 heap-writes=9 module-writes=0 heap-read-cache-hits=9 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=2 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=4847332 cpu-available=1 cpu-100ns=3600 ticks=97 runs=1 code-reads=29 scalar-reads=21 vector-reads=0 writes=9 exclusive-writes=0 svc=6 svc-wall-ns=4592859 cntpct=0 heap-reads=15 module-reads=6 heap-writes=9 module-writes=0 heap-read-cache-hits=11 heap-read-cache-validations=4 heap-write-cache-hits=8 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=5303861 cpu-available=1 cpu-100ns=2790 ticks=77 runs=1 code-reads=16 scalar-reads=16 vector-reads=0 writes=8 exclusive-writes=0 svc=5 svc-wall-ns=5083006 cntpct=0 heap-reads=11 module-reads=5 heap-writes=8 module-writes=0 heap-read-cache-hits=7 heap-read-cache-validations=4 heap-write-cache-hits=7 heap-write-cache-validations=1 heap-metadata-advances=0 memory-samples=0 memory-sample-wall-ns=0",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=8519575706 cpu-available=1 cpu-100ns=80219880 ticks=343443781 runs=4 code-reads=6476 scalar-reads=159689995 vector-reads=950023 writes=59692146 exclusive-writes=0 svc=286338 svc-wall-ns=867471071 cntpct=0 heap-reads=44219309 module-reads=116420709 heap-writes=53802509 module-writes=5889637 heap-read-cache-hits=36783907 heap-read-cache-validations=7435402 heap-write-cache-hits=39211754 heap-write-cache-validations=14590755 heap-metadata-advances=717 memory-samples=215168 memory-sample-wall-ns=13965835",
+        "ISOMR_AARCH64_CALL_TELEMETRY result=success halt=0x4 wall-ns=363286016 cpu-available=1 cpu-100ns=4090 ticks=104 runs=1 code-reads=65 scalar-reads=19 vector-reads=0 writes=4 exclusive-writes=0 svc=10 svc-wall-ns=362857548 cntpct=0 heap-reads=9 module-reads=10 heap-writes=4 module-writes=0 heap-read-cache-hits=5 heap-read-cache-validations=4 heap-write-cache-hits=4 heap-write-cache-validations=0 heap-metadata-advances=235 memory-samples=0 memory-sample-wall-ns=0"
+      ]
+    }
+  ]
+}

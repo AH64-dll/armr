@@ -403,7 +403,11 @@ public:
         report_import_cost_ = host::Env("ARMR_REPORT_IMPORT_COST") == "1";
         // Same-binary diagnostic opt-out keeps the original checked
         // two-call ABI path for an exact paired performance comparison.
-        fused_memory_callbacks_ = host::Env("ARMR_DISABLE_FUSED_CALLBACK") != "1";
+        // Matched EI.57 runs found no checked-path speedup and two direct-path
+        // regressions. Keep legacy as the production default; the fused ABI
+        // remains opt-in for measured experiments and explicit CI parity.
+        fused_memory_callbacks_ = host::Env("ARMR_ENABLE_FUSED_CALLBACK") == "1"
+            && host::Env("ARMR_DISABLE_FUSED_CALLBACK") != "1";
         // Expose the already-tested full-call memory counters and 1/1024
         // callback sample timing on real worker sessions for the separate
         // diagnostic run. No new hot-path overhead when neither flag is set.

@@ -10,6 +10,7 @@ use crate::archive::{
 use armr_types::{ArmrError, ErrorKind, Result};
 use flate2::bufread::DeflateDecoder;
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -121,6 +122,170 @@ fn keep_entry(name: &str) -> bool {
         true
     }
 }
+fn is_virtual_asset(name: &str) -> bool {
+    name.starts_with("assets/") || name.starts_with("res/")
+}
+
+/// Stage a case-distinct NativeActivity APK into private numbered asset files.
+/// Returns `None`, without writing anything, when the archive has no aliases.
+pub fn stage_virtual_native_payload(
+    source: &Path,
+    payload: &Path,
+    limits: InspectionLimits,
+) -> Result<Option<usize>> {
+    // This helper writes only into the caller's not-yet-published import
+    // transaction; never use it to alter an existing installed payload.
+    let metadata = fs::symlink_metadata(payload)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(invalid("virtual asset staging refuses a reparse directory"));
+        }
+    }
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || fs::read_dir(payload)?.next().is_some()
+    {
+        return Err(invalid(
+            "virtual asset staging requires an empty private payload",
+        ));
+    }
+    let (mut file, _) = armr_platform::host_files::open_regular(source, u64::MAX)?;
+    let (parsed, entries, aliases) =
+        crate::archive::parse_virtual_native_archive(&mut file, limits)?;
+    if aliases == 0 {
+        return Ok(None);
+    }
+    if parsed.kind != ArchiveKind::Apk {
+        return Err(ArmrError::new(
+            ErrorKind::Unsupported,
+            "plain APK required for virtual native asset staging",
+        ));
+    }
+    // Re-establish the native-only manifest route from the currently open
+    // archive before creating the backing namespace. The ordinary importer
+    // separately checks the profile and verifies the staged ELF before publish.
+    if !parsed.nested_apks.is_empty()
+        || entries
+            .iter()
+            .any(|e| crate::native_activity::root_dex_candidate(&e.name))
+    {
+        return Err(invalid(
+            "virtual native asset stage requires native-only monolithic APK",
+        ));
+    }
+    let manifest_entry = entries
+        .iter()
+        .find(|e| e.name == "AndroidManifest.xml")
+        .ok_or_else(|| invalid("missing native manifest"))?;
+    if manifest_entry.plain > crate::native_activity::MANIFEST_CAP
+        || manifest_entry.packed > crate::native_activity::MANIFEST_CAP
+    {
+        return Err(invalid("native manifest exceeds limit"));
+    }
+    let mut manifest_bytes = Vec::new();
+    extract(&mut file, manifest_entry, &mut manifest_bytes)?;
+    let mut manifest = crate::parse_binary_manifest(&manifest_bytes)?;
+    if manifest.has_native_route_resources() {
+        if let Some(table) = entries.iter().find(|e| e.name == "resources.arsc") {
+            if table.plain <= crate::MAX_RESOURCE_TABLE as u64
+                && table.packed <= crate::MAX_RESOURCE_TABLE as u64
+            {
+                let mut bytes = Vec::new();
+                extract(&mut file, table, &mut bytes)?;
+                let resources = crate::parse_package_resources(&bytes, &manifest.package)?;
+                manifest.resolve_resource_metadata(&resources);
+            }
+        }
+    }
+    let route = manifest.native_activity_route()?;
+    if !entries.iter().any(|e| e.name == route.root_library) {
+        return Err(invalid("native route exact ARM64 image missing"));
+    }
+    // Validate every retained entry and construct the index before writing.
+    let mut virtual_assets = BTreeMap::new();
+    for e in &entries {
+        if is_virtual_asset(&e.name) {
+            if !matches!(e.method, 0 | 8) {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    "unsupported compression method",
+                ));
+            }
+            if virtual_assets
+                .insert(e.name.clone(), (e.method == 0, e.plain, e.crc))
+                .is_some()
+            {
+                return Err(invalid("duplicate virtual asset name"));
+            }
+        } else if keep_entry(&e.name) {
+            if crate::reserved_asset_index_path(&e.name) {
+                return Err(invalid(
+                    "Archive entry collides with reserved asset import receipt",
+                ));
+            }
+            if !matches!(e.method, 0 | 8) {
+                return Err(ArmrError::new(
+                    ErrorKind::Unsupported,
+                    "unsupported compression method",
+                ));
+            }
+        }
+    }
+    if virtual_assets.is_empty() {
+        return Err(invalid("virtual aliases without virtual assets"));
+    }
+    let index = crate::VirtualAssetIndex::new(virtual_assets)
+        .ok_or_else(|| invalid("invalid virtual asset index"))?;
+    // Only numbered backing files are created under the private data directory.
+    let data_root = payload.join(crate::VIRTUAL_ASSET_DATA_NAME);
+    create_root(&data_root)?;
+    let mut files_written = 0usize;
+    for e in &entries {
+        if !is_virtual_asset(&e.name) {
+            continue;
+        }
+        let asset = index
+            .get(&e.name)
+            .ok_or_else(|| invalid("virtual asset index is missing an entry"))?;
+        let target = data_root.join(asset.backing_name());
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        extract(&mut file, e, &mut output)?;
+        output.sync_all()?;
+        files_written = files_written
+            .checked_add(1)
+            .ok_or_else(|| invalid("too many staged files"))?;
+    }
+    for e in &entries {
+        if is_virtual_asset(&e.name) || !keep_entry(&e.name) {
+            continue;
+        }
+        let target = create_path(payload, &e.name)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        extract(&mut file, e, &mut output)?;
+        output.sync_all()?;
+        files_written = files_written
+            .checked_add(1)
+            .ok_or_else(|| invalid("too many staged files"))?;
+    }
+    // Publish the index only after every numbered data file is complete.
+    let index_path = payload.join(crate::VIRTUAL_ASSET_INDEX_NAME);
+    let mut receipt = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&index_path)?;
+    receipt.write_all(&index.encode())?;
+    receipt.sync_all()?;
+    Ok(Some(files_written))
+}
+
 #[derive(Debug)]
 pub struct StageReceipt {
     pub report: ArchiveInfo,
@@ -439,6 +604,63 @@ mod tests {
         files.push(files[3]);
         fs::write(&apk, make_fixture(&files, false)).unwrap();
         assert!(crate::inspect_native_inventory(&apk, true).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn virtual_asset_policy_refuses_unsafe_aliases_and_preserves_dex_inventory() {
+        let dir =
+            std::env::temp_dir().join(format!("armr-virtual-stage-test-{}", std::process::id()));
+        create_root(&dir).unwrap();
+        let apk = dir.join("test.apk");
+        let files = [
+            ("AndroidManifest.xml", b"fixture".as_slice(), false),
+            ("classes.dex", b"metadata only".as_slice(), false),
+            ("assets/Dir/Name.bin", b"upper".as_slice(), false),
+            ("assets/Dir/name.bin", b"lower".as_slice(), true),
+            ("res/A.xml", b"upper-res".as_slice(), false),
+            ("res/a.xml", b"lower-res".as_slice(), false),
+        ];
+        fs::write(&apk, make_fixture(&files, false)).unwrap();
+        let info = crate::inspect_native_inventory(&apk, false).unwrap();
+        assert_eq!(info.additional_case_resource_names, 2);
+        assert_eq!(
+            (info.dex_root_member_count, info.dex_root_plain_bytes),
+            (1, 13)
+        );
+        let (archive, entries, count) = crate::archive::parse_virtual_native_archive(
+            &mut File::open(&apk).unwrap(),
+            InspectionLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (archive.kind, entries.len(), count),
+            (ArchiveKind::Apk, 6, 2)
+        );
+        assert!(stage_apk(&apk, &dir.join("strict"), InspectionLimits::default()).is_err());
+        assert!(!dir.join("strict").exists());
+        let staged = dir.join("staged");
+        create_root(&staged).unwrap();
+        assert!(stage_virtual_native_payload(&apk, &staged, InspectionLimits::default()).is_err());
+        assert!(fs::read_dir(&staged).unwrap().next().is_none()); // actual native-only route required
+        for name in [
+            "assets/Dir/Name.bin",
+            "assets/dir/other.bin",
+            "ANDROIDMANIFEST.XML",
+            ".ARMR-VIRTUAL-ASSETS-V1",
+            "assets/Dir/../escape",
+        ] {
+            let mut rows = files.to_vec();
+            rows.push((name, b"different".as_slice(), false));
+            fs::write(&apk, make_fixture(&rows, false)).unwrap();
+            assert!(
+                crate::archive::parse_virtual_native_archive(
+                    &mut File::open(&apk).unwrap(),
+                    InspectionLimits::default()
+                )
+                .is_err(),
+                "{name}"
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

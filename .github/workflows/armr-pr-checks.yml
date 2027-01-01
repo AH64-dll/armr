@@ -257,6 +257,7 @@ jobs:
           tmp=$(mktemp -d)
           tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
           xvfb-run -a python3 xtask/ci_owned_garden.py --build-dir "$tmp/armr-linux-runtime" --generated-profile --callback-trace
+          xvfb-run -a python3 xtask/ci_exact_case_garden.py --build-dir "$tmp/armr-linux-runtime"
           python3 examples/lantern_harbor/build.py
           xvfb-run -a python3 tests/migration/lantern_update_app.py \
             --runtime-dir "$tmp/armr-linux-runtime" \
@@ -378,7 +379,12 @@ jobs:
           exit $LASTEXITCODE
       - name: Exercise the automatically generated native route without an app profile
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
-        run: python xtask/ci_owned_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime" --generated-profile --callback-trace
+        shell: pwsh
+        run: |
+          python xtask/ci_owned_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime" --generated-profile --callback-trace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python xtask/ci_exact_case_garden.py --build-dir "${{ runner.temp }}/armr-windows-verified/armr-windows-runtime"
+          exit $LASTEXITCODE
       - name: Exercise the installed mixed Activity route from the packaged Windows runtime
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
         timeout-minutes: 15

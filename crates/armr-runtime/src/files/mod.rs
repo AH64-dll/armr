@@ -20,6 +20,7 @@ pub(crate) use java_data::portable_java_component;
 pub(crate) use java_mutation::JavaFileMutation;
 pub(crate) mod locks;
 mod metadata;
+mod virtual_assets;
 mod virtual_files;
 use crate::{Call, Host, Outcome};
 use cap_std::fs::{Dir, OpenOptions};
@@ -356,6 +357,7 @@ pub struct Files {
     java_opened: Arc<AtomicU64>,
     table: Arc<Mutex<Table>>,
     asset_index: std::sync::OnceLock<Option<armr_package::AssetIndex>>,
+    virtual_asset_index: std::sync::OnceLock<Result<Option<armr_package::VirtualAssetIndex>>>,
 }
 impl Files {
     pub fn new(transfer: u64, max_path: u64) -> Self {
@@ -380,6 +382,7 @@ impl Files {
             java_opened: Default::default(),
             table: Arc::new(Mutex::new(table)),
             asset_index: Default::default(),
+            virtual_asset_index: Default::default(),
         }
     }
     pub fn mount(&mut self, prefix: &str, root: &Path, writable: bool) {

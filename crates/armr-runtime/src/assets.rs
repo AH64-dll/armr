@@ -300,24 +300,47 @@ pub fn open(c: &mut Call) -> Outcome {
         return Ok(());
     };
     let host = c.host;
-    let at = host
-        .allocate(path.len() as u64, false)
-        .ok_or("AAssetManager_open path staging failed")?;
-    if !host.write(at, &path) {
-        host.release(at);
-        return Err("AAssetManager_open path staging failed".into());
-    }
-    let fd = host.file_open(at, 0, 0);
-    if !host.release(at) {
-        if fd >= 0 {
-            host.file_close(fd);
+    // Only relative Android AssetManager names use the exact virtual index.
+    // An installed index is authoritative: no host-case fallback for misses.
+    let virtual_fd = if let (false, Ok(name), Some(files)) = (
+        name.starts_with(b"/"),
+        std::str::from_utf8(&name),
+        host.filesystem(),
+    ) {
+        match files.virtual_asset_fd(&format!("assets/{name}")) {
+            Ok(fd) => fd,
+            Err(2) => {
+                c.trace = Some(trace(key, "miss"));
+                return Ok(());
+            }
+            Err(error) => return Err(format!("AAssetManager_open virtual lookup failed: {error}")),
         }
-        return Err("AAssetManager_open path cleanup failed".into());
-    }
-    if fd < 0 {
-        c.trace = Some(trace(key, "miss"));
-        return Ok(());
-    }
+    } else {
+        None
+    };
+    let fd = if let Some(fd) = virtual_fd {
+        fd
+    } else {
+        let at = host
+            .allocate(path.len() as u64, false)
+            .ok_or("AAssetManager_open path staging failed")?;
+        if !host.write(at, &path) {
+            host.release(at);
+            return Err("AAssetManager_open path staging failed".into());
+        }
+        let fd = host.file_open(at, 0, 0);
+        if !host.release(at) {
+            if fd >= 0 {
+                host.file_close(fd);
+            }
+            return Err("AAssetManager_open path cleanup failed".into());
+        }
+        if fd < 0 {
+            c.trace = Some(trace(key, "miss"));
+            return Ok(());
+        }
+        fd
+    };
     let Some(handle) = host.allocate(8, true) else {
         host.file_close(fd);
         return Err("AAssetManager_open guest handle allocation failed".into());

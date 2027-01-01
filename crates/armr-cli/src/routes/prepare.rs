@@ -2,7 +2,8 @@
 //! library. Never auto-execute or silently reuse an existing saved game.
 use armr_games::{Library, Result};
 use armr_package::{
-    inspect_apk_preflight, inspect_native_inventory, ArchiveKind, InspectionLimits, NativeInventory,
+    inspect_native_inventory, inspect_native_virtual_preflight, ArchiveKind, InspectionLimits,
+    NativeInventory,
 };
 use std::{ffi::OsString, fs, io::Write, path::Path};
 
@@ -23,7 +24,8 @@ pub(crate) fn prepare(args: &[OsString]) -> Result<()> {
         None
     };
     let (apk, dest) = (Path::new(&args[1]), Path::new(&args[2]));
-    let report = inspect_apk_preflight(apk, InspectionLimits::default()).map_err(|e| e.message)?;
+    let report = inspect_native_virtual_preflight(apk, InspectionLimits::default())
+        .map_err(|e| e.message)?;
     let route = report.native_activity.ok_or_else(|| {
         format!(
             "No verified direct NativeActivity route; nothing prepared. {}",

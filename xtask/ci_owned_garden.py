@@ -46,6 +46,7 @@ def exercise(cli, build, tmp, automated, callback_trace=False, legacy_memory_cal
                ISOMR_ALLOW_SOFTWARE_GLES="1",
                ARMR_NATIVE_CALLBACK_TRACE="1" if callback_trace else "0",
                ARMR_REPORT_MEMORY_PATH="1",
+               ARMR_ENABLE_FUSED_CALLBACK="0" if legacy_memory_callback else "1",
                ARMR_DISABLE_FUSED_CALLBACK="1" if legacy_memory_callback else "0")
     if os.name != "nt":
         env.update(LIBGL_ALWAYS_SOFTWARE="1")

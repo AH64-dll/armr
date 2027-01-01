@@ -5,7 +5,7 @@ import runpy
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile
+from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 import re
 
 here=Path(__file__).resolve().parent
@@ -17,6 +17,7 @@ ap.add_argument("--framework-res",type=Path)
 ap.add_argument("--guest-egl",action="store_true",help="build alternate direct owner EGL variant")
 ap.add_argument("--optional-libraries",action="store_true",help="declare an optional managed and vendor library; the app does not use them")
 ap.add_argument("--orientation",choices=["portrait","landscape"],help="compile an explicit Android activity orientation; no guest code changes")
+ap.add_argument("--exact-case",action="store_true",help="add exact-case alias assets and a real guest AAssetManager probe")
 args=ap.parse_args()
 if args.orientation and not args.aapt2:ap.error("--orientation requires --aapt2 and --framework-res for an actual compiled enum")
 if bool(args.aapt2)!=bool(args.framework_res): ap.error("--aapt2 and --framework-res must be given together")
@@ -58,13 +59,37 @@ with tempfile.TemporaryDirectory(dir=out) as work:
     name="signal_garden_egl.apk" if args.guest_egl else "signal_garden.apk"
     if args.optional_libraries: name=name[:-4]+"-optional.apk"
     if args.orientation: name=name[:-4]+"-"+args.orientation+".apk"
+    if args.exact_case: name=name[:-4]+"-exact-case.apk"
     so=temp/"libsignal_garden.so"
-    subprocess.run([str(compiler),"--target=aarch64-linux-android24","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fPIC","-shared","-fno-exceptions","-fno-rtti","-nostdlib++","-Wl,--no-undefined","-Wl,-soname,libsignal_garden.so",*defines,str(here/"src/signal_garden.cpp"),"-o",str(so),"-landroid","-lGLESv2","-llog",*extra_libs],check=True)
+    if args.exact_case:
+        common=[str(compiler),"--target=aarch64-linux-android24","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fPIC","-fno-exceptions","-fno-rtti","-nostdlib++"]
+        game_o=temp/"signal_garden.o";probe_o=temp/"exact_case_probe.o"
+        subprocess.run([*common,"-DANativeActivity_onCreate=armr_signal_garden_original_onCreate",*defines,"-c",str(here/"src/signal_garden.cpp"),"-o",str(game_o)],check=True)
+        subprocess.run([*common,"-c",str(here/"src/exact_case_probe.cpp"),"-o",str(probe_o)],check=True)
+        subprocess.run([str(compiler),"--target=aarch64-linux-android24","-shared","-nostdlib++","-Wl,--no-undefined","-Wl,-soname,libsignal_garden.so",str(game_o),str(probe_o),"-o",str(so),"-landroid","-lGLESv2","-llog",*extra_libs],check=True)
+    else:
+        subprocess.run([str(compiler),"--target=aarch64-linux-android24","-std=c++17","-O2","-Wall","-Wextra","-Werror","-fPIC","-shared","-fno-exceptions","-fno-rtti","-nostdlib++","-Wl,--no-undefined","-Wl,-soname,libsignal_garden.so",*defines,str(here/"src/signal_garden.cpp"),"-o",str(so),"-landroid","-lGLESv2","-llog",*extra_libs],check=True)
     archive=temp/name
     with ZipFile(archive,"w") as z:
         z.write(so,"lib/arm64-v8a/libsignal_garden.so")
         z.writestr("AndroidManifest.xml",manifest)
         if resources is not None:z.writestr("resources.arsc",resources)
         z.writestr("assets/palette.bin",bytes([12,23,35,33,57,73,18,165,137,72,185,214,96,112,213,244,190,103]))
+        if args.exact_case:
+            def pattern(length,mul,add,xor=0):
+                return bytes((((i*mul+add)&0xff)^xor) for i in range(length))
+            stored_a=pattern(257,37,11); stored_b=pattern(257,53,7,0xa5)
+            nested=pattern(37,29,3)
+            packed_a=(b"ARMR-exact-case-packed-A|0123456789|"*128)[:4096]
+            packed_b=(b"armr-EXACT-CASE-PACKED-B|abcdefghij|"*128)[:4096]
+            for n,data in (("ProbeStored.bin",stored_a),("probestored.bin",stored_b),("Nested/ProbeNested.bin",nested)):
+                z.writestr("assets/"+n,data,compress_type=ZIP_STORED)
+            for n,data in (("ProbePacked.bin",packed_a),("probepacked.bin",packed_b)):
+                z.writestr("assets/"+n,data,compress_type=ZIP_DEFLATED)
+            # AAPT can emit such flat resource spellings; these fixture members
+            # are opaque unused data, never treated as decoded XML by the game.
+            z.writestr("res/A.xml",b"unused-resource-upper")
+            z.writestr("res/a.xml",b"unused-resource-lower")
+
     archive.replace(out/name)
 print(out/name)

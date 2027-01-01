@@ -373,9 +373,11 @@ fn inspect_import_input(profile: &Profile, package: &Path) -> Result<ImportInput
         return Ok(ImportInput::Direct);
     }
     if profile.driver == armr_package::GameDriver::NativeActivity {
-        let report =
-            armr_package::inspect_apk_preflight(package, armr_package::InspectionLimits::default())
-                .context("Cannot inspect NativeActivity package prerequisites")?;
+        let report = armr_package::inspect_native_virtual_preflight(
+            package,
+            armr_package::InspectionLimits::default(),
+        )
+        .context("Cannot inspect NativeActivity package prerequisites")?;
         if report.archive.kind == armr_package::ArchiveKind::SplitBundle
             && package
                 .extension()
@@ -633,6 +635,21 @@ fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
                 .context("Managed APK admission: archive size and managed program support are checked separately")?;
         }
         return Ok(1);
+    }
+    if profile.driver == armr_package::GameDriver::NativeActivity {
+        if let Some(count) = armr_package::stage_virtual_native_payload(
+            package,
+            payload,
+            armr_package::InspectionLimits::default(),
+        )
+        .context("Cannot stage NativeActivity virtual assets")?
+        {
+            if !profile.repack.is_empty() || !profile.extract.is_empty() {
+                return Err("Case-distinct NativeActivity assets cannot be repacked or used with import_extract".into());
+            }
+            profile.validate_native_payload(payload)?;
+            return Ok(count);
+        }
     }
     let mut assets = armr_package::AssetIndexBuilder::default();
     let count = expand(package, profile, payload, &mut assets)?;

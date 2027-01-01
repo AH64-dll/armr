@@ -107,13 +107,26 @@ pub(crate) fn parse_archive(
     f: &mut File,
     limits: InspectionLimits,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
-    let (info, entries, _) = parse_index(f, limits, false)?;
+    let (info, entries, _) = parse_index(f, limits, IndexMode::Strict)?;
     Ok((info, entries))
 }
 
+/// Narrow alternate index for privately numbered resources, never direct
+/// extraction of case-distinct paths. Ordinary archives retain strict policy.
+#[cfg(feature = "import-apk")]
+pub(crate) fn parse_virtual_native_archive(
+    f: &mut File,
+    limits: InspectionLimits,
+) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, usize)> {
+    match parse_index(f, limits, IndexMode::Strict) {
+        Ok(result) => Ok(result),
+        Err(_) => parse_index(f, limits, IndexMode::VirtualNative),
+    }
+}
+
 /// A read-only projection of a checked archive index. Only the canonical
-/// manifest, resource table and ARM64 library entries leave this function.
-/// Case-distinct flat res/ entries may be cataloged but their paths are
+/// manifest, resource table, root DEX metadata and ARM64 library entries leave this function.
+/// Checked case-distinct assets/ and flat res/ names may be cataloged but their paths are
 /// never returned for host extraction. Staging still uses parse_archive,
 /// whose strict collision policy and all other structural checks are intact.
 #[cfg(feature = "import-apk")]
@@ -124,9 +137,17 @@ pub(crate) struct ReadOnlyIndex {
 }
 #[cfg(feature = "import-apk")]
 pub(crate) fn read_only_index(f: &mut File, limits: InspectionLimits) -> Result<ReadOnlyIndex> {
-    let (info, mut entries, additional_resource_spellings) = parse_index(f, limits, true)?;
+    let (info, mut entries, additional_resource_spellings) =
+        match parse_index(f, limits, IndexMode::Diagnostic) {
+            Ok(result) => result,
+            Err(original) => match parse_virtual_native_archive(f, limits) {
+                Ok(result) if result.0.kind == ArchiveKind::Apk && result.2 > 0 => result,
+                _ => return Err(original),
+            },
+        };
     entries.retain(|e| {
         matches!(e.name.as_str(), "AndroidManifest.xml" | "resources.arsc")
+            || is_dex_file_name(&e.name)
             || e.name.strip_prefix("lib/arm64-v8a/").is_some_and(|name| {
                 !name.is_empty() && !name.contains('/') && name.ends_with(".so")
             })
@@ -222,7 +243,7 @@ fn managed_read_only_index_selected(
     limits: InspectionLimits,
     selected_library: Option<&str>,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>)> {
-    let (info, mut entries, _) = parse_index(f, limits, true)?;
+    let (info, mut entries, _) = parse_index(f, limits, IndexMode::Diagnostic)?;
     retain_managed_entries(&mut entries, |name| {
         selected_library.is_some_and(|library| name == library)
     });
@@ -271,17 +292,65 @@ pub(crate) fn managed_read_only_index_auto_libraries(
     f: &mut File,
     limits: InspectionLimits,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, Vec<String>)> {
-    let (info, mut entries, _) = parse_index(f, limits, true)?;
+    let (info, mut entries, _) = parse_index(f, limits, IndexMode::Diagnostic)?;
     let selected = discover_managed_libraries(&entries)?;
     retain_managed_entries(&mut entries, |name| {
         selected.iter().any(|library| library.as_str() == name)
     });
     Ok((info, entries, selected))
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum IndexMode {
+    Strict,
+    Diagnostic,
+    #[cfg_attr(not(feature = "import-apk"), allow(dead_code))]
+    VirtualNative,
+}
+fn flat_ascii_res(name: &str) -> bool {
+    name.is_ascii()
+        && name
+            .strip_prefix("res/")
+            .is_some_and(|r| !r.is_empty() && !r.contains('/'))
+}
+fn portable_virtual_rest(rest: &str) -> bool {
+    relative_path_safe(rest)
+        && !rest.contains('\\')
+        && rest.split('/').all(|part| part.len() <= 255)
+}
+fn virtual_alias_eligible(name: &str, directory: bool) -> bool {
+    !directory
+        && name.is_ascii()
+        && (flat_ascii_res(name)
+            || name
+                .strip_prefix("assets/")
+                .is_some_and(portable_virtual_rest))
+}
+fn virtual_namespace_name_ok(name: &str, directory: bool) -> bool {
+    if crate::reserved_asset_index_path(name) {
+        return false;
+    }
+    let first = name.split('/').next().unwrap_or(name);
+    for root in ["assets", "res"] {
+        if first.eq_ignore_ascii_case(root) {
+            if first != root {
+                return false;
+            }
+            return if name == root {
+                directory
+            } else {
+                name.strip_prefix(root)
+                    .and_then(|r| r.strip_prefix('/'))
+                    .is_some_and(portable_virtual_rest)
+            };
+        }
+    }
+    true
+}
+
 fn parse_index(
     f: &mut File,
     limits: InspectionLimits,
-    diagnostic: bool,
+    mode: IndexMode,
 ) -> Result<(ArchiveInfo, Vec<ArchiveEntry>, usize)> {
     let file_len = f.seek(SeekFrom::End(0))?;
     let tail_len = file_len.min(65_557) as usize;
@@ -328,6 +397,7 @@ fn parse_index(
     let mut cursor = 0usize;
     let mut seen: HashMap<String, Option<usize>> = HashMap::new();
     let mut additional_spellings = HashSet::new();
+    let mut directory_spellings = crate::virtual_asset_index::DirectorySpellings::default();
     let mut local_ranges = Vec::with_capacity(entries);
     let mut files = Vec::with_capacity(entries);
     let mut abis = BTreeSet::new();
@@ -387,22 +457,32 @@ fn parse_index(
         {
             return Err(malformed("unsafe or ambiguous archive path"));
         }
+        if mode == IndexMode::VirtualNative && !virtual_namespace_name_ok(name, is_directory) {
+            return Err(malformed("unsafe or ambiguous archive path"));
+        }
+        if mode != IndexMode::Diagnostic && !directory_spellings.register(name, is_directory) {
+            return Err(malformed("unsafe or ambiguous archive directory spelling"));
+        }
         let lower = name.to_lowercase();
-        // aapt2 can shorten two resource filenames to distinct ASCII spellings,
-        // e.g. res/A.xml and res/a.xml. Never materialize such names on disk.
+        // Never publish case-distinct resource names as host filesystem paths.
         if let Some(first) = seen.get(&lower) {
-            let flat = |n: &str| {
-                n.is_ascii()
-                    && n.strip_prefix("res/")
-                        .is_some_and(|r| !r.is_empty() && !r.contains('/'))
-            };
             let original: Option<&ArchiveEntry> = first.and_then(|i| files.get(i));
-            if !diagnostic
-                || is_directory
-                || !flat(name)
-                || !original.is_some_and(|entry| flat(&entry.name) && entry.name != name)
-                || !additional_spellings.insert(name.to_owned())
-            {
+            let allowed = match mode {
+                IndexMode::Strict => false,
+                IndexMode::Diagnostic => {
+                    !is_directory
+                        && flat_ascii_res(name)
+                        && original
+                            .is_some_and(|entry| flat_ascii_res(&entry.name) && entry.name != name)
+                }
+                IndexMode::VirtualNative => {
+                    virtual_alias_eligible(name, is_directory)
+                        && original.is_some_and(|entry| {
+                            virtual_alias_eligible(&entry.name, false) && entry.name != name
+                        })
+                }
+            };
+            if !allowed || !additional_spellings.insert(name.to_owned()) {
                 return Err(malformed("unsafe or ambiguous archive path"));
             }
         } else {

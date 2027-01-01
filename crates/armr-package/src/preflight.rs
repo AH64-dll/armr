@@ -289,6 +289,21 @@ pub(crate) fn dex_header(bytes: &[u8]) -> std::result::Result<(), (MetadataCheck
 /// the explicit per-file and aggregate caps. A split bundle is not recursively
 /// unpacked or treated as a plain APK.
 pub fn inspect_apk_preflight(source: &Path, limits: InspectionLimits) -> Result<ApkPreflight> {
+    inspect_apk_preflight_inner(source, limits, false)
+}
+/// Native-only checked alternate route. It does not grant ordinary staging
+/// permission for case-distinct paths or change any DEX/manifest gate.
+pub fn inspect_native_virtual_preflight(
+    source: &Path,
+    limits: InspectionLimits,
+) -> Result<ApkPreflight> {
+    inspect_apk_preflight_inner(source, limits, true)
+}
+fn inspect_apk_preflight_inner(
+    source: &Path,
+    limits: InspectionLimits,
+    virtual_assets: bool,
+) -> Result<ApkPreflight> {
     if !std::fs::metadata(source)?.is_file() {
         return Err(armr_types::ArmrError::new(
             ErrorKind::InvalidInput,
@@ -296,7 +311,13 @@ pub fn inspect_apk_preflight(source: &Path, limits: InspectionLimits) -> Result<
         ));
     }
     let (mut file, _) = armr_platform::host_files::open_regular(source, u64::MAX)?;
-    let (archive, entries) = parse_archive(&mut file, limits)?;
+    let (archive, entries) = if virtual_assets {
+        let (archive, entries, _) =
+            crate::archive::parse_virtual_native_archive(&mut file, limits)?;
+        (archive, entries)
+    } else {
+        parse_archive(&mut file, limits)?
+    };
     let code = code_kind(&archive);
     let mut report = ApkPreflight {
         archive,
