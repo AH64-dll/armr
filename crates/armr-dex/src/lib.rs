@@ -737,6 +737,19 @@ fn resolve_app_helper(
     if p.activity_bases.is_empty() || symbolic.is_none() || exact.is_some_and(|body| body.is_static)
     {
         if let Some(callee) = exact {
+            if p.family_dispatch.is_some() {
+                if let Some(class) = p.app_objects.iter().find(|c| c.owner == callee.owner) {
+                    let access =
+                        p.helper_access.get(&id).copied().ok_or_else(|| {
+                            invalid("missing exact ordinary static helper access")
+                        })?;
+                    if !objects::class_accessible(caller, class)
+                        || !objects::accessible(caller, &class.owner, access)
+                    {
+                        return Err(invalid("inaccessible ordinary static helper"));
+                    }
+                }
+            }
             if op != if callee.is_static { 0x71 } else { 0x70 }
                 || (callee.private && callee.owner != caller)
             {
@@ -1675,6 +1688,9 @@ impl Host {
                         .ok_or_else(|| invalid("invalid reference type source register"))?;
                     let is_null = objects::is_null(v);
                     let matches = if let Some(class) = program.object_type(usize::from(type_id)) {
+                        if !objects::class_accessible(&code.owner, &program.app_objects[class]) {
+                            return Err(invalid("inaccessible ordinary object reference class"));
+                        }
                         match v {
                             Value::Object(id) => self.objects.class(id)? == class,
                             v if objects::is_null(v) => false,
@@ -1831,12 +1847,20 @@ impl Host {
                     }
                     let value = if let Some(class) = program.object_type(usize::from(type_id)) {
                         let info = &program.app_objects[class];
+                        if !objects::class_accessible(&code.owner, info) {
+                            return Err(invalid("inaccessible ordinary object allocation class"));
+                        }
+                        if frame == Frame::BaseConstructor && !self.constructed {
+                            return Err(invalid(
+                                "ordinary allocation before exact Activity parent constructor",
+                            ));
+                        }
                         let own_init = frame == Frame::ClassInitializer && info.owner == code.owner;
                         self.ensure_static_init(program, &info.owner, own_init, depth + 1)?;
                         self.objects.allocate(class, info)?
                     } else {
-                        if frame == Frame::ClassInitializer {
-                            return Err(invalid("class initializer cannot allocate host View"));
+                        if matches!(frame, Frame::ClassInitializer | Frame::BaseConstructor) {
+                            return Err(invalid("class initializer or Activity base constructor cannot allocate host View"));
                         }
                         let kind = views::view_type(program, type_id)?;
                         Value::View(self.views.allocate(kind)?)
@@ -1899,6 +1923,13 @@ impl Host {
                     }
                     if frame == Frame::BaseConstructor
                         && expected_family_super(program, code) != Some(id)
+                        && !(program.family_dispatch.is_some()
+                            && self.constructed
+                            && call_op == 0x70
+                            && program
+                                .object_methods
+                                .get(&id)
+                                .is_some_and(|m| m.constructor))
                     {
                         return Err(invalid("base constructor cannot call app or host helpers"));
                     }
@@ -2139,6 +2170,13 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 "inconsistent exact Activity family constructor chain",
             ));
         }
+        armr_package::verify_managed_activity_layer_constructor(
+            &base.class,
+            next,
+            body,
+            &p.refs,
+            p.family_dispatch.is_some(),
+        )?;
         let Some(first) = body.insns.get(..3) else {
             return Err(invalid("missing base constructor first call"));
         };
@@ -2229,26 +2267,39 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     return Err(invalid("invalid const-class register or exact identity"));
                 }
             }
-            if matches!(op, 0x1f | 0x20) && p.object_type(usize::from(body.insns[at + 1])).is_none()
-            {
-                view_types::target(p, body.insns[at + 1])?;
+            if matches!(op, 0x1f | 0x20) {
+                if let Some(class) = p.object_type(usize::from(body.insns[at + 1])) {
+                    if !objects::class_accessible(&body.owner, &p.app_objects[class]) {
+                        return Err(invalid("inaccessible ordinary object reference class"));
+                    }
+                } else {
+                    view_types::target(p, body.insns[at + 1])?;
+                }
             }
             let in_initializer = p
                 .class_initializers
                 .get(&body.owner)
                 .is_some_and(|init| std::ptr::eq(init, body));
-            if op == 0x22 && p.object_type(usize::from(body.insns[at + 1])).is_none() {
-                if in_initializer {
-                    return Err(invalid(
-                        "class initializer cannot allocate unmodeled object",
-                    ));
+            if op == 0x22 {
+                if let Some(class) = p.object_type(usize::from(body.insns[at + 1])) {
+                    if !objects::class_accessible(&body.owner, &p.app_objects[class]) {
+                        return Err(invalid("inaccessible ordinary object allocation class"));
+                    }
+                } else {
+                    if in_initializer || constructor_layer(p, body).is_some_and(|i| i > 0) {
+                        return Err(invalid(
+                            "class initializer cannot allocate unmodeled object",
+                        ));
+                    }
+                    views::view_type(p, body.insns[at + 1])?;
                 }
-                views::view_type(p, body.insns[at + 1])?;
             }
             if op == 0x23 {
-                if p.object_array_type(usize::from(body.insns[at + 1]))
-                    .is_none()
-                {
+                if let Some(component) = p.object_array_type(usize::from(body.insns[at + 1])) {
+                    if !objects::class_accessible(&body.owner, &p.app_objects[component]) {
+                        return Err(invalid("inaccessible ordinary array component class"));
+                    }
+                } else {
                     arrays::array_type(p, body.insns[at + 1])?;
                 }
                 if usize::from((word >> 8) & 15) >= body.registers
@@ -2299,6 +2350,9 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 }
                 if constructor_layer(p, body).is_some_and(|i| i > 0)
                     && expected_family_super(p, body) != Some(id)
+                    && !(p.family_dispatch.is_some()
+                        && call_op == 0x70
+                        && p.object_methods.get(&id).is_some_and(|m| m.constructor))
                 {
                     return Err(invalid("base constructor cannot call app or host helpers"));
                 }

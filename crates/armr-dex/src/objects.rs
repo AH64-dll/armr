@@ -865,6 +865,9 @@ pub(super) fn same_package(left: &str, right: &str) -> bool {
         .zip(right.rsplit_once('/'))
         .is_some_and(|(a, b)| a.0 == b.0)
 }
+pub(super) fn class_accessible(caller: &str, class: &ManagedObjectClass) -> bool {
+    class.access & 1 != 0 || caller == class.owner || same_package(caller, &class.owner)
+}
 pub(super) fn accessible(caller: &str, owner: &str, access: u32) -> bool {
     caller == owner || access & 1 != 0 || (access & 2 == 0 && same_package(caller, owner))
 }
@@ -927,7 +930,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
         return Ok(());
     }
     if allow_jint == p.native_objects.is_empty()
-        || !p.activity_bases.is_empty()
+        || (!p.activity_bases.is_empty() && (allow_jint || p.family_dispatch.is_none()))
         || !p.native_jint.is_empty()
         || p.app_objects.len() > 7
     {
@@ -939,7 +942,13 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     let mut slots = p.instance_slots;
     for (class, c) in p.app_objects.iter().enumerate() {
         if c.owner == p.class
-            || !same_package(&c.owner, &p.class)
+            || (p.family_dispatch.is_none() && !same_package(&c.owner, &p.class))
+            || p.family_index(&c.owner).is_some()
+            || c.access & 0x10 == 0
+            || c.access & !(0x1 | 0x10 | 0x1000) != 0
+            || ["java/", "javax/", "android/", "dalvik/"]
+                .iter()
+                .any(|prefix| c.owner.starts_with(prefix))
             || !names.insert(&c.owner)
             || !p
                 .object_methods
@@ -1088,6 +1097,7 @@ pub(super) fn admit_native_call<'a>(
     if r.class != c.owner
         || count != 3
         || op != if m.access & 2 != 0 { 0x70 } else { 0x6e }
+        || !class_accessible(caller, c)
         || !accessible(caller, &c.owner, m.access)
     {
         return Err(invalid(
@@ -1127,6 +1137,7 @@ pub(super) fn admit_call<'a>(
         || op != required
         || count != m.body.inputs
         || count != m.params.len() + 1
+        || !class_accessible(caller, c)
         || !accessible(caller, &c.owner, m.access)
     {
         return Err(invalid(
@@ -1143,6 +1154,7 @@ mod tests {
     fn distinct_identity_and_exact_constructor_state() {
         let class = ManagedObjectClass {
             owner: "test/Counter".into(),
+            access: 0x11,
             interfaces: Vec::new(),
             instance_fields: vec![ManagedObjectField {
                 name: "x".into(),
@@ -1188,11 +1200,13 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
@@ -1299,6 +1313,7 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![
                     field("items", "[Ltest/Node;", K::ArrayRef(0), 1),
@@ -1309,6 +1324,7 @@ mod tests {
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
@@ -1421,11 +1437,13 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
@@ -1505,6 +1523,7 @@ mod tests {
         p.app_objects = vec![
             ManagedObjectClass {
                 owner: "test/Node".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![
                     field("next", "Ltest/Node;", K::ObjectRef(0), 1),
@@ -1515,6 +1534,7 @@ mod tests {
             },
             ManagedObjectClass {
                 owner: "test/Token".into(),
+                access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![field("count", "I", K::Int, 1)],
             },
@@ -1605,6 +1625,7 @@ mod tests {
     fn object_heap_is_bounded_and_failed_identity_never_reused() {
         let class = ManagedObjectClass {
             owner: "test/Counter".into(),
+            access: 0x11,
             interfaces: Vec::new(),
             instance_fields: (0..32)
                 .map(|n| ManagedObjectField {

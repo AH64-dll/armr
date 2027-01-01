@@ -64,9 +64,10 @@ mod dex_metadata;
 pub use dex_metadata::{
     activity_lifecycle_phase, exact_owned_instance_native, managed_call_signature,
     managed_class_initializer_opcode, managed_program_parts_with_native_jint,
-    owned_instance_signature, parse_dex_metadata, verify_managed_object_constructor, DexClass,
-    DexField, DexMetadata, DexMethod, ManagedActivityBase, ManagedBody, ManagedCallSignature,
-    ManagedFamilyCall, ManagedFamilyDispatch, ManagedFamilyTarget, ManagedField, ManagedFieldKind,
+    owned_instance_signature, parse_dex_metadata, verify_managed_activity_layer_constructor,
+    verify_managed_object_constructor, DexClass, DexField, DexMetadata, DexMethod,
+    ManagedActivityBase, ManagedBody, ManagedCallSignature, ManagedFamilyCall,
+    ManagedFamilyDispatch, ManagedFamilyTarget, ManagedField, ManagedFieldKind,
     ManagedInterfaceTargets, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
     ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
     DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,

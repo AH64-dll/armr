@@ -203,7 +203,6 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
     if allow_native
         || !p.native_jint.is_empty()
         || !p.native_objects.is_empty()
-        || !p.app_objects.is_empty()
         || p.activity_bases.is_empty()
     {
         return Err(invalid(

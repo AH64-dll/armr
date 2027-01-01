@@ -104,6 +104,16 @@ pub(super) fn admit(
             if s.access & 0x40 != 0 {
                 return Err(unsupported("volatile static field is not modeled"));
             }
+            if p.family_dispatch.is_some()
+                && p.app_objects
+                    .iter()
+                    .find(|c| c.owner == s.owner)
+                    .is_some_and(|class| !crate::objects::class_accessible(&body.owner, class))
+            {
+                return Err(invalid(
+                    "inaccessible ordinary static field declaring class",
+                ));
+            }
             let get = match s.kind {
                 K::Int => 0x60,
                 K::Long => 0x61,
@@ -208,8 +218,19 @@ pub(super) fn admit(
                     0 => same_package,
                     _ => false,
                 };
+            if access & !(0x7 | 0x10 | 0x1000) != 0 || (access & 7).count_ones() > 1 {
+                return Err(invalid("invalid inherited Activity field modifiers"));
+            }
             if caller > symbolic || symbolic > declaring || !access_ok {
                 return Err(invalid("inaccessible inherited Activity field"));
+            }
+            if put
+                && access & 0x10 != 0
+                && (caller != declaring || crate::constructor_layer(p, body) != Some(declaring))
+            {
+                return Err(invalid(
+                    "final inherited Activity field write outside exact declaring constructor",
+                ));
             }
             let get = match kind {
                 K::Int => 0x52,
@@ -242,6 +263,7 @@ pub(super) fn admit(
                 .get(slot)
                 .is_some_and(|f| f.kind == kind && f.access == access)
                 || p.field_symbolic_owners.get(id) != Some(&declared.owner)
+                || !crate::objects::class_accessible(&body.owner, declared)
                 || !crate::objects::accessible(&body.owner, &declared.owner, access)
             {
                 return Err(invalid(

@@ -13,6 +13,8 @@ pub enum ManagedObjectType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedObjectClass {
     pub owner: String,
+    /// Exact checked source class access flags.
+    pub access: u32,
     /// Exact verified transitive app-owned abstract interfaces (managed-only).
     pub interfaces: Vec<String>,
     pub instance_fields: Vec<ManagedObjectField>,
@@ -88,9 +90,13 @@ pub(super) fn validate_object_class(
     c: &DexClass,
     meta: &DexMetadata,
     allow_interfaces: bool,
+    allow_family: bool,
 ) -> Result<()> {
     if c.name == root
-        || !in_same_package(root, &c.name)
+        || (!allow_family && !in_same_package(root, &c.name))
+        || ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
         || c.superclass.as_deref() != Some("java/lang/Object")
         || (!allow_interfaces && !c.interfaces.is_empty())
         || c.access & 0x10 == 0
@@ -99,7 +105,7 @@ pub(super) fn validate_object_class(
             .iter()
             .any(|m| m.name == "finalize" && m.descriptor == "()V")
     {
-        return Err(unsupported("ordinary app object requires a final concrete same-package direct Object class without interfaces or finalizer"));
+        return Err(unsupported("ordinary app object requires a final concrete accessible direct Object class without interfaces or finalizer"));
     }
     if !c.interfaces.is_empty() {
         interfaces::validate_object(meta,c).map_err(|e| ArmrError::new(ErrorKind::Unsupported,format!("ordinary app object requires a final concrete same-package class with exact supported APK-owned interfaces: {}",e.message)))?;
@@ -108,7 +114,8 @@ pub(super) fn validate_object_class(
     for f in &c.fields {
         let primitive = inherited_instance_kind(&f.descriptor).is_some();
         if f.access & STATIC != 0 {
-            if (!primitive && !candidate_static_ref(root, &f.descriptor))
+            if (!primitive
+                && !candidate_static_ref(if allow_family { &c.name } else { root }, &f.descriptor))
                 || !static_field_modifiers_valid(f.access)
             {
                 return Err(unsupported(
@@ -119,7 +126,9 @@ pub(super) fn validate_object_class(
             let candidate = class_name(f.descriptor.strip_prefix('[').unwrap_or(&f.descriptor))
                 .is_some_and(|owner| {
                     owner != root
-                        && in_same_package(root, owner)
+                        && (in_same_package(if allow_family { &c.name } else { root }, owner)
+                            || (allow_family
+                                && meta.class(owner).is_some_and(|cl| cl.access & 1 != 0)))
                         && !["java/", "javax/", "android/", "dalvik/"]
                             .iter()
                             .any(|p| owner.starts_with(p))
@@ -148,8 +157,9 @@ pub(super) fn object_class(
     owners: &[&str],
     meta: &DexMetadata,
     allow_interfaces: bool,
+    allow_family: bool,
 ) -> Result<ManagedObjectClass> {
-    validate_object_class(root, c, meta, allow_interfaces)?;
+    validate_object_class(root, c, meta, allow_interfaces, allow_family)?;
     let mut fields = Vec::new();
     for f in c.fields.iter().filter(|f| f.access & STATIC == 0) {
         let kind = if let Some(kind) = inherited_instance_kind(&f.descriptor) {
@@ -175,6 +185,7 @@ pub(super) fn object_class(
     }
     Ok(ManagedObjectClass {
         owner: c.name.clone(),
+        access: c.access,
         interfaces: interfaces::receiver_interfaces(meta, c)?,
         instance_fields: fields,
     })
@@ -405,6 +416,7 @@ mod call_signature_tests {
     fn exact_reference_word_signature_and_legacy_gate() {
         let classes = [ManagedObjectClass {
             owner: "test/Node".into(),
+            access: 0x11,
             interfaces: vec![],
             instance_fields: vec![],
         }];

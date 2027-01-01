@@ -371,7 +371,8 @@ pub struct ManagedProgram {
     /// Selected interface method ID -> admitted actual concrete receivers.
     pub interface_dispatch: BTreeMap<usize, ManagedInterfaceTargets>,
     /// Ordinary app object type layouts and exact instance methods, admitted
-    /// only in the direct managed or explicit instance-native executable route.
+    /// in the direct managed, selective managed family, or explicit direct
+    /// instance-native executable route.
     pub app_objects: Vec<ManagedObjectClass>,
     pub object_methods: BTreeMap<usize, ManagedObjectMethod>,
     pub native_objects: BTreeMap<usize, ManagedObjectNativeMethod>,
@@ -761,7 +762,10 @@ fn validate_activity_layer_class(
             }
             static_fields += 1;
         } else {
-            if field.access & !(0x7 | 0x1000) != 0 || (field.access & 7).count_ones() > 1 {
+            // Preserve the actual final modifier. The managed-only family
+            // route may write it only in its exact declaring constructor.
+            let permitted = 0x7 | 0x1000 | if selective_family { 0x10 } else { 0 };
+            if field.access & !permitted != 0 || (field.access & 7).count_ones() > 1 {
                 return Err(ArmrError::new(
                     ErrorKind::Unsupported,
                     format!(
@@ -984,17 +988,22 @@ fn direct_constructor_receiver(w: u16, third: u16) -> Option<u16> {
         _ => None,
     }
 }
-fn validate_activity_layer_constructor(
+pub fn verify_managed_activity_layer_constructor(
     base_name: &str,
     expected_super: &str,
     body: &ManagedBody,
     refs: &[ManagedRef],
+    allow_objects: bool,
 ) -> Result<usize> {
     if body.owner != base_name
         || body.is_static
         || body.private
         || body.inputs != 1
-        || body.outputs != 1
+        || if allow_objects {
+            body.outputs == 0 || body.outputs > 5
+        } else {
+            body.outputs != 1
+        }
         || body.registers == 0
         || !body.tries.is_empty()
         || body.insns.len() < 4
@@ -1021,9 +1030,11 @@ fn validate_activity_layer_constructor(
             "Activity base constructor must call its exact immediate parent constructor",
         ));
     }
-    // Only straight-line primitive operations on the same Activity are
-    // admitted after the real platform init. No calls, host effects, branch
-    // around initialization, foreign objects, arrays or early return.
+    // Only straight-line primitive operations and managed ready-object
+    // allocation / exact constructor calls / typed reference field access
+    // are admitted after the real platform init. The selected source and
+    // runtime separately prove the actual allocation and constructor targets.
+    // No arbitrary calls, host effects, branches or early returns.
     let mut at = 3;
     while at < words.len() {
         let w = words[at];
@@ -1033,6 +1044,12 @@ fn validate_activity_layer_constructor(
             0x01..=0x06 | 0x12..=0x19 | 0x52 | 0x53 | 0x55..=0x5a |
             0x5c..=0x5f | 0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f |
             0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
+                || (allow_objects
+                    && (matches!(w as u8, 0x07..=0x09 | 0x22 | 0x5b)
+                        || (matches!(w as u8, 0x70 | 0x76)
+                            && refs.get(usize::from(words[at + 1])).is_some_and(|r| {
+                                r.name == "<init>" && r.signature.ends_with(")V")
+                            }))))
                 || (w == 0x000e && at + 1 == words.len()))
         {
             return Err(unsupported(
@@ -1049,7 +1066,7 @@ fn validate_activity_base_constructor(
     body: &ManagedBody,
     refs: &[ManagedRef],
 ) -> Result<usize> {
-    validate_activity_layer_constructor(base_name, "android/app/Activity", body, refs)
+    verify_managed_activity_layer_constructor(base_name, "android/app/Activity", body, refs, false)
 }
 fn validate_activity_child_constructor(
     body: &ManagedBody,
@@ -1551,8 +1568,13 @@ fn managed_program_from_index(
             })?;
         pools.declaration(superclass, ctor)?;
         let base_body = body(superclass, ctor, 1, &mut pools)?;
-        let super_constructor =
-            validate_activity_layer_constructor(superclass, next, &base_body, &pools.refs)?;
+        let super_constructor = verify_managed_activity_layer_constructor(
+            superclass,
+            next,
+            &base_body,
+            &pools.refs,
+            selective_family,
+        )?;
         let constructor = pools
             .refs
             .iter()
@@ -1787,32 +1809,28 @@ fn managed_program_from_index(
                         "ordinary allocation in class initializer requires direct managed route",
                     ));
                 }
-                objects::validate_object_class(name, c, &meta, allow_interfaces)?;
+                objects::validate_object_class(name, c, &meta, allow_interfaces, false)?;
             }
-            if selective_family
-                && w as u8 == 0x22
-                && pools
-                    .types
-                    .get(usize::from(chunk[1]))
-                    .and_then(|d| class_name(d))
-                    .and_then(|n| meta.class(n))
-                    .is_some()
-            {
-                return Err(unsupported(
-                    "ordinary app object allocation requires direct managed route",
-                ));
-            }
-            if direct_lazy && w as u8 == 0x22 {
+            if lazy && w as u8 == 0x22 {
                 let type_id = usize::from(chunk[1]);
                 let descriptor = pools
                     .types
                     .get(type_id)
                     .ok_or_else(|| bad("ordinary object type index out of bounds"))?;
                 if let Some(target) = class_name(descriptor).and_then(|name| meta.class(name)) {
+                    if target.access & 1 == 0 && !in_same_package(owner, &target.name) {
+                        return Err(unsupported("inaccessible ordinary object allocation class"));
+                    }
                     // Prove the exact code-owned allocation target before class
                     // activation. No app Activity instances or platform stand-ins.
                     if object_owners.insert(target.name.as_str()) {
-                        objects::validate_object_class(name, target, &meta, allow_interfaces)?;
+                        objects::validate_object_class(
+                            name,
+                            target,
+                            &meta,
+                            allow_interfaces,
+                            selective_family,
+                        )?;
                         selection.activate(target)?;
                         // A later allocation can satisfy an earlier selected
                         // interface call. Only actual allocated classes enter
@@ -2012,7 +2030,14 @@ fn managed_program_from_index(
         let c = meta
             .class(owner)
             .ok_or_else(|| bad("ordinary object declaration missing"))?;
-        let layout = objects::object_class(name, c, &object_owners, &meta, allow_interfaces)?;
+        let layout = objects::object_class(
+            name,
+            c,
+            &object_owners,
+            &meta,
+            allow_interfaces,
+            selective_family,
+        )?;
         declared_instance_slots =
             combined_instance_slots(declared_instance_slots, layout.instance_fields.len())?;
         app_objects.push(layout);
