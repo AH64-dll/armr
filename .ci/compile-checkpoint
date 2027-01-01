@@ -1,1 +1,1 @@
-EI.39: verify exact Windows JNI evidence gate against public static field implementation; retain all negative assertions, run full Windows packaging, Linux and Rust gates.
+EI.41: verify full Windows gate with valid synthetic import profile; explicit installed mixed APK trust, transactional updates, bad ELF refusal, actual native calls; standard int/long unary DEX fixture.

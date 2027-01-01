@@ -433,6 +433,14 @@ pub(super) fn step(
             let n = get_long(regs, b)?;
             put(regs, a, n as i32)?;
         }
+        0x7b | 0x7c => {
+            let n = get(regs, b)?;
+            put(regs, a, if op == 0x7b { n.wrapping_neg() } else { !n })?;
+        }
+        0x7d | 0x7e => {
+            let n = get_long(regs, b)?;
+            put_long(regs, a, if op == 0x7d { n.wrapping_neg() } else { !n })?;
+        }
         0x9b..=0x9d => {
             let src = code[*pos];
             *pos += 1;
@@ -769,6 +777,88 @@ mod tests {
         let layout = Layout::new(&code).unwrap();
         let mut pos = 1;
         assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+    }
+
+    #[test]
+    fn rsub_int_lit8_reverses_subtraction() {
+        let mut regs = [Value::Unset; 2];
+        put(&mut regs, 1, 7).unwrap();
+        // rsub-int/lit8 v0, v1, #+2 computes #+2 - v1 = -5, not v1 - #+2 = 5.
+        let code = [0x00d9u16, 0x0201];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 0).unwrap(), -5);
+        assert_ne!(get(&regs, 0).unwrap(), 5);
+    }
+
+    #[test]
+    fn unary_int_and_long_operations_wrap_and_preserve_pairs() {
+        let mut regs = [Value::Unset; 4];
+        put(&mut regs, 1, i32::MIN).unwrap();
+        let code = [0x107bu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(pos, 1);
+        assert_eq!(get(&regs, 0).unwrap(), i32::MIN);
+
+        put(&mut regs, 1, 0).unwrap();
+        let code = [0x107cu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get(&regs, 0).unwrap(), -1);
+
+        let mut longs = [Value::Unset; 4];
+        put_long(&mut longs, 0, i64::MIN).unwrap();
+        let code = [0x017du16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut longs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get_long(&longs, 1).unwrap(), i64::MIN);
+        assert!(get_long(&longs, 0).is_err());
+
+        put_long(&mut longs, 0, 0).unwrap();
+        let code = [0x017eu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut longs, &code, 0, &mut pos, &layout).unwrap());
+        assert_eq!(get_long(&longs, 1).unwrap(), -1);
+    }
+
+    #[test]
+    fn unary_operations_reject_unset_wrong_type_and_out_of_bounds() {
+        let mut regs = [Value::Unset; 4];
+        let code = [0x107bu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        put(&mut regs, 1, 0).unwrap();
+        let code = [0x1f7bu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        let code = [0xf07bu16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        let code = [0x107du16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut regs, &code, 0, &mut pos, &layout).is_err());
+
+        let mut longs = [Value::Unset; 3];
+        put_long(&mut longs, 0, 1).unwrap();
+        let code = [0x027du16];
+        let layout = Layout::new(&code).unwrap();
+        let mut pos = 1;
+        assert!(step(&mut longs, &code, 0, &mut pos, &layout).is_err());
+        assert_eq!(get_long(&longs, 0).unwrap(), 1);
     }
 
     #[test]

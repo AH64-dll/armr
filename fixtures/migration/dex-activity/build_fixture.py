@@ -357,6 +357,29 @@ def assemble(package=PACKAGE, runnable=False, native_declarations=False, invoke_
         shift_lit8(0xe1, -8, -1, -1)
         shift_lit8(0xe2, -8, -1, 1)
         shift23(0x98, -3, 32, -3)
+        # Standard unary 12x integer/long operations and reverse subtraction.
+        const(1, -2147483648)
+        emit(0x107b)  # neg-int v0, v1 (wrap)
+        check(0, -2147483648)
+        const(1, 0)
+        emit(0x107c)  # not-int v0, v1
+        check(0, -1)
+        const(1, 7)
+        emit(0x00d9, 0x0201)  # rsub-int/lit8: 2 - 7
+        check(0, -5)
+        def const_wide(dst, value):
+            value &= 0xffffffffffffffff
+            emit(0x18 | (dst << 8), *(value >> n & 0xffff for n in (0,16,32,48)))
+        def check_wide(expected):
+            const_wide(2, expected)
+            emit(0x0431, 0x0200)  # cmp-long v4, v0, v2
+            fail_if_nonzero(4)
+        const_wide(4, -9223372036854775808)
+        emit(0x407d)  # neg-long v0, v4 (wrap)
+        check_wide(-9223372036854775808)
+        const_wide(4, 0x00000000ffffffff)
+        emit(0x407e)  # not-long v0, v4
+        check_wide(0xffffffff00000000)
         # Only the fall-through path logs; every failed check branches here.
         emit(0x001a, si[TAG], 0x011a, si[MESSAGE])
         emit(0x2071, method_index(LOG, "i", "I", (STRING, STRING)), 0x0010)

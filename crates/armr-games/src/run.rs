@@ -269,6 +269,12 @@ pub fn prepare_launch(
                 .into(),
         );
     }
+    if profile.driver == armr_package::GameDriver::ManagedMixedPilot {
+        return Err(
+            "This managed mixed profile requires explicit local APK trust; conventional launch is refused"
+                .into(),
+        );
+    }
     let build = std::path::absolute(library.build_folder()).context("game host build folder")?;
     let executable = host(&build, profile)?;
     let mut arguments = match &profile.arguments {

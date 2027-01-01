@@ -6,7 +6,11 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 
+[features]
+managed-mixed-stage = ["dep:armr-dex"]
+
 [dependencies]
+armr-dex = { path = "../armr-dex", optional = true }
 armr-package = { path = "../armr-package", features = ["import-apk"] }
 zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
 armr-platform = { path = "../armr-platform" }

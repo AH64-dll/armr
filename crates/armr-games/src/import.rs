@@ -359,7 +359,15 @@ enum ImportInput {
     UniversalSet,
 }
 fn inspect_import_input(profile: &Profile, package: &Path) -> Result<ImportInput> {
-    if profile.driver == armr_package::GameDriver::ManagedPilot {
+    if !cfg!(feature = "managed-mixed-stage")
+        && profile.driver == armr_package::GameDriver::ManagedMixedPilot
+    {
+        return Err("This importer was built without mixed managed APK staging support".into());
+    }
+    if matches!(
+        profile.driver,
+        armr_package::GameDriver::ManagedPilot | armr_package::GameDriver::ManagedMixedPilot
+    ) {
         // One direct APK is copied and validated in our private transaction
         // directory below. Never expand its entries as host paths.
         return Ok(ImportInput::Direct);
@@ -542,6 +550,8 @@ pub fn import(library: &Library, id: &str, package: &Path, force: bool) -> Resul
     println!("  save data : {}", profile.data.display());
     if profile.driver == armr_package::GameDriver::ManagedPilot {
         println!("Start it with: armr run {id} --trusted-owned-apk");
+    } else if profile.driver == armr_package::GameDriver::ManagedMixedPilot {
+        println!("Start it with: armr run {id} --trusted-owned-mixed-apk");
     } else {
         println!("Start it with: armr run {id}");
     }
@@ -582,7 +592,10 @@ fn publish(work: &mut Work, mut derived: Option<&mut Work>, swaps: &mut [Swap]) 
 }
 
 fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
-    if profile.driver == armr_package::GameDriver::ManagedPilot {
+    if matches!(
+        profile.driver,
+        armr_package::GameDriver::ManagedPilot | armr_package::GameDriver::ManagedMixedPilot
+    ) {
         let envelope = armr_package::MANAGED_APK_ARCHIVE_BYTES;
         let (f, size) = armr_platform::host_files::open_regular(package, envelope)
             .context("Cannot open managed APK within the archive size envelope")?;
@@ -602,8 +615,23 @@ fn stage(profile: &Profile, package: &Path, payload: &Path) -> Result<usize> {
         }
         out.sync_all().context("Saving staged managed APK")?;
         drop(out);
-        armr_package::owned_managed_activity_for_package(&target, profile.package.as_deref())
-            .context("Managed APK admission: archive size and managed program support are checked separately")?;
+        if profile.driver == armr_package::GameDriver::ManagedMixedPilot {
+            #[cfg(not(feature = "managed-mixed-stage"))]
+            return Err("This importer was built without mixed managed APK staging support".into());
+            #[cfg(feature = "managed-mixed-stage")]
+            {
+                let activity = armr_package::owned_mixed_activity_auto_for_package(
+                    &target,
+                    profile.package.as_deref(),
+                )
+                .context("Managed mixed APK admission")?;
+                armr_dex::validate_program_with_jint_provider(&activity.program)
+                    .context("Managed mixed APK instruction layout")?;
+            }
+        } else {
+            armr_package::owned_managed_activity_for_package(&target, profile.package.as_deref())
+                .context("Managed APK admission: archive size and managed program support are checked separately")?;
+        }
         return Ok(1);
     }
     let mut assets = armr_package::AssetIndexBuilder::default();

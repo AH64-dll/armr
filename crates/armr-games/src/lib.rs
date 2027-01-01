@@ -104,11 +104,18 @@ fn ensure_inactive(library: &Library, profile: &Profile) -> Result<()> {
 fn with_installed_managed<T>(
     library: &Library,
     id: &str,
+    expected_driver: armr_package::GameDriver,
     work: impl FnOnce(&Path, &str) -> Result<T>,
 ) -> Result<T> {
     let profile = library.profile(id)?;
-    if profile.driver != armr_package::GameDriver::ManagedPilot {
-        return Err("Not a managed_pilot profile".into());
+    if profile.driver != expected_driver {
+        return Err(
+            if expected_driver == armr_package::GameDriver::ManagedPilot {
+                "Not a managed_pilot profile".into()
+            } else {
+                "Not a managed_mixed_pilot profile".into()
+            },
+        );
     }
     ensure_inactive(library, &profile)?;
     if !profile.imported() {
@@ -132,11 +139,39 @@ pub fn with_owned_managed<T>(
     id: &str,
     work: impl FnOnce(armr_package::ManagedProgram) -> Result<T>,
 ) -> Result<T> {
-    with_installed_managed(library, id, |base, package| {
-        let program = armr_package::owned_managed_activity_for_package(base, Some(package))
-            .context("Managed app launch admission")?;
-        work(program)
-    })
+    with_installed_managed(
+        library,
+        id,
+        armr_package::GameDriver::ManagedPilot,
+        |base, package| {
+            let program = armr_package::owned_managed_activity_for_package(base, Some(package))
+                .context("Managed app launch admission")?;
+            work(program)
+        },
+    )
+}
+
+/// Run an imported mixed managed/native APK under the same payload and save
+/// lease as imports. The callback runs while that lease is held. The profile
+/// must use the mixed managed driver, and the APK must match the profile's
+/// package identity. Admission auto-discovers exactly one canonical direct
+/// ARM64 library from the same opened bounded APK; callers cannot supply a
+/// library path or logical library name.
+pub fn with_owned_mixed<T>(
+    library: &Library,
+    id: &str,
+    work: impl FnOnce(armr_package::OwnedMixedActivity) -> Result<T>,
+) -> Result<T> {
+    with_installed_managed(
+        library,
+        id,
+        armr_package::GameDriver::ManagedMixedPilot,
+        |base, package| {
+            let activity = armr_package::owned_mixed_activity_auto_for_package(base, Some(package))
+                .context("Mixed app launch admission")?;
+            work(activity)
+        },
+    )
 }
 
 /// Deletes an imported game. Save data stays unless `saves` is set.

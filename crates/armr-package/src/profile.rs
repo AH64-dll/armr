@@ -21,6 +21,7 @@ pub enum GameDriver {
     Pvz,
     NativeActivity,
     ManagedPilot,
+    ManagedMixedPilot,
 }
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GameProfile {
@@ -215,6 +216,7 @@ impl GameProfile {
             "pvz" => GameDriver::Pvz,
             "native_activity" => GameDriver::NativeActivity,
             "managed_pilot" => GameDriver::ManagedPilot,
+            "managed_mixed_pilot" => GameDriver::ManagedMixedPilot,
             _ => return Err(invalid("unknown profile driver")),
         };
         let presentation = take("native_activity_presentation");
@@ -274,7 +276,11 @@ impl GameProfile {
         let code = take("package_code_path");
         let package_code_path = if code.is_empty() { "/app".into() } else { code };
         let exe = take("exe");
-        let exe = if exe.is_empty() && driver == GameDriver::ManagedPilot {
+        let exe = if exe.is_empty()
+            && matches!(
+                driver,
+                GameDriver::ManagedPilot | GameDriver::ManagedMixedPilot
+            ) {
             "armr.exe".into()
         } else if exe.is_empty() {
             "ArmrCtrEntryProbe.exe".into()
@@ -290,16 +296,18 @@ impl GameProfile {
         }
         let script = script.replace('\\', "/");
         let description = take("desc");
-        if driver == GameDriver::ManagedPilot
-            && (root_lib != "base.apk"
-                || !crate::manifest::valid_package(&package_name)
-                || exe != "armr.exe"
-                || !script.is_empty()
-                || m.get("args").is_some_and(|args| !args.is_empty())
-                || !repack.is_empty()
-                || !extract.is_empty())
+        if matches!(
+            driver,
+            GameDriver::ManagedPilot | GameDriver::ManagedMixedPilot
+        ) && (root_lib != "base.apk"
+            || !crate::manifest::valid_package(&package_name)
+            || exe != "armr.exe"
+            || !script.is_empty()
+            || m.get("args").is_some_and(|args| !args.is_empty())
+            || !repack.is_empty()
+            || !extract.is_empty())
         {
-            return Err(invalid("managed_pilot requires base.apk, a package ID, and the built-in Rust runner without custom arguments or transforms"));
+            return Err(invalid("managed_pilot and managed_mixed_pilot require base.apk, a package ID, and the built-in Rust runner without custom arguments or transforms"));
         }
         if driver == GameDriver::NativeActivity {
             let valid_root = root_lib

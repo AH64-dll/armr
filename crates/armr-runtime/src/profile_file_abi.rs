@@ -130,6 +130,11 @@ unsafe extern "C" fn armr_load_game_profile_v1(
                     "managed_pilot is a Rust CLI path, not a native-game host profile".into(),
                 );
             }
+            if profile.driver == GameDriver::ManagedMixedPilot {
+                return Err(
+                    "managed_mixed_pilot is a Rust CLI path, not a native-game host profile".into(),
+                );
+            }
             let native_activity = if profile.driver == GameDriver::NativeActivity {
                 Some(
                     armr_package::validate_native_activity_payload(

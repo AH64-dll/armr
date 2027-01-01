@@ -85,6 +85,7 @@ unsafe extern "C" fn armr_gui_read_library_v1(
                         GameDriver::Pvz => "pvz",
                         GameDriver::Unity => "unity",
                         GameDriver::ManagedPilot => "managed_pilot",
+                        GameDriver::ManagedMixedPilot => "managed_mixed_pilot",
                         GameDriver::NativeActivity => "native_activity",
                     }
                 };

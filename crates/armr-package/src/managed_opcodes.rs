@@ -15,6 +15,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x07
         | 0x27
         | 0x0a..=0x0d
+        | 0x7b..=0x7e
         | 0x81
         | 0x84
         | 0x8d..=0x8f
@@ -132,5 +133,15 @@ mod tests {
         for op in 0xe0u16..=0xe2 {
             assert_eq!(managed_instruction_width(op).unwrap(), 2);
         }
+    }
+
+    #[test]
+    fn unary_12x_widths_are_one_word_and_float_unary_remains_unsupported() {
+        for op in 0x7bu16..=0x7e {
+            assert_eq!(managed_instruction_width(op).unwrap(), 1);
+            assert_eq!(managed_instruction_width(op | 0x1000).unwrap(), 1);
+        }
+        assert!(managed_instruction_width(0x7f).is_err());
+        assert!(managed_instruction_width(0x80).is_err());
     }
 }

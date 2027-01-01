@@ -31,7 +31,7 @@ try {
     Copy-Item -LiteralPath $originalCli -Destination $cli
     Copy-Item -LiteralPath "$originalCli.sha256" -Destination "$cli.sha256"
     $receiptText = [IO.File]::ReadAllText("$cli.sha256")
-    $profile = "name = Owned fixture`npayload_dir = apps/testgame/payload`ndata_dir = apps/testgame/data`nroot_lib = lib/arm64-v8a/libfixture.so`n"
+    $profile = "name = Owned fixture`npayload_dir = apps/testgame/payload`ndata_dir = apps/testgame/data`nroot_lib = lib/arm64-v8a/libfixture.so`npackage_name = dev.armr.importfixture`n"
     [IO.File]::WriteAllText((Join-Path $copy 'games/testgame.profile'), $profile, [Text.Encoding]::ASCII)
     $other = Join-Path $root 'other owned checkout'
     [IO.Directory]::CreateDirectory($other) | Out-Null

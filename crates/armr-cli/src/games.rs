@@ -12,11 +12,15 @@ ARMR runs Android games on this computer. You need your own copy of a game.
                                         stage an eligible app in a new library; no launch (import-apk builds)
   armr prepare-managed --trusted-owned-apk APK NEW_LIBRARY
                                         stage a bounded headless Java app; no launch
+  armr prepare-managed --trusted-owned-mixed-apk APK NEW_LIBRARY
+                                        stage an owned mixed Java/ARM64 app; no launch
   armr import <game> <package> [--force]
                                         stage an .apk, .xapk or .apks file
   armr run <game> [--wait] [options]    start a game; --wait stays attached
   armr run <managed-profile> --trusted-owned-apk [--int-extra KEY VALUE]
                                         run an owned pilot Activity in this console; --show-view or --capture-view NEW.bmp for supported software content
+  armr run <profile> --trusted-owned-mixed-apk [--wait]
+                                        run one supported same-APK single-library mixed Activity; not a general Android runtime
   armr stop <game>                      end a running game
   armr remove <game> [--saves]          delete the game files (and saves)";
 
@@ -169,7 +173,53 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
     let Some((id, options)) = args.split_first() else {
         return usage("run <game> [--wait] [options]");
     };
+    let mixed = options.iter().any(|s| s == "--trusted-owned-mixed-apk");
+    #[cfg(not(feature = "owned-mixed-activity"))]
+    {
+        if mixed {
+            return Err("This CLI was built without owned mixed APK support; enable the owned-mixed-activity feature".into());
+        }
+    }
     let library = Library::find()?;
+    #[cfg(feature = "owned-mixed-activity")]
+    {
+        if mixed {
+            let mut trusted = false;
+            let mut wait = false;
+            for option in options {
+                match option.to_str() {
+                    Some("--trusted-owned-mixed-apk") if !trusted => trusted = true,
+                    Some("--wait") if !wait => wait = true,
+                    _ => return usage("run <profile> --trusted-owned-mixed-apk [--wait]"),
+                }
+            }
+            if !trusted {
+                return Err("Owned mixed apps require --trusted-owned-mixed-apk".into());
+            }
+            let _ = wait;
+            let observed = armr_games::with_owned_mixed(&library, text(id)?, |activity| {
+                armr_native_activity::run_owned_mixed_activity(activity).map_err(|e| e.to_string())
+            })?;
+            if observed.run.steps == 0 {
+                return Err("No managed guest instructions were observed".into());
+            }
+            for (tag, message) in &observed.run.logs {
+                println!("guest_log tag={tag:?} message={message:?}");
+            }
+            println!(
+                "ARMR_OWNED_MIXED_RUN observed package={:?} logical={:?} steps={} finished={} native_calls={} load_requests_ok={} sessions_opened={} guest_logs={}",
+                observed.manifest_package,
+                observed.logical_name,
+                observed.run.steps,
+                observed.run.finished,
+                observed.native_calls,
+                observed.load_requests_ok,
+                observed.sessions_opened,
+                observed.run.logs.len()
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     if options.iter().any(|s| s == "--trusted-owned-apk") {
         #[cfg(not(feature = "import-apk"))]
         {

@@ -355,6 +355,18 @@ fn owned_managed_activity_common(
     program.manifest_package = Some(m.package);
     let native = if let Some(target) = library_member.as_deref() {
         let elf = read(target)?;
+        let plan = armr_elf::LoadPlan::parse(&elf, 0x1000_0000).map_err(|e| {
+            ArmrError::new(
+                ErrorKind::Unsupported,
+                format!("managed ARM64 ELF load plan: {e:?}"),
+            )
+        })?;
+        plan.dynamic().map_err(|e| {
+            ArmrError::new(
+                ErrorKind::Unsupported,
+                format!("managed ARM64 ELF dynamic table: {e:?}"),
+            )
+        })?;
         let dex = parts
             .into_iter()
             .next()

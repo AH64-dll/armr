@@ -126,6 +126,7 @@ dependencies = [
 name = "armr-games"
 version = "0.1.0"
 dependencies = [
+ "armr-dex",
  "armr-package",
  "armr-platform",
  "zip",

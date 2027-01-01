@@ -235,7 +235,56 @@ fn new_library(
     stage().map_err(|e|format!("Preparation failed: {e}. The new partial directory {} was left for inspection; nothing ran.",dest.display()))?;
     Ok(())
 }
+/// Non-executing preparation for a single owned mixed Activity. Normal Java
+/// preparation and the ordinary native route remain separate.
+fn prepare_mixed(apk: &Path, dest: &Path) -> Result<()> {
+    let original =
+        armr_package::owned_mixed_activity_auto_for_package(apk, None).map_err(|e| e.message)?;
+    armr_dex::validate_program_with_jint_provider(&original.program).map_err(|e| e.message)?;
+    let package = original
+        .program
+        .manifest_package
+        .as_deref()
+        .ok_or("Missing APK manifest identity; nothing prepared")?;
+    validate_package(package)?;
+    let class = &original.program.class;
+    let profile = format!(
+        "id=app\nname={package}\ndriver=managed_mixed_pilot\npackage_name={package}\nroot_lib=base.apk\npayload_dir=payload\ndata_dir=saves\n"
+    );
+    new_library(apk, dest, &profile, |payload| {
+        let staged = armr_package::owned_mixed_activity_auto_for_package(
+            &payload.join("base.apk"),
+            Some(package),
+        )
+        .map_err(|e| e.message)?;
+        armr_dex::validate_program_with_jint_provider(&staged.program).map_err(|e| e.message)?;
+        if staged.program.class != *class
+            || staged.program.version != original.program.version
+            || staged.logical_name != original.logical_name
+            || staged.dex != original.dex
+            || staged.elf != original.elf
+        {
+            return Err("Staged mixed Activity identity/layout changed; no code was run".into());
+        }
+        Ok(())
+    })?;
+    println!("ARMR_MIXED_PREPARED id=app package={package:?} activity={class:?} driver=managed_mixed_pilot execution=not_attempted display=none uploads=none");
+    println!("Run separately with armr run app --trusted-owned-mixed-apk from this library. Preparation does not establish runtime compatibility.");
+    Ok(())
+}
+
 pub(crate) fn prepare_managed(args: &[OsString]) -> Result<()> {
+    if args
+        .first()
+        .is_some_and(|a| a == "--trusted-owned-mixed-apk")
+    {
+        if args.len() != 3 {
+            return Err(
+                "Usage: armr prepare-managed --trusted-owned-mixed-apk APK NEW_LIBRARY".into(),
+            );
+        }
+        return prepare_mixed(Path::new(&args[1]), Path::new(&args[2]));
+    }
     if args.len() != 3 || args[0] != "--trusted-owned-apk" {
         return Err("Usage: armr prepare-managed --trusted-owned-apk APK NEW_LIBRARY".into());
     }

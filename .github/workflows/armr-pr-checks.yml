@@ -132,6 +132,9 @@ jobs:
           export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cargo build --locked --release --target-dir "$dir/rust" -p armr-native-activity \
             --features owned-mixed-activity --example owned_mixed_activity --example owned_mixed_run
+          cargo build --locked --release --target-dir "$dir/rust" -p armr-cli \
+            --features owned-mixed-activity
+          cp "$dir/rust/release/armr" "$dir/armr"
           cli="$dir/rust/release/examples/owned_mixed_activity"
           "$cli" "$scratch/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
           "$cli" "$scratch/changed/owned-dex.apk" dev.armr.dexfixture armr_arithmetic --expect-altered-result
@@ -162,6 +165,10 @@ jobs:
           fixtures="$tmp/fixtures"
           mkdir "$fixtures"
           env -u LD_LIBRARY_PATH python3 tests/migration/auto_mixed_library.py "$bundle/owned_mixed_run"
+          (cd "$tmp" && env -u LD_LIBRARY_PATH ldd "$bundle/armr" > installed-deps.txt)
+          cat "$tmp/installed-deps.txt"
+          if grep -E 'not found|/home/runner/work/' "$tmp/installed-deps.txt"; then exit 1; fi
+          env -u LD_LIBRARY_PATH python3 tests/migration/auto_mixed_library.py --installed "$bundle/armr"
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/normal" --mixed-call
           python3 fixtures/migration/dex-activity/build_fixture.py --out "$fixtures/changed" --mixed-call --mixed-addend 18
           env -u LD_LIBRARY_PATH "$bundle/owned_mixed_activity" "$fixtures/normal/owned-dex.apk" dev.armr.dexfixture armr_arithmetic
