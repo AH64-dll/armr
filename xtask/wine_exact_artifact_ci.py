@@ -5,6 +5,7 @@ The only writes are in the disposable Wine prefix and harness-owned libraries.
 """
 import argparse
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,52 @@ def digest(path):
 
 def win(path):
     return "Z:" + str(path.resolve()).replace("/", "\\")
+
+def load_mixed_helpers(source):
+    path = source / "tests/migration/auto_mixed_library.py"
+    spec = importlib.util.spec_from_file_location("armr_auto_mixed_library", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load mixed Activity helpers: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.ROOT.resolve() != source:
+        raise SystemExit("mixed Activity helpers do not match --source")
+    return module
+
+
+def require_mixed_run(text, label, helpers, identity, native_calls, guest_logs):
+    fields, line = helpers.summary_fields(text)
+    expected = {
+        "package": identity["package"],
+        "logical": identity["logical"],
+        "native_calls": native_calls,
+        "finished": "true",
+        "sessions_opened": "1",
+        "load_requests_ok": "1",
+        "guest_logs": guest_logs,
+    }
+    for key, want in expected.items():
+        if fields.get(key) != want:
+            raise SystemExit(
+                f"{label} summary field {key} expected {want!r}, "
+                f"got {fields.get(key)!r}\n{text}"
+            )
+    markers = {helpers.success_marker(item["tag"]) for item in helpers.IDENTITIES.values()}
+    if guest_logs == "1":
+        want_logs = [helpers.success_marker(identity["tag"])]
+        if helpers.guest_log_lines(text) != want_logs:
+            raise SystemExit(f"{label} guest markers mismatch\n{text}")
+        for marker in markers:
+            if marker != want_logs[0] and marker in text:
+                raise SystemExit(f"{label} emitted an unexpected identity marker\n{text}")
+    else:
+        if helpers.guest_log_lines(text):
+            raise SystemExit(f"{label} emitted unexpected guest logs\n{text}")
+        for marker in markers:
+            if marker in text:
+                raise SystemExit(f"{label} emitted an unexpected success marker\n{text}")
+    return line
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -98,6 +145,68 @@ def main():
         if rc == 0 or digest(library / "payload/base.apk") != digest(second) or sentinel.read_bytes() != b"owned Wine save sentinel":
             raise SystemExit("Wine invalid update corrupted prior data")
         print("ARMR_WINE_READ_WRITE_UPDATE=pass (harness-owned save, not guest file API)", flush=True)
+        # Ordinary mixed Activity path: real source-generated DEX+ARM64 fixture,
+        # exact staged payload/save checks, and one altered native library update.
+        mixed = load_mixed_helpers(source)
+        mixed_normal, mixed_update = work / "mixed-normal", work / "mixed-update"
+        mixed_builder = source / "fixtures/migration/dex-activity/build_fixture.py"
+        subprocess.run([sys.executable, str(mixed_builder), "--out", str(mixed_normal),
+                        "--mixed-call"], check=True, cwd=source, timeout=180)
+        subprocess.run([sys.executable, str(mixed_builder), "--out", str(mixed_update),
+                        "--mixed-call", "--mixed-addend", "18"],
+                       check=True, cwd=source, timeout=180)
+        mixed_first = mixed_normal / "owned-dex.apk"
+        mixed_second = mixed_update / "owned-dex.apk"
+        if not mixed_first.is_file() or not mixed_second.is_file():
+            raise SystemExit("Wine mixed Activity fixture build produced no APK")
+        with zipfile.ZipFile(mixed_first) as one, zipfile.ZipFile(mixed_second) as two:
+            if (set(one.namelist()) != set(two.namelist())
+                    or [name for name in one.namelist() if one.read(name) != two.read(name)]
+                    != [mixed.ARM64_MEMBER]):
+                raise SystemExit("Wine mixed control must change only the guest ARM64 ELF")
+        mixed_library = work / "mixed-managed"
+        call("mixed-prepare", [cli, "prepare-managed", "--trusted-owned-mixed-apk",
+                               win(mixed_first), win(mixed_library)])
+        mixed_payload = mixed_library / "payload/base.apk"
+        if digest(mixed_payload) != digest(mixed_first):
+            raise SystemExit("Wine mixed prepare did not retain the exact payload")
+        _, out = call("mixed-run", [cli, "run", "app", "--wait",
+                                    "--trusted-owned-mixed-apk"], home=mixed_library)
+        require_mixed_run(out, "Wine mixed normal", mixed,
+                          mixed.IDENTITIES["original"], "2", "1")
+        mixed_sentinel_data = b"harness-owned Wine mixed save sentinel\n"
+        mixed_sentinel = mixed_library / "saves" / "wine-mixed-sentinel.txt"
+        mixed_sentinel.parent.mkdir(parents=True, exist_ok=True)
+        mixed_sentinel.write_bytes(mixed_sentinel_data)
+        call("mixed-force-reimport", [cli, "import", "app", win(mixed_second), "--force"],
+             home=mixed_library)
+        if (digest(mixed_payload) != digest(mixed_second)
+                or mixed_sentinel.read_bytes() != mixed_sentinel_data):
+            raise SystemExit("Wine mixed update did not install the exact replacement "
+                             "or preserve the owned save")
+        _, out = call("mixed-updated-run", [cli, "run", "app", "--wait",
+                                            "--trusted-owned-mixed-apk"], home=mixed_library)
+        require_mixed_run(out, "Wine mixed altered update", mixed,
+                          mixed.IDENTITIES["original"], "1", "0")
+        with zipfile.ZipFile(mixed_first) as archived:
+            mixed_members = [(info.filename, archived.read(info.filename))
+                             for info in archived.infolist()]
+        if [name for name, _ in mixed_members].count(mixed.ARM64_MEMBER) != 1:
+            raise SystemExit("mixed fixture has no unique original ARM64 library member")
+        invalid_mixed = work / "mixed-invalid-library.apk"
+        mixed.write_apk(invalid_mixed, [
+            (name, b"not an ARM64 ELF" if name == mixed.ARM64_MEMBER else data)
+            for name, data in mixed_members
+        ])
+        rc, out = call("mixed-invalid-library-refused",
+                       [cli, "import", "app", win(invalid_mixed), "--force"],
+                       home=mixed_library, allowed_failure=True)
+        if (rc == 0 or not re.search(r"ARM64 ELF header", out, re.I)
+                or digest(mixed_payload) != digest(mixed_second)
+                or mixed_sentinel.read_bytes() != mixed_sentinel_data):
+            raise SystemExit("Wine invalid mixed library was not refused or changed prior data")
+        print("ARMR_WINE_MIXED=pass (normal call, altered update without success log, "
+              "invalid library refused; harness-owned save)", flush=True)
         # Native guest/ANGLE/D3D path: actual independent authored app, actual
         # packaged Windows host and capture. Not a physical display/speaker.
         subprocess.run([sys.executable, str(source / "examples/signal_garden/build.py")],
