@@ -19,14 +19,13 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x81
         | 0x84
         | 0x8d..=0x8f
-        | 0xbb..=0xbd
+        | 0xbb..=0xbf
         | 0xc0..=0xc5
         | 0x0e
         | 0x0f
         | 0x12
         | 0x28
-        | 0xb0..=0xb2
-        | 0xb5..=0xba => 1,
+        | 0xb0..=0xba => 1,
         0x15
         | 0x52..=0x5f
         | 0x16
@@ -39,18 +38,13 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x47..=0x4b
         | 0x4e..=0x51
         | 0x31
-        | 0x98..=0x9d
-        | 0xa0..=0xa5
+        | 0x98..=0xa5
         | 0x13
         | 0x1a
         | 0x29
         | 0x32..=0x3d
-        | 0x90..=0x92
-        | 0x95..=0x97
-        | 0xd0..=0xd2
-        | 0xd5..=0xd7
-        | 0xd8..=0xda
-        | 0xdd..=0xe2
+        | 0x90..=0x97
+        | 0xd0..=0xe2
         | 0x02
         | 0x05
         | 0x08 => 2,
@@ -140,13 +134,23 @@ mod tests {
     }
 
     #[test]
+    fn integer_division_and_remainder_widths_match_dex_formats() {
+        for op in [0x93u16, 0x94, 0x9e, 0x9f, 0xd3, 0xd4, 0xdb, 0xdc] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+        for op in [0xb3u16, 0xb4, 0xbe, 0xbf] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 1);
+        }
+        for op in [0x7fu16, 0x80, 0xa6, 0xaf, 0xc6, 0xcf] {
+            assert!(managed_instruction_width(op).is_err());
+        }
+    }
+
+    #[test]
     fn lit16_integer_widths_admit_only_supported_arithmetic() {
-        for op in [0xd0u16, 0xd1, 0xd2, 0xd5, 0xd6, 0xd7] {
+        for op in 0xd0u16..=0xd7 {
             assert_eq!(managed_instruction_width(op).unwrap(), 2);
             assert_eq!(managed_instruction_width(0x1f00 | op).unwrap(), 2);
-        }
-        for op in [0xd3u16, 0xd4] {
-            assert!(managed_instruction_width(op).is_err());
         }
     }
 
@@ -158,8 +162,11 @@ mod tests {
         for op in 0xc0u16..=0xc5 {
             assert_eq!(managed_instruction_width(op).unwrap(), 1);
         }
-        for op in [0x9eu16, 0x9f, 0xbe, 0xbf] {
-            assert!(managed_instruction_width(op).is_err());
+        for op in [0x9eu16, 0x9f] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+        }
+        for op in [0xbeu16, 0xbf] {
+            assert_eq!(managed_instruction_width(op).unwrap(), 1);
         }
     }
 
@@ -171,5 +178,18 @@ mod tests {
         }
         assert!(managed_instruction_width(0x7f).is_err());
         assert!(managed_instruction_width(0x80).is_err());
+    }
+
+    #[test]
+    fn item_span_rejects_short_or_truncated_input() {
+        assert!(managed_item_span(&[], 0).is_err());
+        assert!(managed_item_span(&[0x00], 1).is_err());
+        assert!(managed_item_span(&[0x93], 0).is_err());
+        assert!(managed_item_span(&[0x0100], 0).is_err());
+        assert!(managed_item_span(&[0x0100, 1, 0], 0).is_err());
+        assert!(managed_item_span(&[0x0200, 1, 0, 0], 0).is_err());
+        assert!(managed_item_span(&[0x0300, 3, 0, 0], 0).is_err());
+        assert!(managed_item_span(&[0x0300, 1, 0], 0).is_err());
+        assert!(managed_item_span(&[0x00, 0x0100], 1).is_err());
     }
 }

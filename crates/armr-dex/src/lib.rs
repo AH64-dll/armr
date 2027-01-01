@@ -48,6 +48,7 @@ enum JavaException {
     ClassCast,
     ArrayBounds,
     ArrayStore,
+    Arithmetic,
     NullPointer,
     NegativeArraySize,
 }
@@ -57,6 +58,7 @@ impl JavaException {
             Self::ClassCast => "java/lang/ClassCastException",
             Self::ArrayBounds => "java/lang/ArrayIndexOutOfBoundsException",
             Self::ArrayStore => "java/lang/ArrayStoreException",
+            Self::Arithmetic => "java/lang/ArithmeticException",
             Self::NullPointer => "java/lang/NullPointerException",
             Self::NegativeArraySize => "java/lang/NegativeArraySizeException",
             Self::MissingPackage => "android/content/pm/PackageManager$NameNotFoundException",
@@ -75,6 +77,7 @@ impl JavaException {
                 Self::ClassCast
                 | Self::MissingResource
                 | Self::ArrayStore
+                | Self::Arithmetic
                 | Self::NullPointer
                 | Self::NegativeArraySize => ty == "java/lang/RuntimeException",
             }
@@ -841,6 +844,19 @@ impl Host {
                 return Err(unsupported("managed execution budget exhausted"));
             }
             let op = w as u8;
+            match control::division_step(&mut regs, &code.insns, site, &mut pos)? {
+                None => {}
+                Some(true) => continue,
+                Some(false) => {
+                    let e = JavaException::Arithmetic;
+                    if let Some(target) = catch_target(code, site, e) {
+                        pos = target;
+                        delivered = Some(e);
+                        continue;
+                    }
+                    return Ok(Some(Value::Exception(e)));
+                }
+            }
             if control::step(&mut regs, &code.insns, site, &mut pos, layout)? {
                 continue;
             }

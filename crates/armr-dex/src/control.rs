@@ -258,6 +258,123 @@ pub(super) fn put_long(regs: &mut [Value], i: u16, n: i64) -> Result<()> {
     pair.copy_from_slice(&[Value::Long(n), Value::WideHigh]);
     Ok(())
 }
+fn check_division_int_destination(regs: &[Value], dst: u16) -> Result<()> {
+    regs.get(usize::from(dst))
+        .ok_or_else(|| invalid("invalid division destination"))?;
+    Ok(())
+}
+fn check_division_long_destination(regs: &[Value], dst: u16) -> Result<()> {
+    let at = usize::from(dst);
+    let end = at
+        .checked_add(2)
+        .ok_or_else(|| invalid("wide division destination crosses register frame"))?;
+    regs.get(at..end)
+        .ok_or_else(|| invalid("wide division destination crosses register frame"))?;
+    Ok(())
+}
+pub(super) fn division_step(
+    regs: &mut [Value],
+    code: &[u16],
+    at: usize,
+    pos: &mut usize,
+) -> Result<Option<bool>> {
+    let w = *code
+        .get(at)
+        .ok_or_else(|| invalid("missing division instruction"))?;
+    let op = (w & 0xff) as u8;
+    match op {
+        0x93 | 0x94 | 0x9e | 0x9f => {
+            let src = *code
+                .get(*pos)
+                .ok_or_else(|| invalid("truncated division instruction"))?;
+            *pos += 1;
+            let dst = w >> 8;
+            if matches!(op, 0x93 | 0x94) {
+                let left = get(regs, src & 255)?;
+                let right = get(regs, src >> 8)?;
+                check_division_int_destination(regs, dst)?;
+                if right == 0 {
+                    return Ok(Some(false));
+                }
+                let value = if op == 0x93 {
+                    left.wrapping_div(right)
+                } else {
+                    left.wrapping_rem(right)
+                };
+                put(regs, dst, value)?;
+            } else {
+                let left = get_long(regs, src & 255)?;
+                let right = get_long(regs, src >> 8)?;
+                check_division_long_destination(regs, dst)?;
+                if right == 0 {
+                    return Ok(Some(false));
+                }
+                let value = if op == 0x9e {
+                    left.wrapping_div(right)
+                } else {
+                    left.wrapping_rem(right)
+                };
+                put_long(regs, dst, value)?;
+            }
+            Ok(Some(true))
+        }
+        0xb3 | 0xb4 | 0xbe | 0xbf => {
+            let a = (w >> 8) & 0xf;
+            let b = (w >> 12) & 0xf;
+            if matches!(op, 0xb3 | 0xb4) {
+                let left = get(regs, a)?;
+                let right = get(regs, b)?;
+                check_division_int_destination(regs, a)?;
+                if right == 0 {
+                    return Ok(Some(false));
+                }
+                let value = if op == 0xb3 {
+                    left.wrapping_div(right)
+                } else {
+                    left.wrapping_rem(right)
+                };
+                put(regs, a, value)?;
+            } else {
+                let left = get_long(regs, a)?;
+                let right = get_long(regs, b)?;
+                check_division_long_destination(regs, a)?;
+                if right == 0 {
+                    return Ok(Some(false));
+                }
+                let value = if op == 0xbe {
+                    left.wrapping_div(right)
+                } else {
+                    left.wrapping_rem(right)
+                };
+                put_long(regs, a, value)?;
+            }
+            Ok(Some(true))
+        }
+        0xd3 | 0xd4 | 0xdb | 0xdc => {
+            let operand = *code
+                .get(*pos)
+                .ok_or_else(|| invalid("truncated division instruction"))?;
+            *pos += 1;
+            let (dst, src, literal) = match op {
+                0xd3 | 0xd4 => ((w >> 8) & 0xf, (w >> 12) & 0xf, i32::from(operand as i16)),
+                _ => (w >> 8, operand & 255, i32::from((operand >> 8) as i8)),
+            };
+            let left = get(regs, src)?;
+            check_division_int_destination(regs, dst)?;
+            if literal == 0 {
+                return Ok(Some(false));
+            }
+            let value = if matches!(op, 0xd3 | 0xdb) {
+                left.wrapping_div(literal)
+            } else {
+                left.wrapping_rem(literal)
+            };
+            put(regs, dst, value)?;
+            Ok(Some(true))
+        }
+        _ => Ok(None),
+    }
+}
 fn object_value(value: Value) -> bool {
     matches!(
         value,
@@ -837,9 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn lit16_integer_arithmetic_rejects_division_remainder_truncation_and_bad_registers() {
-        assert!(Layout::new(&[0x00d3u16, 1]).is_err());
-        assert!(Layout::new(&[0x00d4u16, 1]).is_err());
+    fn lit16_integer_arithmetic_handles_division_and_rejects_malformed_forms() {
         assert!(Layout::new(&[0x00d0u16]).is_err());
 
         let mut regs = [Value::Unset; 4];
@@ -855,6 +970,116 @@ mod tests {
         let layout = Layout::new(&code).unwrap();
         let mut pos = 1;
         assert!(step(&mut bad, &code, 0, &mut pos, &layout).is_err());
+
+        let mut regs = [Value::Unset; 4];
+        put(&mut regs, 1, 7).unwrap();
+        put(&mut regs, 2, -3).unwrap();
+
+        // 23x div-int/rem-int v0, v1, v2.
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x0093u16, 0x0201], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(pos, 2);
+        assert_eq!(get(&regs, 0).unwrap(), -2);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x0094u16, 0x0201], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 1);
+
+        // 12x div-int/rem-int/2addr v0, v2.
+        put(&mut regs, 0, 7).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x20b3u16], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(pos, 1);
+        assert_eq!(get(&regs, 0).unwrap(), -2);
+        put(&mut regs, 0, 7).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x20b4u16], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 1);
+
+        // 22s div-int/rem-int/lit16 v0, v1, #-3.
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d3u16, 0xfffd], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), -2);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d4u16, 0xfffd], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 1);
+
+        // 22b div-int/rem-int/lit8 v0, v1, #-3.
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x00dbu16, 0xfd01], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), -2);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x00dcu16, 0xfd01], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 1);
+
+        // Java MIN/-1 wraps and has zero remainder.
+        put(&mut regs, 1, i32::MIN).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d3u16, 0xffff], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), i32::MIN);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d4u16, 0xffff], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 0);
+
+        // Divide by zero completes without modifying the destination.
+        put(&mut regs, 0, 42).unwrap();
+        put(&mut regs, 1, 7).unwrap();
+        put(&mut regs, 2, 0).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d3u16, 0], 0, &mut pos).unwrap(),
+            Some(false)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 42);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x0093u16, 0x0201], 0, &mut pos).unwrap(),
+            Some(false)
+        );
+        assert_eq!(get(&regs, 0).unwrap(), 42);
+
+        // Destination bounds and operand types are validated before Java
+        // divide-by-zero behavior or success is reported.
+        let mut pos = 1;
+        assert!(division_step(&mut regs, &[0x1fd3u16, 0], 0, &mut pos).is_err());
+        let mut pos = 1;
+        assert!(division_step(&mut regs, &[0x10d3u16], 0, &mut pos).is_err());
+        let mut pos = 1;
+        assert!(division_step(&mut regs, &[0x0093u16, 0x0301], 0, &mut pos).is_err());
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut regs, &[0x10d0u16, 1], 0, &mut pos).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1052,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn long_bitwise_and_shift_reject_bad_pairs_types_and_unsupported_division() {
+    fn long_bitwise_and_shift_reject_bad_pairs_types_and_division_validates_forms() {
         let mut regs = [Value::Unset; 8];
         let code = [0x00a0u16, 0x0402];
         let layout = Layout::new(&code).unwrap();
@@ -1087,10 +1312,94 @@ mod tests {
         let mut pos = 1;
         assert!(step(&mut bad, &code, 0, &mut pos, &layout).is_err());
 
-        assert!(Layout::new(&[0x009eu16, 0x0402]).is_err());
-        assert!(Layout::new(&[0x009fu16, 0x0402]).is_err());
-        assert!(Layout::new(&[0x00beu16]).is_err());
-        assert!(Layout::new(&[0x00bfu16]).is_err());
+        let mut div = [Value::Unset; 8];
+        put_long(&mut div, 2, -7).unwrap();
+        put_long(&mut div, 4, 3).unwrap();
+
+        // 23x div-long/rem-long v0, v2, v4.
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x009eu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(pos, 2);
+        assert_eq!(get_long(&div, 0).unwrap(), -2);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x009fu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get_long(&div, 0).unwrap(), -1);
+
+        // 12x div-long/rem-long/2addr v0, v2.
+        put_long(&mut div, 2, 3).unwrap();
+        put_long(&mut div, 0, -7).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x20beu16], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(pos, 1);
+        assert_eq!(get_long(&div, 0).unwrap(), -2);
+        put_long(&mut div, 0, -7).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x20bfu16], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get_long(&div, 0).unwrap(), -1);
+
+        // Destination aliasing reads both wide operands before writing.
+        put_long(&mut div, 2, -7).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x029eu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get_long(&div, 2).unwrap(), -2);
+
+        // Java MIN/-1 wraps and has zero remainder.
+        put_long(&mut div, 2, i64::MIN).unwrap();
+        put_long(&mut div, 4, -1).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x009eu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get_long(&div, 0).unwrap(), i64::MIN);
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x009fu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(true)
+        );
+        assert_eq!(get_long(&div, 0).unwrap(), 0);
+
+        // Divide by zero completes without modifying the destination.
+        put_long(&mut div, 0, 99).unwrap();
+        put_long(&mut div, 2, -7).unwrap();
+        put_long(&mut div, 4, 0).unwrap();
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x009eu16, 0x0402], 0, &mut pos).unwrap(),
+            Some(false)
+        );
+        assert_eq!(get_long(&div, 0).unwrap(), 99);
+
+        // Wide destination bounds and operand pairs are validated before
+        // Java divide-by-zero behavior or success is reported.
+        let mut pos = 1;
+        assert!(division_step(&mut div, &[0x079eu16, 0x0402], 0, &mut pos).is_err());
+        let mut pos = 1;
+        assert!(division_step(&mut div, &[0x009eu16], 0, &mut pos).is_err());
+        let mut bad_div = [Value::Unset; 8];
+        put_long(&mut bad_div, 2, 7).unwrap();
+        let mut pos = 1;
+        assert!(division_step(&mut bad_div, &[0x009eu16, 0x0402], 0, &mut pos).is_err());
+        let mut pos = 1;
+        assert_eq!(
+            division_step(&mut div, &[0x00a0u16, 0x0402], 0, &mut pos).unwrap(),
+            None
+        );
     }
 
     #[test]

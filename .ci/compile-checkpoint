@@ -1,1 +1,1 @@
-EI.48: Retry exact Windows compatibility gates after #93 PATH selected Java8 despite JAVA_HOME 17/21. Packaged Windows mixed original/alternate already passed; Linux native and both Rust jobs green.
+EI.50: Batched native Windows/Linux and Rust gates for bounded same-APK two-DSO JNI with genuine compiler-generated graph negative controls and standard Java int/long divide/rem with real ArithmeticException D8 proof. EI.48 proven artifacts safe; exact Wine rehearsal is separate.

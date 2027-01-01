@@ -232,6 +232,7 @@ jobs:
           test -n "$framework" && test -f "$framework"
           python3 tests/migration/managed_sdk_info_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
           python3 tests/migration/managed_long_arithmetic_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
+          python3 tests/migration/managed_division_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
       - name: Verify the unpacked runtime and run the ARM64 test game from it
         if: github.ref != 'refs/heads/astra-rust-ei-ci-20261231'
         run: |
@@ -435,6 +436,8 @@ jobs:
           python tests/migration/managed_sdk_info_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName --android-framework $framework.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/managed_long_arithmetic_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName --android-framework $framework.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/managed_division_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName --android-framework $framework.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise the source-built unsigned Lantern Harbor update and relaunch on the packaged Windows host
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
