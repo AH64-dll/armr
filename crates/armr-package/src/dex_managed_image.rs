@@ -39,6 +39,8 @@ pub enum ManagedFieldKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedStaticSlot {
     pub owner: String,
+    pub name: String,
+    pub descriptor: String,
     pub kind: ManagedFieldKind,
     pub access: u32,
     pub initial: i64,
@@ -101,6 +103,25 @@ fn inherited_instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
         ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) => None,
         kind => Some(kind),
     }
+}
+// The initial metadata pass recognizes only candidate package-local references.
+fn candidate_static_ref(root: &str, descriptor: &str) -> bool {
+    class_name(descriptor).is_some_and(|owner| {
+        owner != root
+            && in_same_package(root, owner)
+            && !["java/", "javax/", "android/", "dalvik/"]
+                .iter()
+                .any(|p| owner.starts_with(p))
+    })
+}
+fn static_kind(descriptor: &str, owners: &[&str]) -> Option<ManagedFieldKind> {
+    inherited_instance_kind(descriptor).or_else(|| {
+        let target = class_name(descriptor)?;
+        owners
+            .iter()
+            .position(|&owner| owner == target)
+            .map(ManagedFieldKind::ObjectRef)
+    })
 }
 fn platform_field(owner: &str, field_name: &str, ty: &str) -> Option<ManagedField> {
     match (owner, field_name, ty) {
@@ -173,7 +194,7 @@ pub struct ManagedProgram {
     pub native_objects: BTreeMap<usize, ManagedObjectNativeMethod>,
     /// Separate bounded static storage for the admitted classes.
     pub static_slots: Vec<ManagedStaticSlot>,
-    /// Exact primitive-only initializer bodies, not ordinary call targets.
+    /// Exact bounded initializer bodies, not ordinary call targets.
     pub class_initializers: BTreeMap<String, ManagedBody>,
     pub class: String,
     /// Verified app superclass chain, immediate parent to terminal direct
@@ -219,6 +240,11 @@ impl ManagedProgram {
         self.app_objects
             .iter()
             .position(|class| class.owner == owner)
+    }
+    /// Exact one-dimensional array of an actually admitted ordinary object.
+    pub fn object_array_type(&self, type_id: usize) -> Option<usize> {
+        let owner = class_name(self.types.get(type_id)?.strip_prefix('[')?)?;
+        self.app_objects.iter().position(|c| c.owner == owner)
     }
     pub fn family_index(&self, owner: &str) -> Option<usize> {
         if owner == self.class {
@@ -633,6 +659,7 @@ fn declared_static_slot(
     owner: &str,
     field_name: &str,
     ty: &str,
+    object_owners: &[&str],
 ) -> Result<Option<(usize, ManagedFieldKind)>> {
     let Some(&base) = static_slot_base.get(owner) else {
         return Ok(None);
@@ -649,9 +676,8 @@ fn declared_static_slot(
     let Some((ordinal, _)) = found else {
         return Ok(None);
     };
-    let kind = inherited_instance_kind(ty).ok_or_else(|| {
-        unsupported("unsupported static field descriptor; supported: I, Z, B, C, S, J")
-    })?;
+    let kind = static_kind(ty, object_owners)
+        .ok_or_else(|| unsupported("unsupported exact static field descriptor"))?;
     Ok(Some((base + ordinal, kind)))
 }
 // Proven ordered family only, never an arbitrary Java class loader.
@@ -676,11 +702,12 @@ fn resolve_static_field(
     owner: &str,
     field_name: &str,
     ty: &str,
+    object_owners: &[&str],
 ) -> Result<Option<(String, usize, ManagedFieldKind)>> {
     if let Some(start) = family.index(owner) {
         for (layer, fields) in family.layers.iter().skip(start) {
             if let Some((slot, kind)) =
-                declared_static_slot(meta, static_slot_base, layer, field_name, ty)?
+                declared_static_slot(meta, static_slot_base, layer, field_name, ty, object_owners)?
             {
                 return Ok(Some(((*layer).to_owned(), slot, kind)));
             }
@@ -695,7 +722,7 @@ fn resolve_static_field(
     }
     // A stateless utility owns only its exact declared static fields.
     Ok(
-        declared_static_slot(meta, static_slot_base, owner, field_name, ty)?
+        declared_static_slot(meta, static_slot_base, owner, field_name, ty, object_owners)?
             .map(|(slot, kind)| (owner.to_owned(), slot, kind)),
     )
 }
@@ -847,15 +874,15 @@ pub fn managed_class_initializer_opcode(w: u16) -> bool {
     matches!(
         w as u8,
         0x00
-            | 0x01..=0x06
+            | 0x01..=0x09
             | 0x0e
+            | 0x22
+            | 0x70
+            | 0x76
             | 0x12..=0x19
             | 0x28..=0x2a
             | 0x31..=0x3d
-            | 0x60
-            | 0x61
-            | 0x63..=0x68
-            | 0x6a..=0x6d
+            | 0x60..=0x6d
             | 0x7b..=0x7e
             | 0x81
             | 0x84
@@ -872,6 +899,7 @@ fn validate_class_initializer(
     meta: &DexMetadata,
     static_slot_base: &BTreeMap<String, usize>,
     family: &StaticFamily<'_>,
+    object_owners: &[&str],
 ) -> Result<()> {
     if body.owner != owner || !body.is_static || body.inputs != 0 || !body.tries.is_empty() {
         return Err(unsupported(
@@ -896,7 +924,7 @@ fn validate_class_initializer(
             ));
         }
         let op = w as u8;
-        if matches!(op, 0x60 | 0x61 | 0x63..=0x68 | 0x6a..=0x6d) {
+        if matches!(op, 0x60..=0x6d) {
             let id = usize::from(
                 *chunk
                     .get(1)
@@ -905,8 +933,15 @@ fn validate_class_initializer(
             let (field_owner, field_name, ty) = field_refs
                 .get(id)
                 .ok_or_else(|| bad("invalid class initializer field reference"))?;
-            let Some((actual_owner, _, kind)) =
-                resolve_static_field(meta, static_slot_base, family, field_owner, field_name, ty)?
+            let Some((actual_owner, _, kind)) = resolve_static_field(
+                meta,
+                static_slot_base,
+                family,
+                field_owner,
+                field_name,
+                ty,
+                object_owners,
+            )?
             else {
                 return Err(unsupported(
                     "class initializer field has no exact static declaration",
@@ -919,10 +954,9 @@ fn validate_class_initializer(
                 ManagedFieldKind::Char => (0x65, 0x6c),
                 ManagedFieldKind::Short => (0x66, 0x6d),
                 ManagedFieldKind::Long => (0x61, 0x68),
-                ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) => {
-                    return Err(unsupported(
-                        "class initializer may access only primitive static fields",
-                    ));
+                ManagedFieldKind::ObjectRef(_) => (0x62, 0x69),
+                ManagedFieldKind::View => {
+                    return Err(unsupported("class initializer cannot use host View field"))
                 }
             };
             if op != get && op != put {
@@ -1075,10 +1109,10 @@ fn managed_program_parts_mode(
             return Err(unsupported("volatile Activity fields are not modeled"));
         }
         if field.access & STATIC != 0 {
-            if inherited_instance_kind(&field.descriptor).is_none() {
-                return Err(unsupported(
-                    "unsupported static field descriptor; supported: I, Z, B, C, S, J",
-                ));
+            if inherited_instance_kind(&field.descriptor).is_none()
+                && !(lazy && candidate_static_ref(name, &field.descriptor))
+            {
+                return Err(unsupported("unsupported exact static field descriptor"));
             }
             if !static_field_modifiers_valid(field.access) {
                 return Err(unsupported("unsupported static field modifiers"));
@@ -1346,6 +1380,30 @@ fn managed_program_parts_mode(
                 .insns
                 .get(at..at + width)
                 .ok_or_else(|| bad("truncated selected DEX instruction"))?;
+            if m.name == "<clinit>" && matches!(w as u8, 0x22 | 0x70 | 0x76) {
+                let target = if w as u8 == 0x22 {
+                    types.get(usize::from(chunk[1])).and_then(|v| class_name(v))
+                } else {
+                    let r = refs
+                        .get(usize::from(chunk[1]))
+                        .ok_or_else(|| bad("invalid initializer constructor reference"))?;
+                    if r.name != "<init>" {
+                        return Err(unsupported(
+                            "class initializer may invoke only admitted ordinary constructors",
+                        ));
+                    }
+                    Some(r.class.as_str())
+                };
+                let c = target.and_then(|owner| meta.class(owner)).ok_or_else(|| {
+                    unsupported("class initializer cannot allocate or invoke platform object")
+                })?;
+                if !lazy {
+                    return Err(unsupported(
+                        "ordinary allocation in class initializer requires direct managed route",
+                    ));
+                }
+                objects::validate_object_class(name, c)?;
+            }
             if lazy && w as u8 == 0x22 {
                 let type_id = usize::from(chunk[1]);
                 let descriptor = types
@@ -1493,7 +1551,7 @@ fn managed_program_parts_mode(
             ));
         }
         for field in &owner.fields {
-            if inherited_instance_kind(&field.descriptor).is_none()
+            if static_kind(&field.descriptor, &object_owners).is_none()
                 || !static_field_modifiers_valid(field.access)
             {
                 return Err(unsupported(
@@ -1520,7 +1578,7 @@ fn managed_program_parts_mode(
             .class(owner)
             .ok_or_else(|| bad("static field owner missing from DEX metadata"))?;
         let unit = &units[owners[owner]];
-        let initials = unit.primitive_static_values(c)?;
+        let initials = unit.exact_static_values(c, &object_owners)?;
         let declared = c
             .fields
             .iter()
@@ -1534,14 +1592,15 @@ fn managed_program_parts_mode(
             if static_slots.len() >= 32 {
                 return Err(unsupported("managed classes exceed 32 static fields"));
             }
-            let kind = inherited_instance_kind(&field.descriptor).ok_or_else(|| {
-                unsupported("unsupported static field descriptor; supported: I, Z, B, C, S, J")
-            })?;
+            let kind = static_kind(&field.descriptor, &object_owners)
+                .ok_or_else(|| unsupported("unsupported exact static field descriptor"))?;
             if !static_field_modifiers_valid(field.access) {
                 return Err(unsupported("unsupported static field modifiers"));
             }
             static_slots.push(ManagedStaticSlot {
                 owner: owner.to_owned(),
+                name: field.name.clone(),
+                descriptor: field.descriptor.clone(),
                 kind,
                 access: field.access,
                 initial,
@@ -1558,9 +1617,15 @@ fn managed_program_parts_mode(
             if let Some(field) = platform_field(owner, field_name, ty) {
                 return Ok(field);
             }
-            if let Some((_, slot, _)) =
-                resolve_static_field(&meta, &static_slot_base, &family, owner, field_name, ty)?
-            {
+            if let Some((_, slot, _)) = resolve_static_field(
+                &meta,
+                &static_slot_base,
+                &family,
+                owner,
+                field_name,
+                ty,
+                &object_owners,
+            )? {
                 return Ok(ManagedField::Static { slot });
             }
             if let Some(field) =
@@ -1623,7 +1688,15 @@ fn managed_program_parts_mode(
                 ));
             }
             let b = take_body(owner, m, 0)?;
-            validate_class_initializer(owner, &b, &field_refs, &meta, &static_slot_base, &family)?;
+            validate_class_initializer(
+                owner,
+                &b,
+                &field_refs,
+                &meta,
+                &static_slot_base,
+                &family,
+                &object_owners,
+            )?;
             if class_initializers.insert(owner.to_owned(), b).is_some() {
                 return Err(bad("duplicate class initializer declaration"));
             }
@@ -2197,7 +2270,7 @@ mod activity_base_tests {
         };
         let legacy_base = Some((base.name.as_str(), base.fields.as_slice()));
         let slot = |owner, field, ty| {
-            resolve_static_field(&meta, &map, &family, owner, field, ty).unwrap()
+            resolve_static_field(&meta, &map, &family, owner, field, ty, &[]).unwrap()
         };
         assert_eq!(slot(root_name, "x", "I"), None); // exact root instance shadows base static
         assert!(matches!(

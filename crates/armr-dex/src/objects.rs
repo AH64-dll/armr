@@ -1,5 +1,7 @@
 //! Per-launch bounded ordinary app identity and one typed primitive/reference heap.
-use crate::{control, invalid, unsupported, Frame, JavaException, OwnedObjectId, Value};
+use crate::{
+    control, invalid, unsupported, Frame, JavaException, OwnedObjectId, StaticInitState, Value,
+};
 use armr_package::{
     ManagedBody, ManagedFieldKind as K, ManagedObjectClass, ManagedObjectField,
     ManagedObjectMethod, ManagedObjectType as T, ManagedProgram,
@@ -16,6 +18,10 @@ enum State {
     Ready,
     Failed,
 }
+struct ObjectArray {
+    component: usize,
+    elements: Vec<Value>,
+}
 struct Object {
     class: usize,
     state: State,
@@ -24,6 +30,7 @@ struct Object {
 #[derive(Default)]
 pub(super) struct Heap {
     objects: Vec<Object>,
+    arrays: Vec<ObjectArray>,
     cells: usize,
     generation: u64,
 }
@@ -47,7 +54,10 @@ impl Heap {
     }
     pub fn allocate(&mut self, class: usize, layout: &ManagedObjectClass) -> Result<Value> {
         let n = layout.instance_fields.len();
-        if n > 32 || self.objects.len() >= MAX_OBJECTS || n > MAX_CELLS - self.cells {
+        if n > 32
+            || self.objects.len() + self.arrays.len() >= MAX_OBJECTS
+            || n > MAX_CELLS - self.cells
+        {
             return Err(unsupported("ordinary app object heap budget exhausted"));
         }
         let cells = layout
@@ -70,6 +80,123 @@ impl Heap {
         });
         self.cells += n;
         Ok(Value::Object(id))
+    }
+    // Arrays own only typed nullable object IDs, not a second object heap.
+    // Both allocation kinds consume the same existing object/cell budget.
+    fn allocate_array(
+        &mut self,
+        component: usize,
+        size: i32,
+    ) -> std::result::Result<Value, crate::arrays::Fault> {
+        use crate::arrays::Fault;
+        let n = usize::try_from(size).map_err(|_| Fault::Java(JavaException::NegativeArraySize))?;
+        if self.objects.len() + self.arrays.len() >= MAX_OBJECTS || n > MAX_CELLS - self.cells {
+            return Err(unsupported("ordinary app object/array heap budget exhausted").into());
+        }
+        let mut elements = Vec::new();
+        elements
+            .try_reserve_exact(n)
+            .map_err(|_| unsupported("ordinary reference array storage unavailable"))?;
+        elements.resize(n, Value::ObjectNull);
+        let id = self.arrays.len();
+        self.arrays.push(ObjectArray {
+            component,
+            elements,
+        });
+        self.cells += n;
+        Ok(Value::ObjectArray(id))
+    }
+    pub(super) fn array_step(
+        &mut self,
+        p: &ManagedProgram,
+        w: u16,
+        regs: &mut [Value],
+        code: &[u16],
+        pos: &mut usize,
+    ) -> std::result::Result<bool, crate::arrays::Fault> {
+        use crate::arrays::Fault;
+        let op = w as u8;
+        let reg = |i: u16| {
+            regs.get(usize::from(i))
+                .copied()
+                .ok_or_else(|| invalid("bad ordinary array register"))
+        };
+        let out = w >> 8;
+        let (dst, value) = match op {
+            0x23 => {
+                let ty = *code
+                    .get(*pos)
+                    .ok_or_else(|| invalid("truncated array operand"))?;
+                let Some(component) = p.object_array_type(usize::from(ty)) else {
+                    return Ok(false);
+                };
+                *pos += 1;
+                let Value::Int(size) = reg(out >> 4)? else {
+                    return Err(invalid("reference array size must be int").into());
+                };
+                if regs.get(usize::from(out & 15)).is_none() {
+                    return Err(invalid("bad reference array destination").into());
+                }
+                (out & 15, self.allocate_array(component, size)?)
+            }
+            0x21 => {
+                let Value::ObjectArray(id) = reg(out >> 4)? else {
+                    return Ok(false);
+                };
+                let a = self
+                    .arrays
+                    .get(id)
+                    .ok_or_else(|| invalid("bad reference array identity"))?;
+                (out & 15, Value::Int(a.elements.len() as i32))
+            }
+            0x46 | 0x4d => {
+                let spec = *code
+                    .get(*pos)
+                    .ok_or_else(|| invalid("truncated reference array operand"))?;
+                *pos += 1;
+                let array = reg(spec & 0xff)?;
+                if is_null(array) {
+                    return Err(Fault::Java(JavaException::NullPointer));
+                }
+                let Value::ObjectArray(id) = array else {
+                    return Err(
+                        invalid("reference array opcode requires actual reference array").into(),
+                    );
+                };
+                let Value::Int(index) = reg(spec >> 8)? else {
+                    return Err(invalid("reference array index must be int").into());
+                };
+                let a = self
+                    .arrays
+                    .get(id)
+                    .ok_or_else(|| invalid("bad reference array identity"))?;
+                let index = usize::try_from(index)
+                    .ok()
+                    .filter(|&i| i < a.elements.len())
+                    .ok_or(Fault::Java(JavaException::ArrayBounds))?;
+                if op == 0x46 {
+                    (
+                        out,
+                        self.typed_value(T::Ref(a.component), a.elements[index])?,
+                    )
+                } else {
+                    let source = reg(out)?;
+                    let value = match source {
+                        Value::Object(object) if self.class(object)? != a.component => {
+                            return Err(Fault::Java(JavaException::ArrayStore))
+                        }
+                        _ => self.typed_value(T::Ref(a.component), source)?,
+                    };
+                    self.arrays[id].elements[index] = value;
+                    return Ok(true);
+                }
+            }
+            _ => return Ok(false),
+        };
+        *regs
+            .get_mut(usize::from(dst))
+            .ok_or_else(|| invalid("bad reference array destination"))? = value;
+        Ok(true)
     }
     fn object(&self, id: usize, class: usize) -> Result<&Object> {
         self.objects
@@ -173,7 +300,7 @@ impl Heap {
         }
         Ok(())
     }
-    fn normalize_cell(&self, kind: K, raw: Value) -> Result<Value> {
+    pub(super) fn normalize_cell(&self, kind: K, raw: Value) -> Result<Value> {
         match (kind, raw) {
             (K::Long, Value::Long(n)) => Ok(Value::Long(n)),
             (K::Int, Value::Int(n)) => Ok(Value::Int(n)),
@@ -314,6 +441,13 @@ impl OwnedFieldId {
         self.kind
     }
 }
+/// Launch-bound token for an exact admitted static ordinary reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnedStaticFieldId {
+    generation: u64,
+    class: usize,
+    slot: usize,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeFieldValue {
     Int(i32),
@@ -327,18 +461,24 @@ pub enum NativeFieldValue {
 pub struct OwnedFields<'a> {
     program: &'a ManagedProgram,
     heap: &'a mut Heap,
+    static_values: &'a mut [Value],
+    static_states: &'a std::collections::BTreeMap<String, StaticInitState>,
     exposed: std::collections::BTreeSet<OwnedObjectId>,
 }
 impl<'a> OwnedFields<'a> {
     pub(super) fn new(
         program: &'a ManagedProgram,
         heap: &'a mut Heap,
+        static_values: &'a mut [Value],
+        static_states: &'a std::collections::BTreeMap<String, StaticInitState>,
         receiver: OwnedObjectId,
         argument: Option<OwnedObjectId>,
     ) -> Self {
         Self {
             program,
             heap,
+            static_values,
+            static_states,
             exposed: std::iter::once(receiver).chain(argument).collect(),
         }
     }
@@ -358,6 +498,128 @@ impl<'a> OwnedFields<'a> {
             .map(|c| c.owner.as_str())
             .ok_or_else(|| invalid("invalid exposed managed object class"))
     }
+    fn ready_static_owner(&self, owner: &str) -> Result<usize> {
+        if !self
+            .exposed()
+            .any(|id| self.owner(id).is_ok_and(|class| class == owner))
+            || self.static_states.get(owner) != Some(&StaticInitState::Ready)
+        {
+            // A native call cannot re-enter the DEX initializer or infer a type from a string.
+            return Err(invalid(
+                "JNI static field requires exposed initialized exact class",
+            ));
+        }
+        self.program
+            .app_objects
+            .iter()
+            .position(|c| c.owner == owner)
+            .ok_or_else(|| invalid("JNI static field class not admitted"))
+    }
+    pub fn static_lookup_limits(&self, owner: &str) -> Result<(usize, usize)> {
+        self.ready_static_owner(owner)?;
+        Ok(self
+            .program
+            .static_slots
+            .iter()
+            .filter(|f| f.owner == owner && matches!(f.kind, K::ObjectRef(_)))
+            .fold((0, 0), |(a, b), f| {
+                (a.max(mutf_len(&f.name)), b.max(mutf_len(&f.descriptor)))
+            }))
+    }
+    pub fn static_declared_count(&self) -> usize {
+        self.program
+            .static_slots
+            .iter()
+            .filter(|f| matches!(f.kind, K::ObjectRef(_)))
+            .count()
+    }
+    pub fn lookup_static(
+        &self,
+        owner: &str,
+        name: &str,
+        descriptor: &str,
+    ) -> Result<OwnedStaticFieldId> {
+        let class = self.ready_static_owner(owner)?;
+        let (slot, _) = self
+            .program
+            .static_slots
+            .iter()
+            .enumerate()
+            .find(|(_, f)| {
+                f.owner == owner
+                    && f.name == name
+                    && f.descriptor == descriptor
+                    && matches!(f.kind, K::ObjectRef(_))
+            })
+            .ok_or_else(|| invalid("JNI exact static reference declaration not found"))?;
+        Ok(OwnedStaticFieldId {
+            generation: self.heap.generation,
+            class,
+            slot,
+        })
+    }
+    fn static_field(
+        &self,
+        owner: &str,
+        field: OwnedStaticFieldId,
+    ) -> Result<&armr_package::ManagedStaticSlot> {
+        let class = self.ready_static_owner(owner)?;
+        if field.generation != self.heap.generation || field.class != class {
+            return Err(invalid(
+                "JNI static field class or launch identity mismatch",
+            ));
+        }
+        self.program
+            .static_slots
+            .get(field.slot)
+            .filter(|s| s.owner == owner && matches!(s.kind, K::ObjectRef(_)))
+            .ok_or_else(|| invalid("JNI exact static reference field identity mismatch"))
+    }
+    pub fn read_static(
+        &mut self,
+        owner: &str,
+        field: OwnedStaticFieldId,
+    ) -> Result<Option<OwnedObjectId>> {
+        let s = self.static_field(owner, field)?;
+        let raw = *self
+            .static_values
+            .get(field.slot)
+            .ok_or_else(|| invalid("invalid static reference storage"))?;
+        match self.heap.normalize_cell(s.kind, raw)? {
+            Value::ObjectNull => Ok(None),
+            Value::Object(id) => {
+                let id = self.heap.native_id(id)?;
+                self.exposed.insert(id);
+                Ok(Some(id))
+            }
+            _ => Err(invalid("invalid static reference storage")),
+        }
+    }
+    pub fn write_static(
+        &mut self,
+        owner: &str,
+        field: OwnedStaticFieldId,
+        value: Option<OwnedObjectId>,
+    ) -> Result<()> {
+        let s = self.static_field(owner, field)?;
+        if s.access & 0x10 != 0 {
+            return Err(invalid(
+                "final static field write outside its declaring class initializer",
+            ));
+        }
+        let raw = if let Some(id) = value {
+            self.owner(id)?;
+            Value::Object(id.index())
+        } else {
+            Value::ObjectNull
+        };
+        let normalized = self.heap.normalize_cell(s.kind, raw)?;
+        *self
+            .static_values
+            .get_mut(field.slot)
+            .ok_or_else(|| invalid("invalid static reference storage"))? = normalized;
+        Ok(())
+    }
     pub fn lookup_limits(&self, owner: &str) -> Result<(usize, usize)> {
         if !self
             .exposed()
@@ -373,15 +635,6 @@ impl<'a> OwnedFields<'a> {
             .iter()
             .find(|c| c.owner == owner)
             .ok_or_else(|| invalid("JNI field owner not admitted"))?;
-        fn mutf_len(s: &str) -> usize {
-            s.encode_utf16()
-                .map(|ch| match ch {
-                    1..=0x7f => 1,
-                    0 | 0x80..=0x7ff => 2,
-                    _ => 3,
-                })
-                .sum()
-        }
         Ok(layout
             .instance_fields
             .iter()
@@ -479,6 +732,15 @@ impl<'a> OwnedFields<'a> {
     }
 }
 
+fn mutf_len(s: &str) -> usize {
+    s.encode_utf16()
+        .map(|ch| match ch {
+            1..=0x7f => 1,
+            0 | 0x80..=0x7ff => 2,
+            _ => 3,
+        })
+        .sum()
+}
 pub(super) fn same_package(left: &str, right: &str) -> bool {
     left.rsplit_once('/')
         .zip(right.rsplit_once('/'))
@@ -512,6 +774,29 @@ fn type_descriptor(p: &ManagedProgram, ty: T, target: &mut String) -> Result<()>
     Ok(())
 }
 pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
+    let mut static_names = std::collections::BTreeSet::new();
+    for s in &p.static_slots {
+        if let K::ObjectRef(class) = s.kind {
+            let target = p
+                .app_objects
+                .get(class)
+                .ok_or_else(|| invalid("static reference target not admitted"))?;
+            if s.descriptor != format!("L{};", target.owner)
+                || s.initial != 0
+                || s.name.is_empty()
+                || !same_package(&p.class, &s.owner)
+                || s.access & 8 == 0
+                || s.access & !(8 | 7 | 0x10 | 0x80 | 0x1000) != 0
+                || (s.access & 7).count_ones() > 1
+                || !static_names.insert((&s.owner, &s.name, &s.descriptor))
+            {
+                return Err(invalid("inconsistent exact static reference declaration"));
+            }
+        }
+    }
+    if p.static_slots.len() > 32 {
+        return Err(invalid("static field bound exceeded"));
+    }
     if p.app_objects.is_empty() {
         if !p.object_methods.is_empty() || !p.native_objects.is_empty() {
             return Err(invalid("ordinary object method without object class"));
@@ -761,6 +1046,185 @@ mod tests {
         assert!(heap.all_ready());
     }
     #[test]
+    fn exact_reference_arrays_share_object_ids_and_budget_without_mutating_on_fault() {
+        use crate::arrays::Fault;
+        let mut p = crate::transparent_base_tests::program(None, false);
+        p.app_objects = vec![
+            ManagedObjectClass {
+                owner: "test/Node".into(),
+                instance_fields: vec![],
+            },
+            ManagedObjectClass {
+                owner: "test/Token".into(),
+                instance_fields: vec![],
+            },
+        ];
+        p.types = vec![
+            "[Ltest/Node;".into(),
+            "[Ltest/Token;".into(),
+            "[[Ltest/Node;".into(),
+        ];
+        assert_eq!(p.object_array_type(0), Some(0));
+        assert_eq!(p.object_array_type(2), None);
+        let mut heap = Heap::default();
+        let ready = |heap: &mut Heap, class: usize| {
+            let Value::Object(id) = heap.allocate(class, &p.app_objects[class]).unwrap() else {
+                panic!()
+            };
+            heap.begin(id, class).unwrap();
+            heap.parent(id, class).unwrap();
+            heap.finish(id, class).unwrap();
+            Value::Object(id)
+        };
+        let a = ready(&mut heap, 0);
+        let wrong = ready(&mut heap, 1);
+        let mut regs = [
+            Value::Unset,
+            Value::Int(2),
+            Value::Unset,
+            a,
+            wrong,
+            Value::Int(-1),
+            Value::Int(0),
+        ];
+        let mut pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x1023, &mut regs, &[0], &mut pos),
+            Ok(true)
+        ));
+        let arr = regs[0];
+        assert_eq!(pos, 1);
+        assert!(arr == Value::ObjectArray(0));
+        // len from 4-bit object array register; get default null at index zero.
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x0221, &mut regs, &[], &mut pos),
+            Ok(true)
+        ));
+        assert!(regs[2] == Value::Int(2));
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x0246, &mut regs, &[0x0600], &mut pos),
+            Ok(true)
+        ));
+        assert!(regs[2] == Value::ObjectNull);
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x034d, &mut regs, &[0x0600], &mut pos),
+            Ok(true)
+        ));
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x044d, &mut regs, &[0x0600], &mut pos),
+            Err(Fault::Java(JavaException::ArrayStore))
+        ));
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x034d, &mut regs, &[0x0500], &mut pos),
+            Err(Fault::Java(JavaException::ArrayBounds))
+        ));
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x0246, &mut regs, &[0x0600], &mut pos),
+            Ok(true)
+        ));
+        assert!(regs[2] == a);
+        regs[0] = Value::ObjectNull;
+        pos = 0;
+        assert!(matches!(
+            heap.array_step(&p, 0x0246, &mut regs, &[0x0600], &mut pos),
+            Err(Fault::Java(JavaException::NullPointer))
+        ));
+        let cells = heap.cells;
+        let arrays = heap.arrays.len();
+        assert!(matches!(
+            heap.allocate_array(0, -1),
+            Err(Fault::Java(JavaException::NegativeArraySize))
+        ));
+        assert!(heap
+            .allocate_array(0, (MAX_CELLS - cells + 1) as i32)
+            .is_err());
+        assert_eq!((heap.cells, heap.arrays.len()), (cells, arrays));
+        assert!(heap.allocate_array(0, (MAX_CELLS - cells) as i32).is_ok());
+        assert_eq!(heap.cells, MAX_CELLS);
+    }
+
+    #[test]
+    fn static_reference_native_borrow_validates_ready_owner_target_and_final() {
+        use armr_package::ManagedStaticSlot;
+        let mut p = crate::transparent_base_tests::program(None, false);
+        p.app_objects = vec![
+            ManagedObjectClass {
+                owner: "test/Node".into(),
+                instance_fields: vec![],
+            },
+            ManagedObjectClass {
+                owner: "test/Token".into(),
+                instance_fields: vec![],
+            },
+        ];
+        p.static_slots = vec![
+            ManagedStaticSlot {
+                owner: "test/Node".into(),
+                name: "shared".into(),
+                descriptor: "Ltest/Node;".into(),
+                kind: K::ObjectRef(0),
+                access: 9,
+                initial: 0,
+            },
+            ManagedStaticSlot {
+                owner: "test/Node".into(),
+                name: "fixed".into(),
+                descriptor: "Ltest/Node;".into(),
+                kind: K::ObjectRef(0),
+                access: 0x19,
+                initial: 0,
+            },
+        ];
+        let mut h = Heap::default();
+        let ready = |h: &mut Heap, c: usize| {
+            let Value::Object(id) = h.allocate(c, &p.app_objects[c]).unwrap() else {
+                panic!()
+            };
+            h.begin(id, c).unwrap();
+            h.parent(id, c).unwrap();
+            h.finish(id, c).unwrap();
+            h.native_id(id).unwrap()
+        };
+        let a = ready(&mut h, 0);
+        let b = ready(&mut h, 0);
+        let third = ready(&mut h, 0);
+        let wrong = ready(&mut h, 1);
+        let mut states = std::collections::BTreeMap::from([
+            ("test/Node".into(), StaticInitState::Ready),
+            ("test/Token".into(), StaticInitState::Ready),
+        ]);
+        let mut cells = [Value::Object(third.index()), Value::Object(a.index())];
+        let field;
+        {
+            let mut f = OwnedFields::new(&p, &mut h, &mut cells, &states, a, Some(b));
+            field = f
+                .lookup_static("test/Node", "shared", "Ltest/Node;")
+                .unwrap();
+            let fixed = f
+                .lookup_static("test/Node", "fixed", "Ltest/Node;")
+                .unwrap();
+            assert_eq!(f.read_static("test/Node", field).unwrap(), Some(third));
+            assert!(f.result_ready(third, 0).is_ok());
+            f.exposed.insert(wrong);
+            assert!(f.write_static("test/Node", field, Some(wrong)).is_err());
+            assert_eq!(f.read_static("test/Node", field).unwrap(), Some(third));
+            assert!(f.write_static("test/Node", fixed, Some(b)).is_err());
+            assert!(f.read_static("test/Token", field).is_err());
+            f.write_static("test/Node", field, Some(b)).unwrap();
+        }
+        assert!(cells[0] == Value::Object(b.index()));
+        states.insert("test/Node".into(), StaticInitState::Failed);
+        let mut f = OwnedFields::new(&p, &mut h, &mut cells, &states, a, Some(b));
+        assert!(f.read_static("test/Node", field).is_err());
+    }
+
+    #[test]
     fn one_heap_shared_fields_reject_wrong_class_final_and_prior_launch() {
         fn field(name: &str, desc: &str, kind: K, access: u32) -> ManagedObjectField {
             ManagedObjectField {
@@ -830,7 +1294,8 @@ mod tests {
         heap.write_field(&p, a, count, Value::Int(17), false)
             .unwrap();
         {
-            let mut f = OwnedFields::new(&p, &mut heap, aid, Some(bid));
+            let states = std::collections::BTreeMap::new();
+            let mut f = OwnedFields::new(&p, &mut heap, &mut [], &states, aid, Some(bid));
             assert_eq!(f.lookup("test/Node", "next", "Ltest/Node;").unwrap(), n);
             assert_eq!(f.read(aid, n).unwrap(), NativeFieldValue::Ref(Some(bid)));
             assert_eq!(f.read(bid, n).unwrap(), NativeFieldValue::Ref(Some(aid)));
@@ -860,7 +1325,8 @@ mod tests {
         let other_id = fresh.native_id(other).unwrap();
         assert_eq!(aid.index(), other_id.index());
         assert_ne!(aid, other_id);
-        let mut f = OwnedFields::new(&p, &mut fresh, other_id, None);
+        let states = std::collections::BTreeMap::new();
+        let mut f = OwnedFields::new(&p, &mut fresh, &mut [], &states, other_id, None);
         assert!(f.owner(aid).is_err());
         assert!(f.read(other_id, count).is_err());
         let cur = f.lookup("test/Node", "count", "I").unwrap();

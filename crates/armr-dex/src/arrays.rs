@@ -74,7 +74,9 @@ fn integer(v: Value) -> Step<i32> {
 fn object(v: Value, copy: bool) -> Step<usize> {
     match v {
         Value::PrimitiveArray(id) => Ok(id),
-        Value::NullBundle | Value::Int(0) => Err(Fault::Java(JavaException::NullPointer)),
+        Value::NullBundle | Value::ObjectNull | Value::Int(0) => {
+            Err(Fault::Java(JavaException::NullPointer))
+        }
         Value::Unset | Value::Int(_) | Value::WideHigh | Value::Long(_) => {
             Err(invalid("primitive or uninitialized register used as an array reference").into())
         }

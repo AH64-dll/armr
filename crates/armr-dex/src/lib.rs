@@ -15,7 +15,7 @@ mod control;
 mod fields;
 mod framework_text;
 mod objects;
-pub use objects::{NativeFieldValue, OwnedFieldId, OwnedFields};
+pub use objects::{NativeFieldValue, OwnedFieldId, OwnedFields, OwnedStaticFieldId};
 mod view_types;
 mod views;
 pub use views::Surface;
@@ -37,6 +37,7 @@ enum Value {
     Application,
     NullBundle,
     PrimitiveArray(usize),
+    ObjectArray(usize),
     Object(usize),
     ObjectNull,
     Intent,
@@ -395,6 +396,7 @@ fn static_initial_value(slot: &armr_package::ManagedStaticSlot) -> Result<Value>
         K::Short => i16::try_from(n)
             .map(|v| Value::Int(i32::from(v)))
             .map_err(|_| invalid("invalid encoded static short")),
+        K::ObjectRef(_) if n == 0 => Ok(Value::ObjectNull),
         _ => Err(invalid("unsupported static field kind or initial value")),
     }
 }
@@ -1307,7 +1309,14 @@ impl Host {
             argument: argument.map(|id| self.objects.native_id(id)).transpose()?,
             selector,
         };
-        let mut fields = OwnedFields::new(p, &mut self.objects, call.receiver, call.argument);
+        let mut fields = OwnedFields::new(
+            p,
+            &mut self.objects,
+            &mut self.static_values,
+            &self.static_states,
+            call.receiver,
+            call.argument,
+        );
         let result = self
             .jint_provider
             .as_mut()
@@ -1494,9 +1503,7 @@ impl Host {
             if frame == Frame::ClassInitializer
                 && !armr_package::managed_class_initializer_opcode(w)
             {
-                return Err(invalid(
-                    "class initializer attempted non-primitive operation",
-                ));
+                return Err(invalid("class initializer attempted unsupported operation"));
             }
             match control::division_step(&mut regs, &code.insns, site, &mut pos)? {
                 None => {}
@@ -1528,10 +1535,16 @@ impl Host {
             if control::step(&mut regs, &code.insns, site, &mut pos, layout)? {
                 continue;
             }
-            match self
-                .arrays
-                .step(w, &mut regs, &code.insns, &mut pos, program, layout)
-            {
+            let objects = self
+                .objects
+                .array_step(program, w, &mut regs, &code.insns, &mut pos);
+            let array_step = match objects {
+                Ok(false) => self
+                    .arrays
+                    .step(w, &mut regs, &code.insns, &mut pos, program, layout),
+                other => other,
+            };
+            match array_step {
                 Ok(true) => continue,
                 Ok(false) => (),
                 Err(arrays::Fault::Model(e)) => return Err(e),
@@ -1666,6 +1679,7 @@ impl Host {
                                     | Value::Str(_)
                                     | Value::View(_)
                                     | Value::PrimitiveArray(_)
+                                    | Value::ObjectArray(_)
                                     | Value::Object(_)
                                     | Value::ObjectNull
                                     | Value::NullBundle
@@ -1714,9 +1728,13 @@ impl Host {
                     }
                     let value = if let Some(class) = program.object_type(usize::from(type_id)) {
                         let info = &program.app_objects[class];
-                        self.ensure_static_init(program, &info.owner, false, depth + 1)?;
+                        let own_init = frame == Frame::ClassInitializer && info.owner == code.owner;
+                        self.ensure_static_init(program, &info.owner, own_init, depth + 1)?;
                         self.objects.allocate(class, info)?
                     } else {
+                        if frame == Frame::ClassInitializer {
+                            return Err(invalid("class initializer cannot allocate host View"));
+                        }
                         let kind = views::view_type(program, type_id)?;
                         Value::View(self.views.allocate(kind)?)
                     };
@@ -1747,6 +1765,17 @@ impl Host {
                     let (call_op, count, slots) =
                         control::invoke_registers(op, w, third, code.outputs)?;
                     let values = control::invoke_arguments(&regs, &slots, count)?;
+                    if frame == Frame::ClassInitializer
+                        && !(call_op == 0x70
+                            && program
+                                .object_methods
+                                .get(&id)
+                                .is_some_and(|m| m.constructor))
+                    {
+                        return Err(invalid(
+                            "class initializer may invoke only exact ordinary object constructor",
+                        ));
+                    }
                     if is_activity_base(program, &code.owner)
                         && (program.native_jint.contains(&id) || system_load_call(call_op, target))
                     {
@@ -2003,9 +2032,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 .is_some_and(|init| std::ptr::eq(init, body))
                 && !armr_package::managed_class_initializer_opcode(word)
             {
-                return Err(invalid(
-                    "class initializer attempted non-primitive operation",
-                ));
+                return Err(invalid("class initializer attempted unsupported operation"));
             }
             if (0x01..=0x09).contains(&op) {
                 let (dst, src) =
@@ -2040,11 +2067,43 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
             {
                 view_types::target(p, body.insns[at + 1])?;
             }
+            let in_initializer = p
+                .class_initializers
+                .get(&body.owner)
+                .is_some_and(|init| std::ptr::eq(init, body));
             if op == 0x22 && p.object_type(usize::from(body.insns[at + 1])).is_none() {
+                if in_initializer {
+                    return Err(invalid(
+                        "class initializer cannot allocate unmodeled object",
+                    ));
+                }
                 views::view_type(p, body.insns[at + 1])?;
             }
             if op == 0x23 {
-                arrays::array_type(p, body.insns[at + 1])?;
+                if p.object_array_type(usize::from(body.insns[at + 1]))
+                    .is_none()
+                {
+                    arrays::array_type(p, body.insns[at + 1])?;
+                }
+                if usize::from((word >> 8) & 15) >= body.registers
+                    || usize::from(word >> 12) >= body.registers
+                {
+                    return Err(invalid("array allocation register exceeds its frame"));
+                }
+            }
+            if matches!(op, 0x46 | 0x4d) {
+                if p.app_objects.is_empty() {
+                    return Err(unsupported(
+                        "object array requires admitted ordinary app objects",
+                    ));
+                }
+                let spec = body.insns[at + 1];
+                if [word >> 8, spec & 0xff, spec >> 8]
+                    .into_iter()
+                    .any(|r| usize::from(r) >= body.registers)
+                {
+                    return Err(invalid("object array register exceeds its frame"));
+                }
             }
             if let Some(call_op) = control::invoke_kind(op) {
                 let (_, count, slots) =
@@ -2057,6 +2116,14 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     .refs
                     .get(id)
                     .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                if in_initializer
+                    && !(call_op == 0x70
+                        && p.object_methods.get(&id).is_some_and(|m| m.constructor))
+                {
+                    return Err(invalid(
+                        "class initializer may invoke only exact ordinary object constructor",
+                    ));
+                }
                 if is_activity_base(p, &body.owner)
                     && (p.native_jint.contains(&id) || system_load_call(call_op, target))
                 {
@@ -2791,6 +2858,8 @@ mod transparent_base_tests {
         let mut p = program(Some("test/Middle"), false);
         p.static_slots = vec![ManagedStaticSlot {
             owner: "test/App".into(),
+            name: "testField".into(),
+            descriptor: "J".into(),
             kind: K::Long,
             access: 0x8 | 0x2 | 0x10, // private static final
             initial: 0x100000002,
@@ -2829,12 +2898,16 @@ mod transparent_base_tests {
         p.static_slots = vec![
             ManagedStaticSlot {
                 owner: "test/Middle".into(),
+                name: "testField".into(),
+                descriptor: "I".into(),
                 kind: K::Int,
                 access: 0x8,
                 initial: 0,
             },
             ManagedStaticSlot {
                 owner: "test/App".into(),
+                name: "testField".into(),
+                descriptor: "I".into(),
                 kind: K::Int,
                 access: 0x8,
                 initial: 0,
@@ -2910,6 +2983,8 @@ mod transparent_base_tests {
         p.activity_bases[0].class = "other/Base".into();
         p.static_slots = vec![ManagedStaticSlot {
             owner: "other/Base".into(),
+            name: "testField".into(),
+            descriptor: "J".into(),
             kind: K::Long,
             access: 0x8 | 0x4,
             initial: 7,

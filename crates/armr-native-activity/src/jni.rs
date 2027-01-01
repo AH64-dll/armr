@@ -315,9 +315,9 @@ impl Jni {
                 .resume_slot(TRAP, r.pc, r.x[0], self.t, self.e)
                 .map_err(|_| fault())?;
             // Field access is only available through the synchronous checked
-            // borrow for this native instance call. Static, float/double,
-            // globals, native registrations and other services remain denied.
-            if self.owned_instance_scope && matches!(slot,94..=101|104..=110) {
+            // borrow for this native instance call, including exact static refs.
+            // Other static fields, float/double, globals, and registrations remain denied.
+            if self.owned_instance_scope && matches!(slot,94..=101|104..=110|144|145|154) {
                 let fields = field_dispatch
                     .ok_or(Fault::Service("missing authoritative managed field scope"))?;
                 r.x[0] = fields.call(self, slot, r.x[1..4].try_into().unwrap(), m.0)?;

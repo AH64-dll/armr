@@ -111,9 +111,8 @@ pub(super) fn admit(
                 K::Byte => 0x64,
                 K::Char => 0x65,
                 K::Short => 0x66,
-                K::View | K::ObjectRef(_) => {
-                    return Err(unsupported("static reference field is not modeled"))
-                }
+                K::ObjectRef(_) => 0x62,
+                K::View => return Err(unsupported("static host View field is not modeled")),
             };
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid("field opcode does not match declared descriptor"));
@@ -324,6 +323,7 @@ pub(super) fn step(
                 (K::Byte, Value::Int(n)) => Value::Int(i32::from(n as i8)),
                 (K::Char, Value::Int(n)) => Value::Int(i32::from(n as u16)),
                 (K::Short, Value::Int(n)) => Value::Int(i32::from(n as i16)),
+                (K::ObjectRef(_), raw) => host.objects.normalize_cell(s.kind, raw)?,
                 _ => return Err(invalid("incompatible value for static field")),
             };
             return Ok(());
@@ -339,6 +339,13 @@ pub(super) fn step(
                     .get_mut(reg)
                     .ok_or_else(|| invalid("invalid static field destination register"))? =
                     Value::Int(n);
+                Ok(())
+            }
+            (K::ObjectRef(_), value) => {
+                let v = host.objects.normalize_cell(s.kind, value)?;
+                *regs
+                    .get_mut(reg)
+                    .ok_or_else(|| invalid("invalid reference static field destination"))? = v;
                 Ok(())
             }
             _ => Err(invalid("static field storage type mismatch")),

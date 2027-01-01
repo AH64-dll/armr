@@ -4,7 +4,7 @@ use super::*;
 use crate::jni::{Jni, ScopedFieldDispatch};
 use armr_dex::{
     NativeFieldValue, NativeObjectCall, NativeObjectResult, OwnedFieldId, OwnedFields,
-    OwnedObjectId,
+    OwnedObjectId, OwnedStaticFieldId,
 };
 use armr_jni::vm::OwnedInstanceIdentity;
 use armr_memory::AddressSpace;
@@ -18,6 +18,7 @@ pub struct OwnedInstanceJni {
     entries: Vec<(String, String, String, u64)>,
     identities: BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
     field_tokens: BTreeMap<u64, OwnedFieldId>,
+    static_tokens: BTreeMap<u64, OwnedStaticFieldId>,
     calls_left: usize,
 }
 
@@ -95,6 +96,7 @@ impl OwnedInstanceJni {
             entries,
             identities: BTreeMap::new(),
             field_tokens: BTreeMap::new(),
+            static_tokens: BTreeMap::new(),
             calls_left: MAX_INPUTS,
         })
     }
@@ -153,6 +155,7 @@ impl OwnedInstanceJni {
                 fields,
                 identities: &mut self.identities,
                 tokens: &mut self.field_tokens,
+                static_tokens: &mut self.static_tokens,
             };
             let receiver_local = context.localize(&mut self.driver.jni, receiver)?;
             let argument_local = match argument {
@@ -205,6 +208,7 @@ impl OwnedInstanceJni {
     pub fn finish(mut self) -> Result<(), Fault> {
         self.identities.clear();
         self.field_tokens.clear();
+        self.static_tokens.clear();
         self.driver.finish_process().map(|_| ())
     }
 }
@@ -218,6 +222,7 @@ struct FieldContext<'a, 'p> {
     fields: &'a mut OwnedFields<'p>,
     identities: &'a mut BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
     tokens: &'a mut BTreeMap<u64, OwnedFieldId>,
+    static_tokens: &'a mut BTreeMap<u64, OwnedStaticFieldId>,
 }
 impl FieldContext<'_, '_> {
     fn localize(&mut self, jni: &mut Jni, id: OwnedObjectId) -> Result<u64, Fault> {
@@ -288,6 +293,56 @@ impl ScopedFieldDispatch for FieldContext<'_, '_> {
         raw: [u64; 3],
         mem: &AddressSpace,
     ) -> Result<u64, Fault> {
+        // Official JNI table slots: GetStaticFieldID 144,
+        // GetStaticObjectField 145, SetStaticObjectField 154.
+        if slot == 144 {
+            let owner = jni.current_field_class(raw[0])?;
+            let (name_cap, desc_cap) = self
+                .fields
+                .static_lookup_limits(&owner)
+                .map_err(field_error)?;
+            let name = cstring(mem, raw[1], name_cap)?;
+            let descriptor = cstring(mem, raw[2], desc_cap)?;
+            let field = self
+                .fields
+                .lookup_static(&owner, &name, &descriptor)
+                .map_err(field_error)?;
+            if let Some((&token, _)) = self.static_tokens.iter().find(|(_, f)| **f == field) {
+                return Ok(token);
+            }
+            if self.static_tokens.len() >= self.fields.static_declared_count() {
+                return Err(Fault::Bounds);
+            }
+            let token = jni.new_field_token()?;
+            self.static_tokens.insert(token, field);
+            return Ok(token);
+        }
+        if matches!(slot, 145 | 154) {
+            let owner = jni.current_field_class(raw[0])?;
+            let field = *self
+                .static_tokens
+                .get(&raw[1])
+                .ok_or(Fault::Service("invalid or foreign JNI static field ID"))?;
+            if slot == 145 {
+                return match self
+                    .fields
+                    .read_static(&owner, field)
+                    .map_err(field_error)?
+                {
+                    Some(id) => self.localize(jni, id),
+                    None => Ok(0),
+                };
+            }
+            let value = if raw[2] == 0 {
+                None
+            } else {
+                Some(self.resolve(jni, raw[2])?)
+            };
+            self.fields
+                .write_static(&owner, field, value)
+                .map_err(field_error)?;
+            return Ok(0);
+        }
         if slot == 94 {
             let owner = jni.current_field_class(raw[0])?;
             let (name_cap, descriptor_cap) =

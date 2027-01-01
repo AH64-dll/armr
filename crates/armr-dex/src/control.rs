@@ -210,12 +210,24 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         return Err(invalid("ordered comparison of references"));
     } else if null(left) && (null(right) || reference(right)) {
         null(right)
-    } else if null(right) && reference(left) {
-        false
+    } else if (null(right) && reference(left))
+        || matches!(
+            (left, right),
+            (
+                Value::ObjectArray(_),
+                Value::Object(_) | Value::PrimitiveArray(_)
+            ) | (
+                Value::Object(_) | Value::PrimitiveArray(_),
+                Value::ObjectArray(_)
+            )
+        )
+    {
+        false // separate identity domains, even when numeric IDs coincide
     } else if matches!(
         (left, right),
         (Value::View(_), Value::View(_))
             | (Value::PrimitiveArray(_), Value::PrimitiveArray(_))
+            | (Value::ObjectArray(_), Value::ObjectArray(_))
             | (Value::Object(_), Value::Object(_))
             | (Value::Activity, Value::Activity)
             | (Value::Application, Value::Application)
@@ -393,6 +405,7 @@ fn object_value(value: Value) -> bool {
             | Value::NullBundle
             | Value::View(_)
             | Value::PrimitiveArray(_)
+            | Value::ObjectArray(_)
             | Value::Object(_)
             | Value::ObjectNull
             | Value::Resources
@@ -740,6 +753,10 @@ mod tests {
         assert!(branch_compare(1, regs[0], regs[2]).unwrap());
         assert!(branch_compare(0, Value::ObjectNull, Value::Int(0)).unwrap());
         assert!(branch_compare(1, regs[0], Value::ObjectNull).unwrap());
+        assert!(!branch_compare(0, Value::ObjectArray(7), Value::Object(7)).unwrap());
+        assert!(!branch_compare(0, Value::ObjectArray(7), Value::PrimitiveArray(7)).unwrap());
+        assert!(branch_compare(0, Value::ObjectArray(7), Value::ObjectArray(7)).unwrap());
+        assert!(branch_compare(1, Value::ObjectArray(7), Value::ObjectArray(8)).unwrap());
     }
     #[test]
     fn tables_are_data_not_executable_targets() {

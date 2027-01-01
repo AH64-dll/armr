@@ -77,7 +77,15 @@ impl Unit<'_> {
         }
         Ok(code)
     }
+    #[cfg(test)]
     pub fn primitive_static_values(&self, class: &DexClass) -> Result<Vec<i64>> {
+        self.exact_static_values(class, &[])
+    }
+    pub fn exact_static_values(
+        &self,
+        class: &DexClass,
+        object_owners: &[&str],
+    ) -> Result<Vec<i64>> {
         let mut fields = Vec::new();
         for field in &class.fields {
             if field.access & FIELD_STATIC != 0 {
@@ -88,7 +96,7 @@ impl Unit<'_> {
             return Err(limit());
         }
         for &descriptor in &fields {
-            if !matches!(descriptor, "B" | "S" | "C" | "I" | "J" | "Z") {
+            if super::static_kind(descriptor, object_owners).is_none() {
                 return Err(unsupported(
                     "DEX static value has unsupported primitive field type",
                 ));
@@ -114,7 +122,21 @@ impl Unit<'_> {
         }
         let mut values = Vec::with_capacity(fields.len());
         for &descriptor in &fields[..encoded] {
-            values.push(decode_primitive_static_value(descriptor, raw, &mut at)?);
+            if matches!(
+                super::static_kind(descriptor, object_owners),
+                Some(ManagedFieldKind::ObjectRef(_))
+            ) {
+                // The only encoded reference constant modeled here is VALUE_NULL with value_arg=0.
+                if sub(raw, at, 1)?[0] != 0x1e {
+                    return Err(unsupported(
+                        "encoded ordinary reference static value must be exact null",
+                    ));
+                }
+                at += 1;
+                values.push(0);
+            } else {
+                values.push(decode_primitive_static_value(descriptor, raw, &mut at)?);
+            }
         }
         if at != raw.len() {
             return Err(bad("DEX static value array extent mismatch"));
@@ -545,6 +567,35 @@ mod primitive_static_values_tests {
             .is_err());
     }
 
+    #[test]
+    fn exact_ordinary_static_reference_allows_only_encoded_null() {
+        let owner = make_class(vec![field("ref", "Ltest/Node;"), field("count", "I")], 2);
+        for (header, ok) in [(0x1e, true), (0x3e, false), (0x04, false), (0x17, false)] {
+            let data = vec![0, 0, 2, header, 0x04, 3];
+            let unit = make_unit(
+                &data,
+                Some(Section {
+                    start: 2,
+                    end: data.len(),
+                    count: 1,
+                }),
+            );
+            let values = unit.exact_static_values(&owner, &["test/Node"]);
+            if ok {
+                assert_eq!(values.unwrap(), vec![0, 3]);
+            } else {
+                assert!(values.is_err());
+            }
+            assert!(unit.exact_static_values(&owner, &[]).is_err());
+        }
+        let absent = make_class(owner.fields, 0);
+        assert_eq!(
+            make_unit(&[], None)
+                .exact_static_values(&absent, &["test/Node"])
+                .unwrap(),
+            vec![0, 0]
+        );
+    }
     #[test]
     fn rejects_invalid_or_unsupported_static_values() {
         let cases = vec![

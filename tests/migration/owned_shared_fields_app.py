@@ -237,7 +237,7 @@ def main():
         work=Path(temp);dex,ref_put=compile_dex(work/"v1",d8)
         updated,_=compile_dex(work/"v2",d8,v2=True)
         platform_ref,_=compile_dex(work/"platform-ref",d8,extra="public Object platformReference;")
-        static_ref,_=compile_dex(work/"static-ref",d8,extra="public static Node staticReference;")
+        static_ref,_=compile_dex(work/"static-ref",d8,extra="public static Object staticReference;")
         src=work/"shared.cpp";src.write_text(NATIVE,encoding="utf-8")
         elf=compile_elf(tool,src,work/"good.so");new_elf=compile_elf(tool,src,work/"changed.so",["-DBIAS=2"])
         missing_elf=compile_elf(tool,src,work/"missing.so",["-DOMIT_MUTATE"])

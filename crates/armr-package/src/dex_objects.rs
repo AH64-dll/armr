@@ -95,7 +95,9 @@ pub(super) fn validate_object_class(root: &str, c: &DexClass) -> Result<()> {
     for f in &c.fields {
         let primitive = inherited_instance_kind(&f.descriptor).is_some();
         if f.access & STATIC != 0 {
-            if !primitive || !static_field_modifiers_valid(f.access) {
+            if (!primitive && !candidate_static_ref(root, &f.descriptor))
+                || !static_field_modifiers_valid(f.access)
+            {
                 return Err(unsupported(
                     "unsupported ordinary object static field modifiers or reference type",
                 ));
