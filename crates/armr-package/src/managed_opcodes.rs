@@ -27,7 +27,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0x28
         | 0xb0..=0xba => 1,
         0x15
-        | 0x52..=0x5f
+        | 0x52..=0x6d
         | 0x16
         | 0x19
         | 0x1f
@@ -107,6 +107,16 @@ mod tests {
             assert_eq!(managed_instruction_width(op).unwrap(), 3);
         }
         assert!(managed_instruction_width(0x78).is_err());
+    }
+
+    #[test]
+    fn static_field_widths_match_dex_format_21c() {
+        for op in 0x60u16..=0x6d {
+            assert_eq!(managed_instruction_width(op).unwrap(), 2);
+            assert_eq!(managed_instruction_width(0x0100 | op).unwrap(), 2);
+        }
+        assert_eq!(managed_item_span(&[0x60, 0x1234], 0).unwrap(), (2, false));
+        assert!(managed_item_span(&[0x60], 0).is_err());
     }
 
     #[test]

@@ -111,6 +111,8 @@ fn test_program() -> ManagedProgram {
         explicit_window_theme: None,
         fields: vec![],
         instance_slots: 0,
+        static_slots: Vec::new(),
+        class_initializers: BTreeMap::new(),
         class: CLASS.into(),
         strings: vec![],
         types: vec![],

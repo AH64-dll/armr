@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -94,6 +94,8 @@ public final class LanternActivity extends Activity {
                "clock":'int sec=getIntent().getIntExtra("epoch",0); long t0=System.nanoTime(); long wall=System.currentTimeMillis(); long t1=System.nanoTime(); long span=t1-t0; long delta=wall-((long)sec*1000L); if(span>=0L && delta>=-10000L && delta<=10000L){Log.i("CLOCK","Wall and elapsed validated");finish();}else{Log.i("CLOCK","Outside supplied window");}',
                "helpers":'int n=getIntent().getIntExtra("rounds",3); int s=score(score(n),5); record(s); if(s==17) finish();',
                "family":'int n=getIntent().getIntExtra("rounds",3); int value=ColorMath.score(n); Palette.record(value); if(value==17) finish();',
+               "family-static-fields":"",
+               "family-static-host-clinit":"",
                "family-static-init":'int n=getIntent().getIntExtra("rounds",3); int value=ColorMath.score(n); Palette.record(value); if(value==17) finish();',
                "counter":'int rounds=getIntent().getIntExtra("rounds",3); int score=0; for (int i=0;i<rounds;i++) { score+=i+1; } if(score==10) { Log.i("SCORE","Ten"); finish(); } else if(score==6) { Log.i("SCORE","Six"); } else { Log.i("SCORE","Other"); }' }[args.variant])+'''
     }
@@ -201,6 +203,63 @@ public final class LanternActivity extends BaseActivity {
         files["dev/armr/paperlantern/Swatches.java"]=(here/"split_swatches.java.inc").read_text()
         files["dev/armr/paperlantern/Choices.java"]=(here/"split_choices.java.inc").read_text()
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
+    if args.variant in ("family-static-fields", "family-static-host-clinit"):
+        files["dev/armr/paperlantern/ColorMath.java"]='''package dev.armr.paperlantern;
+public final class ColorMath {
+    private ColorMath() {}
+    static int NEG = -7;
+    static long WIDE = 0x100000002L;
+    static boolean FLAG = true;
+    static byte BYTE = -5;
+    static char LETTER = '\uA5A5';
+    static short SHORT = -300;
+    static int zzDefault;
+}
+'''
+        files["dev/armr/paperlantern/Palette.java"]='''package dev.armr.paperlantern;
+public final class Palette {
+    private Palette() {}
+    static int shared = 2;
+    static int initRuns;
+    static int calls;
+    static int taps;
+    static { shared = shared + 3; initRuns = initRuns + 1; }
+    static int touch(int amount) { calls = calls + amount; return calls; }
+}
+'''
+        if args.variant == "family-static-host-clinit":
+            files["dev/armr/paperlantern/Palette.java"] = files["dev/armr/paperlantern/Palette.java"].replace(
+                "static { shared = shared + 3;", 'static { android.util.Log.i("CLASS", "must not be skipped"); shared = shared + 3;')
+        files["dev/armr/paperlantern/LanternActivity.java"]='''package dev.armr.paperlantern;
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+public final class LanternActivity extends Activity {
+    private int taps = 7;
+    private static int shared = 1;
+    private static long span = 0x200000003L;
+    private static int zeroDefault;
+    static { shared = shared + 3; }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        int first = Palette.touch(2);
+        int second = Palette.touch(4);
+        if (ColorMath.NEG == -7 && ColorMath.WIDE == 0x100000002L
+                && ColorMath.FLAG && ColorMath.BYTE == -5 && ColorMath.LETTER == 0xA5A5
+                && ColorMath.SHORT == -300 && ColorMath.zzDefault == 0
+                && shared == 4 && Palette.shared == 5 && taps == 7 && Palette.taps == 0
+                && Palette.initRuns == 1 && Palette.calls == 6 && first == 2 && second == 6
+                && span == 0x200000003L && zeroDefault == 0) {
+            ColorMath.NEG = -11;
+            ColorMath.WIDE = 0x300000004L;
+            if (ColorMath.NEG == -11 && ColorMath.WIDE == 0x300000004L && span == 0x200000003L) {
+                Log.i("STATIC_FIELDS", "encoded values, once-only initialization, distinct slots");
+            }
+        }
+        finish();
+    }
+}
+'''
     paths=[]
     if args.variant=="touchboard":
         activity="dev/armr/paperlantern/LanternActivity.java"

@@ -63,8 +63,8 @@ inline void TraceCallbackBegin(std::uint64_t generation,std::uint64_t module_off
 }
 inline void TraceCallbackEnd(std::uint64_t generation,std::uint64_t module_offset,
                              std::uint64_t started_ms,std::uint64_t guest_started_ms,
-                             std::uint64_t guest_ended_ms,std::uint64_t ended_ms,
-                             const char* result,std::uint64_t imports_seen) noexcept {
+                             std::uint64_t guest_ended_ms,std::uint64_t owner_ready_ms,
+                             std::uint64_t ended_ms,const char* result,std::uint64_t imports_seen) noexcept {
     if(!CallbackTraceEnabled())return;
     try {
         const std::lock_guard lock(CallbackTraceMutex());
@@ -78,6 +78,11 @@ inline void TraceCallbackEnd(std::uint64_t generation,std::uint64_t module_offse
             static_cast<unsigned long long>(guest_started_ms),static_cast<unsigned long long>(guest_ended_ms),
             static_cast<unsigned long long>(ended_ms),
             static_cast<unsigned>(started_ms<=guest_started_ms && guest_started_ms<=guest_ended_ms && guest_ended_ms<=ended_ms));
+        // Sample the owner just before it attempts the watch-state lock, to
+        // distinguish probe-scope/scheduling delay from mutex acquisition.
+        std::fprintf(stderr,"ARMR_NATIVE_CALLBACK_TIMING event=owner-ready gen=%llu tick_ms=%llu\n",
+            static_cast<unsigned long long>(generation),
+            static_cast<unsigned long long>(owner_ready_ms));
         std::fflush(stderr);
     } catch(...) {}
 }
@@ -147,7 +152,9 @@ public:
         changed_.notify_all();
         return true;
     }
-    bool end(StartTicket ticket,std::string* error,std::uint64_t* ended_ms) {
+    bool end(StartTicket ticket,std::string* error,std::uint64_t* ended_ms,
+             std::uint64_t* owner_ready_ms) {
+        if(owner_ready_ms)*owner_ready_ms=host::TickMilliseconds();
         std::unique_lock lock(mutex_);
         const auto now_ms=host::TickMilliseconds();
         if(ended_ms)*ended_ms=now_ms;
@@ -291,16 +298,16 @@ inline int Invoke(void* raw, std::uint64_t pc, const std::uint64_t* data,
             }
             imports_seen=probe.imports_seen();
         } catch(...) {
-            std::uint64_t ended_ms=0;
-            ctx->watch->end(start,nullptr,trace?&ended_ms:nullptr);
+            std::uint64_t ended_ms=0,owner_ready_ms=0;
+            ctx->watch->end(start,nullptr,trace?&ended_ms:nullptr,trace?&owner_ready_ms:nullptr);
             if(trace)TraceCallbackEnd(start.generation,pc-module_base,start.started_tick_ms,
-                guest_started_ms,guest_ended_ms,ended_ms,"threw",imports_seen);
+                guest_started_ms,guest_ended_ms,owner_ready_ms,ended_ms,"threw",imports_seen);
             throw;
         }
-        std::uint64_t ended_ms=0;
-        const bool callback_healthy=ctx->watch->end(start,&ctx->detail,trace?&ended_ms:nullptr);
+        std::uint64_t ended_ms=0,owner_ready_ms=0;
+        const bool callback_healthy=ctx->watch->end(start,&ctx->detail,trace?&ended_ms:nullptr,trace?&owner_ready_ms:nullptr);
         if(trace)TraceCallbackEnd(start.generation,pc-module_base,start.started_tick_ms,
-            guest_started_ms,guest_ended_ms,ended_ms,!callback_healthy?"watchdog":ok?"ok":"failed",imports_seen);
+            guest_started_ms,guest_ended_ms,owner_ready_ms,ended_ms,!callback_healthy?"watchdog":ok?"ok":"failed",imports_seen);
         if(bionic->threads().process_exit_requested()) {
             // Never resume guest code or pop JNI scopes after a process exit.
             // Rust accepts this distinct outcome only during final onDestroy.

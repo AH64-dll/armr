@@ -2,7 +2,7 @@
 import re
 
 
-def validate(text, ends, watchdogs, successful):
+def validate(text, ends, watchdogs, successful, require_owner_ready=False):
     """ends/watchdogs carry (generation, reported elapsed_ms); no success relaxation."""
     end_rows = re.findall(
         r"(?m)^ARMR_NATIVE_CALLBACK_TIMING event=end gen=(\d+) start_tick_ms=(\d+) guest_start_tick_ms=(\d+) guest_end_tick_ms=(\d+) end_tick_ms=(\d+) clock_ordered=([01])\r?$", text)
@@ -17,6 +17,15 @@ def validate(text, ends, watchdogs, successful):
         ordered = start <= guest_start <= guest_end <= end
         if ordered != (row[5] == "1") or (successful and not ordered):
             raise RuntimeError("Callback shared-clock phase ordering is invalid")
+    ready_rows = re.findall(
+        r"(?m)^ARMR_NATIVE_CALLBACK_TIMING event=owner-ready gen=(\d+) tick_ms=(\d+)\r?$", text)
+    if ready_rows or require_owner_ready:
+        if [r[0] for r in ready_rows] != [r[0] for r in end_rows]:
+            raise RuntimeError("Missing or inconsistent owner-ready callback timing receipts")
+        if successful:
+            for r, end_row in zip(ready_rows, end_rows):
+                if not int(end_row[3]) <= int(r[1]) <= int(end_row[4]):
+                    raise RuntimeError("Owner-ready phase not between guest return and watch completion")
     for row in watchdog_rows:
         if (int(row[1]) <= int(row[2])) != (row[3] == "1"):
             raise RuntimeError("Watchdog shared-clock sample ordering is inconsistent")

@@ -292,6 +292,7 @@ enum Frame {
     Destroy,
     StaticInt,
     StaticVoid,
+    ClassInitializer,
     Foreground(usize),
     Click,
 }
@@ -308,6 +309,33 @@ fn cached_helper_layout(
     cache.insert(id, Rc::clone(&layout));
     Ok(layout)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StaticInitState {
+    Initializing,
+    Ready,
+    Failed,
+}
+fn static_initial_value(slot: &armr_package::ManagedStaticSlot) -> Result<Value> {
+    use armr_package::ManagedFieldKind as K;
+    let n = slot.initial;
+    match slot.kind {
+        K::Long => Ok(Value::Long(n)),
+        K::Int => i32::try_from(n)
+            .map(Value::Int)
+            .map_err(|_| invalid("invalid encoded static int")),
+        K::Boolean if matches!(n, 0 | 1) => Ok(Value::Int(n as i32)),
+        K::Byte => i8::try_from(n)
+            .map(|v| Value::Int(i32::from(v)))
+            .map_err(|_| invalid("invalid encoded static byte")),
+        K::Char => u16::try_from(n)
+            .map(|v| Value::Int(i32::from(v)))
+            .map_err(|_| invalid("invalid encoded static char")),
+        K::Short => i16::try_from(n)
+            .map(|v| Value::Int(i32::from(v)))
+            .map_err(|_| invalid("invalid encoded static short")),
+        _ => Err(invalid("unsupported static field kind or initial value")),
+    }
+}
 struct Host {
     app: Activity,
     constructed: bool,
@@ -321,6 +349,8 @@ struct Host {
     locale: Option<ResourceLocale>,
     extras: BTreeMap<String, i32>,
     fields: Vec<Value>,
+    static_values: Vec<Value>,
+    static_states: BTreeMap<String, StaticInitState>,
     arrays: arrays::Heap,
     views: views::Views,
     helper_layouts: BTreeMap<usize, Rc<control::Layout>>,
@@ -585,6 +615,72 @@ fn text(p: &ManagedProgram, value: Value, locale: Option<ResourceLocale>) -> Res
     }
 }
 impl Host {
+    fn ensure_static_init(
+        &mut self,
+        program: &ManagedProgram,
+        class: &str,
+        own_initializer_access: bool,
+        depth: usize,
+    ) -> Result<()> {
+        use StaticInitState::{Failed, Initializing, Ready};
+        // Old stateless helper paths have no initializer state to create.
+        if program.static_slots.is_empty() && program.class_initializers.is_empty() {
+            return Ok(());
+        }
+        match self.static_states.get(class).copied() {
+            Some(Ready) => return Ok(()),
+            Some(Failed) => return Err(invalid("class initialization previously failed")),
+            Some(Initializing) if own_initializer_access => return Ok(()),
+            Some(Initializing) => {
+                return Err(invalid(
+                    "recursive class initialization outside its own initializer",
+                ))
+            }
+            None => {}
+        }
+        self.static_states.insert(class.to_owned(), Initializing);
+        let result = (|| {
+            // DEX encoded values are assigned exactly once before this class's
+            // own initializer. No field storage from a prior launch is reused.
+            for (index, slot) in program
+                .static_slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.owner == class)
+            {
+                *self
+                    .static_values
+                    .get_mut(index)
+                    .ok_or_else(|| invalid("invalid static field storage"))? =
+                    static_initial_value(slot)?;
+            }
+            // Admitted immediate Activity base is explicitly stateless and has
+            // no initializer; utilities extend only platform Object. Deeper
+            // or side-effecting superclass initialization stays unsupported.
+            if let Some(init) = program.class_initializers.get(class) {
+                if init.owner != class
+                    || !init.is_static
+                    || init.inputs != 0
+                    || !init.tries.is_empty()
+                {
+                    return Err(invalid("invalid class initializer body"));
+                }
+                if self
+                    .method(program, init, Frame::ClassInitializer, &[], depth)?
+                    .is_some()
+                {
+                    return Err(invalid("class initializer must return void"));
+                }
+            }
+            Ok(())
+        })();
+        self.static_states.insert(
+            class.to_owned(),
+            if result.is_ok() { Ready } else { Failed },
+        );
+        result
+    }
+
     fn inflate(&mut self, p: &ManagedProgram, id: u32) -> Result<usize> {
         let resources = p
             .resources
@@ -985,6 +1081,13 @@ impl Host {
                 return Err(unsupported("managed execution budget exhausted"));
             }
             let op = w as u8;
+            if frame == Frame::ClassInitializer
+                && !armr_package::managed_class_initializer_opcode(w)
+            {
+                return Err(invalid(
+                    "class initializer attempted non-primitive operation",
+                ));
+            }
             match control::division_step(&mut regs, &code.insns, site, &mut pos)? {
                 None => {}
                 Some(true) => continue,
@@ -1068,10 +1171,10 @@ impl Host {
                         return Ok(Some(Value::Exception(e)));
                     }
                 }
-                0x52..=0x5f => {
+                0x52..=0x6d => {
                     let id = usize::from(fetch(pos)?);
                     pos += 1;
-                    fields::step(self, program, code, op, w, id, &mut regs)?;
+                    fields::step(self, program, code, op, w, (id, depth), &mut regs)?;
                 }
                 0x0b => {
                     let Some(Value::Long(v)) = previous else {
@@ -1179,6 +1282,9 @@ impl Host {
                                 "app helper called with wrong opcode, receiver, or arguments",
                             ));
                         }
+                        if callee.is_static {
+                            self.ensure_static_init(program, &callee.owner, false, depth + 1)?;
+                        }
                         self.method_internal_id(
                             program,
                             callee,
@@ -1203,6 +1309,7 @@ impl Host {
                         )
                         .ok_or_else(|| invalid("invalid static primitive native call"))?;
                         let args = static_primitive_arguments(&signature, count, &slots, &values)?;
+                        self.ensure_static_init(program, &target.class, false, depth + 1)?;
                         let provider = self
                             .jint_provider
                             .as_mut()
@@ -1254,6 +1361,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
         .chain(p.on_click.as_ref())
         .chain(p.foreground.iter().flatten())
         .chain(p.helpers.values().map(|(body, _)| body))
+        .chain(p.class_initializers.values())
     {
         control::Layout::new(&body.insns)?.validate_tries(body)?;
         let mut at = 0;
@@ -1265,6 +1373,15 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
             }
             let word = body.insns[at];
             let op = word as u8;
+            if p.class_initializers
+                .get(&body.owner)
+                .is_some_and(|init| std::ptr::eq(init, body))
+                && !armr_package::managed_class_initializer_opcode(word)
+            {
+                return Err(invalid(
+                    "class initializer attempted non-primitive operation",
+                ));
+            }
             if (0x01..=0x09).contains(&op) {
                 let (dst, src) =
                     control::move_registers(op, word, &body.insns[at + 1..at + width])?;
@@ -1276,8 +1393,15 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     return Err(invalid("managed move register exceeds its frame"));
                 }
             }
-            if (0x52..=0x5f).contains(&op) {
+            if (0x52..=0x6d).contains(&op) {
                 fields::admit(p, body, op, usize::from(body.insns[at + 1]))?;
+            }
+            if (0x60..=0x6d).contains(&op) {
+                let register = usize::from(word >> 8);
+                let width = if matches!(op, 0x61 | 0x68) { 2 } else { 1 };
+                if register + width > body.registers {
+                    return Err(invalid("static field register exceeds its frame"));
+                }
             }
             if matches!(op, 0x1f | 0x20) {
                 view_types::target(p, body.insns[at + 1])?;
@@ -1529,12 +1653,15 @@ where
         log_bytes: 0,
         extras,
         fields: vec![Value::Unset; program.instance_slots],
+        static_values: vec![Value::Unset; program.static_slots.len()],
+        static_states: BTreeMap::new(),
         arrays: arrays::Heap::default(),
         views: views::Views::default(),
         helper_layouts: BTreeMap::new(),
         cache_helpers,
         jint_provider,
     };
+    h.ensure_static_init(&program, &program.class, false, 0)?;
     h.method(
         &program,
         &program.constructor,
@@ -1737,6 +1864,8 @@ mod transparent_base_tests {
             explicit_window_theme: None,
             fields: Vec::new(),
             instance_slots: 0,
+            static_slots: Vec::new(),
+            class_initializers: BTreeMap::new(),
             class: "test/App".into(),
             strings: Vec::new(),
             types: Vec::new(),
@@ -1871,6 +2000,43 @@ mod transparent_base_tests {
         )
         .expect("long result should be accepted");
         assert!(matches!(value, Some(super::Value::Long(9))));
+    }
+
+    #[test]
+    fn static_admission_preserves_init_visibility_width_and_field_identity() {
+        use armr_package::{ManagedField, ManagedFieldKind as K, ManagedStaticSlot};
+        let mut p = program(Some("test/Middle"), false);
+        p.static_slots = vec![ManagedStaticSlot {
+            owner: "test/App".into(),
+            kind: K::Long,
+            access: 0x8 | 0x2 | 0x10, // private static final
+            initial: 0x100000002,
+        }];
+        p.fields = vec![ManagedField::Static { slot: 0 }];
+        let mut init = body(2, 0, 0, vec![0x0068, 0, 0x000e]);
+        init.is_static = true;
+        p.class_initializers.insert("test/App".into(), init);
+        let init = p.class_initializers.get("test/App").unwrap();
+        assert!(super::fields::admit(&p, init, 0x68, 0).is_ok());
+        assert!(super::fields::admit(&p, &p.on_create, 0x61, 0).is_ok());
+        assert!(super::fields::admit(&p, &p.on_create, 0x68, 0).is_err());
+        assert!(super::fields::admit(&p, &p.on_create, 0x60, 0).is_err());
+        assert!(super::fields::admit(&p, &p.on_create, 0x53, 0).is_err());
+        let mut foreign = body(2, 0, 0, vec![0x000e]);
+        foreign.owner = "test/Helper".into();
+        assert!(super::fields::admit(&p, &foreign, 0x61, 0).is_err());
+        p.static_slots[0].access = 0x8; // default package visibility
+        assert!(super::fields::admit(&p, &foreign, 0x61, 0).is_ok());
+        foreign.owner = "other/Helper".into();
+        assert!(super::fields::admit(&p, &foreign, 0x61, 0).is_err());
+        p.static_slots[0].kind = K::Byte;
+        p.static_slots[0].initial = 256;
+        assert!(static_initial_value(&p.static_slots[0]).is_err());
+        p.static_slots[0].initial = -5;
+        assert!(matches!(
+            static_initial_value(&p.static_slots[0]),
+            Ok(Value::Int(-5))
+        ));
     }
 
     #[test]

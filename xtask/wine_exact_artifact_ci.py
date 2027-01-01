@@ -263,7 +263,7 @@ def main():
             if args.callback_timing == "required":
                 from callback_timing_receipts import validate
                 phase_ends, phase_watchdogs = validate(out, [(gen, ms) for gen, _, ms, _ in ends],
-                    [(gen, ms) for gen, ms, _ in watchdog], native_rc == 0)
+                    [(gen, ms) for gen, ms, _ in watchdog], native_rc == 0, require_owner_ready=True)
                 print(f"ARMR_WINE_CALLBACK_TIMING ends={len(phase_ends)} watchdog_samples={phase_watchdogs!r}", flush=True)
             if native_rc == 0 and (begins != [(gen, offset) for gen, offset, _, _ in ends]
                                   or watchdog or any(outcome != "ok" for _, _, _, outcome in ends)):

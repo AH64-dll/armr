@@ -55,6 +55,8 @@ pub struct DexClass {
     pub access: u32,
     pub fields: Vec<DexField>,
     pub methods: Vec<DexMethod>,
+    /// File-local offset, not parsed by read-only metadata inspection.
+    pub static_values_offset: usize,
 }
 impl DexClass {
     pub fn is_interface(&self) -> bool {
@@ -573,6 +575,7 @@ struct OwnedTables {
     fields: Vec<FieldId>,
     methods: Vec<MethodId>,
     code: Option<Section>,
+    encoded_arrays: Option<Section>,
 }
 fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
     if data.len() > DEX_METADATA_FILE_CAP {
@@ -737,6 +740,7 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
                 ));
             }
         }
+        let static_values_offset = word(class_defs, at + 28)? as usize;
         let offset = word(class_defs, at + 24)? as usize;
         if offset != 0 {
             if !class_data.is_some_and(|s| s.contains(offset)) {
@@ -759,6 +763,7 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
                     access,
                     fields: Vec::new(),
                     methods: Vec::new(),
+                    static_values_offset,
                 },
             )
             .is_some()
@@ -795,6 +800,7 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
             fields,
             methods,
             code,
+            encoded_arrays: map.get(&0x2005).copied(),
         },
     ))
 }
@@ -802,6 +808,7 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
 #[path = "dex_managed_image.rs"]
 mod managed_image;
 pub use managed_image::{
-    managed_program_parts, managed_program_parts_with_native_jint, ManagedActivityBase,
-    ManagedBody, ManagedField, ManagedFieldKind, ManagedProgram, ManagedRef,
+    managed_class_initializer_opcode, managed_program_parts,
+    managed_program_parts_with_native_jint, ManagedActivityBase, ManagedBody, ManagedField,
+    ManagedFieldKind, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };

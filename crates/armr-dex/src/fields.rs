@@ -14,7 +14,16 @@ pub(super) fn admit(
         .fields
         .get(id)
         .ok_or_else(|| invalid("invalid field reference index"))?;
-    let put = op >= 0x59;
+    let put = (0x59..=0x5f).contains(&op) || (0x67..=0x6d).contains(&op);
+    let in_initializer = p
+        .class_initializers
+        .get(&body.owner)
+        .is_some_and(|init| std::ptr::eq(init, body));
+    if in_initializer && !matches!(f, ManagedField::Static { .. }) {
+        return Err(invalid(
+            "class initializer may only access its own static fields",
+        ));
+    }
     match f {
         ManagedField::PackageVersion if op == 0x52 => {}
         ManagedField::PackageName if op == 0x54 => {}
@@ -41,6 +50,53 @@ pub(super) fn admit(
             if op == 0x52 => {}
         ManagedField::ApplicationMinSdkVersion | ManagedField::ApplicationTargetSdkVersion => {
             return Err(invalid("ApplicationInfo SDK fields only support iget"));
+        }
+        ManagedField::Static { slot } => {
+            let s = p
+                .static_slots
+                .get(slot)
+                .ok_or_else(|| invalid("invalid static field slot"))?;
+            if s.access & 0x40 != 0 {
+                return Err(unsupported("volatile static field is not modeled"));
+            }
+            let get = match s.kind {
+                K::Int => 0x60,
+                K::Long => 0x61,
+                K::Boolean => 0x63,
+                K::Byte => 0x64,
+                K::Char => 0x65,
+                K::Short => 0x66,
+                K::View => return Err(unsupported("static reference field is not modeled")),
+            };
+            if op != get + if put { 7 } else { 0 } {
+                return Err(invalid("field opcode does not match declared descriptor"));
+            }
+            if body.owner != s.owner {
+                let a = body.owner.rsplit_once('/').map(|p| p.0);
+                let b = s.owner.rsplit_once('/').map(|p| p.0);
+                let same_package = a.is_some() && a == b;
+                if s.access & 0x2 != 0 || (s.access & 0x1 == 0 && !same_package) {
+                    return Err(invalid(
+                        "inaccessible static field used outside its declaring class",
+                    ));
+                }
+            }
+            if in_initializer && body.owner != s.owner {
+                return Err(invalid(
+                    "class initializer may only access its own static fields",
+                ));
+            }
+            if put
+                && s.access & 0x10 != 0
+                && !p
+                    .class_initializers
+                    .get(&s.owner)
+                    .is_some_and(|init| std::ptr::eq(init, body))
+            {
+                return Err(invalid(
+                    "final static field write outside its declaring class initializer",
+                ));
+            }
         }
         ManagedField::Own {
             kind,
@@ -103,10 +159,58 @@ pub(super) fn step(
     code: &ManagedBody,
     op: u8,
     w: u16,
-    id: usize,
+    id_depth: (usize, usize),
     regs: &mut [Value],
 ) -> Result<()> {
+    let (id, depth) = id_depth;
     let f = admit(p, code, op, id)?;
+    if let ManagedField::Static { slot } = f {
+        let s = p
+            .static_slots
+            .get(slot)
+            .ok_or_else(|| invalid("invalid static field slot"))?;
+        let own_initializer_access = code.owner == s.owner
+            && p.class_initializers
+                .get(&s.owner)
+                .is_some_and(|init| std::ptr::eq(init, code));
+        host.ensure_static_init(p, &s.owner, own_initializer_access, depth + 1)?;
+        let reg = usize::from(w >> 8);
+        let storage = host
+            .static_values
+            .get_mut(slot)
+            .ok_or_else(|| invalid("invalid static field storage"))?;
+        if op >= 0x67 {
+            let raw = regs
+                .get(reg)
+                .copied()
+                .ok_or_else(|| invalid("invalid static field source register"))?;
+            *storage = match (s.kind, raw) {
+                (K::Long, _) => Value::Long(control::get_long(regs, reg as u16)?),
+                (K::Int, Value::Int(n)) => Value::Int(n),
+                (K::Boolean, Value::Int(n @ (0 | 1))) => Value::Int(n),
+                (K::Byte, Value::Int(n)) => Value::Int(i32::from(n as i8)),
+                (K::Char, Value::Int(n)) => Value::Int(i32::from(n as u16)),
+                (K::Short, Value::Int(n)) => Value::Int(i32::from(n as i16)),
+                _ => return Err(invalid("incompatible value for static field")),
+            };
+            return Ok(());
+        }
+        let value = *storage;
+        return match (s.kind, value) {
+            (K::Long, Value::Long(n)) => {
+                control::put_long(regs, reg as u16, n)?;
+                Ok(())
+            }
+            (K::Int | K::Boolean | K::Byte | K::Char | K::Short, Value::Int(n)) => {
+                *regs
+                    .get_mut(reg)
+                    .ok_or_else(|| invalid("invalid static field destination register"))? =
+                    Value::Int(n);
+                Ok(())
+            }
+            _ => Err(invalid("static field storage type mismatch")),
+        };
+    }
     let src = usize::from((w >> 8) & 15);
     let obj = regs
         .get(usize::from(w >> 12))

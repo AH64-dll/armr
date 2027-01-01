@@ -401,7 +401,14 @@ public:
         // sessions, including actual native_app_glue render threads. Default
         // off. No registers, pointers, call stacks, or guest data are reported.
         report_import_cost_ = host::Env("ARMR_REPORT_IMPORT_COST") == "1";
-        if (report_import_cost_) telemetry_mode_=Aarch64CallTelemetryMode::kSvcCategory;
+        // Expose the already-tested full-call memory counters and 1/1024
+        // callback sample timing on real worker sessions for the separate
+        // diagnostic run. No new hot-path overhead when neither flag is set.
+        // Use only one diagnostic mode per run; full mode takes precedence.
+        if (host::Env("ARMR_REPORT_MEMORY_CALLBACK_COST") == "1")
+            telemetry_mode_=Aarch64CallTelemetryMode::kFull;
+        else if (report_import_cost_)
+            telemetry_mode_=Aarch64CallTelemetryMode::kSvcCategory;
         // An opt-in setup receipt; there is no branch/counter on memory accesses.
         // "direct-eligible" does not imply that every guest load hit a mapped page.
         static const bool report = host::EnvSet("ARMR_REPORT_MEMORY_PATH");

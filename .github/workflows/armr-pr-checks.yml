@@ -226,6 +226,7 @@ jobs:
           test -n "$d8" && test -f "$d8"
           python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+          python3 tests/migration/static_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_multi_native_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_multi_dso_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_mixed_multidex_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -438,6 +439,8 @@ jobs:
           python tests/migration/managed_primitive_multi_owner_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/migration/inherited_activity_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/migration/static_fields_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $framework = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'platforms') -Filter 'android.jar' -File -Recurse |
             Where-Object { $_.Directory.Name -match '^android-[0-9]+$' } |
