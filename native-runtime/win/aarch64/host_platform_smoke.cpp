@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -75,6 +76,29 @@ int main() {
     Check(cross_start<=cross_sample && cross_sample<=cross_end &&
               ElapsedMilliseconds(cross_start,cross_end)>=ElapsedMilliseconds(cross_start,cross_sample),
           "watchdog host tick ordered across actual owner and monitor-like threads");
+    // The production monitor's timed pause must leave the state lock
+    // available for owner completion. Test the same helper with a real peer
+    // and real host sleep, rather than assuming an implementation of wait_for.
+    std::mutex callback_mutex;
+    std::unique_lock callback_lock(callback_mutex);
+    bool peer_acquired=false;
+    std::uint32_t requested_delay=0;
+    PauseCallbackMonitor(callback_lock,25,[&](std::uint32_t delay) {
+        requested_delay=delay;
+        std::thread owner([&]{
+            if(callback_mutex.try_lock()) {
+                peer_acquired=true;
+                callback_mutex.unlock();
+            }
+        });
+        owner.join();
+        host::SleepMilliseconds(delay);
+    });
+    Check(peer_acquired && requested_delay==10 && callback_lock.owns_lock(),
+          "callback monitor host sleep leaves the watch mutex available and reacquires after pause");
+    PauseCallbackMonitor(callback_lock,1,[&](std::uint32_t delay) {requested_delay=delay;});
+    Check(requested_delay==1 && callback_lock.owns_lock(),"callback poll respects the remaining deadline");
+    callback_lock.unlock();
     // 2020-01-01 in 100 ns units since 1601-01-01.
     Check(host::SystemTime100nsSince1601() > 132223104000000000ULL,
           "wall-clock time is after 2020");

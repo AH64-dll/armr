@@ -18,4 +18,16 @@ inline constexpr bool DeadlineReached(std::uint64_t start,std::uint64_t now,std:
 inline constexpr std::uint64_t RemainingMilliseconds(std::uint64_t start,std::uint64_t now,std::uint64_t limit) noexcept {
     return DeadlineReached(start,now,limit)?0:limit-(now-start);
 }
+// Do not depend on a timed condition-variable wait to relinquish the
+// callback state mutex. Wine's standard-library wait may repeatedly reacquire
+// that mutex while the owner is already trying to complete the generation.
+// The actual host sleep is outside the lock; the 10 ms poll never extends the
+// shared monotonic deadline. Inject the sleep for the host smoke check.
+template<class Lock,class Sleep>
+inline void PauseCallbackMonitor(Lock& lock,std::uint64_t remaining_ms,Sleep sleep) {
+    const auto delay=static_cast<std::uint32_t>(remaining_ms<10?remaining_ms:10);
+    lock.unlock();
+    sleep(delay);
+    lock.lock();
+}
 } // namespace isomr::activity_host

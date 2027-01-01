@@ -148,8 +148,9 @@ public:
         return true;
     }
     bool end(StartTicket ticket,std::string* error,std::uint64_t* ended_ms) {
-        const std::lock_guard lock(mutex_);
-        if(ended_ms)*ended_ms=host::TickMilliseconds();
+        std::unique_lock lock(mutex_);
+        const auto now_ms=host::TickMilliseconds();
+        if(ended_ms)*ended_ms=now_ms;
         if(!active_ || generation_!=ticket.generation || started_tick_ms_!=ticket.started_tick_ms) {
             if(error)*error="native Activity stale callback completion";
             return false;
@@ -157,6 +158,22 @@ public:
         active_=false;
         changed_.notify_all();
         if(failed_) {if(error)*error=failure_;return false;}
+        // If the owner wins the mutex after the absolute deadline before the
+        // polling monitor has sampled it, it must still fail, not race into a
+        // successful completion. Retain the same exact deadline and exit.
+        if(DeadlineReached(ticket.started_tick_ms,now_ms,kCallbackDeadlineMs)) {
+            failed_=true;
+            const bool reversed=now_ms<ticket.started_tick_ms;
+            failure_=reversed?"native Activity callback monotonic clock reversed":
+                "native Activity callback wall-clock deadline exceeded";
+            if(error)*error=failure_;
+            const auto sampled=CallbackTraceEnabled()?native_import_probe::SampleEncoded():native_import_probe::kNoImport;
+            lock.unlock();
+            TraceWatchdog(b_.imports(),ticket.generation,ElapsedMilliseconds(ticket.started_tick_ms,now_ms),
+                reversed?"clock-reversed":"deadline",sampled,ticket.started_tick_ms,now_ms);
+            CancelActivityProcess(b_);
+            return false;
+        }
         return true;
     }
 private:
@@ -210,15 +227,13 @@ private:
                             std::_Exit(8); // isolated native game child, never success
                         }
                         const auto remaining_ms=RemainingMilliseconds(cancel_start_ms,cancel_now_ms,kCancellationTimeoutMs);
-                        changed_.wait_for(lock,std::chrono::milliseconds(
-                            std::min<std::uint64_t>(remaining_ms,10)));
+                        PauseCallbackMonitor(lock,remaining_ms,host::SleepMilliseconds);
                     }
                     break;
                 }
                 const auto wait_now_ms=host::TickMilliseconds();
                 const auto wait_ms=RemainingMilliseconds(started_tick_ms_,wait_now_ms,kCallbackDeadlineMs);
-                changed_.wait_for(lock,std::chrono::milliseconds(
-                    std::min<std::uint64_t>(wait_ms,10)));
+                PauseCallbackMonitor(lock,wait_ms,host::SleepMilliseconds);
             }
         }
     }
