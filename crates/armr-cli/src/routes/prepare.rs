@@ -262,6 +262,7 @@ fn prepare_mixed(apk: &Path, dest: &Path) -> Result<()> {
             || staged.program.version != original.program.version
             || staged.logical_name != original.logical_name
             || staged.dex != original.dex
+            || staged.extra_dex != original.extra_dex
             || staged.elf != original.elf
             || staged.dependencies != original.dependencies
         {

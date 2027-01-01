@@ -66,6 +66,7 @@ impl OwnedMixedProviderHandle {
 pub struct OwnedMixedProvider {
     state: Rc<ProviderState>,
     dex: Vec<u8>,
+    extra_dex: Vec<Vec<u8>>,
     elf: Vec<u8>,
     logical: String,
     dependencies: BTreeMap<String, Vec<u8>>,
@@ -90,6 +91,18 @@ impl OwnedMixedProvider {
     pub fn from_program_with_dependencies(
         program: &ManagedProgram,
         dex: Vec<u8>,
+        elf: Vec<u8>,
+        logical: String,
+        dependencies: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(Self, OwnedMixedProviderHandle)> {
+        Self::from_program_with_parts(program, dex, Vec::new(), elf, logical, dependencies)
+    }
+
+    /// Multi-DEX constructor retaining additional classes.dex parts in order.
+    pub fn from_program_with_parts(
+        program: &ManagedProgram,
+        dex: Vec<u8>,
+        extra_dex: Vec<Vec<u8>>,
         elf: Vec<u8>,
         logical: String,
         dependencies: BTreeMap<String, Vec<u8>>,
@@ -135,6 +148,7 @@ impl OwnedMixedProvider {
             Self {
                 state,
                 dex,
+                extra_dex,
                 elf,
                 logical,
                 dependencies,
@@ -172,8 +186,11 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
             )));
         }
         catalog.extend([(root_file.as_str(), self.elf.as_slice())]);
-        let native = OwnedStaticJint::open_catalog(
-            &self.dex,
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(1 + self.extra_dex.len());
+        parts.push(self.dex.as_slice());
+        parts.extend(self.extra_dex.iter().map(Vec::as_slice));
+        let native = OwnedStaticJint::open_catalog_parts(
+            &parts,
             root_file.as_str(),
             &catalog,
             &self.owner,
@@ -232,6 +249,7 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
     let OwnedMixedActivity {
         program,
         dex,
+        extra_dex,
         elf,
         logical_name,
         dependencies,
@@ -240,9 +258,10 @@ pub fn run_owned_mixed_activity(activity: OwnedMixedActivity) -> Result<OwnedMix
         .manifest_package
         .clone()
         .ok_or_else(|| invalid("admitted mixed Activity has no verified manifest package"))?;
-    let (provider, native) = OwnedMixedProvider::from_program_with_dependencies(
+    let (provider, native) = OwnedMixedProvider::from_program_with_parts(
         &program,
         dex,
+        extra_dex,
         elf,
         logical_name.clone(),
         dependencies,

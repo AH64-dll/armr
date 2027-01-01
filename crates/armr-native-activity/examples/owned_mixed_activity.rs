@@ -43,6 +43,7 @@ fn run() -> armr_types::Result<()> {
     let armr_package::OwnedMixedActivity {
         program,
         dex,
+        extra_dex,
         elf,
         logical_name: logical,
         dependencies,
@@ -57,9 +58,10 @@ fn run() -> armr_types::Result<()> {
         )));
     }
 
-    let (provider, native) = OwnedMixedProvider::from_program_with_dependencies(
+    let (provider, native) = OwnedMixedProvider::from_program_with_parts(
         &program,
         dex,
+        extra_dex,
         elf,
         expected_logical.clone(),
         dependencies,

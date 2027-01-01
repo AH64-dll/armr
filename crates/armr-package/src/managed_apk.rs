@@ -264,7 +264,10 @@ fn managed_apk_archive_limits() -> InspectionLimits {
 /// one opened APK handle for the opt-in mixed route.
 pub struct OwnedMixedActivity {
     pub program: ManagedProgram,
+    /// Exact original classes.dex bytes.
     pub dex: Vec<u8>,
+    /// Exact classes2.dex through classes4.dex bytes, in canonical order.
+    pub extra_dex: Vec<Vec<u8>>,
     pub elf: Vec<u8>,
     pub logical_name: String,
     pub dependencies: BTreeMap<String, Vec<u8>>,
@@ -272,6 +275,7 @@ pub struct OwnedMixedActivity {
 
 struct OwnedNativePayload {
     dex: Vec<u8>,
+    extra_dex: Vec<Vec<u8>>,
     elf: Vec<u8>,
     logical_name: String,
     dependencies: BTreeMap<String, Vec<u8>>,
@@ -365,6 +369,7 @@ fn finish_mixed_activity(
     Ok(OwnedMixedActivity {
         program,
         dex: payload.dex,
+        extra_dex: payload.extra_dex,
         elf: payload.elf,
         logical_name: payload.logical_name,
         dependencies: payload.dependencies,
@@ -474,7 +479,7 @@ fn owned_managed_activity_common(
             "managed APK needs 1–4 contiguous, canonical root DEX entries",
         ));
     }
-    if has_library && count != 1 {
+    if has_library && count != 1 && !matches!(selection, ManagedLibraryRequest::Auto) {
         return Err(fail("mixed managed APK needs exactly one root DEX"));
     }
     let library_plain = match library_member.as_deref() {
@@ -504,6 +509,13 @@ fn owned_managed_activity_common(
             }
             auto_library_entries.push((target.as_str(), entry));
         }
+    }
+    if matches!(selection, ManagedLibraryRequest::Auto) && auto_libraries.is_none() && count > 1 {
+        let target = library_member
+            .as_deref()
+            .ok_or_else(|| fail("managed mixed APK has no canonical ARM64 library candidate"))?;
+        let entry = select_managed_library(&items, target)?;
+        auto_library_entries.push((target, entry));
     }
     let mut read = |name: &str| -> Result<Vec<u8>> {
         let e = items
@@ -555,7 +567,7 @@ fn owned_managed_activity_common(
             ));
         }
     }
-    if auto_libraries.is_some() {
+    if auto_libraries.is_some() || (matches!(selection, ManagedLibraryRequest::Auto) && count > 1) {
         let manifest_plain = items
             .iter()
             .find(|e| e.name == "AndroidManifest.xml")
@@ -700,10 +712,11 @@ fn owned_managed_activity_common(
             }
             methods.push(declaration.name.clone());
         }
+        let mut parts = parts.into_iter();
         let dex = parts
-            .into_iter()
             .next()
-            .ok_or_else(|| fail("mixed managed APK needs exactly one root DEX"))?;
+            .ok_or_else(|| fail("mixed managed APK needs at least one root DEX"))?;
+        let extra_dex: Vec<Vec<u8>> = parts.collect();
         let (elf, logical_name, dependencies) = if let Some(target) = library_member.as_deref() {
             let elf = read(target)?;
             let _exports = owned_static_jint_export_addresses(&elf, &program.class, &methods)
@@ -814,6 +827,7 @@ fn owned_managed_activity_common(
         };
         Some(OwnedNativePayload {
             dex,
+            extra_dex,
             elf,
             logical_name,
             dependencies,

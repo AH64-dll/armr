@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import re
 import struct
 import subprocess
 import sys
@@ -15,15 +16,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, type=Path)
     parser.add_argument("--generated-profile", action="store_true", help="exercise the real app without a supplied profile")
+    parser.add_argument("--callback-trace", action="store_true", help="validate the optional native callback stage timing")
     args = parser.parse_args()
     build = args.build_dir.resolve(strict=True)
     cli = build / ("armr.exe" if os.name == "nt" else "armr")
     subprocess.run([sys.executable, str(SRC / "build.py")], cwd=ROOT, check=True, timeout=180)
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(cli, build, Path(tmp), args.generated_profile)
+        exercise(cli, build, Path(tmp), args.generated_profile, args.callback_trace)
 
 
-def exercise(cli, build, tmp, automated):
+def exercise(cli, build, tmp, automated, callback_trace=False):
     home = tmp / "library"
     apk = SRC / "build/signal_garden.apk"
     if automated:
@@ -40,7 +42,8 @@ def exercise(cli, build, tmp, automated):
     frame = home / "frame.bmp"
     env = dict(os.environ, ARMR_HOME=str(home), ARMR_BUILD_DIR=str(build),
                ISOMR_PRESENT_CAPTURE_INDEX="18", ISOMR_PRESENT_CAPTURE_BMP=str(frame),
-               ISOMR_ALLOW_SOFTWARE_GLES="1")
+               ISOMR_ALLOW_SOFTWARE_GLES="1",
+               ARMR_NATIVE_CALLBACK_TRACE="1" if callback_trace else "0")
     if os.name != "nt":
         env.update(LIBGL_ALWAYS_SOFTWARE="1")
     def run(*argv, timeout):
@@ -48,7 +51,24 @@ def exercise(cli, build, tmp, automated):
     if not automated:
         run("import", game, str(apk), timeout=55)
     options = ("native-render-timeout=2",) if automated else ()
-    run("run", game, "--wait", *options, timeout=90)
+    result = subprocess.run([str(cli), "run", game, "--wait", *options],
+                            timeout=90, cwd=home, env=env, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
+    print(result.stdout, end="", flush=True)
+    print(result.stderr, end="", file=sys.stderr, flush=True)
+    result.check_returncode()
+    trace_text = result.stdout + "\n" + result.stderr
+    begins = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=begin gen=(\d+) module_offset=(0x[0-9a-f]+)", trace_text)
+    ends = re.findall(r"(?m)^ARMR_NATIVE_CALLBACK event=end gen=(\d+) module_offset=(0x[0-9a-f]+) elapsed_ms=(\d+) result=(\w+)", trace_text)
+    if callback_trace:
+        if not begins or begins != [(gen, offset) for gen, offset, _, _ in ends] or any(
+                outcome != "ok" for _, _, _, outcome in ends):
+            raise RuntimeError("Expected matched real native callback begin/end receipts on the successful game")
+        if "ARMR_NATIVE_CALLBACK event=watchdog" in trace_text:
+            raise RuntimeError("Native callback trace observed unexpected watchdog")
+        print(f"Actual native callback trace verified {len(begins)} matched successful callbacks")
+    elif "ARMR_NATIVE_CALLBACK event=" in trace_text:
+        raise RuntimeError("Disabled native callback tracing unexpectedly emitted diagnostics")
     raw = frame.read_bytes()
     if len(raw) < 54 or raw[:2] != b"BM":
         raise RuntimeError("No complete BMP captured from the Android guest")

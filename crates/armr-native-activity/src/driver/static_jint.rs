@@ -12,6 +12,9 @@ use armr_package::{
 
 const DESCRIPTOR: &str = "(I)I";
 const MAX_DEX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DEX_PARTS: usize = 4;
+const MAX_MULTI_DEX_PART_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MULTI_DEX_BYTES: usize = 6 * 1024 * 1024;
 const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEX_CLASSES: usize = 16 * 1024;
 const MAX_DEX_METHODS: usize = 128 * 1024;
@@ -125,6 +128,10 @@ fn validate_request(dex: &[u8], elf: &[u8], class: &str, name: &str) -> Result<(
     if dex.is_empty() || elf.is_empty() || dex.len() > MAX_DEX_BYTES || elf.len() > MAX_ELF_BYTES {
         return Err(Fault::Bounds);
     }
+    validate_names(class, name)
+}
+
+fn validate_names(class: &str, name: &str) -> Result<(), Fault> {
     if class.is_empty()
         || class.len() > 1024
         || name.is_empty()
@@ -150,6 +157,37 @@ fn validate_request_many(
     }
     for (index, name) in methods.iter().enumerate() {
         validate_request(dex, elf, class, name)?;
+        if methods[..index].iter().any(|other| other == name) {
+            return Err(Fault::Input);
+        }
+    }
+    Ok(())
+}
+
+fn validate_request_parts(
+    parts: &[&[u8]],
+    elf: &[u8],
+    class: &str,
+    methods: &[String],
+) -> Result<(), Fault> {
+    if !(2..=MAX_DEX_PARTS).contains(&parts.len()) || elf.is_empty() || elf.len() > MAX_ELF_BYTES {
+        return Err(Fault::Bounds);
+    }
+    let mut total = 0usize;
+    for part in parts {
+        if part.is_empty() || part.len() > MAX_MULTI_DEX_PART_BYTES {
+            return Err(Fault::Bounds);
+        }
+        total = total.checked_add(part.len()).ok_or(Fault::Bounds)?;
+        if total > MAX_MULTI_DEX_BYTES {
+            return Err(Fault::Bounds);
+        }
+    }
+    if methods.is_empty() || methods.len() > OWNED_STATIC_JINT_MAX_METHODS {
+        return Err(Fault::Bounds);
+    }
+    for (index, name) in methods.iter().enumerate() {
+        validate_names(class, name)?;
         if methods[..index].iter().any(|other| other == name) {
             return Err(Fault::Input);
         }
@@ -201,10 +239,36 @@ impl OwnedStaticJint {
         class: &str,
         methods: &[String],
     ) -> Result<Self, Fault> {
+        Self::open_catalog_parts(&[dex], root, catalog, class, methods)
+    }
+
+    /// Validate one to four canonical DEX parts, merge their actual declared
+    /// metadata, and admit the same hook-free graph against the exact class.
+    pub fn open_catalog_parts(
+        parts: &[&[u8]],
+        root: &str,
+        catalog: &BTreeMap<&str, &[u8]>,
+        class: &str,
+        methods: &[String],
+    ) -> Result<Self, Fault> {
+        if parts.is_empty() || parts.len() > MAX_DEX_PARTS {
+            return Err(Fault::Bounds);
+        }
         validate_catalog(catalog)?;
         let root_elf = catalog.get(root).copied().ok_or(Fault::Dependency)?;
-        validate_request_many(dex, root_elf, class, methods)?;
-        let metadata = parse_dex_metadata(dex).map_err(|_| Fault::Input)?;
+        if parts.len() == 1 {
+            validate_request_many(parts[0], root_elf, class, methods)?;
+        } else {
+            validate_request_parts(parts, root_elf, class, methods)?;
+        }
+        let mut metadata = parse_dex_metadata(parts[0]).map_err(|_| Fault::Input)?;
+        for part in &parts[1..] {
+            let parsed = parse_dex_metadata(part).map_err(|_| Fault::Input)?;
+            metadata.merge(parsed).map_err(|_| Fault::Input)?;
+        }
+        if parts.len() > 1 {
+            metadata.validate_hierarchy().map_err(|_| Fault::Input)?;
+        }
         bounded_metadata(&metadata)?;
         for name in methods {
             let _ = native_method(&metadata, class, name)?;
