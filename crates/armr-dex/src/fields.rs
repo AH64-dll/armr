@@ -111,7 +111,9 @@ pub(super) fn admit(
                 K::Byte => 0x64,
                 K::Char => 0x65,
                 K::Short => 0x66,
-                K::View => return Err(unsupported("static reference field is not modeled")),
+                K::View | K::ObjectRef(_) => {
+                    return Err(unsupported("static reference field is not modeled"))
+                }
             };
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid("field opcode does not match declared descriptor"));
@@ -152,6 +154,11 @@ pub(super) fn admit(
                 K::Int => 0x52,
                 K::Long => 0x53,
                 K::View => 0x54,
+                K::ObjectRef(_) => {
+                    return Err(invalid(
+                        "ordinary app reference cannot alias Activity field",
+                    ))
+                }
                 K::Boolean => 0x55,
                 K::Byte => 0x56,
                 K::Char => 0x57,
@@ -204,7 +211,9 @@ pub(super) fn admit(
             let get = match kind {
                 K::Int => 0x52,
                 K::Long => 0x53,
-                K::View => return Err(unsupported("inherited View field is not modeled")),
+                K::View | K::ObjectRef(_) => {
+                    return Err(unsupported("inherited reference field is not modeled"))
+                }
                 K::Boolean => 0x55,
                 K::Byte => 0x56,
                 K::Char => 0x57,
@@ -224,7 +233,10 @@ pub(super) fn admit(
                 .app_objects
                 .get(class)
                 .ok_or_else(|| invalid("invalid ordinary object declaring class"))?;
-            if declared.instance_kinds.get(slot) != Some(&kind)
+            if !declared
+                .instance_fields
+                .get(slot)
+                .is_some_and(|f| f.kind == kind && f.access == access)
                 || p.field_symbolic_owners.get(id) != Some(&declared.owner)
                 || !crate::objects::accessible(&body.owner, &declared.owner, access)
             {
@@ -248,7 +260,8 @@ pub(super) fn admit(
                 K::Byte => 0x56,
                 K::Char => 0x57,
                 K::Short => 0x58,
-                K::View => return Err(unsupported("ordinary object reference field not modeled")),
+                K::ObjectRef(_) => 0x54,
+                K::View => return Err(unsupported("ordinary object View field not modeled")),
             };
             if op != get + if put { 7 } else { 0 } {
                 return Err(invalid(

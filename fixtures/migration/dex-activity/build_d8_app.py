@@ -115,7 +115,7 @@ public final class LanternActivity extends Activity {
         qualifier="" if args.variant=="object-nonfinal" else "final"
         interface="implements Runnable" if args.variant=="object-interface" else ""
         external="public void run() {}" if interface else ""
-        ref_field="public Counter reference;" if args.variant=="object-reference-field" else ""
+        ref_field="public Object reference;" if args.variant=="object-reference-field" else ""
         exhaust="for(int n=0;n<33;n++){ Counter ignored=new Counter(n); if(ignored.value==999) Log.i(\"WRONG\",\"bad value\"); }" if args.variant=="object-heap-exhaustion" else ""
         files["dev/armr/paperlantern/Counter.java"]=f"""
 package dev.armr.paperlantern;

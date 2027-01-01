@@ -66,6 +66,7 @@ pub enum Fault {
     InvalidMedia,
     FinishPending,
     Service(&'static str),
+    ManagedField(String),
     NativeBoundaryCleanup {
         call: Box<Fault>,
         cleanup: Box<Fault>,
@@ -1122,6 +1123,14 @@ impl<M: Media> Host for Driver<M> {
 }
 impl<M: Media> Driver<M> {
     fn call_inner(&mut self, pc: u64, args: &[u64]) -> Result<u64, AbiError> {
+        self.call_inner_scoped(pc, args, None)
+    }
+    fn call_inner_scoped(
+        &mut self,
+        pc: u64,
+        args: &[u64],
+        field_dispatch: Option<&mut dyn crate::jni::ScopedFieldDispatch>,
+    ) -> Result<u64, AbiError> {
         if self.stopped {
             return Err(AbiError::Cancelled);
         }
@@ -1138,11 +1147,17 @@ impl<M: Media> Driver<M> {
             self.fuel = 128;
         }
         self.depth += 1;
-        let result = self.drive(pc, top, args);
+        let result = self.drive(pc, top, args, field_dispatch);
         self.depth -= 1;
         result
     }
-    fn drive(&mut self, pc: u64, top: u64, args: &[u64]) -> Result<u64, AbiError> {
+    fn drive(
+        &mut self,
+        pc: u64,
+        top: u64,
+        args: &[u64],
+        mut field_dispatch: Option<&mut dyn crate::jni::ScopedFieldDispatch>,
+    ) -> Result<u64, AbiError> {
         let mut r = Registers::at(pc, top);
         r.thread_pointer = TLS;
         r.x[..args.len()].copy_from_slice(args);
@@ -1160,13 +1175,25 @@ impl<M: Media> Driver<M> {
                 Exit::Budget if self.namespace.is_some() => {}
                 Exit::Svc(0x7f) if r.pc == RETURN + 4 && r.sp == top => return Ok(r.x[0]),
                 Exit::Svc(n) if crate::jni::Jni::accepts(n) => {
-                    if let Err(e) = self.jni.dispatch(
-                        n,
-                        &mut r,
-                        self.cpu.memory_mut(),
-                        &self.code,
-                        &self.services,
-                    ) {
+                    let result = match field_dispatch.as_mut() {
+                        Some(fields) => self.jni.dispatch(
+                            n,
+                            &mut r,
+                            self.cpu.memory_mut(),
+                            &self.code,
+                            &self.services,
+                            Some(&mut **fields),
+                        ),
+                        None => self.jni.dispatch(
+                            n,
+                            &mut r,
+                            self.cpu.memory_mut(),
+                            &self.code,
+                            &self.services,
+                            None,
+                        ),
+                    };
+                    if let Err(e) = result {
                         self.last_fault = Some(e);
                         return Err(AbiError::GuestFault);
                     }

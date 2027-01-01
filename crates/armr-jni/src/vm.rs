@@ -503,6 +503,28 @@ impl Vm {
         }
         self.local(t, e, identity.object.clone())
     }
+    /// Native member IDs share the monotonic token namespace with references;
+    /// not a reference and never a guest address. Retention/lookup belongs to
+    /// the exact declared member catalog of a live native session.
+    pub fn current_native_member_token(&self, t: ThreadKey, e: Env) -> Result<u64, Error> {
+        self.ready(t, e)?;
+        self.state(t, e)?.native_floor.ok_or(Error::NoFrame)?;
+        fresh()
+    }
+    /// Only a currently live native-floor jclass can name an admitted member.
+    pub fn current_native_class_name(&self, t: ThreadKey, e: Env, r: Ref) -> Result<&str, Error> {
+        self.ready(t, e)?;
+        let state = self.state(t, e)?;
+        let floor = state.native_floor.ok_or(Error::NoFrame)?;
+        let entry = self.resolve(t, r)?.ok_or(Error::InvalidRef)?;
+        if entry.owner != Some(t) || entry.depth < floor || entry.depth >= state.frames.len() {
+            return Err(Error::WrongKind);
+        }
+        match entry.value.as_ref() {
+            Object::Class(name) => Ok(name),
+            _ => Err(Error::WrongKind),
+        }
+    }
     pub fn current_native_identity_matches(
         &self,
         t: ThreadKey,
@@ -853,6 +875,46 @@ impl ArrayLease {
 #[cfg(test)]
 mod owned_instance_identity_tests {
     use super::*;
+    #[test]
+    fn field_member_tokens_and_classes_are_current_native_only() {
+        let mut vm = Vm::new();
+        let t = ThreadKey(1);
+        let e = vm.attach(t).unwrap();
+        vm.register_class("test/Field").unwrap();
+        let outer = vm.find_class(t, e, "test/Field").unwrap();
+        assert_eq!(vm.current_native_member_token(t, e), Err(Error::NoFrame));
+        vm.begin_native(t, e).unwrap();
+        assert_eq!(
+            vm.current_native_class_name(t, e, outer),
+            Err(Error::WrongKind)
+        );
+        let cls = vm.find_class(t, e, "test/Field").unwrap();
+        assert_eq!(vm.current_native_class_name(t, e, cls), Ok("test/Field"));
+        let id = vm.current_native_member_token(t, e).unwrap();
+        let id2 = vm.current_native_member_token(t, e).unwrap();
+        assert_ne!(id, id2);
+        assert_ne!(id, cls.raw());
+        let alias = vm.new_local(t, e, cls).unwrap();
+        assert_ne!(id, alias.raw());
+        assert_ne!(id2, alias.raw());
+        let global = vm.new_global(t, e, cls).unwrap();
+        assert_eq!(
+            vm.current_native_class_name(t, e, global),
+            Err(Error::WrongKind)
+        );
+        assert_eq!(
+            vm.current_native_class_name(t, e, Ref::from_raw(id)),
+            Err(Error::InvalidRef)
+        );
+        vm.end_native(t, e).unwrap();
+        vm.begin_native(t, e).unwrap();
+        assert_eq!(
+            vm.current_native_class_name(t, e, cls),
+            Err(Error::InvalidRef)
+        );
+        assert_ne!(vm.current_native_member_token(t, e).unwrap(), id);
+        vm.end_native(t, e).unwrap();
+    }
     #[test]
     fn pins_localize_to_distinct_and_aliased_current_native_refs_only() {
         let mut vm = Vm::new();

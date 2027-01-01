@@ -76,6 +76,17 @@ impl WriteGuest for Mem<'_> {
         self.0.write(at, src).is_ok()
     }
 }
+/// Borrowed call-local member service; the legacy native route supplies None.
+/// No managed storage or references are retained by Jni itself.
+pub(crate) trait ScopedFieldDispatch {
+    fn call(
+        &mut self,
+        jni: &mut Jni,
+        slot: u16,
+        raw: [u64; 3],
+        mem: &AddressSpace,
+    ) -> Result<u64, Fault>;
+}
 pub(crate) struct Jni {
     vm: Vm,
     natives: Natives,
@@ -224,6 +235,19 @@ impl Jni {
             .map_err(|_| fault())
     }
     #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn current_field_class(&self, raw: u64) -> Result<String, Fault> {
+        self.vm
+            .current_native_class_name(self.t, self.e, Ref::from_raw(raw))
+            .map(str::to_owned)
+            .map_err(|_| Fault::Service("JNI field lookup requires current exact class local"))
+    }
+    #[cfg(feature = "owned-mixed-activity")]
+    pub(crate) fn new_field_token(&self) -> Result<u64, Fault> {
+        self.vm
+            .current_native_member_token(self.t, self.e)
+            .map_err(|_| fault())
+    }
+    #[cfg(feature = "owned-mixed-activity")]
     pub(crate) fn owned_instance_matches(
         &self,
         raw: u64,
@@ -264,6 +288,7 @@ impl Jni {
         mem: &mut AddressSpace,
         code_map: &CodeMap,
         services: &armr_bionic::Services<armr_platform::SystemClocks>,
+        field_dispatch: Option<&mut dyn ScopedFieldDispatch>,
     ) -> Result<(), Fault> {
         let mut m = Mem(mem);
         if n == u32::from(JVM_TRAP) {
@@ -289,7 +314,17 @@ impl Jni {
                 .table
                 .resume_slot(TRAP, r.pc, r.x[0], self.t, self.e)
                 .map_err(|_| fault())?;
-            // Scoped ordinary identities do not expose fields, global refs,
+            // Field access is only available through the synchronous checked
+            // borrow for this native instance call. Static, float/double,
+            // globals, native registrations and other services remain denied.
+            if self.owned_instance_scope && matches!(slot,94..=101|104..=110) {
+                let fields = field_dispatch
+                    .ok_or(Fault::Service("missing authoritative managed field scope"))?;
+                r.x[0] = fields.call(self, slot, r.x[1..4].try_into().unwrap(), m.0)?;
+                self.calls = self.calls.saturating_add(1);
+                return Ok(());
+            }
+            // Scoped ordinary identities do not expose global refs,
             // native registrations, host factories, or a JavaVM handle.
             if self.owned_instance_scope
                 && !matches!(slot, 4 | 15 | 17 | 19 | 20 | 23 | 24 | 25 | 31 | 32 | 228)

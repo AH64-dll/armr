@@ -15,6 +15,7 @@ mod control;
 mod fields;
 mod framework_text;
 mod objects;
+pub use objects::{NativeFieldValue, OwnedFieldId, OwnedFields};
 mod view_types;
 mod views;
 pub use views::Surface;
@@ -111,10 +112,13 @@ fn unsupported(msg: impl Into<String>) -> ArmrError {
 /// Opaque per-launch managed identities, minted only by the checked managed
 /// interpreter. These are not JNI handles or guest addresses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct OwnedObjectId(usize);
+pub struct OwnedObjectId {
+    index: usize,
+    generation: u64,
+}
 impl OwnedObjectId {
     pub fn index(self) -> usize {
-        self.0
+        self.index
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,16 +126,41 @@ pub enum NativeObjectResult {
     Int(i32),
     Ref(Option<OwnedObjectId>),
 }
+#[derive(Clone, Copy)]
+pub struct NativeObjectCall<'a> {
+    owner: &'a str,
+    method: &'a str,
+    descriptor: &'a str,
+    receiver: OwnedObjectId,
+    argument: Option<OwnedObjectId>,
+    selector: i32,
+}
+impl<'a> NativeObjectCall<'a> {
+    pub fn owner(self) -> &'a str {
+        self.owner
+    }
+    pub fn method(self) -> &'a str {
+        self.method
+    }
+    pub fn descriptor(self) -> &'a str {
+        self.descriptor
+    }
+    pub fn receiver(self) -> OwnedObjectId {
+        self.receiver
+    }
+    pub fn argument(self) -> Option<OwnedObjectId> {
+        self.argument
+    }
+    pub fn selector(self) -> i32 {
+        self.selector
+    }
+}
 pub trait VerifiedStaticIntNativeProvider {
     fn load_library(&mut self, logical: &str) -> Result<()>;
     fn invoke_instance_object(
         &mut self,
-        _owner: &str,
-        _method: &str,
-        _descriptor: &str,
-        _receiver: OwnedObjectId,
-        _argument: Option<OwnedObjectId>,
-        _selector: i32,
+        _call: NativeObjectCall<'_>,
+        _fields: &mut OwnedFields<'_>,
     ) -> Result<NativeObjectResult> {
         Err(unsupported(
             "native provider has no owned instance JNI binding",
@@ -1270,30 +1299,30 @@ impl Host {
             return Err(invalid("native instance requires exact int selector"));
         };
         let target = &p.refs[id];
+        let call = NativeObjectCall {
+            owner: &target.class,
+            method: &target.name,
+            descriptor: &target.signature,
+            receiver: self.objects.native_id(receiver)?,
+            argument: argument.map(|id| self.objects.native_id(id)).transpose()?,
+            selector,
+        };
+        let mut fields = OwnedFields::new(p, &mut self.objects, call.receiver, call.argument);
         let result = self
             .jint_provider
             .as_mut()
             .ok_or_else(|| unsupported("missing instance JNI provider"))?
-            .invoke_instance_object(
-                &target.class,
-                &target.name,
-                &target.signature,
-                OwnedObjectId(receiver),
-                argument.map(OwnedObjectId),
-                selector,
-            )?;
+            .invoke_instance_object(call, &mut fields)?;
         let value = match (m.returns_ref, result) {
-            (false, NativeObjectResult::Int(value)) => Value::Int(value),
+            (false, NativeObjectResult::Int(n)) => Value::Int(n),
             (true, NativeObjectResult::Ref(None)) => Value::ObjectNull,
-            (true, NativeObjectResult::Ref(Some(id)))
-                if id.index() == receiver || argument == Some(id.index()) =>
-            {
-                self.objects.ready(id.index(), m.class)?;
+            (true, NativeObjectResult::Ref(Some(id))) => {
+                fields.result_ready(id, m.class)?;
                 Value::Object(id.index())
             }
             _ => {
                 return Err(invalid(
-                    "native instance result is not exact declared kind or input identity",
+                    "native instance result is not exact declared kind or exposed identity",
                 ))
             }
         };
@@ -2517,7 +2546,7 @@ mod transparent_base_tests {
         }
     }
 
-    fn program(base: Option<&str>, repeat_create_super: bool) -> ManagedProgram {
+    pub(super) fn program(base: Option<&str>, repeat_create_super: bool) -> ManagedProgram {
         let refs = vec![
             method("test/Middle", "<init>", "()V"),
             method("test/Middle", "onCreate", "(Landroid/os/Bundle;)V"),

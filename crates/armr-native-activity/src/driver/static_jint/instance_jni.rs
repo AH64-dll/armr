@@ -1,8 +1,14 @@
 //! Exact standalone ARM64 object JNI bindings. No host/raw references cross
 //! the managed VM boundary; session owns host-only identities.
 use super::*;
-use armr_dex::{NativeObjectResult, OwnedObjectId};
+use crate::jni::{Jni, ScopedFieldDispatch};
+use armr_dex::{
+    NativeFieldValue, NativeObjectCall, NativeObjectResult, OwnedFieldId, OwnedFields,
+    OwnedObjectId,
+};
 use armr_jni::vm::OwnedInstanceIdentity;
+use armr_memory::AddressSpace;
+use armr_package::ManagedFieldKind as K;
 use armr_package::{
     exact_owned_instance_native, owned_instance_catalog_export_addresses, owned_instance_signature,
 };
@@ -11,6 +17,7 @@ pub struct OwnedInstanceJni {
     driver: Driver<NoMedia>,
     entries: Vec<(String, String, String, u64)>,
     identities: BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
+    field_tokens: BTreeMap<u64, OwnedFieldId>,
     calls_left: usize,
 }
 
@@ -87,23 +94,20 @@ impl OwnedInstanceJni {
             driver,
             entries,
             identities: BTreeMap::new(),
+            field_tokens: BTreeMap::new(),
             calls_left: MAX_INPUTS,
         })
     }
 
     pub fn call(
         &mut self,
-        owner: &str,
-        method: &str,
-        descriptor: &str,
-        receiver: OwnedObjectId,
-        argument: Option<OwnedObjectId>,
-        selector: i32,
+        call: NativeObjectCall<'_>,
+        fields: &mut OwnedFields<'_>,
     ) -> Result<NativeObjectResult, Fault> {
         if self.driver.stopped {
             return Err(Fault::Stopped);
         }
-        let result = self.call_checked(owner, method, descriptor, receiver, argument, selector);
+        let result = self.call_checked(call, fields);
         if result.is_err() {
             self.driver.stop();
         }
@@ -111,13 +115,17 @@ impl OwnedInstanceJni {
     }
     fn call_checked(
         &mut self,
-        owner: &str,
-        method: &str,
-        descriptor: &str,
-        receiver: OwnedObjectId,
-        argument: Option<OwnedObjectId>,
-        selector: i32,
+        call: NativeObjectCall<'_>,
+        fields: &mut OwnedFields<'_>,
     ) -> Result<NativeObjectResult, Fault> {
+        let (owner, method, descriptor, receiver, argument, selector) = (
+            call.owner(),
+            call.method(),
+            call.descriptor(),
+            call.receiver(),
+            call.argument(),
+            call.selector(),
+        );
         let entry = self
             .entries
             .iter()
@@ -134,23 +142,21 @@ impl OwnedInstanceJni {
         if !self.driver.code.accepts(self.driver.cpu.memory(), entry) {
             return Err(Fault::MissingEntry);
         }
+        if fields.owner(receiver).map_err(field_error)? != owner
+            || argument.is_some_and(|id| !fields.owner(id).is_ok_and(|c| c == owner))
+        {
+            return Err(Fault::Ownership);
+        }
         self.driver.jni.begin_owned_instance()?;
         let outcome = (|| {
-            for id in std::iter::once(receiver).chain(argument) {
-                if let std::collections::btree_map::Entry::Vacant(slot) = self.identities.entry(id)
-                {
-                    slot.insert(self.driver.jni.owned_instance_identity(owner)?);
-                }
-            }
-            let receiver_local = self
-                .driver
-                .jni
-                .localize_owned_instance(&self.identities[&receiver], owner)?;
+            let mut context = FieldContext {
+                fields,
+                identities: &mut self.identities,
+                tokens: &mut self.field_tokens,
+            };
+            let receiver_local = context.localize(&mut self.driver.jni, receiver)?;
             let argument_local = match argument {
-                Some(id) => self
-                    .driver
-                    .jni
-                    .localize_owned_instance(&self.identities[&id], owner)?,
+                Some(id) => context.localize(&mut self.driver.jni, id)?,
                 None => 0,
             };
             let registers = [
@@ -160,32 +166,28 @@ impl OwnedInstanceJni {
                 u64::from(selector as u32),
             ];
             self.calls_left -= 1;
-            let raw = self.driver.call_inner(entry, &registers).map_err(|error| {
-                self.driver
-                    .last_fault
-                    .take()
-                    .unwrap_or_else(|| Fault::from(error))
-            })?;
+            let raw = self
+                .driver
+                .call_inner_scoped(entry, &registers, Some(&mut context))
+                .map_err(|error| {
+                    self.driver
+                        .last_fault
+                        .take()
+                        .unwrap_or_else(|| Fault::from(error))
+                })?;
             if !returns_ref {
                 return Ok(NativeObjectResult::Int(raw as u32 as i32));
             }
             if raw == 0 {
                 return Ok(NativeObjectResult::Ref(None));
             }
-            // Return may be a distinct local alias, including one promoted
-            // from a nested frame. Resolve while the exact native floor lives.
-            for id in std::iter::once(receiver).chain(argument) {
-                if self
-                    .driver
-                    .jni
-                    .owned_instance_matches(raw, &self.identities[&id], owner)?
-                {
-                    return Ok(NativeObjectResult::Ref(Some(id)));
-                }
+            let id = context.resolve(&self.driver.jni, raw)?;
+            if context.fields.owner(id).map_err(field_error)? != owner {
+                return Err(Fault::Service(
+                    "JNI instance return is not exact declared object class",
+                ));
             }
-            Err(Fault::Service(
-                "JNI instance return is not an exact input identity",
-            ))
+            Ok(NativeObjectResult::Ref(Some(id)))
         })();
         let ended = self.driver.jni.end_owned_instance();
         match (outcome, ended) {
@@ -202,6 +204,149 @@ impl OwnedInstanceJni {
     }
     pub fn finish(mut self) -> Result<(), Fault> {
         self.identities.clear();
+        self.field_tokens.clear();
         self.driver.finish_process().map(|_| ())
+    }
+}
+
+fn field_error(error: armr_types::ArmrError) -> Fault {
+    Fault::ManagedField(error.message)
+}
+/// One synchronous call borrows precisely the managed interpreter cells and
+/// the per-launch JNI identity/member catalog. No duplicated instance data.
+struct FieldContext<'a, 'p> {
+    fields: &'a mut OwnedFields<'p>,
+    identities: &'a mut BTreeMap<OwnedObjectId, OwnedInstanceIdentity>,
+    tokens: &'a mut BTreeMap<u64, OwnedFieldId>,
+}
+impl FieldContext<'_, '_> {
+    fn localize(&mut self, jni: &mut Jni, id: OwnedObjectId) -> Result<u64, Fault> {
+        let owner = self.fields.owner(id).map_err(field_error)?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.identities.entry(id) {
+            slot.insert(jni.owned_instance_identity(owner)?);
+        }
+        jni.localize_owned_instance(&self.identities[&id], owner)
+    }
+    fn resolve(&self, jni: &Jni, raw: u64) -> Result<OwnedObjectId, Fault> {
+        if raw == 0 {
+            return Err(Fault::Service("JNI instance field receiver is null"));
+        }
+        for id in self.fields.exposed() {
+            if let Some(identity) = self.identities.get(&id) {
+                let owner = self.fields.owner(id).map_err(field_error)?;
+                if jni.owned_instance_matches(raw, identity, owner)? {
+                    return Ok(id);
+                }
+            }
+        }
+        Err(Fault::Service(
+            "JNI instance return is not an exact input identity or admitted field identity",
+        ))
+    }
+}
+fn cstring(mem: &AddressSpace, at: u64, cap: usize) -> Result<String, Fault> {
+    if at == 0 {
+        return Err(Fault::Memory);
+    }
+    let mut bytes = Vec::new();
+    for i in 0..=cap {
+        let mut b = [0];
+        mem.read(at.checked_add(i as u64).ok_or(Fault::Memory)?, &mut b)
+            .map_err(|_| Fault::Memory)?;
+        if b[0] == 0 {
+            let text =
+                armr_jni::text::JavaString::from_modified_utf8(&bytes).map_err(|_| Fault::Input)?;
+            return String::from_utf16(text.units()).map_err(|_| Fault::Input);
+        }
+        if i == cap {
+            // No admitted declaration can match a longer name/descriptor.
+            return Err(Fault::Service(
+                "JNI exact instance field declaration not found",
+            ));
+        }
+        bytes.push(b[0]);
+    }
+    Err(Fault::Bounds)
+}
+fn slot_get(kind: K) -> Option<u16> {
+    Some(match kind {
+        K::ObjectRef(_) => 95,
+        K::Boolean => 96,
+        K::Byte => 97,
+        K::Char => 98,
+        K::Short => 99,
+        K::Int => 100,
+        K::Long => 101,
+        K::View => return None,
+    })
+}
+impl ScopedFieldDispatch for FieldContext<'_, '_> {
+    fn call(
+        &mut self,
+        jni: &mut Jni,
+        slot: u16,
+        raw: [u64; 3],
+        mem: &AddressSpace,
+    ) -> Result<u64, Fault> {
+        if slot == 94 {
+            let owner = jni.current_field_class(raw[0])?;
+            let (name_cap, descriptor_cap) =
+                self.fields.lookup_limits(&owner).map_err(field_error)?;
+            let name = cstring(mem, raw[1], name_cap)?;
+            let descriptor = cstring(mem, raw[2], descriptor_cap)?;
+            let field = self
+                .fields
+                .lookup(&owner, &name, &descriptor)
+                .map_err(field_error)?;
+            if let Some((&token, _)) = self.tokens.iter().find(|(_, f)| **f == field) {
+                return Ok(token);
+            }
+            // At most the existing aggregate admitted field declarations.
+            if self.tokens.len() >= self.fields.declared_count() {
+                return Err(Fault::Bounds);
+            }
+            let id = jni.new_field_token()?;
+            self.tokens.insert(id, field);
+            return Ok(id);
+        }
+        let field = *self
+            .tokens
+            .get(&raw[1])
+            .ok_or(Fault::Service("invalid or foreign JNI field ID"))?;
+        let get =
+            slot_get(field.kind()).ok_or(Fault::Service("unsupported exact JNI field kind"))?;
+        if slot != get && slot != get + 9 {
+            return Err(Fault::Service(
+                "JNI field opcode does not match exact descriptor",
+            ));
+        }
+        let receiver = self.resolve(jni, raw[0])?;
+        if slot == get {
+            match self.fields.read(receiver, field).map_err(field_error)? {
+                NativeFieldValue::Int(n) => Ok(u64::from(n as u32)),
+                NativeFieldValue::Long(n) => Ok(n as u64),
+                NativeFieldValue::Ref(None) => Ok(0),
+                NativeFieldValue::Ref(Some(id)) => self.localize(jni, id),
+            }
+        } else {
+            let value = match field.kind() {
+                K::ObjectRef(_) => NativeFieldValue::Ref(if raw[2] == 0 {
+                    None
+                } else {
+                    Some(self.resolve(jni, raw[2])?)
+                }),
+                K::Long => NativeFieldValue::Long(raw[2] as i64),
+                K::Int => NativeFieldValue::Int(raw[2] as u32 as i32),
+                K::Boolean => NativeFieldValue::Int(i32::from(raw[2] as u8)),
+                K::Byte => NativeFieldValue::Int(i32::from(raw[2] as i8)),
+                K::Char => NativeFieldValue::Int(i32::from(raw[2] as u16)),
+                K::Short => NativeFieldValue::Int(i32::from(raw[2] as i16)),
+                K::View => return Err(Fault::Service("unsupported view field in native scope")),
+            };
+            self.fields
+                .write(receiver, field, value)
+                .map_err(field_error)?;
+            Ok(0)
+        }
     }
 }

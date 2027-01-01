@@ -33,6 +33,8 @@ pub enum ManagedFieldKind {
     Short,
     Long,
     View,
+    /// Exact linked ordinary app-object reference class (never a host View).
+    ObjectRef(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedStaticSlot {
@@ -67,7 +69,7 @@ pub enum ManagedField {
         declaring: usize,
         access: u32,
     },
-    /// Exact ordinary-object declaring class and per-object primitive slot.
+    /// Exact ordinary-object declaring class and per-object typed slot.
     Object {
         class: usize,
         slot: usize,
@@ -96,7 +98,7 @@ fn instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
 }
 fn inherited_instance_kind(descriptor: &str) -> Option<ManagedFieldKind> {
     match instance_kind(descriptor)? {
-        ManagedFieldKind::View => None,
+        ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) => None,
         kind => Some(kind),
     }
 }
@@ -144,7 +146,8 @@ pub struct ManagedActivityBase {
 mod objects;
 pub use objects::{
     exact_owned_instance_native, owned_instance_signature, verify_managed_object_constructor,
-    ManagedObjectClass, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
+    ManagedObjectClass, ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod,
+    ManagedObjectType,
 };
 
 pub struct ManagedProgram {
@@ -164,7 +167,7 @@ pub struct ManagedProgram {
     pub field_symbolic_owners: Vec<String>,
     pub instance_slots: usize,
     /// Ordinary app object type layouts and exact instance methods, admitted
-    /// only in the direct managed-only executable route.
+    /// only in the direct managed or explicit instance-native executable route.
     pub app_objects: Vec<ManagedObjectClass>,
     pub object_methods: BTreeMap<usize, ManagedObjectMethod>,
     pub native_objects: BTreeMap<usize, ManagedObjectNativeMethod>,
@@ -916,7 +919,7 @@ fn validate_class_initializer(
                 ManagedFieldKind::Char => (0x65, 0x6c),
                 ManagedFieldKind::Short => (0x66, 0x6d),
                 ManagedFieldKind::Long => (0x61, 0x68),
-                ManagedFieldKind::View => {
+                ManagedFieldKind::View | ManagedFieldKind::ObjectRef(_) => {
                     return Err(unsupported(
                         "class initializer may access only primitive static fields",
                     ));
@@ -1352,7 +1355,7 @@ fn managed_program_parts_mode(
                     // Prove the exact code-owned allocation target before class
                     // activation. No app Activity instances or platform stand-ins.
                     if object_owners.insert(target.name.as_str()) {
-                        objects::object_class(name, target)?;
+                        objects::validate_object_class(name, target)?;
                     }
                     selection.activate(target)?;
                 } else if descriptor == "Ljava/lang/Object;" {
@@ -1428,13 +1431,14 @@ fn managed_program_parts_mode(
     let selected = selection.methods;
     let mut app_objects = Vec::new();
     let mut declared_instance_slots = combined_slots;
-    for owner in object_owners {
+    let object_owners = object_owners.into_iter().collect::<Vec<_>>();
+    for &owner in &object_owners {
         let c = meta
             .class(owner)
             .ok_or_else(|| bad("ordinary object declaration missing"))?;
-        let layout = objects::object_class(name, c)?;
+        let layout = objects::object_class(name, c, &object_owners)?;
         declared_instance_slots =
-            combined_instance_slots(declared_instance_slots, layout.instance_kinds.len())?;
+            combined_instance_slots(declared_instance_slots, layout.instance_fields.len())?;
         app_objects.push(layout);
     }
     let mut native_objects = BTreeMap::new();

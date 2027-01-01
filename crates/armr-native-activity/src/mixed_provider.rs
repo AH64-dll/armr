@@ -4,11 +4,15 @@
 //! most five DEX register words) and maps at most one native session for an
 //! accepted one-root or narrow two-independent-root load set.
 //! A two-root session is deliberately deferred until both real requests.
+//! The separate instance-only route uses one exact standalone ELF and borrows
+//! the authoritative managed object heap synchronously for JNI field access.
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use armr_dex::{ManagedRun, NativeObjectResult, OwnedObjectId, VerifiedStaticIntNativeProvider};
+use armr_dex::{
+    ManagedRun, NativeObjectCall, NativeObjectResult, OwnedFields, VerifiedStaticIntNativeProvider,
+};
 use armr_package::{
     static_primitive_signature, ManagedProgram, OwnedMixedActivity, StaticPrimitiveValue,
     OWNED_STATIC_JINT_MAX_METHODS,
@@ -431,18 +435,14 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
 
     fn invoke_instance_object(
         &mut self,
-        owner: &str,
-        method: &str,
-        descriptor: &str,
-        receiver: OwnedObjectId,
-        argument: Option<OwnedObjectId>,
-        selector: i32,
+        call: NativeObjectCall<'_>,
+        fields: &mut OwnedFields<'_>,
     ) -> Result<NativeObjectResult> {
         if !self.instance_route
             || !self
                 .methods
                 .iter()
-                .any(|(o, n, d)| o == owner && n == method && d == descriptor)
+                .any(|(o, n, d)| o == call.owner() && n == call.method() && d == call.descriptor())
         {
             return Err(invalid("instance JNI method not in exact admitted catalog"));
         }
@@ -454,8 +454,8 @@ impl VerifiedStaticIntNativeProvider for OwnedMixedProvider {
             return Err(invalid("instance JNI call before declared library loaded"));
         };
         let result = native
-            .call(owner, method, descriptor, receiver, argument, selector)
-            .map_err(|error| native_error("native instance call", error))?;
+            .call(call, fields)
+            .map_err(|e| native_error("native instance call", e))?;
         self.state.invocations.set(self.state.invocations.get() + 1);
         Ok(result)
     }

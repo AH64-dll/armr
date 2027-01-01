@@ -1,5 +1,5 @@
-//! Verified metadata for the first ordinary managed app-object route.
-//! No platform identity, inheritance, reflection or native binding is inferred.
+//! Exact ordinary app-object layouts, including bounded reference fields.
+//! No platform identity, inheritance or reflection is inferred.
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,7 +12,14 @@ pub enum ManagedObjectType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedObjectClass {
     pub owner: String,
-    pub instance_kinds: Vec<ManagedFieldKind>,
+    pub instance_fields: Vec<ManagedObjectField>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagedObjectField {
+    pub name: String,
+    pub descriptor: String,
+    pub kind: ManagedFieldKind,
+    pub access: u32,
 }
 
 /// A declaration-only JNI instance binding, not a fabricated DEX body.
@@ -71,7 +78,7 @@ pub struct ManagedObjectMethod {
     pub result: ManagedObjectType,
 }
 
-pub(super) fn object_class(root: &str, c: &DexClass) -> Result<ManagedObjectClass> {
+pub(super) fn validate_object_class(root: &str, c: &DexClass) -> Result<()> {
     if c.name == root
         || !in_same_package(root, &c.name)
         || c.superclass.as_deref() != Some("java/lang/Object")
@@ -82,38 +89,70 @@ pub(super) fn object_class(root: &str, c: &DexClass) -> Result<ManagedObjectClas
             .iter()
             .any(|m| m.name == "finalize" && m.descriptor == "()V")
     {
-        return Err(unsupported(
-            "ordinary app object requires a final concrete same-package direct Object class without interfaces or finalizer",
-        ));
+        return Err(unsupported("ordinary app object requires a final concrete same-package direct Object class without interfaces or finalizer"));
     }
-    let mut kinds = Vec::new();
+    let mut count = 0usize;
     for f in &c.fields {
-        let kind = inherited_instance_kind(&f.descriptor).ok_or_else(|| {
-            unsupported("ordinary app object fields must be primitive I, J, Z, B, C or S")
-        })?;
+        let primitive = inherited_instance_kind(&f.descriptor).is_some();
         if f.access & STATIC != 0 {
-            if !static_field_modifiers_valid(f.access) {
+            if !primitive || !static_field_modifiers_valid(f.access) {
                 return Err(unsupported(
-                    "unsupported ordinary object static field modifiers",
+                    "unsupported ordinary object static field modifiers or reference type",
                 ));
             }
         } else {
+            let candidate = class_name(&f.descriptor).is_some_and(|owner| {
+                owner != root
+                    && in_same_package(root, owner)
+                    && !["java/", "javax/", "android/", "dalvik/"]
+                        .iter()
+                        .any(|p| owner.starts_with(p))
+            });
+            if !primitive && !candidate {
+                return Err(unsupported("ordinary app object fields must be primitive or exact admitted ordinary app references"));
+            }
             if f.access & !(0x7 | 0x10 | 0x1000) != 0 || (f.access & 7).count_ones() > 1 {
                 return Err(unsupported(
                     "unsupported ordinary object instance field modifiers",
                 ));
             }
-            kinds.push(kind);
+            count += 1;
         }
     }
-    if kinds.len() > 32 {
+    if count > 32 {
         return Err(unsupported(
             "ordinary object class exceeds existing instance slot bound",
         ));
     }
+    Ok(())
+}
+pub(super) fn object_class(
+    root: &str,
+    c: &DexClass,
+    owners: &[&str],
+) -> Result<ManagedObjectClass> {
+    validate_object_class(root, c)?;
+    let mut fields = Vec::new();
+    for f in c.fields.iter().filter(|f| f.access & STATIC == 0) {
+        let kind = if let Some(kind) = inherited_instance_kind(&f.descriptor) {
+            kind
+        } else {
+            let owner =
+                class_name(&f.descriptor).ok_or_else(|| bad("ordinary object field descriptor"))?;
+            let index = owners.iter().position(|&c| c == owner)
+                    .ok_or_else(|| unsupported("ordinary app reference field target is not an actually allocated admitted class"))?;
+            ManagedFieldKind::ObjectRef(index)
+        };
+        fields.push(ManagedObjectField {
+            name: f.name.clone(),
+            descriptor: f.descriptor.clone(),
+            kind,
+            access: f.access,
+        });
+    }
     Ok(ManagedObjectClass {
         owner: c.name.clone(),
-        instance_kinds: kinds,
+        instance_fields: fields,
     })
 }
 pub(super) fn exact_instance_field(
@@ -140,11 +179,12 @@ pub(super) fn exact_instance_field(
             "ordinary object field has no exact instance declaration",
         ));
     };
-    let kind = inherited_instance_kind(ty)
-        .ok_or_else(|| unsupported("unsupported ordinary object field descriptor"))?;
-    if classes[class].instance_kinds.get(slot) != Some(&kind) {
-        return Err(bad("ordinary object field layout mismatch"));
-    }
+    let field = classes[class]
+        .instance_fields
+        .get(slot)
+        .filter(|field| field.name == name && field.descriptor == ty && field.access == f.access)
+        .ok_or_else(|| bad("ordinary object field layout mismatch"))?;
+    let kind = field.kind;
     Ok(Some(ManagedField::Object {
         class,
         slot,
@@ -235,7 +275,7 @@ pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]
         if data
             || !(matches!(word as u8,
             0x01..=0x06 | 0x07..=0x09 | 0x12..=0x19 |
-            0x52 | 0x53 | 0x55..=0x5a | 0x5c..=0x5f |
+            0x52..=0x5f |
             0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f |
             0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
                 || (word == 0x000e && at + 1 == w.len()))

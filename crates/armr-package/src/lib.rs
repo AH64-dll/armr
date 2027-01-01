@@ -62,8 +62,9 @@ pub use dex_metadata::{
     managed_program_parts_with_native_jint, owned_instance_signature, parse_dex_metadata,
     verify_managed_object_constructor, DexClass, DexField, DexMetadata, DexMethod,
     ManagedActivityBase, ManagedBody, ManagedField, ManagedFieldKind, ManagedObjectClass,
-    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef,
-    ManagedStaticSlot, DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
+    ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
+    ManagedProgram, ManagedRef, ManagedStaticSlot, DEX_METADATA_FILES, DEX_METADATA_FILE_CAP,
+    DEX_METADATA_TOTAL_CAP,
 };
 
 #[cfg(feature = "import-apk")]

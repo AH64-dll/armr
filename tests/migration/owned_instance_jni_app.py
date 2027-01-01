@@ -100,7 +100,7 @@ extern "C" JNIEXPORT jobject JNICALL @PICK@(JNIEnv* env, jobject self, jobject a
     return env->PopLocalFrame(chosen);
 #elif defined(GET_FIELD)
     jclass cls = env->GetObjectClass(chosen);
-    jfieldID field = env->GetFieldID(cls, "value", "I");
+    jfieldID field = env->GetFieldID(cls, "missingValue", "I");
     return field ? chosen : nullptr;
 #else
     if (env->PushLocalFrame(4) != 0) return nullptr;
@@ -270,7 +270,7 @@ def main():
             ("RETURN_STALE","invalid or non-current JNI instance return reference"),
             ("RETURN_DELETED","invalid or non-current JNI instance return reference"),
             ("POP_FLOOR","JNI contract or unsupported slot"),
-            ("GET_FIELD","unsupported JNI slot in owned instance scope"),
+            ("GET_FIELD","JNI exact instance field declaration not found"),
         ]:
             elf=compile_elf(tool,source,work/(macro+".so"),["-D"+macro])
             bad=apk(work/(macro+".apk"),dex,elf)
