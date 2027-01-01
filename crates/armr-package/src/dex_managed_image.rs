@@ -22,8 +22,8 @@ pub struct ManagedBody {
     pub outputs: usize,
     pub insns: Vec<u16>,
 }
-/// Field IDs are linked DEX references. The declared Activity and one verified
-/// immediate base own distinct instance slots; platform fields cannot alias them.
+/// Field IDs are linked DEX references. Verified Activity family and ordinary
+/// app-object class layouts own distinct slots; platform fields cannot alias them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManagedFieldKind {
     Int,
@@ -65,6 +65,13 @@ pub enum ManagedField {
         kind: ManagedFieldKind,
         // Index in the verified family (root=0, immediate base=1).
         declaring: usize,
+        access: u32,
+    },
+    /// Exact ordinary-object declaring class and per-object primitive slot.
+    Object {
+        class: usize,
+        slot: usize,
+        kind: ManagedFieldKind,
         access: u32,
     },
 }
@@ -133,6 +140,12 @@ pub struct ManagedActivityBase {
     /// Activity for the terminal layer), proven as first instruction.
     pub super_constructor: usize,
 }
+#[path = "dex_objects.rs"]
+mod objects;
+pub use objects::{
+    verify_managed_object_constructor, ManagedObjectClass, ManagedObjectMethod, ManagedObjectType,
+};
+
 pub struct ManagedProgram {
     /// References actually invoked by the selected bounded classes. Library method tables alone do not load resources.
     pub used_calls: BTreeSet<usize>,
@@ -149,6 +162,10 @@ pub struct ManagedProgram {
     /// Original symbolic DEX field owners, retained for base-body access checks.
     pub field_symbolic_owners: Vec<String>,
     pub instance_slots: usize,
+    /// Ordinary app object type layouts and exact instance methods, admitted
+    /// only in the direct managed-only executable route.
+    pub app_objects: Vec<ManagedObjectClass>,
+    pub object_methods: BTreeMap<usize, ManagedObjectMethod>,
     /// Separate bounded static storage for the admitted classes.
     pub static_slots: Vec<ManagedStaticSlot>,
     /// Exact primitive-only initializer bodies, not ordinary call targets.
@@ -189,6 +206,15 @@ pub struct ManagedProgram {
     pub native_jint_public: BTreeSet<usize>,
 }
 impl ManagedProgram {
+    pub fn object_type(&self, type_id: usize) -> Option<usize> {
+        if self.app_objects.is_empty() {
+            return None;
+        }
+        let owner = class_name(self.types.get(type_id)?)?;
+        self.app_objects
+            .iter()
+            .position(|class| class.owner == owner)
+    }
     pub fn family_index(&self, owner: &str) -> Option<usize> {
         if owner == self.class {
             Some(0)
@@ -1223,6 +1249,7 @@ fn managed_program_parts_inner(
     let mut native_jint = BTreeSet::new();
     let mut native_jint_public = BTreeSet::new();
     let mut selected_bodies = BTreeMap::new();
+    let mut object_owners = BTreeSet::new();
     selection.activate(class)?;
     for base in &activity_bases {
         selection.activate(
@@ -1273,6 +1300,22 @@ fn managed_program_parts_inner(
                 .insns
                 .get(at..at + width)
                 .ok_or_else(|| bad("truncated selected DEX instruction"))?;
+            if lazy && w as u8 == 0x22 {
+                let type_id = usize::from(chunk[1]);
+                let descriptor = types
+                    .get(type_id)
+                    .ok_or_else(|| bad("ordinary object type index out of bounds"))?;
+                if let Some(target) = class_name(descriptor).and_then(|name| meta.class(name)) {
+                    // Prove the exact code-owned allocation target before class
+                    // activation. No app Activity instances or platform stand-ins.
+                    if object_owners.insert(target.name.as_str()) {
+                        objects::object_class(name, target)?;
+                    }
+                    selection.activate(target)?;
+                } else if descriptor == "Ljava/lang/Object;" {
+                    return Err(unsupported("unsupported managed opcode 0x22 for unmodeled ordinary platform Object allocation"));
+                }
+            }
             if matches!(w as u8, 0x6e..=0x71 | 0x74..=0x77) {
                 let id = usize::from(chunk[1]);
                 let r = refs
@@ -1340,12 +1383,25 @@ fn managed_program_parts_inner(
     }
     let active = selection.active;
     let selected = selection.methods;
+    let mut app_objects = Vec::new();
+    let mut declared_instance_slots = combined_slots;
+    for owner in object_owners {
+        let c = meta
+            .class(owner)
+            .ok_or_else(|| bad("ordinary object declaration missing"))?;
+        let layout = objects::object_class(name, c)?;
+        declared_instance_slots =
+            combined_instance_slots(declared_instance_slots, layout.instance_kinds.len())?;
+        app_objects.push(layout);
+    }
     let package = name.rsplit_once('/').map(|p| p.0);
     for owner in meta
         .classes()
         .filter(|owner| owner.name != name && active.contains(owner.name.as_str()))
     {
-        if activity_bases.iter().any(|base| base.class == owner.name) {
+        if activity_bases.iter().any(|base| base.class == owner.name)
+            || app_objects.iter().any(|object| object.owner == owner.name)
+        {
             continue;
         }
         if package.is_none()
@@ -1434,11 +1490,17 @@ fn managed_program_parts_inner(
             {
                 return Ok(ManagedField::Static { slot });
             }
+            if let Some(field) =
+                objects::exact_instance_field(&meta, &app_objects, owner, field_name, ty)?
+            {
+                return Ok(field);
+            }
             resolve_family_instance_field(&family, owner, field_name, ty)
         })
         .collect::<Result<Vec<_>>>()?;
 
     let mut helpers = BTreeMap::new();
+    let mut object_methods = BTreeMap::new();
     let mut helper_access = BTreeMap::new();
     let mut class_initializers = BTreeMap::new();
     let mut take_body = |owner: &str, m: &DexMethod, args: usize| -> Result<ManagedBody> {
@@ -1484,6 +1546,30 @@ fn managed_program_parts_inner(
                 return Err(bad("duplicate class initializer declaration"));
             }
             continue;
+        }
+        if let Some(class) = app_objects.iter().position(|o| o.owner == owner) {
+            if !m.is_static() {
+                let id = refs
+                    .iter()
+                    .position(|r| {
+                        r.class == owner && r.name == m.name && r.signature == m.descriptor
+                    })
+                    .ok_or_else(|| {
+                        bad("ordinary object method missing from linked method table")
+                    })?;
+                let (args, _) = objects::object_signature(m, &app_objects)?;
+                let body = take_body(owner, m, 1 + args.len())?;
+                if object_methods
+                    .insert(
+                        id,
+                        objects::object_method(m, class, body, &app_objects, &refs)?,
+                    )
+                    .is_some()
+                {
+                    return Err(bad("duplicate ordinary object method identity"));
+                }
+                continue;
+            }
         }
         if owner != name && m.name == "<init>" {
             if m.descriptor != "()V"
@@ -1568,6 +1654,15 @@ fn managed_program_parts_inner(
             return Err(bad("duplicate static helper definition"));
         }
     }
+    if app_objects.iter().enumerate().any(|(class, _)| {
+        !object_methods
+            .values()
+            .any(|m| m.class == class && m.constructor)
+    }) {
+        return Err(unsupported(
+            "ordinary object allocation has no selected exact constructor",
+        ));
+    }
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
@@ -1579,6 +1674,8 @@ fn managed_program_parts_inner(
         version: 0,
         explicit_window_theme: None,
         instance_slots: combined_slots,
+        app_objects,
+        object_methods,
         static_slots,
         class_initializers,
         fields,

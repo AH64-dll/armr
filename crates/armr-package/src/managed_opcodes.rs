@@ -23,6 +23,7 @@ pub fn managed_instruction_width(w: u16) -> Result<usize> {
         | 0xc0..=0xc5
         | 0x0e
         | 0x0f
+        | 0x11
         | 0x12
         | 0x28
         | 0xb0..=0xba => 1,

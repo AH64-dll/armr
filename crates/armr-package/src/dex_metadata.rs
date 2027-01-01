@@ -809,6 +809,7 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
 mod managed_image;
 pub use managed_image::{
     managed_class_initializer_opcode, managed_program_parts,
-    managed_program_parts_with_native_jint, ManagedActivityBase, ManagedBody, ManagedField,
-    ManagedFieldKind, ManagedProgram, ManagedRef, ManagedStaticSlot,
+    managed_program_parts_with_native_jint, verify_managed_object_constructor, ManagedActivityBase,
+    ManagedBody, ManagedField, ManagedFieldKind, ManagedObjectClass, ManagedObjectMethod,
+    ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };

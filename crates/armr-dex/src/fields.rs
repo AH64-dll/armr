@@ -214,6 +214,48 @@ pub(super) fn admit(
                 return Err(invalid("field opcode does not match declared descriptor"));
             }
         }
+        ManagedField::Object {
+            class,
+            slot,
+            kind,
+            access,
+        } => {
+            let declared = p
+                .app_objects
+                .get(class)
+                .ok_or_else(|| invalid("invalid ordinary object declaring class"))?;
+            if declared.instance_kinds.get(slot) != Some(&kind)
+                || p.field_symbolic_owners.get(id) != Some(&declared.owner)
+                || !crate::objects::accessible(&body.owner, &declared.owner, access)
+            {
+                return Err(invalid(
+                    "inaccessible or inexact ordinary object field declaration",
+                ));
+            }
+            if put
+                && access & 0x10 != 0
+                && !crate::objects::body_method(p, body)
+                    .is_some_and(|m| m.class == class && m.constructor)
+            {
+                return Err(invalid(
+                    "final ordinary object field write outside constructor",
+                ));
+            }
+            let get = match kind {
+                K::Int => 0x52,
+                K::Long => 0x53,
+                K::Boolean => 0x55,
+                K::Byte => 0x56,
+                K::Char => 0x57,
+                K::Short => 0x58,
+                K::View => return Err(unsupported("ordinary object reference field not modeled")),
+            };
+            if op != get + if put { 7 } else { 0 } {
+                return Err(invalid(
+                    "ordinary object field opcode does not match exact descriptor",
+                ));
+            }
+        }
         _ => return Err(unsupported("unmodeled or read-only instance field")),
     }
     Ok(f)

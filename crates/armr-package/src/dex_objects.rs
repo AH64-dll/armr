@@ -1,0 +1,247 @@
+//! Verified metadata for the first ordinary managed app-object route.
+//! No platform identity, inheritance, reflection or native binding is inferred.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedObjectType {
+    Void,
+    Int,
+    Ref(usize),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagedObjectClass {
+    pub owner: String,
+    pub instance_kinds: Vec<ManagedFieldKind>,
+}
+
+pub struct ManagedObjectMethod {
+    pub class: usize,
+    pub body: ManagedBody,
+    pub access: u32,
+    pub constructor: bool,
+    pub params: Vec<ManagedObjectType>,
+    pub result: ManagedObjectType,
+}
+
+pub(super) fn object_class(root: &str, c: &DexClass) -> Result<ManagedObjectClass> {
+    if c.name == root
+        || !in_same_package(root, &c.name)
+        || c.superclass.as_deref() != Some("java/lang/Object")
+        || !c.interfaces.is_empty()
+        || c.access & 0x10 == 0
+        || c.access & !(0x1 | 0x10 | 0x1000) != 0
+        || c.methods
+            .iter()
+            .any(|m| m.name == "finalize" && m.descriptor == "()V")
+    {
+        return Err(unsupported(
+            "ordinary app object requires a final concrete same-package direct Object class without interfaces or finalizer",
+        ));
+    }
+    let mut kinds = Vec::new();
+    for f in &c.fields {
+        let kind = inherited_instance_kind(&f.descriptor).ok_or_else(|| {
+            unsupported("ordinary app object fields must be primitive I, J, Z, B, C or S")
+        })?;
+        if f.access & STATIC != 0 {
+            if !static_field_modifiers_valid(f.access) {
+                return Err(unsupported(
+                    "unsupported ordinary object static field modifiers",
+                ));
+            }
+        } else {
+            if f.access & !(0x7 | 0x10 | 0x1000) != 0 || (f.access & 7).count_ones() > 1 {
+                return Err(unsupported(
+                    "unsupported ordinary object instance field modifiers",
+                ));
+            }
+            kinds.push(kind);
+        }
+    }
+    if kinds.len() > 32 {
+        return Err(unsupported(
+            "ordinary object class exceeds existing instance slot bound",
+        ));
+    }
+    Ok(ManagedObjectClass {
+        owner: c.name.clone(),
+        instance_kinds: kinds,
+    })
+}
+pub(super) fn exact_instance_field(
+    meta: &DexMetadata,
+    classes: &[ManagedObjectClass],
+    owner: &str,
+    name: &str,
+    ty: &str,
+) -> Result<Option<ManagedField>> {
+    let Some(class) = classes.iter().position(|c| c.owner == owner) else {
+        return Ok(None);
+    };
+    let declaration = meta
+        .class(owner)
+        .ok_or_else(|| bad("ordinary object declaration missing"))?;
+    let found = declaration
+        .fields
+        .iter()
+        .filter(|f| f.access & STATIC == 0)
+        .enumerate()
+        .find(|(_, f)| f.name == name && f.descriptor == ty);
+    let Some((slot, f)) = found else {
+        return Err(bad(
+            "ordinary object field has no exact instance declaration",
+        ));
+    };
+    let kind = inherited_instance_kind(ty)
+        .ok_or_else(|| unsupported("unsupported ordinary object field descriptor"))?;
+    if classes[class].instance_kinds.get(slot) != Some(&kind) {
+        return Err(bad("ordinary object field layout mismatch"));
+    }
+    Ok(Some(ManagedField::Object {
+        class,
+        slot,
+        kind,
+        access: f.access,
+    }))
+}
+
+fn take_type(
+    s: &mut &str,
+    classes: &[ManagedObjectClass],
+    allow_void: bool,
+) -> Option<ManagedObjectType> {
+    match s.as_bytes().first()? {
+        b'I' => {
+            *s = &s[1..];
+            Some(ManagedObjectType::Int)
+        }
+        b'V' if allow_void => {
+            *s = &s[1..];
+            Some(ManagedObjectType::Void)
+        }
+        b'L' => {
+            let end = s.find(';')?;
+            let owner = &s[1..end];
+            let class = classes.iter().position(|c| c.owner == owner)?;
+            *s = &s[end + 1..];
+            Some(ManagedObjectType::Ref(class))
+        }
+        _ => None,
+    }
+}
+pub(super) fn object_signature(
+    m: &DexMethod,
+    classes: &[ManagedObjectClass],
+) -> Result<(Vec<ManagedObjectType>, ManagedObjectType)> {
+    let (mut params, mut result) = m
+        .descriptor
+        .strip_prefix('(')
+        .and_then(|x| x.split_once(')'))
+        .ok_or_else(|| bad("malformed ordinary app method descriptor"))?;
+    let mut args = Vec::new();
+    while !params.is_empty() {
+        if args.len() >= 4 {
+            return Err(unsupported(
+                "ordinary object method exceeds existing five argument words",
+            ));
+        }
+        args.push(take_type(&mut params, classes, false).ok_or_else(|| {
+            unsupported(
+                "ordinary object method requires int or exact admitted app reference arguments",
+            )
+        })?);
+    }
+    let ret = take_type(&mut result, classes, true)
+        .filter(|_| result.is_empty())
+        .ok_or_else(|| unsupported("ordinary object method requires void, int or an exact admitted app reference result"))?;
+    Ok((args, ret))
+}
+
+pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]) -> Result<()> {
+    if body.is_static
+        || body.inputs == 0
+        || body.inputs > body.registers
+        || !body.tries.is_empty()
+        || body.insns.len() < 4
+    {
+        return Err(unsupported(
+            "ordinary object constructor has incompatible frame",
+        ));
+    }
+    let this = body.registers - body.inputs;
+    let w = &body.insns;
+    if direct_constructor_receiver(w[0], w[2]) != Some(this as u16)
+        || w.last() != Some(&0x000e)
+        || !refs.get(usize::from(w[1])).is_some_and(|r| {
+            r.class == "java/lang/Object" && r.name == "<init>" && r.signature == "()V"
+        })
+    {
+        return Err(unsupported(
+            "ordinary object constructor must first invoke exact Object.<init>()V on this",
+        ));
+    }
+    let mut at = 3;
+    while at < w.len() {
+        let word = w[at];
+        let (width, data) = crate::managed_item_span(w, at)?;
+        if data
+            || !(matches!(word as u8,
+            0x01..=0x06 | 0x07..=0x09 | 0x12..=0x19 |
+            0x52 | 0x53 | 0x55..=0x5a | 0x5c..=0x5f |
+            0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f |
+            0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
+                || (word == 0x000e && at + 1 == w.len()))
+        {
+            return Err(unsupported(
+                "ordinary object constructor has unsupported non-primitive side effect",
+            ));
+        }
+        at += width;
+    }
+    Ok(())
+}
+
+pub(super) fn object_method(
+    m: &DexMethod,
+    class: usize,
+    body: ManagedBody,
+    classes: &[ManagedObjectClass],
+    refs: &[ManagedRef],
+) -> Result<ManagedObjectMethod> {
+    let constructor = m.name == "<init>";
+    if m.is_static()
+        || m.code_offset == 0
+        || (m.access & 7).count_ones() > 1
+        || m.access & !(0x7 | 0x10 | 0x1000 | CONSTRUCTOR) != 0
+        || (m.name.starts_with('<') && !constructor)
+        || ((m.access & CONSTRUCTOR != 0) != constructor)
+    {
+        return Err(unsupported(
+            "unsupported ordinary object method declaration",
+        ));
+    }
+    let (params, result) = object_signature(m, classes)?;
+    if body.inputs != 1 + params.len() || body.owner != classes[class].owner {
+        return Err(unsupported(
+            "ordinary object method frame does not match exact declaration",
+        ));
+    }
+    if constructor {
+        if result != ManagedObjectType::Void || params.iter().any(|p| *p != ManagedObjectType::Int)
+        {
+            return Err(unsupported(
+                "ordinary object constructor requires integer arguments and void result",
+            ));
+        }
+        verify_managed_object_constructor(&body, refs)?;
+    }
+    Ok(ManagedObjectMethod {
+        class,
+        body,
+        access: m.access,
+        constructor,
+        params,
+        result,
+    })
+}

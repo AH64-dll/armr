@@ -199,7 +199,7 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
     if let (Value::Int(a), Value::Int(b)) = (left, right) {
         return Ok(compare(op, a, b));
     }
-    let null = |v| matches!(v, Value::Int(0) | Value::NullBundle);
+    let null = |v| matches!(v, Value::Int(0) | Value::NullBundle | Value::ObjectNull);
     let reference = |v| {
         !matches!(
             v,
@@ -216,6 +216,7 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         (left, right),
         (Value::View(_), Value::View(_))
             | (Value::PrimitiveArray(_), Value::PrimitiveArray(_))
+            | (Value::Object(_), Value::Object(_))
             | (Value::Activity, Value::Activity)
             | (Value::Application, Value::Application)
             | (Value::Activity, Value::Application)
@@ -392,6 +393,8 @@ fn object_value(value: Value) -> bool {
             | Value::NullBundle
             | Value::View(_)
             | Value::PrimitiveArray(_)
+            | Value::Object(_)
+            | Value::ObjectNull
             | Value::Resources
             | Value::ResourceText(_)
             | Value::Str(_)
@@ -727,6 +730,17 @@ pub(super) fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_handle_moves_copy_identity_and_compare_null_without_alias_collapse() {
+        let mut regs = [Value::Object(7), Value::Unset, Value::Object(8)];
+        move_object(&mut regs, 1, 0).unwrap();
+        assert!(regs[0] == Value::Object(7) && regs[1] == Value::Object(7));
+        assert!(branch_compare(0, regs[0], regs[1]).unwrap());
+        assert!(branch_compare(1, regs[0], regs[2]).unwrap());
+        assert!(branch_compare(0, Value::ObjectNull, Value::Int(0)).unwrap());
+        assert!(branch_compare(1, regs[0], Value::ObjectNull).unwrap());
+    }
     #[test]
     fn tables_are_data_not_executable_targets() {
         // At 0, switch v0; at 3, default return. Table at 4 selects the default

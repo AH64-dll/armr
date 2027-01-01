@@ -1,4 +1,4 @@
-//! Explicit, bounded headless DEX pilot for an owned Activity and a few stateless companion classes.
+//! Explicit, bounded headless DEX pilot for an owned Activity, stateless companions and selected ordinary app-object classes.
 //! No native jumps, filesystem, network, arbitrary host lookup, or GMS bridge.
 #![forbid(unsafe_code)]
 use armr_android::{Activity, Event};
@@ -14,6 +14,7 @@ mod bench_helper_layout;
 mod control;
 mod fields;
 mod framework_text;
+mod objects;
 mod view_types;
 mod views;
 pub use views::Surface;
@@ -35,6 +36,8 @@ enum Value {
     Application,
     NullBundle,
     PrimitiveArray(usize),
+    Object(usize),
+    ObjectNull,
     Intent,
     Int(i32),
     Long(i64),
@@ -293,6 +296,8 @@ enum Frame {
     Destroy,
     StaticInt,
     StaticVoid,
+    ObjectConstructor(usize),
+    ObjectReference(usize),
     ClassInitializer,
     Foreground(usize),
     Click,
@@ -355,6 +360,7 @@ struct Host {
     static_values: Vec<Value>,
     static_states: BTreeMap<String, StaticInitState>,
     arrays: arrays::Heap,
+    objects: objects::Heap,
     views: views::Views,
     helper_layouts: BTreeMap<usize, Rc<control::Layout>>,
     cache_helpers: bool,
@@ -1209,6 +1215,90 @@ impl Host {
         }
         Ok(())
     }
+    fn invoke_object(
+        &mut self,
+        program: &ManagedProgram,
+        caller: &ManagedBody,
+        op: u8,
+        id: usize,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        use armr_package::ManagedObjectType as T;
+        let method = objects::admit_call(program, &caller.owner, op, id, args.len())?;
+        let receiver = args[0];
+        if objects::is_null(receiver) {
+            if method.constructor {
+                return Err(invalid(
+                    "ordinary object constructor needs a fresh allocated receiver",
+                ));
+            }
+            return Ok(Some(Value::Exception(JavaException::NullPointer)));
+        }
+        let Value::Object(object) = receiver else {
+            return Err(invalid(
+                "ordinary object invocation requires exact app receiver",
+            ));
+        };
+        let mut values = Vec::with_capacity(args.len());
+        values.push(receiver);
+        for (&ty, &arg) in method.params.iter().zip(&args[1..]) {
+            values.push(self.objects.typed_value(ty, arg)?);
+        }
+        if method.constructor {
+            self.objects.begin(object, method.class)?;
+            let result = self.method_internal_id(
+                program,
+                &method.body,
+                Frame::ObjectConstructor(object),
+                &values,
+                depth + 1,
+                Some(id),
+            );
+            match result {
+                Ok(None) => {
+                    if let Err(e) = self.objects.finish(object, method.class) {
+                        self.objects.fail(object);
+                        return Err(e);
+                    }
+                    Ok(None)
+                }
+                Ok(Some(Value::Exception(e))) => {
+                    self.objects.fail(object);
+                    Ok(Some(Value::Exception(e)))
+                }
+                Ok(Some(_)) => {
+                    self.objects.fail(object);
+                    Err(invalid("ordinary object constructor returned a value"))
+                }
+                Err(e) => {
+                    self.objects.fail(object);
+                    Err(e)
+                }
+            }
+        } else {
+            self.objects.ready(object, method.class)?;
+            let frame = match method.result {
+                T::Void => Frame::StaticVoid,
+                T::Int => Frame::StaticInt,
+                T::Ref(class) => Frame::ObjectReference(class),
+            };
+            let result = self.method_internal_id(
+                program,
+                &method.body,
+                frame,
+                &values,
+                depth + 1,
+                Some(id),
+            )?;
+            match (method.result, result) {
+                (_, Some(Value::Exception(e))) => Ok(Some(Value::Exception(e))),
+                (T::Void, None) => Ok(None),
+                (ty, Some(value)) => Ok(Some(self.objects.typed_value(ty, value)?)),
+                _ => Err(invalid("ordinary object method result mismatch")),
+            }
+        }
+    }
     fn method(
         &mut self,
         program: &ManagedProgram,
@@ -1308,6 +1398,20 @@ impl Host {
                     return Ok(Some(Value::Exception(e)));
                 }
             }
+            // Moving an allocated handle can create an alias for its exact
+            // constructor; comparing it before initialization is not permitted.
+            if !program.app_objects.is_empty() && matches!(op, 0x32..=0x3d) {
+                let ids = if matches!(op, 0x32..=0x37) {
+                    [Some(usize::from((w >> 8) & 15)), Some(usize::from(w >> 12))]
+                } else {
+                    [Some(usize::from(w >> 8)), None]
+                };
+                for index in ids.into_iter().flatten() {
+                    if let Some(Value::Object(id)) = regs.get(index) {
+                        self.objects.class(*id)?;
+                    }
+                }
+            }
             if control::step(&mut regs, &code.insns, site, &mut pos, layout)? {
                 continue;
             }
@@ -1329,20 +1433,34 @@ impl Host {
             }
             match op {
                 0x1f | 0x20 => {
-                    let ty = view_types::target(program, fetch(pos)?)?;
+                    let type_id = fetch(pos)?;
                     pos += 1;
                     let src = if op == 0x1f { w >> 8 } else { w >> 12 };
                     let v = *regs
                         .get(usize::from(src))
                         .ok_or_else(|| invalid("invalid reference type source register"))?;
-                    let is_null = matches!(v, Value::NullBundle | Value::Int(0));
-                    let matches = match v {
-                        Value::View(i) => self.views.class_is(i, ty)?,
-                        Value::Int(0) | Value::NullBundle => false,
-                        Value::Long(_) | Value::Int(_) | Value::Unset | Value::WideHigh => {
-                            return Err(invalid("primitive used as a View reference"))
+                    let is_null = objects::is_null(v);
+                    let matches = if let Some(class) = program.object_type(usize::from(type_id)) {
+                        match v {
+                            Value::Object(id) => self.objects.class(id)? == class,
+                            v if objects::is_null(v) => false,
+                            Value::Long(_) | Value::Int(_) | Value::Unset | Value::WideHigh => {
+                                return Err(invalid(
+                                    "primitive used as an ordinary object reference",
+                                ))
+                            }
+                            _ => false,
                         }
-                        _ => false, // other modeled objects are not Android Views
+                    } else {
+                        let ty = view_types::target(program, type_id)?;
+                        match v {
+                            Value::View(i) => self.views.class_is(i, ty)?,
+                            v if objects::is_null(v) => false,
+                            Value::Long(_) | Value::Int(_) | Value::Unset | Value::WideHigh => {
+                                return Err(invalid("primitive used as a View reference"))
+                            }
+                            _ => false,
+                        }
                     };
                     if op == 0x20 {
                         *regs
@@ -1381,7 +1499,28 @@ impl Host {
                 0x52..=0x6d => {
                     let id = usize::from(fetch(pos)?);
                     pos += 1;
-                    fields::step(self, program, code, op, w, (id, depth), &mut regs)?;
+                    let ordinary_field = if program.app_objects.is_empty() {
+                        None
+                    } else {
+                        program.fields.get(id).copied()
+                    };
+                    if let Some(field @ armr_package::ManagedField::Object { .. }) = ordinary_field
+                    {
+                        fields::admit(program, code, op, id)?;
+                        if let Some(e) = self
+                            .objects
+                            .field_step(program, frame, field, op, w, &mut regs)?
+                        {
+                            if let Some(target) = catch_target(code, site, e) {
+                                pos = target;
+                                delivered = Some(e);
+                                continue;
+                            }
+                            return Ok(Some(Value::Exception(e)));
+                        }
+                    } else {
+                        fields::step(self, program, code, op, w, (id, depth), &mut regs)?;
+                    }
                 }
                 0x0b => {
                     let Some(Value::Long(v)) = previous else {
@@ -1414,6 +1553,8 @@ impl Host {
                                     | Value::Str(_)
                                     | Value::View(_)
                                     | Value::PrimitiveArray(_)
+                                    | Value::Object(_)
+                                    | Value::ObjectNull
                                     | Value::NullBundle
                             )
                     ) {
@@ -1426,23 +1567,49 @@ impl Host {
                         .ok_or_else(|| invalid("invalid move-result register"))? = value;
                 }
                 0x00 if w == 0 => (), // nop
-                0x0e if w == 0x000e && frame != Frame::StaticInt => return Ok(None),
+                0x0e if w == 0x000e
+                    && !matches!(frame, Frame::StaticInt | Frame::ObjectReference(_)) =>
+                {
+                    return Ok(None)
+                }
                 0x0f if frame == Frame::StaticInt => match regs.get(usize::from(w >> 8)) {
                     Some(v @ Value::Int(_)) => return Ok(Some(*v)),
                     _ => return Err(invalid("static helper did not return an initialized int")),
                 },
-                0x0e | 0x0f => {
+                0x11 if matches!(frame, Frame::ObjectReference(_)) => {
+                    let Frame::ObjectReference(class) = frame else {
+                        unreachable!()
+                    };
+                    let value = *regs
+                        .get(usize::from(w >> 8))
+                        .ok_or_else(|| invalid("bad ordinary object return register"))?;
+                    return Ok(Some(self.objects.typed_value(
+                        armr_package::ManagedObjectType::Ref(class),
+                        value,
+                    )?));
+                }
+                0x0e | 0x0f | 0x11 => {
                     return Err(invalid(
                         "managed return does not match declared method signature",
                     ))
                 }
                 0x22 => {
-                    let kind = views::view_type(program, fetch(pos)?)?;
+                    let type_id = fetch(pos)?;
                     pos += 1;
+                    if regs.get(usize::from(w >> 8)).is_none() {
+                        return Err(invalid("invalid new-instance destination"));
+                    }
+                    let value = if let Some(class) = program.object_type(usize::from(type_id)) {
+                        let info = &program.app_objects[class];
+                        self.ensure_static_init(program, &info.owner, false, depth + 1)?;
+                        self.objects.allocate(class, info)?
+                    } else {
+                        let kind = views::view_type(program, type_id)?;
+                        Value::View(self.views.allocate(kind)?)
+                    };
                     *regs
                         .get_mut(usize::from(w >> 8))
-                        .ok_or_else(|| invalid("invalid new-instance destination"))? =
-                        Value::View(self.views.allocate(kind)?);
+                        .ok_or_else(|| invalid("invalid new-instance destination"))? = value;
                 }
                 0x1a => {
                     // const-string 21c
@@ -1538,6 +1705,29 @@ impl Host {
                             ));
                         }
                         result
+                    } else if matches!(frame, Frame::ObjectConstructor(_))
+                        && target.class == "java/lang/Object"
+                        && target.name == "<init>"
+                        && target.signature == "()V"
+                    {
+                        let Frame::ObjectConstructor(receiver) = frame else {
+                            unreachable!()
+                        };
+                        let method = objects::body_method(program, code).ok_or_else(|| {
+                            invalid("missing ordinary object constructor body identity")
+                        })?;
+                        if !method.constructor
+                            || site != 0
+                            || call_op != 0x70
+                            || count != 1
+                            || values[0] != Value::Object(receiver)
+                        {
+                            return Err(invalid("Object.<init> requires exact active ordinary object constructor receiver"));
+                        }
+                        self.objects.parent(receiver, method.class)?;
+                        None
+                    } else if program.object_methods.contains_key(&id) {
+                        self.invoke_object(program, code, call_op, id, &values[..count], depth)?
                     } else if let Some(resolved) =
                         resolve_app_helper(program, &code.owner, call_op, id)?
                     {
@@ -1626,6 +1816,7 @@ pub fn inspect_owned_layout(path: &Path) -> Result<(String, usize)> {
 /// Reads manifest identity and bytecode from the same opened APK. DEX layout
 /// admission is strictly bounded and is not a claim about runtime success.
 fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Result<()> {
+    objects::validate_metadata(p, allow_jint_provider)?;
     if p.activity_bases.len() != p.base_constructors.len() || p.activity_bases.len() >= 8 {
         return Err(invalid("inconsistent verified Activity family metadata"));
     }
@@ -1678,6 +1869,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
         .chain(p.on_click.as_ref())
         .chain(p.foreground.iter().flatten())
         .chain(p.helpers.values().map(|(body, _)| body))
+        .chain(p.object_methods.values().map(|m| &m.body))
         .chain(p.base_constructors.iter())
         .chain(p.class_initializers.values())
     {
@@ -1721,10 +1913,19 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     return Err(invalid("static field register exceeds its frame"));
                 }
             }
-            if matches!(op, 0x1f | 0x20) {
+            if op == 0x11
+                && !objects::body_method(p, body)
+                    .is_some_and(|m| matches!(m.result, armr_package::ManagedObjectType::Ref(_)))
+            {
+                return Err(invalid(
+                    "return-object requires an exact typed ordinary object method",
+                ));
+            }
+            if matches!(op, 0x1f | 0x20) && p.object_type(usize::from(body.insns[at + 1])).is_none()
+            {
                 view_types::target(p, body.insns[at + 1])?;
             }
-            if op == 0x22 {
+            if op == 0x22 && p.object_type(usize::from(body.insns[at + 1])).is_none() {
                 views::view_type(p, body.insns[at + 1])?;
             }
             if op == 0x23 {
@@ -1787,6 +1988,20 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                         && slots[0] == body.registers - body.inputs)
                 {
                     return Err(invalid("root cannot bypass the actual base constructor"));
+                } else if target.class == "java/lang/Object"
+                    && target.name == "<init>"
+                    && target.signature == "()V"
+                    && objects::body_method(p, body).is_some_and(|m| m.constructor)
+                {
+                    if at != 0
+                        || call_op != 0x70
+                        || count != 1
+                        || slots[0] != body.registers - body.inputs
+                    {
+                        return Err(invalid("ordinary object constructor must first invoke Object.<init> on exact this"));
+                    }
+                } else if p.object_methods.contains_key(&id) {
+                    objects::admit_call(p, &body.owner, call_op, id, count)?;
                 } else if let Some(resolved) = resolve_app_helper(p, &body.owner, call_op, id)? {
                     if count != p.helpers[&resolved].0.inputs {
                         return Err(invalid("helper argument count does not match declaration"));
@@ -1858,6 +2073,7 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
             + usize::from(p.on_click.is_some())
             + p.foreground.iter().flatten().count()
             + p.helpers.len()
+            + p.object_methods.len()
             + p.base_constructors.len()
             + p.class_initializers.len(),
     ))
@@ -1980,6 +2196,9 @@ fn run_program_input_mode_with_provider<F>(
 where
     F: FnMut(&Surface) -> Result<Option<UserInput>>,
 {
+    if !program.app_objects.is_empty() || !program.object_methods.is_empty() {
+        validate_program_layouts(&program, jint_provider.is_some())?;
+    }
     if launch.len() > 16 {
         return Err(invalid(
             "at most 16 local integer launch extras are supported",
@@ -2028,6 +2247,7 @@ where
         static_values: vec![Value::Unset; program.static_slots.len()],
         static_states: BTreeMap::new(),
         arrays: arrays::Heap::default(),
+        objects: objects::Heap::default(),
         views: views::Views::default(),
         helper_layouts: BTreeMap::new(),
         cache_helpers,
@@ -2128,6 +2348,11 @@ where
                 ));
             }
         }
+    }
+    if !h.objects.all_ready() {
+        return Err(invalid(
+            "ordinary object launch ended with an incomplete or failed constructor",
+        ));
     }
     Ok(ManagedRun {
         class: program.class,
@@ -2238,6 +2463,8 @@ mod transparent_base_tests {
             fields: Vec::new(),
             field_symbolic_owners: Vec::new(),
             instance_slots: 0,
+            app_objects: vec![],
+            object_methods: BTreeMap::new(),
             static_slots: Vec::new(),
             class_initializers: BTreeMap::new(),
             class: "test/App".into(),
@@ -2525,6 +2752,7 @@ mod transparent_base_tests {
             static_values: vec![Value::Unset; 2],
             static_states: BTreeMap::new(),
             arrays: arrays::Heap::default(),
+            objects: objects::Heap::default(),
             views: views::Views::default(),
             helper_layouts: BTreeMap::new(),
             cache_helpers: true,

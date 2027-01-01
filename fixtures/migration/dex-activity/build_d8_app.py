@@ -16,7 +16,7 @@ import zipfile
 a=argparse.ArgumentParser(description=__doc__)
 a.add_argument("--d8-classpath", type=Path, required=True)
 a.add_argument("--output", type=Path, required=True)
-a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write","inherited-activity-cross-package-helpers","inherited-activity-cross-package-helpers-reverse","inherited-activity-cross-package-helpers-update","inherited-activity-cross-package-helpers-host-override","inherited-activity-family","inherited-activity-family-reverse","inherited-activity-family-update","inherited-activity-family-host-override","reachable-activity","reachable-small-benchmark","reachable-activity-reverse","reachable-activity-update","reachable-active-load","reachable-untaken-load","reachable-active-native","reachable-active-object","reachable-active-clinit","reachable-active-field","reachable-external-callback","reachable-active-budget","reachable-framework-override"),default="finish")
+a.add_argument("--variant", choices=("notice-board","finish","stay","unsupported","counter","helpers","family","family-static-init","family-static-fields","family-static-host-clinit","clock","array","resources","view","framelayout","lifecycle","missing-destroy-super","foreground","missing-resume-super","touchboard","offline-catalog","context-catalog","platform-card","field-panel","field-static-control","field-float-control","station-dial","trail-map","trail-errors","view-bind","split-desk","inherited-activity","inherited-activity-unmodeled","inherited-activity-cross-package","inherited-activity-cross-package-unmodeled","inherited-activity-cross-package-fields","inherited-activity-cross-package-fields-side-effect","inherited-activity-cross-package-fields-unsupported","inherited-activity-cross-package-statics","inherited-activity-cross-package-statics-reverse","inherited-activity-cross-package-statics-host-effect","inherited-activity-cross-package-statics-foreign-write","inherited-activity-cross-package-helpers","inherited-activity-cross-package-helpers-reverse","inherited-activity-cross-package-helpers-update","inherited-activity-cross-package-helpers-host-override","inherited-activity-family","inherited-activity-family-reverse","inherited-activity-family-update","inherited-activity-family-host-override","reachable-activity","reachable-small-benchmark","reachable-activity-reverse","reachable-activity-update","reachable-active-load","reachable-untaken-load","reachable-active-native","reachable-active-object","reachable-active-clinit","reachable-active-field","reachable-external-callback","reachable-active-budget","reachable-framework-override","object-identity","object-identity-reverse","object-identity-update","object-nonfinal","object-interface","object-reference-field","object-constructor-effect","object-clinit-effect","object-heap-exhaustion"),default="finish")
 a.add_argument("--aapt2", type=Path, help="Required only for the resources variant")
 a.add_argument("--android-framework", type=Path, help="Local framework-res.apk or android.jar for aapt2")
 a.add_argument("--omit-catalog-version-name", action="store_true", help="Context catalog negative control with no manifest versionName")
@@ -54,7 +54,7 @@ public final class LanternActivity extends Activity {
         super.onCreate(state);
         Log.i("LANTERN","A paper lantern woke");
         '''+({"finish":'Log.i("LIGHT","Amber, then blue"); finish();',
-               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","inherited-activity-cross-package-helpers":"","inherited-activity-cross-package-helpers-reverse":"","inherited-activity-cross-package-helpers-update":"","inherited-activity-cross-package-helpers-host-override":"","inherited-activity-family":"","inherited-activity-family-reverse":"","inherited-activity-family-update":"","inherited-activity-family-host-override":"","reachable-activity":"","reachable-small-benchmark":"","reachable-activity-reverse":"","reachable-activity-update":"","reachable-active-load":"","reachable-untaken-load":"","reachable-active-native":"","reachable-active-object":"","reachable-active-clinit":"","reachable-active-field":"","reachable-external-callback":"","reachable-active-budget":"","reachable-framework-override":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
+               "inherited-activity":"","inherited-activity-unmodeled":"","inherited-activity-cross-package":"","inherited-activity-cross-package-unmodeled":"","inherited-activity-cross-package-fields":"","inherited-activity-cross-package-fields-side-effect":"","inherited-activity-cross-package-fields-unsupported":"","inherited-activity-cross-package-statics":"","inherited-activity-cross-package-statics-reverse":"","inherited-activity-cross-package-statics-host-effect":"","inherited-activity-cross-package-statics-foreign-write":"","inherited-activity-cross-package-helpers":"","inherited-activity-cross-package-helpers-reverse":"","inherited-activity-cross-package-helpers-update":"","inherited-activity-cross-package-helpers-host-override":"","inherited-activity-family":"","inherited-activity-family-reverse":"","inherited-activity-family-update":"","inherited-activity-family-host-override":"","reachable-activity":"","reachable-small-benchmark":"","reachable-activity-reverse":"","reachable-activity-update":"","reachable-active-load":"","reachable-untaken-load":"","reachable-active-native":"","reachable-active-object":"","reachable-active-clinit":"","reachable-active-field":"","reachable-external-callback":"","reachable-active-budget":"","reachable-framework-override":"","object-identity":"","object-identity-reverse":"","object-identity-update":"","object-nonfinal":"","object-interface":"","object-reference-field":"","object-constructor-effect":"","object-clinit-effect":"","object-heap-exhaustion":"","notice-board":"","split-desk":"","view-bind":"","trail-errors":"","trail-map":"","station-dial":"","field-panel":"","field-static-control":"","field-float-control":"","platform-card":'setContentView(getIntent().getIntExtra("read",0)==0 ? 0x7f040001 : 0x7f040002);',
                "offline-catalog":((here/"offline_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="offline-catalog" else ""),
                "context-catalog":((here/"context_catalog.java.inc").read_text(encoding="utf-8") if args.variant=="context-catalog" else ""),
                "touchboard":((here/"touch_board.java.inc").read_text(encoding="utf-8") if args.variant=="touchboard" else ""),
@@ -106,6 +106,89 @@ public final class LanternActivity extends Activity {
             files[owner]=files[owner].replace("{", "{ public native <T extends android.view.View> T findViewById(int id);",1)
         files["android/widget/TextView.java"]="package android.widget; public class TextView extends android.view.View { public TextView(android.content.Context c){super(c);} public native void setText(CharSequence text); }"
     if args.variant in ("view-bind","trail-map","trail-errors"): files["dev/armr/paperlantern/LanternActivity.java"]=(here/(args.variant.replace("-","_")+".java.inc")).read_text(encoding="utf-8")
+    if args.variant.startswith("object-"):
+        updated=args.variant.endswith("-update")
+        delta=100 if updated else 0
+        marker="updated exact object identity" if updated else "distinct typed object identities and aliases"
+        effect='Log.i("WRONG","constructor side effect");' if args.variant=="object-constructor-effect" else ""
+        init_effect='Log.i("WRONG","class initializer side effect");' if args.variant=="object-clinit-effect" else ""
+        qualifier="" if args.variant=="object-nonfinal" else "final"
+        interface="implements Runnable" if args.variant=="object-interface" else ""
+        external="public void run() {}" if interface else ""
+        ref_field="public Counter reference;" if args.variant=="object-reference-field" else ""
+        exhaust="for(int n=0;n<33;n++){ Counter ignored=new Counter(n); if(ignored.value==999) Log.i(\"WRONG\",\"bad value\"); }" if args.variant=="object-heap-exhaustion" else ""
+        files["dev/armr/paperlantern/Counter.java"]=f"""
+package dev.armr.paperlantern;
+import android.util.Log;
+public {qualifier} class Counter {interface} {{
+    public int value;
+    private int secret;
+    public long wide;
+    public final int basis;
+    public byte small;
+    public char letter;
+    public boolean enabled;
+    public short low;
+    private static int start=3;
+    static {{ start=start+2; {init_effect} }}
+    {ref_field}
+    public Counter(int n) {{ super(); value=n+{delta}; secret=n+1; wide=0x100000002L; basis=n*2; small=(byte)-5; letter=(char)0xA5A5; enabled=true; low=(short)-300; {effect} }}
+    private int increment(int d) {{ secret=secret+d; return secret; }}
+    public int bump(int d) {{ value=value+d; return increment(d)+value; }}
+    public Counter alias(Counter other) {{ return other; }}
+    public Counter maybe(int yes) {{ if(yes==0) return null; return this; }}
+    public int combine(Counter other) {{ return value+other.value; }}
+    public int seed() {{ return start; }}
+    public int tick() {{ start=start+1; return start; }}
+    {external}
+}}
+"""
+        files["dev/armr/paperlantern/Token.java"]="""
+package dev.armr.paperlantern;
+public final class Token {
+    private int value;
+    public Token(int n) { super(); value=n; }
+    public int read() { return value; }
+}
+"""
+        files["dev/armr/paperlantern/LanternActivity.java"]=f"""
+package dev.armr.paperlantern;
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+public final class LanternActivity extends Activity {{
+    @Override protected void onCreate(Bundle state) {{
+        super.onCreate(state);
+        Counter a=new Counter(4);
+        int firstStart=a.tick();
+        Counter b=new Counter(10);
+        Token t=new Token(20);
+        {exhaust}
+        Counter alias=b.alias(a);
+        Counter no=a.maybe(0);
+        int g=alias.bump(3);
+        int combined=b.combine(a);
+        int seed=a.seed();
+        if(a.wide==0x100000002L && b.wide==0x100000002L) a.wide=0x100000005L;
+        a.value=a.value+1;
+        a.small=(byte)130; a.letter=(char)0x7777; a.enabled=false; a.low=(short)65535;
+        if(a!=b && alias==a && b.alias(a)==a && no==null && a.maybe(1)==a
+            && g=={15+delta} && combined=={17+2*delta} && a.value=={8+delta} && b.value=={10+delta}
+            && a.basis==8 && b.basis==20 && a.wide==0x100000005L && b.wide==0x100000002L
+            && alias.small==-126 && b.small==-5 && alias.letter==0x7777 && b.letter==0xA5A5
+            && !alias.enabled && b.enabled && alias.low==-1 && b.low==-300
+            && firstStart==6 && seed==6 && b.seed()==6 && t.read()==20)
+            Log.i("OBJECTS","{marker}");
+        else Log.i("OBJECTS","WRONG");
+        try {{ no.bump(1); Log.i("OBJECTS","WRONG null"); }}
+        catch(NullPointerException e) {{ Log.i("OBJECTS","null receiver caught"); }}
+        try {{ Counter wrong=(Counter)(Object)t; wrong.bump(1); Log.i("OBJECTS","WRONG cast"); }}
+        catch(ClassCastException e) {{ Log.i("OBJECTS","wrong class cast caught"); }}
+        finish();
+    }}
+    @Override protected void onDestroy() {{ super.onDestroy(); Log.i("OBJECTS","destroy"); }}
+}}
+"""
     if args.variant.startswith("reachable-"):
         updated = args.variant == "reachable-activity-update"
         small = args.variant == "reachable-small-benchmark"
@@ -549,7 +632,11 @@ public final class LanternActivity extends Activity {
     dex=root/"dex";dex.mkdir()
     owned=classes/"dev/armr/paperlantern"
     groups=[[owned/"Choices.class"],[owned/"LanternActivity.class"],[owned/"Swatches.class"]] if args.variant=="split-desk" else [sorted(owned.glob("*.class"))]
-    if args.variant.startswith("reachable-"):
+    if args.variant.startswith("object-"):
+        groups=[[owned/"LanternActivity.class"],[owned/"Counter.class"],[owned/"Token.class"]]
+        if args.variant.endswith("-reverse"):
+            groups.reverse()
+    elif args.variant.startswith("reachable-"):
         groups=[[owned/"LanternActivity.class"],[owned/"ColorMath.class"],[owned/"Museum.class",owned/"ArchiveOnly.class"]]
         if args.variant.endswith("-reverse"):
             groups.reverse()
@@ -572,7 +659,7 @@ public final class LanternActivity extends Activity {
         dex_parts["classes"+("" if i==1 else str(i))+".dex"]=(folder/"classes.dex").read_bytes()
     uri="http://schemas.android.com/apk/res/android"
     manifest=ET.fromstring(f'<manifest xmlns:android="{uri}" package="{package}"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="31"/><application android:hasCode="true"><activity android:name=".LanternActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
-    if args.variant.endswith(("-helpers-update","-family-update","-activity-update")): manifest.set("{"+uri+"}versionCode","2")
+    if args.variant.endswith(("-helpers-update","-family-update","-activity-update","-identity-update")): manifest.set("{"+uri+"}versionCode","2")
     if args.variant in ("offline-catalog","context-catalog"): manifest.set("{"+uri+"}versionCode","41")
     if args.variant=="context-catalog" and not args.omit_catalog_version_name: manifest.set("{"+uri+"}versionName","release-41")
     xml=runpy.run_path(str(here.parent/"native-activity/build_unsigned_fixture.py"))["make_manifest"](root=manifest)
