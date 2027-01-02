@@ -1063,9 +1063,13 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             return Err(invalid("ordinary object method descriptor mismatch"));
         }
         if m.constructor {
-            let plan =
-                armr_package::managed_object_constructor_plan(&m.body, &p.refs, !allow_jint)?;
-            if m.constructor_plan != Some(plan) {
+            let plan = armr_package::managed_object_constructor_plan(
+                &m.body,
+                &p.refs,
+                &p.types,
+                !allow_jint,
+            )?;
+            if m.constructor_plan.as_ref() != Some(&plan) {
                 return Err(invalid("inconsistent exact ordinary constructor witness"));
             }
             if plan.delegated {
@@ -1084,33 +1088,63 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                     ));
                 }
             }
+            for child in &plan.children {
+                let callee = p.object_methods.get(&child.target).ok_or_else(|| {
+                    invalid("ordinary child constructor missing exact selected body")
+                })?;
+                if !callee.constructor
+                    || p.object_type(child.allocation_type) != Some(callee.class)
+                    || callee.params.iter().any(|t| *t != T::Int)
+                    || callee.result != T::Void
+                {
+                    return Err(invalid(
+                        "ordinary child constructor must match exact allocated app class",
+                    ));
+                }
+            }
         } else if m.constructor_plan.is_some() {
             return Err(invalid(
                 "ordinary non-constructor has initialization witness",
             ));
         }
     }
-    // Every selected constructor has exactly one checked edge. Follow
-    // those existing selected identities, reject cycles before staging.
-    for (&id, m) in &p.object_methods {
-        if !m.constructor {
-            continue;
+    // Every edge is an existing selected exact constructor identity. A
+    // deterministic cycle is invalid before staging, whether it reuses a
+    // receiver or initializes an unbounded chain of distinct children.
+    fn visit(
+        p: &ManagedProgram,
+        id: usize,
+        active: &mut std::collections::BTreeSet<usize>,
+        done: &mut std::collections::BTreeSet<usize>,
+    ) -> Result<()> {
+        if done.contains(&id) {
+            return Ok(());
         }
-        let mut seen = std::collections::BTreeSet::new();
-        let mut current = id;
-        loop {
-            if !seen.insert(current) {
-                return Err(invalid("ordinary same-class constructor delegation cycle"));
-            }
-            let plan = p
-                .object_methods
-                .get(&current)
-                .and_then(|m| m.constructor_plan)
-                .ok_or_else(|| invalid("missing exact ordinary constructor witness"))?;
-            if !plan.delegated {
-                break;
-            }
-            current = plan.target;
+        if !active.insert(id) {
+            return Err(invalid(
+                "ordinary constructor delegation cycle or child composition cycle",
+            ));
+        }
+        let plan = p
+            .object_methods
+            .get(&id)
+            .and_then(|m| m.constructor_plan.as_ref())
+            .ok_or_else(|| invalid("missing exact ordinary constructor witness"))?;
+        if plan.delegated {
+            visit(p, plan.target, active, done)?;
+        }
+        for child in &plan.children {
+            visit(p, child.target, active, done)?;
+        }
+        active.remove(&id);
+        done.insert(id);
+        Ok(())
+    }
+    let mut done = std::collections::BTreeSet::new();
+    let mut active = std::collections::BTreeSet::new();
+    for (&id, m) in &p.object_methods {
+        if m.constructor {
+            visit(p, id, &mut active, &mut done)?;
         }
     }
     if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {

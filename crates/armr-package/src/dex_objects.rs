@@ -323,15 +323,73 @@ pub(super) fn object_signature(
 
 /// Exact initialization edge selected in the verified constructor body.
 /// `delegated` is only permitted for the same APK-owned final concrete class.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedConstructorPlan {
     pub site: usize,
     pub target: usize,
     pub delegated: bool,
+    /// Exact, paired post-parent child allocation and constructor sites.
+    /// Each child has its own identity and must finish before the outer
+    /// constructor can continue (managed-only).
+    pub children: Vec<ManagedConstructorChild>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManagedConstructorChild {
+    pub allocation_site: usize,
+    pub allocation_type: usize,
+    pub register: usize,
+    pub call_site: usize,
+    pub target: usize,
+}
+
+fn integer_constructor_count(target: &ManagedRef) -> Option<usize> {
+    if target.name != "<init>" {
+        return None;
+    }
+    let args = target.signature.strip_prefix('(')?.strip_suffix(")V")?;
+    (args.len() <= 4 && args.bytes().all(|b| b == b'I')).then_some(args.len() + 1)
+}
+
+/// Exact direct-invoke register list, including the expected first receiver.
+fn exact_constructor_registers(
+    call: &[u16],
+    count: usize,
+    receiver: usize,
+    registers: usize,
+) -> bool {
+    match call[0] as u8 {
+        0x70 if usize::from(call[0] >> 12) == count => {
+            let slots = [
+                call[2] & 15,
+                (call[2] >> 4) & 15,
+                (call[2] >> 8) & 15,
+                call[2] >> 12,
+                (call[0] >> 8) & 15,
+            ];
+            usize::from(slots[0]) == receiver
+                && slots[..count].iter().all(|&r| usize::from(r) < registers)
+                && slots[count..].iter().all(|&r| r == 0)
+        }
+        0x76 if usize::from(call[0] >> 8) == count => {
+            usize::from(call[2]) == receiver && receiver + count <= registers
+        }
+        _ => false,
+    }
+}
+
+fn integer_preparation_destination(words: &[u16], at: usize) -> Option<usize> {
+    let w = *words.get(at)?;
+    match w as u8 {
+        0x01 | 0x12 => Some(usize::from((w >> 8) & 15)),
+        0x02 | 0x13..=0x15 => Some(usize::from(w >> 8)),
+        0x03 => words.get(at + 1).map(|&w| usize::from(w)),
+        _ => None,
+    }
 }
 
 pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]) -> Result<()> {
-    managed_object_constructor_plan(body, refs, false).map(|_| ())
+    managed_object_constructor_plan(body, refs, &[], false).map(|_| ())
 }
 
 /// Pure shape and symbolic target verification. Runtime preflight separately
@@ -340,6 +398,7 @@ pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]
 pub fn managed_object_constructor_plan(
     body: &ManagedBody,
     refs: &[ManagedRef],
+    types: &[String],
     managed_only: bool,
 ) -> Result<ManagedConstructorPlan> {
     if body.is_static
@@ -359,13 +418,9 @@ pub fn managed_object_constructor_plan(
     // Before the single direct call, forbid all observable side effects and
     // writes to the exact input receiver register. No branch or payload.
     while site < words.len() && managed_only {
-        let w = words[site];
         let (width, data) = crate::managed_item_span(words, site)?;
-        let dst = match w as u8 {
-            0x01 | 0x12 => usize::from((w >> 8) & 15),
-            0x02 | 0x13..=0x15 => usize::from(w >> 8),
-            0x03 => usize::from(words[site + 1]),
-            _ => break,
+        let Some(dst) = integer_preparation_destination(words, site) else {
+            break;
         };
         if data || dst == this || dst >= body.registers {
             return Err(unsupported("ordinary constructor argument preparation overwrites exact this or invalid register"));
@@ -381,44 +436,19 @@ pub fn managed_object_constructor_plan(
     })?;
     let parent =
         target.class == "java/lang/Object" && target.name == "<init>" && target.signature == "()V";
-    let delegate = managed_only
-        && target.class == body.owner
-        && target.name == "<init>"
-        && target
-            .signature
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(")V"))
-            .is_some_and(|s| s.len() <= 4 && s.bytes().all(|b| b == b'I'));
+    let delegate =
+        managed_only && target.class == body.owner && integer_constructor_count(target).is_some();
     let count = if parent {
         1
     } else if delegate {
-        target.signature.len() - 2
+        integer_constructor_count(target).expect("verified integer constructor count")
     } else {
         0
     };
     let receiver_ok = if parent {
         site == 0 && direct_constructor_receiver(call[0], call[2]) == Some(this as u16)
     } else if delegate {
-        match call[0] as u8 {
-            0x70 if usize::from(call[0] >> 12) == count => {
-                let slots = [
-                    call[2] & 15,
-                    (call[2] >> 4) & 15,
-                    (call[2] >> 8) & 15,
-                    call[2] >> 12,
-                    (call[0] >> 8) & 15,
-                ];
-                usize::from(slots[0]) == this
-                    && slots[..count]
-                        .iter()
-                        .all(|&r| usize::from(r) < body.registers)
-                    && slots[count..].iter().all(|&r| r == 0)
-            }
-            0x76 if usize::from(call[0] >> 8) == count => {
-                usize::from(call[2]) == this && this + count <= body.registers
-            }
-            _ => false,
-        }
+        exact_constructor_registers(call, count, this, body.registers)
     } else {
         false
     };
@@ -426,9 +456,97 @@ pub fn managed_object_constructor_plan(
         return Err(unsupported("ordinary object constructor must first invoke exact Object.<init>()V on this or an admitted same-class constructor"));
     }
     let mut at = site + 3;
+    let mut children = Vec::new();
     while at < words.len() {
         let word = words[at];
         let (width, data) = crate::managed_item_span(words, at)?;
+        // A new child is paired with its exact following integer constructor,
+        // optionally separated by harmless integer argument preparation. No
+        // aliases, stores, branches or other calls may observe it unready.
+        if managed_only && !data && word as u8 == 0x22 {
+            let register = usize::from(word >> 8);
+            let allocation_type = usize::from(words[at + 1]);
+            let owner = types
+                .get(allocation_type)
+                .and_then(|d| class_name(d))
+                .ok_or_else(|| {
+                    unsupported(
+                        "ordinary constructor child allocation requires exact app object type",
+                    )
+                })?;
+            if register == this
+                || register >= body.registers
+                || ["java/", "javax/", "android/", "dalvik/"]
+                    .iter()
+                    .any(|p| owner.starts_with(p))
+            {
+                return Err(unsupported(
+                    "ordinary constructor child allocation has invalid receiver or platform type",
+                ));
+            }
+            let allocation_site = at;
+            at += width;
+            while at < words.len() {
+                let (width, data) = crate::managed_item_span(words, at)?;
+                let Some(dst) = integer_preparation_destination(words, at) else {
+                    break;
+                };
+                let source = match words[at] as u8 {
+                    0x01 => Some(usize::from(words[at] >> 12)),
+                    0x02 => Some(usize::from(words[at + 1])),
+                    0x03 => Some(usize::from(words[at + 2])),
+                    _ => None,
+                };
+                if data
+                    || dst == register
+                    || dst == this
+                    || dst >= body.registers
+                    || source.is_some_and(|r| r == register || r >= body.registers)
+                {
+                    return Err(unsupported(
+                        "ordinary constructor child preparation accesses exact unready child or invalid register",
+                    ));
+                }
+                at += width;
+            }
+            let next = words.get(at..at + 3)
+                .ok_or_else(|| unsupported("ordinary constructor child allocation must immediately pair with exact constructor"))?;
+            let id = usize::from(next[1]);
+            let target = refs.get(id).filter(|r| r.class == owner).ok_or_else(|| {
+                unsupported(
+                    "ordinary constructor child allocation must pair with exact class constructor",
+                )
+            })?;
+            let count = integer_constructor_count(target)
+                .ok_or_else(|| unsupported("ordinary constructor child allocation must pair with exact integer constructor"))?;
+            let reused_child = if next[0] as u8 == 0x70 {
+                let slots = [
+                    next[2] & 15,
+                    (next[2] >> 4) & 15,
+                    (next[2] >> 8) & 15,
+                    next[2] >> 12,
+                    (next[0] >> 8) & 15,
+                ];
+                slots[1..count].iter().any(|&r| usize::from(r) == register)
+            } else {
+                false // range arguments are distinct contiguous registers
+            };
+            if body.outputs < count
+                || reused_child
+                || !exact_constructor_registers(next, count, register, body.registers)
+            {
+                return Err(unsupported("ordinary constructor child allocation must pair with exact constructor receiver"));
+            }
+            children.push(ManagedConstructorChild {
+                allocation_site,
+                allocation_type,
+                register,
+                call_site: at,
+                target: id,
+            });
+            at += 3;
+            continue;
+        }
         if data
             || !(matches!(word as u8, 0x01..=0x09 | 0x12..=0x19 | 0x52..=0x5f | 0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f | 0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
                 || (managed_only
@@ -445,6 +563,7 @@ pub fn managed_object_constructor_plan(
         site,
         target: id,
         delegated: delegate,
+        children,
     })
 }
 
@@ -454,6 +573,7 @@ pub(super) fn object_method(
     body: ManagedBody,
     classes: &[ManagedObjectClass],
     refs: &[ManagedRef],
+    types: &[String],
     allow_string: bool,
 ) -> Result<ManagedObjectMethod> {
     let constructor = m.name == "<init>";
@@ -481,7 +601,12 @@ pub(super) fn object_method(
                 "ordinary object constructor requires integer arguments and void result",
             ));
         }
-        Some(managed_object_constructor_plan(&body, refs, allow_string)?)
+        Some(managed_object_constructor_plan(
+            &body,
+            refs,
+            types,
+            allow_string,
+        )?)
     } else {
         None
     };

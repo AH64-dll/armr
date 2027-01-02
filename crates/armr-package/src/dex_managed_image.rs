@@ -342,8 +342,8 @@ mod objects;
 pub use objects::{
     exact_owned_instance_native, managed_call_signature, managed_object_constructor_plan,
     owned_instance_signature, verify_managed_object_constructor, ManagedCallSignature,
-    ManagedConstructorPlan, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
-    ManagedObjectNativeMethod, ManagedObjectType,
+    ManagedConstructorChild, ManagedConstructorPlan, ManagedObjectClass, ManagedObjectField,
+    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
 };
 
 pub struct ManagedProgram {
@@ -2281,6 +2281,7 @@ fn managed_program_from_index(
                             body,
                             &app_objects,
                             &refs,
+                            &types,
                             allow_interfaces,
                         )?,
                     )

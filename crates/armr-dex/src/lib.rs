@@ -1592,20 +1592,37 @@ impl Host {
             let nested = if let Frame::ObjectConstructor(active) = frame {
                 let source = objects::body_method(program, caller)
                     .ok_or_else(|| invalid("missing exact active constructor body"))?;
-                let permitted = source
+                let plan = source
                     .constructor_plan
-                    .is_some_and(|plan| plan.delegated && plan.site == site && plan.target == id);
-                if active != object
-                    || !source.constructor
-                    || source.class != method.class
-                    || !permitted
-                {
-                    return Err(invalid(
-                        "delegated constructor requires exact same receiver and verified call site",
-                    ));
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing exact active constructor witness"))?;
+                if active == object {
+                    if !source.constructor
+                        || source.class != method.class
+                        || !plan.delegated
+                        || plan.site != site
+                        || plan.target != id
+                    {
+                        return Err(invalid("delegated constructor requires exact same receiver and verified call site"));
+                    }
+                    self.objects.require_initializing(object, method.class)?;
+                    true
+                } else {
+                    if !source.constructor
+                        || !plan.children.iter().any(|child| {
+                            child.call_site == site
+                                && child.target == id
+                                && program.object_type(child.allocation_type) == Some(method.class)
+                        })
+                    {
+                        return Err(invalid("child constructor requires exact paired allocation and verified call site"));
+                    }
+                    self.objects.require_parent_ready(active, source.class)?;
+                    // begin independently proves the distinct child's exact
+                    // dynamic class and fresh Allocated identity.
+                    self.objects.begin(object, method.class)?;
+                    false
                 }
-                self.objects.require_initializing(object, method.class)?;
-                true
             } else {
                 self.objects.begin(object, method.class)?;
                 false
@@ -1969,6 +1986,26 @@ impl Host {
                     if regs.get(usize::from(w >> 8)).is_none() {
                         return Err(invalid("invalid new-instance destination"));
                     }
+                    if let Frame::ObjectConstructor(active) = frame {
+                        let method = objects::body_method(program, code)
+                            .filter(|m| m.constructor)
+                            .ok_or_else(|| {
+                                invalid("missing exact allocating ordinary constructor")
+                            })?;
+                        if !method.constructor_plan.as_ref().is_some_and(|p| {
+                            p.children.iter().any(|child| {
+                                child.allocation_site == site
+                                    && child.allocation_type == usize::from(type_id)
+                                    && child.register == usize::from(w >> 8)
+                            })
+                        }) || program.object_type(usize::from(type_id)).is_none()
+                        {
+                            return Err(invalid(
+                                "ordinary constructor allocation lacks exact paired child witness",
+                            ));
+                        }
+                        self.objects.require_parent_ready(active, method.class)?;
+                    }
                     let value = if let Some(class) = program.object_type(usize::from(type_id)) {
                         let info = &program.app_objects[class];
                         if !objects::class_accessible(&code.owner, info) {
@@ -2128,7 +2165,7 @@ impl Host {
                             invalid("missing ordinary object constructor body identity")
                         })?;
                         if !method.constructor
-                            || !method.constructor_plan.is_some_and(|plan| {
+                            || !method.constructor_plan.as_ref().is_some_and(|plan| {
                                 !plan.delegated && plan.site == site && plan.target == id
                             })
                             || call_op != 0x70
@@ -2434,6 +2471,21 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 .get(&body.owner)
                 .is_some_and(|init| std::ptr::eq(init, body));
             if op == 0x22 {
+                if let Some(method) = objects::body_method(p, body).filter(|m| m.constructor) {
+                    let allocation_type = usize::from(body.insns[at + 1]);
+                    if !method.constructor_plan.as_ref().is_some_and(|plan| {
+                        plan.children.iter().any(|child| {
+                            child.allocation_site == at
+                                && child.allocation_type == allocation_type
+                                && child.register == usize::from(word >> 8)
+                        })
+                    }) || p.object_type(allocation_type).is_none()
+                    {
+                        return Err(invalid(
+                            "ordinary constructor allocation lacks exact paired child witness",
+                        ));
+                    }
+                }
                 if let Some(class) = p.object_type(usize::from(body.insns[at + 1])) {
                     if !objects::class_accessible(&body.owner, &p.app_objects[class]) {
                         return Err(invalid("inaccessible ordinary object allocation class"));
@@ -2567,7 +2619,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     && objects::body_method(p, body).is_some_and(|m| m.constructor)
                 {
                     if !objects::body_method(p, body)
-                        .and_then(|m| m.constructor_plan)
+                        .and_then(|m| m.constructor_plan.as_ref())
                         .is_some_and(|plan| !plan.delegated && plan.site == at && plan.target == id)
                         || call_op != 0x70
                         || count != 1
@@ -2589,14 +2641,23 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 } else if p.object_methods.contains_key(&id) {
                     let callee = objects::admit_call(p, &body.owner, call_op, id, count)?;
                     if let Some(caller) = objects::body_method(p, body).filter(|m| m.constructor) {
-                        if !callee.constructor
-                            || caller.class != callee.class
-                            || !caller.constructor_plan.is_some_and(|plan| {
-                                plan.delegated && plan.target == id && plan.site == at
-                            })
-                            || slots[0] != body.registers - body.inputs
-                        {
-                            return Err(invalid("ordinary delegated constructor must call verified same-class constructor on exact this"));
+                        let plan = caller
+                            .constructor_plan
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing exact ordinary constructor witness"))?;
+                        let delegation = caller.class == callee.class
+                            && plan.delegated
+                            && plan.target == id
+                            && plan.site == at
+                            && slots[0] == body.registers - body.inputs;
+                        let child = plan.children.iter().any(|child| {
+                            child.target == id
+                                && child.call_site == at
+                                && child.register == slots[0]
+                                && p.object_type(child.allocation_type) == Some(callee.class)
+                        });
+                        if !callee.constructor || !(delegation || child) {
+                            return Err(invalid("ordinary constructor must call verified same-class delegation or exact paired child constructor"));
                         }
                     }
                 } else if family::admit(p, body, call_op, id, count)?.is_some() {
