@@ -255,7 +255,8 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
                         events.extend(text.bytes().map(UserInput::Key));at+=2;
                     }
                     Some("--backspace") if events.len()<128=>{events.push(UserInput::Key(8));at+=1;}
-                    Some("--int-extra") if options.len()-at>=3 => {extra_args.extend_from_slice(&options[at..at+3]);at+=3;}
+                    Some("--int-extra" | "--next-int-extra") if options.len()-at>=3 => {extra_args.extend_from_slice(&options[at..at+3]);at+=3;}
+                    Some("--relaunch-single-top") => {extra_args.push(options[at].clone());at+=1;}
                     _=>return usage("run <managed-profile> --trusted-owned-apk [--wait] [--int-extra KEY VALUE] [--tap X Y] [--type-text ASCII] [--backspace]"),
                 }
             }
@@ -265,20 +266,29 @@ fn start(args: &[OsString]) -> Result<ExitCode> {
             if interactive && (show || frame.is_some()) {
                 return Err("--interact owns its live window; do not also request static capture or preview".into());
             }
-            let extras = super::parse_launch_extras(&extra_args).map_err(|e| e.to_string())?;
+            let launch = super::parse_managed_launch(&extra_args).map_err(|e| e.to_string())?;
+            if launch.next.is_some()
+                && (interactive || show || frame.is_some() || !events.is_empty())
+            {
+                return Err("explicit same-top relaunch is a headless owned-Activity rehearsal; no window, capture or input events".into());
+            }
             let result = armr_games::with_owned_managed(&library, text(id)?, |program| {
-                if interactive {
+                if let Some(next) = launch.next.as_deref() {
+                    armr_dex::run_program_with_single_top_relaunch(program, &launch.initial, next)
+                        .map_err(|e| e.to_string())
+                } else if interactive {
                     let mut window =
                         managed_window::Window::new(&events).map_err(|e| e.to_string())?;
-                    let observed =
-                        armr_dex::run_program_with_window_events(program, &extras, |surface| {
-                            window.next(surface)
-                        })
-                        .map_err(|e| e.to_string())?;
+                    let observed = armr_dex::run_program_with_window_events(
+                        program,
+                        &launch.initial,
+                        |surface| window.next(surface),
+                    )
+                    .map_err(|e| e.to_string())?;
                     window.finish().map_err(|e| e.to_string())?;
                     Ok(observed)
                 } else {
-                    armr_dex::run_program_with_inputs(program, &extras, &events)
+                    armr_dex::run_program_with_inputs(program, &launch.initial, &events)
                         .map_err(|e| e.to_string())
                 }
             })?;

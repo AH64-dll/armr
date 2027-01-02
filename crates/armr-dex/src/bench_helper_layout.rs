@@ -145,6 +145,7 @@ fn test_program() -> ManagedProgram {
         on_create,
         on_destroy: None,
         on_click: None,
+        on_new_intent: None,
         foreground: [None, None, None, None],
         helpers,
         helper_access: Default::default(),

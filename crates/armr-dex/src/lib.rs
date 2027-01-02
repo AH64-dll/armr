@@ -43,7 +43,7 @@ enum Value {
     ObjectArray(usize),
     Object(usize),
     ObjectNull,
-    Intent,
+    Intent(usize),
     Int(i32),
     Long(i64),
     WideHigh,
@@ -348,6 +348,8 @@ pub struct ManagedRun {
     pub steps: usize,
     pub logs: Vec<(String, String)>,
     pub finished: bool,
+    /// Explicit local same-instance delivery count (zero or one).
+    pub intent_redeliveries: usize,
     pub surface: Option<Surface>,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -362,6 +364,7 @@ enum Frame {
     Reference(ManagedObjectType),
     ClassInitializer,
     Foreground(usize),
+    NewIntent(usize),
     Click,
 }
 fn cached_helper_layout(
@@ -419,7 +422,10 @@ struct Host {
     logs: Vec<(String, String)>,
     log_bytes: usize,
     locale: Option<ResourceLocale>,
-    extras: BTreeMap<String, i32>,
+    intents: Vec<BTreeMap<String, i32>>,
+    current_intent: Option<usize>,
+    super_new_intent: bool,
+    intent_redeliveries: usize,
     fields: Vec<Value>,
     static_values: Vec<Value>,
     static_states: BTreeMap<String, StaticInitState>,
@@ -465,7 +471,10 @@ enum HostMethod {
     IsFinishing,
     IsDestroyed,
     GetIntent,
+    SetIntent,
+    NewIntent,
     IntExtra,
+    HasExtra,
     GetResources,
     ReadString,
     ReadInt,
@@ -608,6 +617,7 @@ fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<
             ) => Listener,
             (0x6f, BASE, "onCreate", "(Landroid/os/Bundle;)V") => Create,
             (0x6f, BASE, "onDestroy", "()V") => Destroy,
+            (0x6f, BASE, "onNewIntent", "(Landroid/content/Intent;)V") => NewIntent,
             (0x6f, BASE, "onStart", "()V") => Foreground(0),
             (0x6f, BASE, "onResume", "()V") => Foreground(1),
             (0x6f, BASE, "onPause", "()V") => Foreground(2),
@@ -618,6 +628,11 @@ fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<
                 if owner == BASE || owner == app =>
             {
                 GetIntent
+            }
+            (0x6e, owner, "setIntent", "(Landroid/content/Intent;)V")
+                if owner == BASE || owner == app =>
+            {
+                SetIntent
             }
             (0x6e, owner, "getResources", "()Landroid/content/res/Resources;")
                 if owner == BASE
@@ -638,6 +653,7 @@ fn host_method(op: u8, target: &ManagedRef, program: &ManagedProgram) -> Option<
             (0x6e, "android/content/res/Resources", "getInteger", "(I)I") => ReadInt,
             (0x6e, "android/content/res/Resources", "getBoolean", "(I)Z") => ReadBool,
             (0x6e, "android/content/Intent", "getIntExtra", "(Ljava/lang/String;I)I") => IntExtra,
+            (0x6e, "android/content/Intent", "hasExtra", "(Ljava/lang/String;)Z") => HasExtra,
             (0x6e, owner, "finish", "()V") if owner == BASE || owner == app => Finish,
             (0x71, "android/util/Log", "i", "(Ljava/lang/String;Ljava/lang/String;)I") => LogInfo,
             (0x71, "java/lang/System", "currentTimeMillis", "()J") => WallMillis,
@@ -1196,7 +1212,33 @@ impl Host {
                 ))));
             }
             (Some(GetIntent), [Activity]) if !constructor && self.constructed => {
-                return Ok(Some(Intent))
+                return Ok(Some(
+                    self.current_intent
+                        .map(Value::Intent)
+                        .unwrap_or(Value::ObjectNull),
+                ))
+            }
+            (Some(SetIntent), [Activity, value]) if !constructor && self.constructed => {
+                self.current_intent = if objects::is_null(*value) {
+                    None
+                } else if let Intent(id) = *value {
+                    if id >= self.intents.len() {
+                        return Err(invalid("invalid Intent identity"));
+                    }
+                    Some(id)
+                } else {
+                    return Err(invalid(
+                        "setIntent requires an exact delivered Intent or null",
+                    ));
+                };
+            }
+            (Some(NewIntent), [Activity, Intent(id)])
+                if frame == Frame::NewIntent(*id)
+                    && self.app.phase() == armr_android::Phase::Paused
+                    && !self.super_new_intent
+                    && *id < self.intents.len() =>
+            {
+                self.super_new_intent = true;
             }
             (Some(GetResources), [_]) if self.constructed && context_receiver => {
                 return Ok(Some(Resources))
@@ -1244,13 +1286,32 @@ impl Host {
                 };
                 return Ok(Some(Int(i32::from(v))));
             }
-            (Some(IntExtra), [Intent, key, Int(fallback)]) => {
-                let value = self
-                    .extras
-                    .get(text(program, *key, self.locale)?)
-                    .copied()
-                    .unwrap_or(*fallback);
+            (Some(IntExtra), [Intent(id), key, Int(fallback)]) => {
+                let extras = self
+                    .intents
+                    .get(*id)
+                    .ok_or_else(|| invalid("invalid Intent identity"))?;
+                let value = if objects::is_null(*key) {
+                    *fallback
+                } else {
+                    extras
+                        .get(text(program, *key, self.locale)?)
+                        .copied()
+                        .unwrap_or(*fallback)
+                };
                 return Ok(Some(Int(value)));
+            }
+            (Some(HasExtra), [Intent(id), key]) => {
+                let extras = self
+                    .intents
+                    .get(*id)
+                    .ok_or_else(|| invalid("invalid Intent identity"))?;
+                let present = !objects::is_null(*key)
+                    && extras.contains_key(text(program, *key, self.locale)?);
+                return Ok(Some(Int(i32::from(present))));
+            }
+            (Some(IntExtra | HasExtra), [receiver, ..]) if objects::is_null(*receiver) => {
+                return Ok(Some(Exception(JavaException::NullPointer)))
             }
             (Some(Finish), [Activity]) if !constructor && self.constructed => {
                 self.finish_requested = true
@@ -1286,6 +1347,8 @@ impl Host {
             .transition(MAIN, event)
             .map_err(|_| invalid("invalid Activity foreground transition"))?;
         if let Some(body) = program.foreground.get(idx).and_then(Option::as_ref) {
+            self.family_lifecycle_started
+                .retain(|(phase, _)| *phase != idx as u8 + 1);
             self.super_foreground = false;
             self.method(program, body, Frame::Foreground(idx), &[Value::Activity], 0)?;
             if !self.super_foreground {
@@ -1294,6 +1357,38 @@ impl Host {
                 )));
             }
         }
+        Ok(())
+    }
+    fn deliver_top_intent(
+        &mut self,
+        p: &ManagedProgram,
+        extras: BTreeMap<String, i32>,
+    ) -> Result<()> {
+        if self.app.phase() != armr_android::Phase::Paused
+            || self.finish_requested
+            || self.intents.len() != 1
+        {
+            return Err(invalid(
+                "same-top Intent delivery requires one live paused Activity and one new Intent",
+            ));
+        }
+        let id = self.intents.len();
+        self.intents.push(extras);
+        self.super_new_intent = false;
+        self.family_lifecycle_started
+            .retain(|(phase, _)| *phase != 6);
+        if let Some(body) = &p.on_new_intent {
+            self.method(
+                p,
+                body,
+                Frame::NewIntent(id),
+                &[Value::Activity, Value::Intent(id)],
+                0,
+            )?;
+        }
+        // Unlike onResume/onPause, the AOSP callback does not require super.
+        // No implicit replacement of getIntent; the guest controls setIntent.
+        self.intent_redeliveries += 1;
         Ok(())
     }
     fn invoke_native_object(
@@ -1795,7 +1890,7 @@ impl Host {
                                     | Value::PackageInfo
                                     | Value::ApplicationInfo
                                     | Value::OwnVersionName
-                                    | Value::Intent
+                                    | Value::Intent(_)
                                     | Value::Activity
                                     | Value::Application
                                     | Value::Resources
@@ -2041,6 +2136,8 @@ impl Host {
                                 if family::frame_phase(frame) != Some(phase)
                                     || values.first() != Some(&Value::Activity)
                                     || (phase == 0 && values.get(1) != Some(&Value::NullBundle))
+                                    || (phase == 6
+                                        && !matches!(frame, Frame::NewIntent(id) if values.get(1) == Some(&Value::Intent(id))))
                                     || !self.family_lifecycle_started.insert((phase, method))
                                 {
                                     return Err(invalid("selected family lifecycle requires exact phase/receiver and once-only super call"));
@@ -2192,10 +2289,23 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
             ));
         }
     }
+    if let Some(body) = &p.on_new_intent {
+        if allow_jint_provider
+            || p.family_index(&body.owner).is_none()
+            || body.inputs != 2
+            || body.is_static
+            || body.private
+        {
+            return Err(invalid(
+                "inconsistent exact managed-only onNewIntent callback",
+            ));
+        }
+    }
     for body in [&p.constructor, &p.on_create]
         .into_iter()
         .chain(p.on_destroy.as_ref())
         .chain(p.on_click.as_ref())
+        .chain(p.on_new_intent.as_ref())
         .chain(p.foreground.iter().flatten())
         .chain(p.helpers.values().map(|(body, _)| body))
         .chain(p.object_methods.values().map(|m| &m.body))
@@ -2333,6 +2443,24 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     .refs
                     .get(id)
                     .ok_or_else(|| invalid("invalid DEX method reference"))?;
+                if allow_jint_provider
+                    && matches!(
+                        host_method(call_op, target, p),
+                        Some(HostMethod::SetIntent | HostMethod::HasExtra | HostMethod::NewIntent)
+                    )
+                {
+                    return Err(unsupported(
+                        "new Intent operations require the explicit managed-only route",
+                    ));
+                }
+                if target.name == "onNewIntent"
+                    && target.signature == "(Landroid/content/Intent;)V"
+                    && (allow_jint_provider
+                        || call_op != 0x6f
+                        || family::phase_of(p, body) != Some(6))
+                {
+                    return Err(invalid("onNewIntent super call outside exact callback"));
+                }
                 if in_initializer
                     && !(call_op == 0x70
                         && p.object_methods.get(&id).is_some_and(|m| m.constructor))
@@ -2486,6 +2614,7 @@ pub fn inspect_owned_identity_layout(path: &Path) -> Result<(String, String, usi
         p.class,
         2 + usize::from(p.on_destroy.is_some())
             + usize::from(p.on_click.is_some())
+            + usize::from(p.on_new_intent.is_some())
             + p.foreground.iter().flatten().count()
             + p.helpers.len()
             + p.family_lifecycles.len()
@@ -2522,6 +2651,7 @@ where
         |_| Ok(None),
         true,
         Some(Box::new(provider)),
+        None,
     )
 }
 pub fn run_program_with_taps(
@@ -2599,22 +2729,27 @@ fn run_program_input_mode<F>(
 where
     F: FnMut(&Surface) -> Result<Option<UserInput>>,
 {
-    run_program_input_mode_with_provider(program, launch, window, input, cache_helpers, None)
+    run_program_input_mode_with_provider(program, launch, window, input, cache_helpers, None, None)
 }
-fn run_program_input_mode_with_provider<F>(
+/// Explicit owned-app rehearsal of one FLAG_ACTIVITY_SINGLE_TOP-equivalent
+/// local relaunch to the same live top Activity. No external task resolver.
+pub fn run_program_with_single_top_relaunch(
     program: ManagedProgram,
     launch: &[(String, i32)],
-    window: bool,
-    mut input: F,
-    cache_helpers: bool,
-    jint_provider: Option<Box<dyn VerifiedStaticIntNativeProvider>>,
-) -> Result<ManagedRun>
-where
-    F: FnMut(&Surface) -> Result<Option<UserInput>>,
-{
-    if !program.app_objects.is_empty() || !program.object_methods.is_empty() {
-        validate_program_layouts(&program, jint_provider.is_some())?;
-    }
+    next: &[(String, i32)],
+) -> Result<ManagedRun> {
+    validate_program_without_jint_provider(&program)?;
+    run_program_input_mode_with_provider(
+        program,
+        launch,
+        false,
+        |_| Ok(None),
+        true,
+        None,
+        Some(next),
+    )
+}
+fn validated_extras(launch: &[(String, i32)]) -> Result<BTreeMap<String, i32>> {
     if launch.len() > 16 {
         return Err(invalid(
             "at most 16 local integer launch extras are supported",
@@ -2632,6 +2767,25 @@ where
             ));
         }
     }
+    Ok(extras)
+}
+fn run_program_input_mode_with_provider<F>(
+    program: ManagedProgram,
+    launch: &[(String, i32)],
+    window: bool,
+    mut input: F,
+    cache_helpers: bool,
+    jint_provider: Option<Box<dyn VerifiedStaticIntNativeProvider>>,
+    relaunch: Option<&[(String, i32)]>,
+) -> Result<ManagedRun>
+where
+    F: FnMut(&Surface) -> Result<Option<UserInput>>,
+{
+    if !program.app_objects.is_empty() || !program.object_methods.is_empty() {
+        validate_program_layouts(&program, jint_provider.is_some())?;
+    }
+    let extras = validated_extras(launch)?;
+    let mut next = relaunch.map(validated_extras).transpose()?;
     let locale = if program.resources.is_some()
         || program.used_calls.iter().any(|&i| {
             let r = &program.refs[i];
@@ -2659,7 +2813,10 @@ where
         steps: 0,
         logs: Vec::new(),
         log_bytes: 0,
-        extras,
+        intents: vec![extras],
+        current_intent: Some(0),
+        super_new_intent: false,
+        intent_redeliveries: 0,
         fields: vec![Value::Unset; program.instance_slots],
         static_values: vec![Value::Unset; program.static_slots.len()],
         static_states: BTreeMap::new(),
@@ -2697,6 +2854,18 @@ where
         h.lifecycle(&program, 0, Event::Start, "onStart")?;
         if !h.finish_requested {
             h.lifecycle(&program, 1, Event::Resume, "onResume")?;
+            if next.is_some() && !h.finish_requested {
+                h.lifecycle(&program, 2, Event::Pause, "onPause")?;
+                if !h.finish_requested {
+                    let extras = next
+                        .take()
+                        .ok_or_else(|| invalid("missing requested relaunch"))?;
+                    h.deliver_top_intent(&program, extras)?;
+                    if !h.finish_requested {
+                        h.lifecycle(&program, 1, Event::Resume, "onResume")?;
+                    }
+                }
+            }
             let mut count = 0;
             while !h.finish_requested {
                 let Some(surface) = h.views.snapshot(false) else {
@@ -2741,7 +2910,7 @@ where
                     )?;
                 }
             }
-            if h.finish_requested {
+            if h.finish_requested && h.app.phase() == armr_android::Phase::Resumed {
                 h.lifecycle(&program, 2, Event::Pause, "onPause")?;
             }
         }
@@ -2766,6 +2935,11 @@ where
             }
         }
     }
+    if next.is_some() {
+        return Err(invalid(
+            "explicit same-top relaunch was not delivered: Activity finished before delivery",
+        ));
+    }
     if !h.objects.all_ready() {
         return Err(invalid(
             "ordinary object launch ended with an incomplete or failed constructor",
@@ -2776,6 +2950,7 @@ where
         steps: h.steps,
         logs: h.logs,
         finished: h.finish_requested,
+        intent_redeliveries: h.intent_redeliveries,
         surface: h.views.snapshot(h.finish_requested),
     })
 }
@@ -2898,6 +3073,7 @@ mod transparent_base_tests {
             on_create,
             on_destroy: Some(on_destroy),
             on_click: None,
+            on_new_intent: None,
             foreground: foreground.map(Some),
             helpers: BTreeMap::new(),
             helper_access: BTreeMap::new(),
@@ -3187,7 +3363,10 @@ mod transparent_base_tests {
             steps: 0,
             logs: Vec::new(),
             log_bytes: 0,
-            extras: BTreeMap::new(),
+            intents: vec![BTreeMap::new()],
+            current_intent: Some(0),
+            super_new_intent: false,
+            intent_redeliveries: 0,
             fields: vec![],
             static_values: vec![Value::Unset; 2],
             static_states: BTreeMap::new(),

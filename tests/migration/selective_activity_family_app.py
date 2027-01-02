@@ -85,13 +85,13 @@ public final class EntryActivity extends Middle {
 def compile_parts(work,d8,variant="base"):
     work.mkdir()
     files=dict(JAVA_STUBS)
-    files["android/app/Activity.java"]="package android.app; public class Activity {public Activity(){} protected void onCreate(android.os.Bundle b){} protected void onStart(){} protected void onResume(){} protected void onPause(){} protected void onStop(){} protected void onDestroy(){} protected void onNewIntent(android.content.Intent i){} public void finish(){}}"
+    files["android/app/Activity.java"]="package android.app; public class Activity {public Activity(){} protected void onCreate(android.os.Bundle b){} protected void onStart(){} protected void onResume(){} protected void onPause(){} protected void onStop(){} protected void onDestroy(){} protected void onActivityResult(int r,int c,android.content.Intent i){} public void finish(){}}"
     files["android/content/Intent.java"]="package android.content;public class Intent {}"
     updated=variant=="update";seed=11 if updated else 7
     files["sample/armr/base/GrandBase.java"]=TOP_JAVA.replace("@SEED@",str(seed)).replace("@DEAD@"," ".join(f"public static int dormant{i}(int n){{return n+{i};}}" for i in range(52)))
     files["sample/armr/mid/Middle.java"]=MID_JAVA.replace("@MID_RESUME@","" if variant=="missing-super" else "super.onResume();")
     extra={"dead-load":"if(state!=null) deadLoad();","dead-native":"if(state!=null) deadNative();","dead-virtual-super":"if(state!=null) super.hiddenVirtual(1);","double-super":"super.onCreate(state);"}.get(variant,"")
-    files[f"{ROOT_OWNER}/EntryActivity.java"]=ROOT_JAVA.replace("@EXTRA@",extra).replace("@ADJUST@",str(10+seed)).replace("@LEAF@",str(seed+5)).replace("@MARKER@","updated selective family result" if updated else "exact selective family result").replace("@EXTERNAL@","@Override protected void onNewIntent(android.content.Intent i){super.onNewIntent(i);}" if variant=="unmodeled-callback" else "")
+    files[f"{ROOT_OWNER}/EntryActivity.java"]=ROOT_JAVA.replace("@EXTRA@",extra).replace("@ADJUST@",str(10+seed)).replace("@LEAF@",str(seed+5)).replace("@MARKER@","updated selective family result" if updated else "exact selective family result").replace("@EXTERNAL@","@Override protected void onActivityResult(int r,int c,android.content.Intent i){super.onActivityResult(r,c,i);}" if variant=="unmodeled-callback" else "")
     sources=[]
     for n,body in files.items():
         p=work/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(body,encoding="utf-8");sources.append(p)

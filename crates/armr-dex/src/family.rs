@@ -27,6 +27,12 @@ pub(super) fn phase_of(p: &ManagedProgram, body: &ManagedBody) -> Option<u8> {
     if p.on_destroy.as_ref().is_some_and(|b| std::ptr::eq(b, body)) {
         return Some(5);
     }
+    if p.on_new_intent
+        .as_ref()
+        .is_some_and(|b| std::ptr::eq(b, body))
+    {
+        return Some(6);
+    }
     if let Some(i) = p
         .foreground
         .iter()
@@ -44,6 +50,7 @@ pub(super) fn frame_phase(frame: Frame) -> Option<u8> {
         Frame::Create => Some(0),
         Frame::Foreground(i) if i < 4 => Some(i as u8 + 1),
         Frame::Destroy => Some(5),
+        Frame::NewIntent(_) => Some(6),
         _ => None,
     }
 }
@@ -217,7 +224,7 @@ pub(super) fn validate(p: &ManagedProgram, allow_native: bool) -> Result<()> {
         if activity_lifecycle_phase(&r.name, &r.signature) != Some(*phase)
             || r.class != body.owner
             || p.family_index(&body.owner).is_none_or(|i| i == 0)
-            || body.inputs != if *phase == 0 { 2 } else { 1 }
+            || body.inputs != if matches!(*phase, 0 | 6) { 2 } else { 1 }
             || body.is_static
             || body.private
             || p.helpers.contains_key(&id)

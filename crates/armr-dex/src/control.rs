@@ -223,10 +223,10 @@ fn branch_compare(op: u8, left: Value, right: Value) -> Result<bool> {
         )
     {
         false // separate identity domains, even when numeric IDs coincide
-    } else if (matches!(left, Value::Class(_)) && reference(right))
-        || (matches!(right, Value::Class(_)) && reference(left))
+    } else if (matches!(left, Value::Class(_) | Value::Intent(_)) && reference(right))
+        || (matches!(right, Value::Class(_) | Value::Intent(_)) && reference(left))
     {
-        // The modeled Class domain is distinct from ordinary object/view/etc.
+        // Class and delivered Intent identities have separate exact domains.
         left == right
     } else if matches!(
         (left, right),
@@ -406,7 +406,7 @@ fn object_value(value: Value) -> bool {
             | Value::OwnVersionName
             | Value::Activity
             | Value::Application
-            | Value::Intent
+            | Value::Intent(_)
             | Value::NullBundle
             | Value::View(_)
             | Value::PrimitiveArray(_)

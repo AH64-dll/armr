@@ -351,7 +351,7 @@ fn activity_reference_value(
         }
         Value::Application => matches!(name, "android/app/Application" | "android/content/Context"),
         Value::Resources => name == "android/content/res/Resources",
-        Value::Intent => name == "android/content/Intent",
+        Value::Intent(id) => name == "android/content/Intent" && id < host.intents.len(),
         // Known-but-unmodeled boot types have legitimate null storage;
         // never fabricate non-null service objects or assign an unrelated token.
         _ => false,

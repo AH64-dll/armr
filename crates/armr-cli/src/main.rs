@@ -67,9 +67,49 @@ fn parse_launch_extras(tail: &[std::ffi::OsString]) -> Result<Vec<(String, i32)>
     Ok(extras)
 }
 #[cfg(feature = "import-apk")]
+struct ManagedLaunchArgs {
+    initial: Vec<(String, i32)>,
+    next: Option<Vec<(String, i32)>>,
+}
+#[cfg(feature = "import-apk")]
+fn parse_managed_launch(tail: &[std::ffi::OsString]) -> Result<ManagedLaunchArgs> {
+    let mut initial = Vec::new();
+    let mut next = Vec::new();
+    let mut relaunch = false;
+    let mut at = 0;
+    while at < tail.len() {
+        match tail[at].to_str() {
+            Some("--relaunch-single-top") if !relaunch => { relaunch=true; at+=1; }
+            Some("--int-extra") if tail.len()-at>=3 => { initial.extend_from_slice(&tail[at..at+3]); at+=3; }
+            Some("--next-int-extra") if tail.len()-at>=3 => { next.push("--int-extra".into()); next.extend_from_slice(&tail[at+1..at+3]); at+=3; }
+            _ => return Err(ArmrError::new(ErrorKind::InvalidInput,"expected --int-extra KEY VALUE or explicit --relaunch-single-top [--next-int-extra KEY VALUE]")),
+        }
+    }
+    if !relaunch && !next.is_empty() {
+        return Err(ArmrError::new(
+            ErrorKind::InvalidInput,
+            "--next-int-extra requires --relaunch-single-top",
+        ));
+    }
+    Ok(ManagedLaunchArgs {
+        initial: parse_launch_extras(&initial)?,
+        next: if relaunch {
+            Some(parse_launch_extras(&next)?)
+        } else {
+            None
+        },
+    })
+}
+#[cfg(feature = "import-apk")]
 fn print_managed(observed: &armr_dex::ManagedRun) {
     for (tag, message) in &observed.logs {
         println!("android_log_info tag={tag:?} message={message:?}");
+    }
+    if observed.intent_redeliveries > 0 {
+        println!(
+            "ARMR_OWNED_TOP_INTENT_REUSE delivered={} scope=explicit_local_same_instance",
+            observed.intent_redeliveries
+        );
     }
     println!(
         "managed_class={:?} dex_instructions={} phase={} display={} backend=rust_bounded_pilot",
@@ -99,7 +139,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}\n\n{HELP}", games::HELP);
             #[cfg(feature = "import-apk")]
             println!(
-                "Offline compatibility triage (no launch): armr inspect-routes <local-apk> [--imports]\nOptional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>\nRead-only source DEX admission: armr inspect-dex-admission <local-apk>\nHeadless managed pilot: armr run-owned-dex --trusted-owned-apk <apk> [--int-extra KEY VALUE]"
+                "Offline compatibility triage (no launch): armr inspect-routes <local-apk> [--imports]\nOptional staging: armr stage-apk --authorized-local-apk <apk> <new-directory>\nOptional manifest inspection: armr manifest-apk <local-apk>\nRead-only source DEX admission: armr inspect-dex-admission <local-apk>\nHeadless managed pilot: armr run-owned-dex --trusted-owned-apk <apk> [--int-extra KEY VALUE] [--relaunch-single-top --next-int-extra KEY VALUE]"
             );
             #[cfg(feature = "native-activity-fixture")]
             println!("Owned stage classification (no guest execution): armr classify-owned-stage --trusted-private-stage <fresh-staged-dir>\nUnified exact owned headless selection: armr run-owned-stage --trusted-owned-fixture <fresh-staged-dir>");
@@ -124,8 +164,17 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("fixture-run"), _) => return native_fixture::run(args),
         #[cfg(feature = "import-apk")]
         (Some("run-owned-dex"), n) if n >= 3 && args[1] == "--trusted-owned-apk" => {
-            let extras = parse_launch_extras(&args[3..])?;
-            print_managed(&armr_dex::run_owned_with_extras(path(2)?, &extras)?);
+            let launch = parse_managed_launch(&args[3..])?;
+            let observed = if let Some(next) = launch.next.as_deref() {
+                armr_dex::run_program_with_single_top_relaunch(
+                    armr_package::owned_managed_activity(path(2)?)?,
+                    &launch.initial,
+                    next,
+                )?
+            } else {
+                armr_dex::run_owned_with_extras(path(2)?, &launch.initial)?
+            };
+            print_managed(&observed);
         }
         #[cfg(feature = "import-apk")]
         (Some("stage-apk"), 4) if args[1] == "--authorized-local-apk" => {

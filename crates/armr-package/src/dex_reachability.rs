@@ -21,6 +21,7 @@ fn root_seed(m: &DexMethod) -> bool {
             m.name.as_str(),
             "onCreate"
                 | "onDestroy"
+                | "onNewIntent"
                 | "onStart"
                 | "onResume"
                 | "onPause"
@@ -36,6 +37,7 @@ fn root_seed(m: &DexMethod) -> bool {
                 | "getResources"
                 | "getString"
                 | "getIntent"
+                | "setIntent"
                 | "isFinishing"
                 | "isDestroyed"
                 | "finish"
@@ -62,6 +64,7 @@ pub(super) fn modeled_virtual_collision(m: &DexMethod) -> bool {
             | ("getResources", "()Landroid/content/res/Resources;")
             | ("getString", "(I)Ljava/lang/String;")
             | ("getIntent", "()Landroid/content/Intent;")
+            | ("setIntent", "(Landroid/content/Intent;)V")
             | ("isFinishing" | "isDestroyed", "()Z")
             | ("finish", "()V")
     )

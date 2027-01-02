@@ -400,6 +400,8 @@ pub struct ManagedProgram {
     pub on_create: ManagedBody,
     pub on_destroy: Option<ManagedBody>,
     pub on_click: Option<ManagedBody>,
+    /// Exact managed-only callback for explicitly requested same-top-instance delivery.
+    pub on_new_intent: Option<ManagedBody>,
     // In exact lifecycle order: start, resume, pause, stop. The Activity
     // launch only executes callbacks on the phases it actually enters.
     pub foreground: [Option<ManagedBody>; 4],
@@ -1512,6 +1514,16 @@ fn managed_program_from_index(
     } else {
         None
     };
+    let mut new_intent = None;
+    for m in class.methods.iter().filter(|m| m.name == "onNewIntent") {
+        if !(lazy && allow_interfaces)
+            || activity_lifecycle_phase(&m.name, &m.descriptor) != Some(6)
+            || !family_methods::lifecycle_declaration(m)
+            || new_intent.replace(m).is_some()
+        {
+            return Err(unsupported("unsupported Activity task/component lifecycle callback: onNewIntent requires exact managed-only declaration"));
+        }
+    }
     let destroy = callback("onDestroy")?;
     let lifecycle = [
         callback("onStart")?,
@@ -1650,6 +1662,7 @@ fn managed_program_from_index(
         lifecycle[2].map(|m| (class, m)),
         lifecycle[3].map(|m| (class, m)),
         destroy.map(|m| (class, m)),
+        new_intent.map(|m| (class, m)),
     ];
     if let Some(index) = &source_family {
         for (phase, entry) in family_entries.iter_mut().enumerate() {
@@ -2335,7 +2348,10 @@ fn managed_program_from_index(
                     })?;
                 family_lifecycles.insert(
                     id,
-                    (phase, take_body(owner, m, if phase == 0 { 2 } else { 1 })?),
+                    (
+                        phase,
+                        take_body(owner, m, if matches!(phase, 0 | 6) { 2 } else { 1 })?,
+                    ),
                 );
                 continue;
             }
@@ -2547,6 +2563,9 @@ fn managed_program_from_index(
             .map(|(c, m)| take_body(&c.name, m, 1))
             .transpose()?,
         on_click: click.map(|m| take_body(name, m, 2)).transpose()?,
+        on_new_intent: family_entries[6]
+            .map(|(c, m)| take_body(&c.name, m, 2))
+            .transpose()?,
         foreground: {
             let mut out = [None, None, None, None];
             for (i, method) in family_entries[1..5].iter().copied().enumerate() {

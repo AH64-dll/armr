@@ -29,6 +29,7 @@ pub fn activity_lifecycle_phase(name: &str, desc: &str) -> Option<u8> {
         ("onPause", "()V") => Some(3),
         ("onStop", "()V") => Some(4),
         ("onDestroy", "()V") => Some(5),
+        ("onNewIntent", "(Landroid/content/Intent;)V") => Some(6),
         _ => None,
     }
 }
@@ -40,6 +41,7 @@ pub(super) fn phase_name(phase: u8) -> (&'static str, &'static str) {
         3 => ("onPause", "()V"),
         4 => ("onStop", "()V"),
         5 => ("onDestroy", "()V"),
+        6 => ("onNewIntent", "(Landroid/content/Intent;)V"),
         _ => unreachable!("bounded lifecycle phase"),
     }
 }
@@ -53,27 +55,27 @@ pub(super) fn lifecycle_declaration(m: &DexMethod) -> bool {
 pub(super) fn unmodeled_lifecycle(m: &DexMethod) -> bool {
     // A host task/component callback is not a dead helper. Its unsupported
     // dispatch semantics cannot be silently skipped by selective admission.
-    matches!(
-        m.name.as_str(),
-        "onNewIntent"
-            | "onActivityResult"
-            | "onRequestPermissionsResult"
-            | "onConfigurationChanged"
-            | "onWindowFocusChanged"
-            | "onRestart"
-            | "onSaveInstanceState"
-            | "onRestoreInstanceState"
-            | "onBackPressed"
-            | "onUserLeaveHint"
-            | "onLowMemory"
-            | "onTrimMemory"
-            | "onPostCreate"
-            | "onPostResume"
-            | "onAttachedToWindow"
-            | "onDetachedFromWindow"
-            | "onMultiWindowModeChanged"
-            | "onPictureInPictureModeChanged"
-    )
+    (m.name == "onNewIntent" && activity_lifecycle_phase(&m.name, &m.descriptor) != Some(6))
+        || matches!(
+            m.name.as_str(),
+            "onActivityResult"
+                | "onRequestPermissionsResult"
+                | "onConfigurationChanged"
+                | "onWindowFocusChanged"
+                | "onRestart"
+                | "onSaveInstanceState"
+                | "onRestoreInstanceState"
+                | "onBackPressed"
+                | "onUserLeaveHint"
+                | "onLowMemory"
+                | "onTrimMemory"
+                | "onPostCreate"
+                | "onPostResume"
+                | "onAttachedToWindow"
+                | "onDetachedFromWindow"
+                | "onMultiWindowModeChanged"
+                | "onPictureInPictureModeChanged"
+        )
 }
 pub(super) fn family_static_helper(m: &DexMethod) -> bool {
     m.is_static()
