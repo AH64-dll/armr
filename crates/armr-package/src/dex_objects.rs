@@ -100,31 +100,84 @@ pub struct ManagedOrdinaryVirtual {
 }
 
 fn ordinary_platform_method_collision(m: &DexMethod) -> bool {
-    matches!(
-        (m.name.as_str(), m.descriptor.as_str()),
-        ("hashCode", "()I")
-            | ("wait", "()V" | "(J)V" | "(JI)V")
-            | ("notify" | "notifyAll" | "finalize", "()V")
-            | ("getClass", "()Ljava/lang/Class;")
-            | ("equals", "(Ljava/lang/Object;)Z")
-            | ("toString", "()Ljava/lang/String;")
-            | ("clone", "()Ljava/lang/Object;")
-    )
+    // A reference-returning clone override can have a covariant descriptor
+    // (with a bridge in normal compiler output); this runtime does not model
+    // Object.clone or its covariant entry points.
+    (m.name == "clone" && m.descriptor.starts_with("()L"))
+        || matches!(
+            (m.name.as_str(), m.descriptor.as_str()),
+            ("hashCode", "()I")
+                | ("wait", "()V" | "(J)V" | "(JI)V")
+                | ("notify" | "notifyAll" | "finalize", "()V")
+                | ("getClass", "()Ljava/lang/Class;")
+                | ("equals", "(Ljava/lang/Object;)Z")
+                | ("toString", "()Ljava/lang/String;")
+                | ("clone", "()Ljava/lang/Object;")
+        )
 }
-fn ordinary_public_virtual(m: &DexMethod) -> bool {
+// A source declaration is only a candidate. The selected executable body's
+// signature is later resolved against exact admitted object identities; this
+// check never activates a class merely because its descriptor is mentioned.
+fn ordinary_virtual_source_type(meta: &DexMetadata, descriptor: &str) -> bool {
+    if matches!(descriptor, "I" | "V" | "Ljava/lang/String;") {
+        return true;
+    }
+    let Some(owner) = class_name(descriptor) else {
+        return false;
+    };
+    if ["java/", "javax/", "android/", "dalvik/"]
+        .iter()
+        .any(|p| owner.starts_with(p))
+    {
+        return false;
+    }
+    let Some(c) = meta.class(owner) else {
+        return false;
+    };
+    if c.is_interface() {
+        return false;
+    }
+    if c.access & 0x400 != 0 {
+        return c.access & !(0x1 | 0x400 | 0x1000) == 0
+            && c.superclass.as_deref() == Some("java/lang/Object")
+            && c.interfaces.is_empty();
+    }
+    c.access & 0x10 != 0
+        && c.access & !(0x1 | 0x10 | 0x1000) == 0
+        && (c.superclass.as_deref() == Some("java/lang/Object")
+            || (c.interfaces.is_empty()
+                && object_parent(c, meta).is_some_and(|p| {
+                    p.access & 0x400 != 0
+                        && p.access & !(0x1 | 0x400 | 0x1000) == 0
+                        && p.superclass.as_deref() == Some("java/lang/Object")
+                        && p.interfaces.is_empty()
+                        && in_same_package(&c.name, &p.name)
+                })))
+}
+fn ordinary_public_virtual(meta: &DexMetadata, m: &DexMethod) -> bool {
     !m.name.starts_with('<')
         && !ordinary_platform_method_collision(m)
         && m.access & 1 != 0
         && m.access & !(1 | 0x10 | 0x1000) == 0
         && m.code_offset != 0
-        && method_word_shape(&m.descriptor, 4, false)
+        && method_descriptor(&m.descriptor, 4).is_some_and(|(params, result)| {
+            params
+                .into_iter()
+                .chain(std::iter::once(result))
+                .all(|d| ordinary_virtual_source_type(meta, d))
+        })
 }
 
 /// A bounded ordinary inherited layout: an abstract same-package direct-
-/// Object base with constructors, bounded public concrete int/void virtual
+/// Object base with constructors, bounded public concrete typed scalar virtual
 /// methods and primitive instance fields. It is never allocatable or an
 /// admitted array component.
-pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool) -> Result<()> {
+pub(super) fn validate_object_base(
+    root: &str,
+    c: &DexClass,
+    meta: &DexMetadata,
+    allow_family: bool,
+) -> Result<()> {
     if c.name == root
         || (!allow_family && !in_same_package(root, &c.name))
         || ["java/", "javax/", "android/", "dalvik/"]
@@ -140,7 +193,7 @@ pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool)
             if m.name == "<init>" {
                 m.is_static() || m.code_offset == 0
             } else {
-                !ordinary_public_virtual(m)
+                !ordinary_public_virtual(meta, m)
             }
         })
         || c.fields.len() > 32
@@ -206,14 +259,14 @@ pub(super) fn ordinary_virtual_declaration<'a>(
         }
         return Ok(None);
     };
-    if !ordinary_public_virtual(base_method) {
+    if !ordinary_public_virtual(meta, base_method) {
         return Err(unsupported(
-            "ordinary inherited virtual requires public concrete exact int/void declaration",
+            "ordinary inherited virtual requires public concrete exact typed scalar declaration",
         ));
     }
     let (declaring, declaration) = if symbolic.name != base.name {
         if let Some(own) = exact(symbolic) {
-            if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+            if base_method.access & 0x10 != 0 || !ordinary_public_virtual(meta, own) {
                 return Err(unsupported(
                     "ordinary inherited virtual has illegal final or inexact override",
                 ));
@@ -249,7 +302,7 @@ pub(super) fn ordinary_virtual_target<'a>(
         .iter()
         .find(|m| m.name == r.name && m.descriptor == r.signature)
     {
-        if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+        if base_method.access & 0x10 != 0 || !ordinary_public_virtual(meta, own) {
             return Err(unsupported(
                 "ordinary inherited virtual has illegal final or inexact override",
             ));
@@ -278,14 +331,18 @@ pub(super) fn validate_object_class(
         if !in_same_package(&c.name, &parent.name) || !c.interfaces.is_empty() {
             return Err(unsupported("ordinary inherited leaf requires managed-only exact same-package abstract base without interfaces"));
         }
-        validate_object_base(root, parent, allow_family)?;
-        for base_method in parent.methods.iter().filter(|m| ordinary_public_virtual(m)) {
+        validate_object_base(root, parent, meta, allow_family)?;
+        for base_method in parent
+            .methods
+            .iter()
+            .filter(|m| ordinary_public_virtual(meta, m))
+        {
             if let Some(own) = c
                 .methods
                 .iter()
                 .find(|m| m.name == base_method.name && m.descriptor == base_method.descriptor)
             {
-                if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+                if base_method.access & 0x10 != 0 || !ordinary_public_virtual(meta, own) {
                     return Err(unsupported(
                         "ordinary inherited virtual has illegal final or inexact override",
                     ));
@@ -366,7 +423,7 @@ pub(super) fn object_class(
                 "ordinary inherited base requires managed-only route",
             ));
         }
-        validate_object_base(root, c, allow_family)?;
+        validate_object_base(root, c, meta, allow_family)?;
         None
     } else {
         validate_object_class(root, c, meta, allow_interfaces, allow_family)?;

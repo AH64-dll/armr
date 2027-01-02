@@ -2588,9 +2588,10 @@ fn managed_program_from_index(
             .iter()
             .position(|c| c.owner == declaring.name)
             .ok_or_else(|| unsupported("ordinary virtual declaring class is not admitted"))?;
-        let signature = objects::managed_call_signature(&r.signature, &app_objects, 4, false)
-            .filter(ManagedCallSignature::is_primitive)
-            .ok_or_else(|| unsupported("ordinary virtual requires bounded int/void signature"))?;
+        let signature = objects::managed_call_signature(&r.signature, &app_objects, 4, true)
+            .ok_or_else(|| {
+                unsupported("ordinary virtual requires bounded exact admitted scalar signature")
+            })?;
         let mut targets = BTreeMap::new();
         for (class, owner) in object_owners.iter().enumerate() {
             let leaf = meta

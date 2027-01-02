@@ -1169,9 +1169,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
             || m.constructor != (r.name == "<init>")
             || (c.access & 0x400 != 0 && !m.constructor
-                && (m.access & 1 == 0 || m.access & !(1 | 0x10 | 0x1000) != 0
-                    || m.params.iter().any(|t| *t != T::Int)
-                    || !matches!(m.result,T::Void | T::Int)))
+                && (m.access & 1 == 0 || m.access & !(1 | 0x10 | 0x1000) != 0))
             || m.constructor && (m.result != T::Void || m.params.iter().any(|t| *t != T::Int))
             || p.helpers.contains_key(&id)
             || p.native_jint.contains(&id)
@@ -1332,13 +1330,17 @@ fn validate_ordinary_virtuals(p: &ManagedProgram, allow_jint: bool) -> Result<()
             .get(call.declaring)
             .ok_or_else(|| invalid("missing ordinary virtual declaring class"))?;
         let expected_signature =
-            armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, false)
-                .filter(armr_package::ManagedCallSignature::is_primitive)
-                .ok_or_else(|| invalid("ordinary virtual signature must be bounded int/void"))?;
+            armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, true)
+                .ok_or_else(|| {
+                    invalid(
+                        "ordinary virtual signature must be bounded exact admitted scalar types",
+                    )
+                })?;
         let symbolic_base = symbolic.access & 0x400 != 0;
         if symbolic.owner != r.class
             || r.name.starts_with('<')
             || r.name == "finalize"
+            || (r.name == "clone" && r.signature.starts_with("()L"))
             || expected_signature != call.signature
             || call.access & 1 == 0
             || call.access & !(1 | 0x10 | 0x1000) != 0
