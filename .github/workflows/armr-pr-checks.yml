@@ -227,9 +227,19 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf -- "$tmp"' EXIT
           tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
-          d8=$(find "${ANDROID_HOME:?}/build-tools" -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
           test -n "$d8" && test -f "$d8"
           python3 tests/migration/context_catalog_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+      - name: Exercise packaged managed Activity hierarchy, interfaces and object identities
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
           python3 tests/migration/inherited_activity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/selective_activity_family_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/activity_constructor_objects_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -240,6 +250,16 @@ jobs:
           python3 tests/migration/interface_dispatch_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/interface_reference_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/object_identity_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+      - name: Exercise packaged managed-native ownership, JNI, arrays and ELF loading
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
           python3 tests/migration/owned_instance_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_shared_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/owned_static_graph_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
@@ -251,7 +271,17 @@ jobs:
           python3 tests/migration/managed_mixed_multidex_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_primitive_jni_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
           python3 tests/migration/managed_primitive_multi_owner_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
-          framework=$(find "${ANDROID_HOME:?}/platforms" -type f -path '*/android.jar' | sort -V | tail -1)
+      - name: Exercise packaged Android SDK metadata and exact arithmetic
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
+          framework=$(find "${ANDROID_HOME:?}/platforms" -maxdepth 2 -type f -path '*/android.jar' | sort -V | tail -1)
           test -n "$framework" && test -f "$framework"
           python3 tests/migration/managed_sdk_info_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
           python3 tests/migration/managed_long_arithmetic_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8" --android-framework "$framework"
