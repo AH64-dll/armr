@@ -8,6 +8,8 @@ pub enum ManagedObjectType {
     Int,
     String,
     Ref(usize),
+    /// Exact one-dimensional array of an admitted final ordinary component.
+    ArrayRef(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,7 +105,7 @@ fn ordinary_platform_method_collision(m: &DexMethod) -> bool {
     // A reference-returning clone override can have a covariant descriptor
     // (with a bridge in normal compiler output); this runtime does not model
     // Object.clone or its covariant entry points.
-    (m.name == "clone" && m.descriptor.starts_with("()L"))
+    (m.name == "clone" && (m.descriptor.starts_with("()L") || m.descriptor.starts_with("()[")))
         || matches!(
             (m.name.as_str(), m.descriptor.as_str()),
             ("hashCode", "()I")
@@ -160,11 +162,17 @@ fn ordinary_public_virtual(meta: &DexMetadata, m: &DexMethod) -> bool {
         && m.access & 1 != 0
         && m.access & !(1 | 0x10 | 0x1000) == 0
         && m.code_offset != 0
-        && method_descriptor(&m.descriptor, 4).is_some_and(|(params, result)| {
-            params
-                .into_iter()
-                .chain(std::iter::once(result))
-                .all(|d| ordinary_virtual_source_type(meta, d))
+        && method_descriptor(&m.descriptor, 4, true).is_some_and(|(params, result)| {
+            params.into_iter().chain(std::iter::once(result)).all(|d| {
+                if let Some(component) = d.strip_prefix('[') {
+                    class_name(component).is_some_and(|owner| {
+                        ordinary_virtual_source_type(meta, component)
+                            && meta.class(owner).is_some_and(|c| c.access & 0x10 != 0)
+                    })
+                } else {
+                    ordinary_virtual_source_type(meta, d)
+                }
+            })
         })
 }
 
@@ -199,7 +207,7 @@ fn ordinary_base_reference_field(
 }
 
 /// A bounded ordinary inherited layout: an abstract same-package direct-
-/// Object base with constructors, bounded public concrete typed scalar virtual
+/// Object base with constructors, bounded public concrete typed ordinary virtual
 /// methods and primitive, exact scalar reference or exact concrete-component
 /// reference array instance fields. It is never allocatable or an admitted
 /// array component.
@@ -293,7 +301,7 @@ pub(super) fn ordinary_virtual_declaration<'a>(
     };
     if !ordinary_public_virtual(meta, base_method) {
         return Err(unsupported(
-            "ordinary inherited virtual requires public concrete exact typed scalar declaration",
+            "ordinary inherited virtual requires public concrete exact typed ordinary declaration",
         ));
     }
     let (declaring, declaration) = if symbolic.name != base.name {
@@ -619,13 +627,19 @@ impl ManagedCallSignature {
 
 // Parse a descriptor word without conflating a UTF-8 byte count with the
 // number of DEX registers. Class identities come from the checked type table.
-fn take_descriptor<'a>(s: &mut &'a str, allow_void: bool) -> Option<&'a str> {
-    let n = match s.as_bytes().first()? {
+fn take_descriptor<'a>(s: &mut &'a str, allow_void: bool, arrays: bool) -> Option<&'a str> {
+    let original = *s;
+    let (word, array) = if arrays && original.starts_with("[L") {
+        (&original[1..], 1)
+    } else {
+        (original, 0)
+    };
+    let n = match word.as_bytes().first()? {
         b'I' => 1,
         b'V' if allow_void => 1,
         b'L' => {
-            let end = s.find(';')?;
-            let owner = &s[1..end];
+            let end = word.find(';')?;
+            let owner = &word[1..end];
             if owner.is_empty()
                 || owner.split('/').any(|p| {
                     p.is_empty()
@@ -639,25 +653,25 @@ fn take_descriptor<'a>(s: &mut &'a str, allow_void: bool) -> Option<&'a str> {
         }
         _ => return None,
     };
-    let (taken, rest) = s.split_at(n);
+    let (taken, rest) = original.split_at(n + array);
     *s = rest;
     Some(taken)
 }
-fn method_descriptor(desc: &str, limit: usize) -> Option<(Vec<&str>, &str)> {
+fn method_descriptor(desc: &str, limit: usize, arrays: bool) -> Option<(Vec<&str>, &str)> {
     let (mut params, mut result) = desc.strip_prefix('(')?.split_once(')')?;
     let mut args = Vec::new();
     while !params.is_empty() {
         if args.len() >= limit {
             return None;
         }
-        args.push(take_descriptor(&mut params, false)?);
+        args.push(take_descriptor(&mut params, false, arrays)?);
     }
-    let ret = take_descriptor(&mut result, true)?;
+    let ret = take_descriptor(&mut result, true, arrays)?;
     result.is_empty().then_some((args, ret))
 }
 /// Shape information only, never evidence of a resolvable or live receiver.
 pub(super) fn method_word_shape(desc: &str, limit: usize, refs: bool) -> bool {
-    method_descriptor(desc, limit).is_some_and(|(args, ret)| {
+    method_descriptor(desc, limit, false).is_some_and(|(args, ret)| {
         refs || (args.iter().all(|t| *t == "I") && matches!(ret, "I" | "V"))
     })
 }
@@ -670,11 +684,36 @@ pub fn managed_call_signature(
     limit: usize,
     allow_string: bool,
 ) -> Option<ManagedCallSignature> {
-    let (args, ret) = method_descriptor(desc, limit)?;
+    resolve_call_signature(desc, classes, limit, allow_string, false)
+}
+
+/// Ordinary managed-only call ABI. Keep the legacy helper, interface, native
+/// and constructor pathways on their original signature rules.
+pub fn ordinary_call_signature(
+    desc: &str,
+    classes: &[ManagedObjectClass],
+    limit: usize,
+    managed_only: bool,
+) -> Option<ManagedCallSignature> {
+    resolve_call_signature(desc, classes, limit, managed_only, managed_only)
+}
+
+fn resolve_call_signature(
+    desc: &str,
+    classes: &[ManagedObjectClass],
+    limit: usize,
+    allow_string: bool,
+    arrays: bool,
+) -> Option<ManagedCallSignature> {
+    let (args, ret) = method_descriptor(desc, limit, arrays)?;
     let resolve = |d: &str| match d {
         "I" => Some(ManagedObjectType::Int),
         "V" => Some(ManagedObjectType::Void),
         "Ljava/lang/String;" => allow_string.then_some(ManagedObjectType::String),
+        _ if arrays && d.starts_with("[L") => classes
+            .iter()
+            .position(|c| c.access & 0x10 != 0 && class_name(&d[1..]) == Some(c.owner.as_str()))
+            .map(ManagedObjectType::ArrayRef),
         _ => classes
             .iter()
             .position(|c| {
@@ -694,7 +733,16 @@ pub(super) fn object_signature(
     classes: &[ManagedObjectClass],
     allow_string: bool,
 ) -> Result<ManagedCallSignature> {
-    managed_call_signature(&m.descriptor,classes,4,allow_string).ok_or_else(||unsupported("ordinary object method requires a bounded exact int, admitted app reference or managed String signature"))
+    if m.name == "clone" && m.descriptor.starts_with("()[") {
+        return Err(unsupported(
+            "ordinary exact array method cannot model a platform clone override",
+        ));
+    }
+    (if m.name == "<init>" {
+        managed_call_signature(&m.descriptor, classes, 4, allow_string)
+    } else {
+        ordinary_call_signature(&m.descriptor, classes, 4, allow_string)
+    }).ok_or_else(||unsupported("ordinary object method requires a bounded exact int, admitted app reference, exact ordinary array or managed String signature"))
 }
 
 /// Exact initialization edge selected in the verified constructor body.
@@ -975,6 +1023,14 @@ pub(super) fn object_method(
         ));
     }
     let ManagedCallSignature { params, result } = object_signature(m, classes, allow_string)?;
+    if params.iter().chain(std::iter::once(&result)).any(|t| {
+        matches!(t, ManagedObjectType::ArrayRef(i) if classes[*i].access & 1 == 0
+            && !in_same_package(&classes[class].owner, &classes[*i].owner))
+    }) {
+        return Err(unsupported(
+            "ordinary method exact array component is inaccessible to declaring class",
+        ));
+    }
     if body.inputs != 1 + params.len() || body.owner != classes[class].owner {
         return Err(unsupported(
             "ordinary object method frame does not match exact declaration",
@@ -1071,5 +1127,52 @@ mod call_signature_tests {
         assert!(managed_call_signature("(II)I", &classes, 2, false)
             .unwrap()
             .is_primitive());
+    }
+    #[test]
+    fn exact_ordinary_array_call_abi_is_separate() {
+        let classes = [
+            ManagedObjectClass {
+                owner: "test/Node".into(),
+                parent: Some(1),
+                access: 0x11,
+                interfaces: vec![],
+                instance_fields: vec![],
+            },
+            ManagedObjectClass {
+                owner: "test/Base".into(),
+                parent: None,
+                access: 0x401,
+                interfaces: vec![],
+                instance_fields: vec![],
+            },
+        ];
+        let desc = "([Ltest/Node;I)[Ltest/Node;";
+        let sig = ordinary_call_signature(desc, &classes, 2, true).unwrap();
+        assert_eq!(
+            sig.params,
+            vec![ManagedObjectType::ArrayRef(0), ManagedObjectType::Int]
+        );
+        assert_eq!(sig.result, ManagedObjectType::ArrayRef(0));
+        assert!(!sig.is_primitive());
+        assert!(ordinary_call_signature(desc, &classes, 1, true).is_none());
+        assert!(ordinary_call_signature(desc, &classes, 2, false).is_none());
+        assert!(managed_call_signature(desc, &classes, 2, true).is_none());
+        for malformed in [
+            "([Ltest/Base;)V",
+            "([Ltest/Missing;)V",
+            "([Ljava/lang/String;)V",
+            "([I)V",
+            "([[Ltest/Node;)V",
+            "([V)V",
+            "([Ltest/Node)V",
+            "()[Ltest/Node;;",
+            "([Ltest/Node;V)V",
+            "([Ltest//Node;)V",
+        ] {
+            assert!(
+                ordinary_call_signature(malformed, &classes, 4, true).is_none(),
+                "{malformed}"
+            );
+        }
     }
 }

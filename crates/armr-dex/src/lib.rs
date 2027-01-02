@@ -1474,7 +1474,9 @@ impl Host {
         match ty {
             ManagedObjectType::Void => Frame::StaticVoid,
             ManagedObjectType::Int => Frame::StaticInt,
-            ty @ (ManagedObjectType::String | ManagedObjectType::Ref(_)) => Frame::Reference(ty),
+            ty @ (ManagedObjectType::String
+            | ManagedObjectType::Ref(_)
+            | ManagedObjectType::ArrayRef(_)) => Frame::Reference(ty),
         }
     }
     fn invoke_exact_helper(
@@ -2524,7 +2526,11 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 });
                 if !matches!(
                     result,
-                    Some(ManagedObjectType::String | ManagedObjectType::Ref(_))
+                    Some(
+                        ManagedObjectType::String
+                            | ManagedObjectType::Ref(_)
+                            | ManagedObjectType::ArrayRef(_)
+                    )
                 ) {
                     return Err(invalid("return-object requires an exact typed app method"));
                 }

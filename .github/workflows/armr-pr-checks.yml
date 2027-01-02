@@ -350,6 +350,17 @@ jobs:
           d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
           test -n "$d8" && test -f "$d8"
           python3 tests/migration/ordinary_base_array_fields_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
+      - name: Exercise packaged ordinary exact reference array method calls
+        if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/armr-linux-runtime.tar.gz" -C "$tmp"
+          d8=$(find "${ANDROID_HOME:?}/build-tools" -maxdepth 3 -type f -path '*/lib/d8.jar' | sort -V | tail -1)
+          test -n "$d8" && test -f "$d8"
+          python3 tests/migration/ordinary_array_calls_app.py "$tmp/armr-linux-runtime/armr" --d8-classpath "$d8"
       - name: Exercise packaged managed-native ownership, JNI, arrays and ELF loading
         if: "!cancelled() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231' && steps.package.outcome == 'success'"
         timeout-minutes: 5
@@ -773,6 +784,21 @@ jobs:
             Select-Object -First 1
           if (-not $d8) { throw 'Installed Android build-tools D8 is required' }
           python tests/migration/ordinary_base_array_fields_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise packaged ordinary exact reference array method calls on Windows
+        if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'
+        timeout-minutes: 7
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'armr-windows-verified/armr-windows-runtime'
+          $env:Path = "$(Join-Path $env:JAVA_HOME 'bin');$env:Path"
+          if (-not (Test-Path (Join-Path $env:JAVA_HOME 'bin/javac.exe'))) { throw 'Verified JDK is required before D8' }
+          $d8 = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') -Filter 'd8.jar' -File -Recurse |
+            Where-Object { $_.Directory.Name -eq 'lib' } |
+            Sort-Object { [version]($_.Directory.Parent.Name -replace '-.*$','') } -Descending |
+            Select-Object -First 1
+          if (-not $d8) { throw 'Installed Android build-tools D8 is required' }
+          python tests/migration/ordinary_array_calls_app.py (Join-Path $bundle 'armr.exe') --d8-classpath $d8.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise the source-built unsigned Lantern Harbor update and relaunch on the packaged Windows host
         if: success() && github.ref == 'refs/heads/astra-rust-ei-ci-20261231'

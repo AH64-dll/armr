@@ -397,7 +397,12 @@ impl Heap {
                 }
                 Ok(value)
             }
-            (T::Ref(_), v) if is_null(v) => Ok(Value::ObjectNull),
+            (T::ArrayRef(component), Value::ObjectArray(id))
+                if self.array(id)?.component == component =>
+            {
+                Ok(value)
+            }
+            (T::Ref(_) | T::ArrayRef(_), v) if is_null(v) => Ok(Value::ObjectNull),
             _ => Err(invalid(
                 "ordinary object argument or result has wrong exact declared type",
             )),
@@ -1001,7 +1006,10 @@ fn type_descriptor(p: &ManagedProgram, ty: T, target: &mut String) -> Result<()>
         T::Void => target.push('V'),
         T::Int => target.push('I'),
         T::String => target.push_str("Ljava/lang/String;"),
-        T::Ref(class) => {
+        T::Ref(class) | T::ArrayRef(class) => {
+            if matches!(ty, T::ArrayRef(_)) {
+                target.push('[');
+            }
             let c = p
                 .app_objects
                 .get(class)
@@ -1166,11 +1174,27 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || m.body.inputs != 1 + m.params.len()
             || m.params.len() > 4
             || m.params.contains(&T::Void)
-            || m.params.iter().chain(std::iter::once(&m.result)).any(|t|
-                matches!(t,T::Ref(i) if p.app_objects.get(*i).is_none_or(|c| allow_jint && c.access & 0x10 == 0)))
+            || m.params
+                .iter()
+                .chain(std::iter::once(&m.result))
+                .any(|t| match t {
+                    T::Ref(i) => p
+                        .app_objects
+                        .get(*i)
+                        .is_none_or(|c| allow_jint && c.access & 0x10 == 0),
+                    T::ArrayRef(i) => {
+                        allow_jint
+                            || p.app_objects.get(*i).is_none_or(|target| {
+                                target.access & 0x10 == 0 || !class_accessible(&c.owner, target)
+                            })
+                    }
+                    _ => false,
+                })
             || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
+            || (r.name == "clone" && r.signature.starts_with("()["))
             || m.constructor != (r.name == "<init>")
-            || (c.access & 0x400 != 0 && !m.constructor
+            || (c.access & 0x400 != 0
+                && !m.constructor
                 && (m.access & 1 == 0 || m.access & !(1 | 0x10 | 0x1000) != 0))
             || m.constructor && (m.result != T::Void || m.params.iter().any(|t| *t != T::Int))
             || p.helpers.contains_key(&id)
@@ -1333,17 +1357,18 @@ fn validate_ordinary_virtuals(p: &ManagedProgram, allow_jint: bool) -> Result<()
             .get(call.declaring)
             .ok_or_else(|| invalid("missing ordinary virtual declaring class"))?;
         let expected_signature =
-            armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, true)
+            armr_package::ordinary_call_signature(&r.signature, &p.app_objects, 4, true)
                 .ok_or_else(|| {
                     invalid(
-                        "ordinary virtual signature must be bounded exact admitted scalar types",
+                        "ordinary virtual signature must be bounded exact admitted ordinary types",
                     )
                 })?;
         let symbolic_base = symbolic.access & 0x400 != 0;
         if symbolic.owner != r.class
             || r.name.starts_with('<')
             || r.name == "finalize"
-            || (r.name == "clone" && r.signature.starts_with("()L"))
+            || (r.name == "clone"
+                && (r.signature.starts_with("()L") || r.signature.starts_with("()[")))
             || expected_signature != call.signature
             || call.access & 1 == 0
             || call.access & !(1 | 0x10 | 0x1000) != 0
@@ -1438,14 +1463,15 @@ fn validate_ordinary_supers(p: &ManagedProgram, allow_jint: bool) -> Result<()> 
             .refs
             .get(id)
             .ok_or_else(|| invalid("ordinary super exact parent reference missing"))?;
-        let sig = armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, true)
-            .ok_or_else(|| invalid("ordinary super requires exact scalar signature"))?;
+        let sig = armr_package::ordinary_call_signature(&r.signature, &p.app_objects, 4, true)
+            .ok_or_else(|| invalid("ordinary super requires exact ordinary signature"))?;
         if parent.access & 0x400 == 0
             || parent.parent.is_some()
             || r.class != parent.owner
             || r.name.starts_with('<')
             || r.name == "finalize"
-            || (r.name == "clone" && r.signature.starts_with("()L"))
+            || (r.name == "clone"
+                && (r.signature.starts_with("()L") || r.signature.starts_with("()[")))
             || target.constructor
             || target.body.is_static
             || target.access & 1 == 0

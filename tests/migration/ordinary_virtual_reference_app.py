@@ -133,7 +133,7 @@ def main():
         payload=lib/'payload'/'base.apk';before=payload.read_bytes();save=lib/'saves'/'عداد-🌱.bin';saved=b'typed-virtual\x00\xff';save.write_bytes(saved);env={**os.environ,'ARMR_HOME':str(lib)}
         invalid_sources=[
             ('platform-ref','public Object bad(Object v){return v;}','','()','ordinary inherited base requires an exact abstract direct Object class'),
-            ('array-ref','public Node[] bad(Node[] v){return v;}','','()','ordinary inherited base requires an exact abstract direct Object class'),
+            ('abstract-array-ref','public DialBase[] bad(DialBase[] v){return v;}','','()','ordinary inherited base requires an exact abstract direct Object class'),
             ('wide-ref','public long bad(long v){return v;}','','()','ordinary inherited base requires an exact abstract direct Object class'),
             ('clone-ref','public DialBase clone(){return this;}','','clone','ordinary inherited base requires an exact abstract direct Object class'),
             ('unallocated-ref','public Unused bad(Unused v){return v;}','if(a.bad(null)!=null)Log.i("WRONG","unexpected");','unused','ordinary object method requires a bounded exact'),

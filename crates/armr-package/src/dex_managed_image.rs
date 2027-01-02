@@ -341,9 +341,10 @@ pub use interfaces::ManagedInterfaceTargets;
 mod objects;
 pub use objects::{
     exact_owned_instance_native, managed_call_signature, managed_object_constructor_plan,
-    owned_instance_signature, verify_managed_object_constructor, ManagedCallSignature,
-    ManagedConstructorChild, ManagedConstructorPlan, ManagedObjectClass, ManagedObjectField,
-    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType, ManagedOrdinaryVirtual,
+    ordinary_call_signature, owned_instance_signature, verify_managed_object_constructor,
+    ManagedCallSignature, ManagedConstructorChild, ManagedConstructorPlan, ManagedObjectClass,
+    ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
+    ManagedOrdinaryVirtual,
 };
 
 pub struct ManagedProgram {
@@ -2604,9 +2605,9 @@ fn managed_program_from_index(
             .iter()
             .position(|c| c.owner == declaring.name)
             .ok_or_else(|| unsupported("ordinary virtual declaring class is not admitted"))?;
-        let signature = objects::managed_call_signature(&r.signature, &app_objects, 4, true)
+        let signature = objects::ordinary_call_signature(&r.signature, &app_objects, 4, true)
             .ok_or_else(|| {
-                unsupported("ordinary virtual requires bounded exact admitted scalar signature")
+                unsupported("ordinary virtual requires bounded exact admitted ordinary signature")
             })?;
         let mut targets = BTreeMap::new();
         for (class, owner) in object_owners.iter().enumerate() {
