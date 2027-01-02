@@ -1129,9 +1129,8 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                 }
             };
             if descriptor != f.descriptor
-                || (base && matches!(f.kind, K::ArrayRef(_)))
                 || (base
-                    && matches!(f.kind, K::ObjectRef(i) if allow_jint || !class_accessible(&c.owner, &p.app_objects[i])))
+                    && matches!(f.kind, K::ObjectRef(i) | K::ArrayRef(i) if allow_jint || !class_accessible(&c.owner, &p.app_objects[i])))
                 || matches!(f.kind, K::ArrayRef(i) if p.app_objects[i].access & 0x10 == 0)
                 || matches!(f.kind, K::ObjectRef(i) if allow_jint && p.app_objects[i].access & 0x10 == 0)
                 || f.name.is_empty()

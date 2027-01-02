@@ -169,20 +169,27 @@ fn ordinary_public_virtual(meta: &DexMetadata, m: &DexMethod) -> bool {
 }
 
 // Candidate only: a base instance reference field can name an ordinary
-// APK-owned scalar class already handled by the managed-only heap. An actual
+// APK-owned scalar class or a one-dimensional array of an exact final
+// ordinary class already handled by the managed-only heap. An actual
 // selected field resolves against the admitted owners, not this candidate,
 // and no class is activated/allocated because a descriptor mentions it.
-fn ordinary_base_scalar_field(
+fn ordinary_base_reference_field(
     root: &str,
     c: &DexClass,
     meta: &DexMetadata,
     descriptor: &str,
     allow_family: bool,
 ) -> bool {
-    class_name(descriptor).is_some_and(|owner| {
+    let array = descriptor.strip_prefix('[');
+    let component = array.unwrap_or(descriptor);
+    class_name(component).is_some_and(|owner| {
         owner != root
-            && descriptor != "Ljava/lang/String;"
-            && ordinary_virtual_source_type(meta, descriptor)
+            && component != "Ljava/lang/String;"
+            && ordinary_virtual_source_type(meta, component)
+            && (array.is_none()
+                || meta
+                    .class(owner)
+                    .is_some_and(|target| target.access & 0x10 != 0))
             && (in_same_package(&c.name, owner)
                 || (allow_family
                     && meta
@@ -193,8 +200,9 @@ fn ordinary_base_scalar_field(
 
 /// A bounded ordinary inherited layout: an abstract same-package direct-
 /// Object base with constructors, bounded public concrete typed scalar virtual
-/// methods and primitive or exact ordinary scalar reference instance fields.
-/// It is never allocatable or an admitted array component.
+/// methods and primitive, exact scalar reference or exact concrete-component
+/// reference array instance fields. It is never allocatable or an admitted
+/// array component.
 pub(super) fn validate_object_base(
     root: &str,
     c: &DexClass,
@@ -222,12 +230,12 @@ pub(super) fn validate_object_base(
         || c.fields.len() > 32
         || c.fields.iter().any(|f| {
             (inherited_instance_kind(&f.descriptor).is_none()
-                && !ordinary_base_scalar_field(root, c, meta, &f.descriptor, allow_family))
+                && !ordinary_base_reference_field(root, c, meta, &f.descriptor, allow_family))
                 || f.access & !(0x7 | 0x10 | 0x1000) != 0
                 || (f.access & 7).count_ones() > 1
         })
     {
-        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual methods and exact instance scalar fields"));
+        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual methods and exact instance scalar/reference-array fields"));
     }
     Ok(())
 }
