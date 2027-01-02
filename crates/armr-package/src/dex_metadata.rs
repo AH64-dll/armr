@@ -809,11 +809,11 @@ fn decode_tables(data: &[u8]) -> Result<(DexMetadata, OwnedTables)> {
 mod managed_image;
 pub use managed_image::{
     activity_lifecycle_phase, exact_owned_instance_native, managed_call_signature,
-    managed_class_initializer_opcode, managed_program_parts,
+    managed_class_initializer_opcode, managed_object_constructor_plan, managed_program_parts,
     managed_program_parts_with_native_jint, owned_instance_signature,
     verify_managed_activity_layer_constructor, verify_managed_object_constructor,
-    ManagedActivityBase, ManagedBody, ManagedCallSignature, ManagedFamilyCall,
-    ManagedFamilyDispatch, ManagedFamilyTarget, ManagedField, ManagedFieldKind,
+    ManagedActivityBase, ManagedBody, ManagedCallSignature, ManagedConstructorPlan,
+    ManagedFamilyCall, ManagedFamilyDispatch, ManagedFamilyTarget, ManagedField, ManagedFieldKind,
     ManagedInterfaceTargets, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
     ManagedObjectNativeMethod, ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };

@@ -1527,10 +1527,11 @@ impl Host {
         &mut self,
         program: &ManagedProgram,
         caller: &ManagedBody,
-        id: usize,
+        call: (usize, usize, Frame),
         args: &[Value],
         depth: usize,
     ) -> Result<Option<Value>> {
+        let (id, site, frame) = call;
         let targets = interfaces::admit(program, id, args.len())?;
         let receiver = args[0];
         if objects::is_null(receiver) {
@@ -1550,7 +1551,7 @@ impl Host {
                 })?;
                 // The chosen ID is exact, public and validated as a concrete
                 // ordinary method. Reuse its established typed invocation.
-                self.invoke_object(program, caller, 0x6e, method, args, depth)
+                self.invoke_object(program, caller, (0x6e, method, site, frame), args, depth)
             }
             _ => Err(invalid(
                 "interface call requires initialized exact app receiver",
@@ -1561,12 +1562,12 @@ impl Host {
         &mut self,
         program: &ManagedProgram,
         caller: &ManagedBody,
-        op: u8,
-        id: usize,
+        call: (u8, usize, usize, Frame),
         args: &[Value],
         depth: usize,
     ) -> Result<Option<Value>> {
         use armr_package::ManagedObjectType as T;
+        let (op, id, site, frame) = call;
         let method = objects::admit_call(program, &caller.owner, op, id, args.len())?;
         let receiver = args[0];
         if objects::is_null(receiver) {
@@ -1588,7 +1589,27 @@ impl Host {
             values.push(self.typed_call_value(program, ty, arg)?);
         }
         if method.constructor {
-            self.objects.begin(object, method.class)?;
+            let nested = if let Frame::ObjectConstructor(active) = frame {
+                let source = objects::body_method(program, caller)
+                    .ok_or_else(|| invalid("missing exact active constructor body"))?;
+                let permitted = source
+                    .constructor_plan
+                    .is_some_and(|plan| plan.delegated && plan.site == site && plan.target == id);
+                if active != object
+                    || !source.constructor
+                    || source.class != method.class
+                    || !permitted
+                {
+                    return Err(invalid(
+                        "delegated constructor requires exact same receiver and verified call site",
+                    ));
+                }
+                self.objects.require_initializing(object, method.class)?;
+                true
+            } else {
+                self.objects.begin(object, method.class)?;
+                false
+            };
             let result = self.method_internal_id(
                 program,
                 &method.body,
@@ -1599,7 +1620,15 @@ impl Host {
             );
             match result {
                 Ok(None) => {
-                    if let Err(e) = self.objects.finish(object, method.class) {
+                    // Keep ParentReady until the outermost constructor returns.
+                    // This prevents a delegated return from exposing a partially
+                    // initialized object as Ready to an ordinary call or field.
+                    let ready = if nested {
+                        self.objects.require_parent_ready(object, method.class)
+                    } else {
+                        self.objects.finish(object, method.class)
+                    };
+                    if let Err(e) = ready {
                         self.objects.fail(object);
                         return Err(e);
                     }
@@ -2099,7 +2128,9 @@ impl Host {
                             invalid("missing ordinary object constructor body identity")
                         })?;
                         if !method.constructor
-                            || site != 0
+                            || !method.constructor_plan.is_some_and(|plan| {
+                                !plan.delegated && plan.site == site && plan.target == id
+                            })
                             || call_op != 0x70
                             || count != 1
                             || values[0] != Value::Object(receiver)
@@ -2109,13 +2140,25 @@ impl Host {
                         self.objects.parent(receiver, method.class)?;
                         None
                     } else if call_op == 0x72 {
-                        self.invoke_interface(program, code, id, &values[..count], depth)?
+                        self.invoke_interface(
+                            program,
+                            code,
+                            (id, site, frame),
+                            &values[..count],
+                            depth,
+                        )?
                     } else if program.interface_dispatch.contains_key(&id) {
                         return Err(invalid("interface declaration requires invoke-interface"));
                     } else if program.native_objects.contains_key(&id) {
                         self.invoke_native_object(program, code, call_op, id, &values[..count])?
                     } else if program.object_methods.contains_key(&id) {
-                        self.invoke_object(program, code, call_op, id, &values[..count], depth)?
+                        self.invoke_object(
+                            program,
+                            code,
+                            (call_op, id, site, frame),
+                            &values[..count],
+                            depth,
+                        )?
                     } else if let Some(call) = family::admit(program, code, call_op, id, count)? {
                         use armr_package::ManagedFamilyTarget;
                         match call.target {
@@ -2523,7 +2566,9 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     && target.signature == "()V"
                     && objects::body_method(p, body).is_some_and(|m| m.constructor)
                 {
-                    if at != 0
+                    if !objects::body_method(p, body)
+                        .and_then(|m| m.constructor_plan)
+                        .is_some_and(|plan| !plan.delegated && plan.site == at && plan.target == id)
                         || call_op != 0x70
                         || count != 1
                         || slots[0] != body.registers - body.inputs
@@ -2542,7 +2587,18 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     }
                     objects::admit_native_call(p, &body.owner, call_op, id, count)?;
                 } else if p.object_methods.contains_key(&id) {
-                    objects::admit_call(p, &body.owner, call_op, id, count)?;
+                    let callee = objects::admit_call(p, &body.owner, call_op, id, count)?;
+                    if let Some(caller) = objects::body_method(p, body).filter(|m| m.constructor) {
+                        if !callee.constructor
+                            || caller.class != callee.class
+                            || !caller.constructor_plan.is_some_and(|plan| {
+                                plan.delegated && plan.target == id && plan.site == at
+                            })
+                            || slots[0] != body.registers - body.inputs
+                        {
+                            return Err(invalid("ordinary delegated constructor must call verified same-class constructor on exact this"));
+                        }
+                    }
                 } else if family::admit(p, body, call_op, id, count)?.is_some() {
                     // Complete source-resolved call witness validated above.
                 } else if let Some(resolved) = resolve_app_helper(p, &body.owner, call_op, id)? {

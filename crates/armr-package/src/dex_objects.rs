@@ -81,6 +81,7 @@ pub struct ManagedObjectMethod {
     pub body: ManagedBody,
     pub access: u32,
     pub constructor: bool,
+    pub constructor_plan: Option<ManagedConstructorPlan>,
     pub params: Vec<ManagedObjectType>,
     pub result: ManagedObjectType,
 }
@@ -320,7 +321,27 @@ pub(super) fn object_signature(
     managed_call_signature(&m.descriptor,classes,4,allow_string).ok_or_else(||unsupported("ordinary object method requires a bounded exact int, admitted app reference or managed String signature"))
 }
 
+/// Exact initialization edge selected in the verified constructor body.
+/// `delegated` is only permitted for the same APK-owned final concrete class.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManagedConstructorPlan {
+    pub site: usize,
+    pub target: usize,
+    pub delegated: bool,
+}
+
 pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]) -> Result<()> {
+    managed_object_constructor_plan(body, refs, false).map(|_| ())
+}
+
+/// Pure shape and symbolic target verification. Runtime preflight separately
+/// resolves the exact selected constructor body, validates the acyclic graph,
+/// and shares one allocation across the whole initialization chain.
+pub fn managed_object_constructor_plan(
+    body: &ManagedBody,
+    refs: &[ManagedRef],
+    managed_only: bool,
+) -> Result<ManagedConstructorPlan> {
     if body.is_static
         || body.inputs == 0
         || body.inputs > body.registers
@@ -332,28 +353,87 @@ pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]
         ));
     }
     let this = body.registers - body.inputs;
-    let w = &body.insns;
-    if direct_constructor_receiver(w[0], w[2]) != Some(this as u16)
-        || w.last() != Some(&0x000e)
-        || !refs.get(usize::from(w[1])).is_some_and(|r| {
-            r.class == "java/lang/Object" && r.name == "<init>" && r.signature == "()V"
-        })
-    {
-        return Err(unsupported(
-            "ordinary object constructor must first invoke exact Object.<init>()V on this",
-        ));
+    let words = &body.insns;
+    let mut site = 0usize;
+    // D8 emits integer constants/moves to prepare this(int...) arguments.
+    // Before the single direct call, forbid all observable side effects and
+    // writes to the exact input receiver register. No branch or payload.
+    while site < words.len() && managed_only {
+        let w = words[site];
+        let (width, data) = crate::managed_item_span(words, site)?;
+        let dst = match w as u8 {
+            0x01 | 0x12 => usize::from((w >> 8) & 15),
+            0x02 | 0x13..=0x15 => usize::from(w >> 8),
+            0x03 => usize::from(words[site + 1]),
+            _ => break,
+        };
+        if data || dst == this || dst >= body.registers {
+            return Err(unsupported("ordinary constructor argument preparation overwrites exact this or invalid register"));
+        }
+        site += width;
     }
-    let mut at = 3;
-    while at < w.len() {
-        let word = w[at];
-        let (width, data) = crate::managed_item_span(w, at)?;
+    let call = words.get(site..site + 3).ok_or_else(|| {
+        unsupported("ordinary object constructor must first invoke exact Object.<init>()V on this")
+    })?;
+    let id = usize::from(call[1]);
+    let target = refs.get(id).ok_or_else(|| {
+        unsupported("ordinary object constructor must first invoke exact Object.<init>()V on this")
+    })?;
+    let parent =
+        target.class == "java/lang/Object" && target.name == "<init>" && target.signature == "()V";
+    let delegate = managed_only
+        && target.class == body.owner
+        && target.name == "<init>"
+        && target
+            .signature
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(")V"))
+            .is_some_and(|s| s.len() <= 4 && s.bytes().all(|b| b == b'I'));
+    let count = if parent {
+        1
+    } else if delegate {
+        target.signature.len() - 2
+    } else {
+        0
+    };
+    let receiver_ok = if parent {
+        site == 0 && direct_constructor_receiver(call[0], call[2]) == Some(this as u16)
+    } else if delegate {
+        match call[0] as u8 {
+            0x70 if usize::from(call[0] >> 12) == count => {
+                let slots = [
+                    call[2] & 15,
+                    (call[2] >> 4) & 15,
+                    (call[2] >> 8) & 15,
+                    call[2] >> 12,
+                    (call[0] >> 8) & 15,
+                ];
+                usize::from(slots[0]) == this
+                    && slots[..count]
+                        .iter()
+                        .all(|&r| usize::from(r) < body.registers)
+                    && slots[count..].iter().all(|&r| r == 0)
+            }
+            0x76 if usize::from(call[0] >> 8) == count => {
+                usize::from(call[2]) == this && this + count <= body.registers
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if !receiver_ok || body.outputs < count || words.last() != Some(&0x000e) {
+        return Err(unsupported("ordinary object constructor must first invoke exact Object.<init>()V on this or an admitted same-class constructor"));
+    }
+    let mut at = site + 3;
+    while at < words.len() {
+        let word = words[at];
+        let (width, data) = crate::managed_item_span(words, at)?;
         if data
-            || !(matches!(word as u8,
-            0x01..=0x06 | 0x07..=0x09 | 0x12..=0x19 |
-            0x52..=0x5f |
-            0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f |
-            0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
-                || (word == 0x000e && at + 1 == w.len()))
+            || !(matches!(word as u8, 0x01..=0x09 | 0x12..=0x19 | 0x52..=0x5f | 0x7b..=0x7e | 0x81 | 0x84 | 0x8d..=0x8f | 0x90..=0xa5 | 0xb0..=0xc5 | 0xd0..=0xe2)
+                || (managed_only
+                    && matches!(word as u8, 0x21 | 0x23 | 0x44 | 0x46..=0x4b | 0x4d..=0x51))
+                || (word == 0x000e && at + 1 == words.len()))
         {
             return Err(unsupported(
                 "ordinary object constructor has unsupported non-primitive side effect",
@@ -361,7 +441,11 @@ pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]
         }
         at += width;
     }
-    Ok(())
+    Ok(ManagedConstructorPlan {
+        site,
+        target: id,
+        delegated: delegate,
+    })
 }
 
 pub(super) fn object_method(
@@ -390,20 +474,23 @@ pub(super) fn object_method(
             "ordinary object method frame does not match exact declaration",
         ));
     }
-    if constructor {
+    let constructor_plan = if constructor {
         if result != ManagedObjectType::Void || params.iter().any(|p| *p != ManagedObjectType::Int)
         {
             return Err(unsupported(
                 "ordinary object constructor requires integer arguments and void result",
             ));
         }
-        verify_managed_object_constructor(&body, refs)?;
-    }
+        Some(managed_object_constructor_plan(&body, refs, allow_string)?)
+    } else {
+        None
+    };
     Ok(ManagedObjectMethod {
         class,
         body,
         access: m.access,
         constructor,
+        constructor_plan,
         params,
         result,
     })

@@ -253,6 +253,23 @@ impl Heap {
         o.state = State::Initializing;
         Ok(())
     }
+    /// Nested this(...) may only reuse the exact still-initializing object.
+    pub fn require_initializing(&self, id: usize, class: usize) -> Result<()> {
+        if self.object(id, class)?.state != State::Initializing {
+            return Err(invalid(
+                "delegated constructor requires exact still-initializing receiver",
+            ));
+        }
+        Ok(())
+    }
+    pub fn require_parent_ready(&self, id: usize, class: usize) -> Result<()> {
+        if self.object(id, class)?.state != State::ParentReady {
+            return Err(invalid(
+                "ordinary object constructor did not execute its exact Object.<init>",
+            ));
+        }
+        Ok(())
+    }
     pub fn parent(&mut self, id: usize, class: usize) -> Result<()> {
         let o = self.object_mut(id, class)?;
         if o.state != State::Initializing {
@@ -275,7 +292,12 @@ impl Heap {
     }
     pub fn fail(&mut self, id: usize) {
         if let Some(o) = self.objects.get_mut(id) {
-            o.state = State::Failed;
+            if matches!(
+                o.state,
+                State::Allocated | State::Initializing | State::ParentReady
+            ) {
+                o.state = State::Failed;
+            }
         }
     }
     pub fn ready(&self, id: usize, class: usize) -> Result<()> {
@@ -1041,7 +1063,54 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             return Err(invalid("ordinary object method descriptor mismatch"));
         }
         if m.constructor {
-            armr_package::verify_managed_object_constructor(&m.body, &p.refs)?;
+            let plan =
+                armr_package::managed_object_constructor_plan(&m.body, &p.refs, !allow_jint)?;
+            if m.constructor_plan != Some(plan) {
+                return Err(invalid("inconsistent exact ordinary constructor witness"));
+            }
+            if plan.delegated {
+                let callee = p
+                    .object_methods
+                    .get(&plan.target)
+                    .ok_or_else(|| invalid("delegated constructor missing exact selected body"))?;
+                if !callee.constructor
+                    || callee.class != m.class
+                    || callee.body.owner != m.body.owner
+                    || callee.params.iter().any(|t| *t != T::Int)
+                    || callee.result != T::Void
+                {
+                    return Err(invalid(
+                        "delegated constructor must target exact same-class integer constructor",
+                    ));
+                }
+            }
+        } else if m.constructor_plan.is_some() {
+            return Err(invalid(
+                "ordinary non-constructor has initialization witness",
+            ));
+        }
+    }
+    // Every selected constructor has exactly one checked edge. Follow
+    // those existing selected identities, reject cycles before staging.
+    for (&id, m) in &p.object_methods {
+        if !m.constructor {
+            continue;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut current = id;
+        loop {
+            if !seen.insert(current) {
+                return Err(invalid("ordinary same-class constructor delegation cycle"));
+            }
+            let plan = p
+                .object_methods
+                .get(&current)
+                .and_then(|m| m.constructor_plan)
+                .ok_or_else(|| invalid("missing exact ordinary constructor witness"))?;
+            if !plan.delegated {
+                break;
+            }
+            current = plan.target;
         }
     }
     if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {
@@ -1640,6 +1709,11 @@ mod tests {
         for _ in 0..32 {
             heap.allocate(0, &class).unwrap();
         }
+        heap.begin(1, 0).unwrap();
+        heap.parent(1, 0).unwrap();
+        heap.finish(1, 0).unwrap();
+        heap.fail(1);
+        assert!(heap.ready(1, 0).is_ok());
         heap.fail(0);
         assert!(heap.begin(0, 0).is_err());
         assert!(heap.allocate(0, &class).is_err());

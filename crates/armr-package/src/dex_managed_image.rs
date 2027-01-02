@@ -340,9 +340,10 @@ pub use interfaces::ManagedInterfaceTargets;
 #[path = "dex_objects.rs"]
 mod objects;
 pub use objects::{
-    exact_owned_instance_native, managed_call_signature, owned_instance_signature,
-    verify_managed_object_constructor, ManagedCallSignature, ManagedObjectClass,
-    ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
+    exact_owned_instance_native, managed_call_signature, managed_object_constructor_plan,
+    owned_instance_signature, verify_managed_object_constructor, ManagedCallSignature,
+    ManagedConstructorPlan, ManagedObjectClass, ManagedObjectField, ManagedObjectMethod,
+    ManagedObjectNativeMethod, ManagedObjectType,
 };
 
 pub struct ManagedProgram {
