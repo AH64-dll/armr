@@ -24,6 +24,8 @@ struct ObjectArray {
 }
 struct Object {
     class: usize,
+    /// Exact declared base class and number of base cells, if inherited.
+    parent: Option<(usize, usize)>,
     state: State,
     cells: Vec<Value>,
 }
@@ -65,16 +67,54 @@ impl Heap {
         })
     }
     pub fn allocate(&mut self, class: usize, layout: &ManagedObjectClass) -> Result<Value> {
-        let n = layout.instance_fields.len();
+        if layout.parent.is_some() || layout.access & 0x10 == 0 {
+            return Err(invalid(
+                "ordinary object allocation requires exact final leaf layout",
+            ));
+        }
+        self.allocate_layers(class, layout, None)
+    }
+    pub fn allocate_in_program(
+        &mut self,
+        class: usize,
+        classes: &[ManagedObjectClass],
+    ) -> Result<Value> {
+        let layout = classes
+            .get(class)
+            .ok_or_else(|| invalid("ordinary object layout missing"))?;
+        let Some(parent) = layout.parent else {
+            return self.allocate(class, layout);
+        };
+        let base = classes
+            .get(parent)
+            .ok_or_else(|| invalid("ordinary object base layout missing"))?;
+        if layout.access & 0x10 == 0 || base.access & 0x400 == 0 || base.parent.is_some() {
+            return Err(invalid(
+                "ordinary object allocation requires exact final leaf and abstract base layout",
+            ));
+        }
+        self.allocate_layers(class, layout, Some((parent, base)))
+    }
+    fn allocate_layers(
+        &mut self,
+        class: usize,
+        layout: &ManagedObjectClass,
+        parent: Option<(usize, &ManagedObjectClass)>,
+    ) -> Result<Value> {
+        let base_fields = parent.map_or(&[][..], |(_, base)| base.instance_fields.as_slice());
+        let n = base_fields
+            .len()
+            .checked_add(layout.instance_fields.len())
+            .ok_or_else(|| unsupported("ordinary app object layout size overflow"))?;
         if n > 32
             || self.objects.len() + self.arrays.len() >= MAX_OBJECTS
             || n > MAX_CELLS - self.cells
         {
             return Err(unsupported("ordinary app object heap budget exhausted"));
         }
-        let cells = layout
-            .instance_fields
+        let cells = base_fields
             .iter()
+            .chain(&layout.instance_fields)
             .map(|field| match field.kind {
                 K::Long => Ok(Value::Long(0)),
                 K::Int | K::Boolean | K::Byte | K::Char | K::Short => Ok(Value::Int(0)),
@@ -87,6 +127,7 @@ impl Heap {
         let id = self.objects.len();
         self.objects.push(Object {
             class,
+            parent: parent.map(|(index, base)| (index, base.instance_fields.len())),
             state: State::Allocated,
             cells,
         });
@@ -243,6 +284,23 @@ impl Heap {
             .filter(|o| o.class == class)
             .ok_or_else(|| invalid("ordinary object receiver has wrong exact class or identity"))
     }
+    fn layer_object(&self, id: usize, class: usize) -> Result<&Object> {
+        self.objects
+            .get(id)
+            .filter(|o| o.class == class || o.parent.is_some_and(|p| p.0 == class))
+            .ok_or_else(|| invalid("ordinary object receiver has wrong exact class or identity"))
+    }
+    fn field_offset(&self, id: usize, class: usize, slot: usize) -> Result<usize> {
+        let object = self.layer_object(id, class)?;
+        let offset = if object.class == class {
+            object.parent.map_or(0, |p| p.1)
+        } else {
+            0
+        };
+        offset
+            .checked_add(slot)
+            .ok_or_else(|| invalid("ordinary declared field offset overflow"))
+    }
     pub fn begin(&mut self, id: usize, class: usize) -> Result<()> {
         let o = self.object_mut(id, class)?;
         if o.state != State::Allocated {
@@ -255,7 +313,7 @@ impl Heap {
     }
     /// Nested this(...) may only reuse the exact still-initializing object.
     pub fn require_initializing(&self, id: usize, class: usize) -> Result<()> {
-        if self.object(id, class)?.state != State::Initializing {
+        if self.layer_object(id, class)?.state != State::Initializing {
             return Err(invalid(
                 "delegated constructor requires exact still-initializing receiver",
             ));
@@ -263,7 +321,7 @@ impl Heap {
         Ok(())
     }
     pub fn require_parent_ready(&self, id: usize, class: usize) -> Result<()> {
-        if self.object(id, class)?.state != State::ParentReady {
+        if self.layer_object(id, class)?.state != State::ParentReady {
             return Err(invalid(
                 "ordinary object constructor did not execute its exact Object.<init>",
             ));
@@ -271,13 +329,13 @@ impl Heap {
         Ok(())
     }
     pub fn parent(&mut self, id: usize, class: usize) -> Result<()> {
-        let o = self.object_mut(id, class)?;
-        if o.state != State::Initializing {
+        let o = self.layer_object(id, class)?;
+        if o.state != State::Initializing || o.parent.is_some_and(|p| p.0 != class) {
             return Err(invalid(
                 "ordinary object Object.<init> requires current exact constructor receiver once",
             ));
         }
-        o.state = State::ParentReady;
+        self.objects[id].state = State::ParentReady;
         Ok(())
     }
     pub fn finish(&mut self, id: usize, class: usize) -> Result<()> {
@@ -346,7 +404,7 @@ impl Heap {
             .ok_or_else(|| invalid("bad ordinary object field declaration"))
     }
     fn validate_receiver(&self, id: usize, class: usize, constructor_here: bool) -> Result<()> {
-        let object = self.object(id, class)?;
+        let object = self.layer_object(id, class)?;
         if object.state != State::Ready && !(constructor_here && object.state == State::ParentReady)
         {
             return Err(invalid(
@@ -389,10 +447,11 @@ impl Heap {
             ));
         }
         self.validate_receiver(id, field.class, constructor_here)?;
+        let offset = self.field_offset(id, field.class, field.slot)?;
         let raw = *self
-            .object(id, field.class)?
+            .layer_object(id, field.class)?
             .cells
-            .get(field.slot)
+            .get(offset)
             .ok_or_else(|| invalid("bad ordinary object field storage"))?;
         self.normalize_cell(field.kind, raw)
     }
@@ -418,28 +477,32 @@ impl Heap {
         }
         // Validate referenced class/state before acquiring the mutable cell.
         let value = self.normalize_cell(field.kind, raw)?;
-        *self
-            .object_mut(id, field.class)?
+        let offset = self.field_offset(id, field.class, field.slot)?;
+        *self.objects[id]
             .cells
-            .get_mut(field.slot)
+            .get_mut(offset)
             .ok_or_else(|| invalid("bad ordinary object field storage"))? = value;
         Ok(())
     }
     pub fn field_step(
         &mut self,
         p: &ManagedProgram,
-        frame: Frame,
-        field: armr_package::ManagedField,
+        context: (Frame, &ManagedBody),
+        field_id: usize,
         op: u8,
         w: u16,
         regs: &mut [Value],
     ) -> Result<Option<JavaException>> {
+        let (frame, body) = context;
         let armr_package::ManagedField::Object {
             class,
             slot,
             kind,
             access,
-        } = field
+        } = *p
+            .fields
+            .get(field_id)
+            .ok_or_else(|| invalid("bad symbolic ordinary field reference"))?
         else {
             return Err(invalid("not an ordinary object field"));
         };
@@ -454,6 +517,26 @@ impl Heap {
         let Value::Object(id) = receiver else {
             return Err(invalid("ordinary object field needs exact object receiver"));
         };
+        let symbolic = p
+            .field_symbolic_owners
+            .get(field_id)
+            .and_then(|name| p.app_objects.iter().position(|c| &c.owner == name))
+            .ok_or_else(|| invalid("missing exact symbolic ordinary field class"))?;
+        // A symbolic LeafA field may not be used on LeafB even if both
+        // contain the same underlying base declaration.
+        self.layer_object(id, symbolic)?;
+        if frame == Frame::ObjectConstructor(id) {
+            let active = body_method(p, body)
+                .filter(|m| m.constructor)
+                .ok_or_else(|| invalid("missing exact active ordinary field constructor"))?;
+            if p.app_objects[active.class].access & 0x400 != 0
+                && (symbolic != active.class || class != active.class)
+            {
+                return Err(invalid(
+                    "ordinary abstract base constructor cannot access an unfinished leaf field",
+                ));
+            }
+        }
         let declared = Self::declared_field(p, class, slot)?;
         if declared.kind != kind || declared.access != access {
             return Err(invalid("ordinary object field slot/descriptor mismatch"));
@@ -930,6 +1013,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                 .get(class)
                 .ok_or_else(|| invalid("static reference target not admitted"))?;
             if s.descriptor != format!("L{};", target.owner)
+                || target.access & 0x10 == 0
                 || s.initial != 0
                 || s.name.is_empty()
                 || !same_package(&p.class, &s.owner)
@@ -963,11 +1047,30 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     let mut names = std::collections::BTreeSet::new();
     let mut slots = p.instance_slots;
     for (class, c) in p.app_objects.iter().enumerate() {
+        let base = c.access & 0x400 != 0;
+        let valid_kind = if base {
+            !allow_jint
+                && c.parent.is_none()
+                && c.interfaces.is_empty()
+                && c.access & !(0x1 | 0x400 | 0x1000) == 0
+                && p.app_objects.iter().any(|leaf| leaf.parent == Some(class))
+        } else {
+            c.access & 0x10 != 0
+                && c.access & !(0x1 | 0x10 | 0x1000) == 0
+                && c.parent.is_none_or(|parent| {
+                    !allow_jint
+                        && c.interfaces.is_empty()
+                        && p.app_objects.get(parent).is_some_and(|base| {
+                            base.access & 0x400 != 0
+                                && base.parent.is_none()
+                                && same_package(&base.owner, &c.owner)
+                        })
+                })
+        };
         if c.owner == p.class
             || (p.family_dispatch.is_none() && !same_package(&c.owner, &p.class))
             || p.family_index(&c.owner).is_some()
-            || c.access & 0x10 == 0
-            || c.access & !(0x1 | 0x10 | 0x1000) != 0
+            || !valid_kind
             || ["java/", "javax/", "android/", "dalvik/"]
                 .iter()
                 .any(|prefix| c.owner.starts_with(prefix))
@@ -1010,6 +1113,8 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                 }
             };
             if descriptor != f.descriptor
+                || (base && matches!(f.kind, K::ObjectRef(_) | K::ArrayRef(_)))
+                || matches!(f.kind, K::ObjectRef(i) | K::ArrayRef(i) if p.app_objects[i].access & 0x10 == 0)
                 || f.name.is_empty()
                 || !field_names.insert((&f.name, &f.descriptor))
                 || f.access & !(0x7 | 0x10 | 0x1000) != 0
@@ -1043,8 +1148,11 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || m.body.inputs != 1 + m.params.len()
             || m.params.len() > 4
             || m.params.contains(&T::Void)
+            || m.params.iter().chain(std::iter::once(&m.result)).any(|t|
+                matches!(t,T::Ref(i) if p.app_objects.get(*i).is_none_or(|c| c.access & 0x10 == 0)))
             || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
             || m.constructor != (r.name == "<init>")
+            || (c.access & 0x400 != 0 && !m.constructor)
             || m.constructor && (m.result != T::Void || m.params.iter().any(|t| *t != T::Int))
             || p.helpers.contains_key(&id)
             || p.native_jint.contains(&id)
@@ -1063,10 +1171,12 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             return Err(invalid("ordinary object method descriptor mismatch"));
         }
         if m.constructor {
+            let immediate_parent = c.parent.map(|i| p.app_objects[i].owner.as_str());
             let plan = armr_package::managed_object_constructor_plan(
                 &m.body,
                 &p.refs,
                 &p.types,
+                immediate_parent,
                 !allow_jint,
             )?;
             if m.constructor_plan.as_ref() != Some(&plan) {
@@ -1077,9 +1187,13 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                     .object_methods
                     .get(&plan.target)
                     .ok_or_else(|| invalid("delegated constructor missing exact selected body"))?;
+                let exact_edge = if plan.super_call {
+                    c.parent == Some(callee.class)
+                } else {
+                    callee.class == m.class && callee.body.owner == m.body.owner
+                };
                 if !callee.constructor
-                    || callee.class != m.class
-                    || callee.body.owner != m.body.owner
+                    || !exact_edge
                     || callee.params.iter().any(|t| *t != T::Int)
                     || callee.result != T::Void
                 {
@@ -1256,6 +1370,7 @@ mod tests {
     #[test]
     fn distinct_identity_and_exact_constructor_state() {
         let class = ManagedObjectClass {
+            parent: None,
             owner: "test/Counter".into(),
             access: 0x11,
             interfaces: Vec::new(),
@@ -1302,12 +1417,14 @@ mod tests {
         let mut p = crate::transparent_base_tests::program(None, false);
         p.app_objects = vec![
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Node".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Token".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1415,6 +1532,7 @@ mod tests {
         };
         p.app_objects = vec![
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Node".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1426,6 +1544,7 @@ mod tests {
                 ],
             },
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Token".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1539,12 +1658,14 @@ mod tests {
         let mut p = crate::transparent_base_tests::program(None, false);
         p.app_objects = vec![
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Node".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
                 instance_fields: vec![],
             },
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Token".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1625,6 +1746,7 @@ mod tests {
         let mut p = crate::transparent_base_tests::program(None, false);
         p.app_objects = vec![
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Node".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1636,6 +1758,7 @@ mod tests {
                 ],
             },
             ManagedObjectClass {
+                parent: None,
                 owner: "test/Token".into(),
                 access: 0x11,
                 interfaces: Vec::new(),
@@ -1727,6 +1850,7 @@ mod tests {
     #[test]
     fn object_heap_is_bounded_and_failed_identity_never_reused() {
         let class = ManagedObjectClass {
+            parent: None,
             owner: "test/Counter".into(),
             access: 0x11,
             interfaces: Vec::new(),

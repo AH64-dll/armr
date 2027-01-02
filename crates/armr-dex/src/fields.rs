@@ -258,11 +258,27 @@ pub(super) fn admit(
                 .app_objects
                 .get(class)
                 .ok_or_else(|| invalid("invalid ordinary object declaring class"))?;
-            if !declared
+            let field = declared
                 .instance_fields
                 .get(slot)
-                .is_some_and(|f| f.kind == kind && f.access == access)
-                || p.field_symbolic_owners.get(id) != Some(&declared.owner)
+                .ok_or_else(|| invalid("missing exact ordinary object field slot"))?;
+            let symbolic = p
+                .field_symbolic_owners
+                .get(id)
+                .and_then(|owner| p.app_objects.iter().position(|c| &c.owner == owner))
+                .ok_or_else(|| invalid("missing exact symbolic ordinary object field class"))?;
+            let symbolic_layout = &p.app_objects[symbolic];
+            let exact_symbol = symbolic == class
+                || (symbolic_layout.parent == Some(class)
+                    && access & 2 == 0
+                    && !symbolic_layout
+                        .instance_fields
+                        .iter()
+                        .any(|f| f.name == field.name && f.descriptor == field.descriptor));
+            if field.kind != kind
+                || field.access != access
+                || !exact_symbol
+                || !crate::objects::class_accessible(&body.owner, symbolic_layout)
                 || !crate::objects::class_accessible(&body.owner, declared)
                 || !crate::objects::accessible(&body.owner, &declared.owner, access)
             {

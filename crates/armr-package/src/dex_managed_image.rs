@@ -432,12 +432,14 @@ impl ManagedProgram {
         let owner = class_name(self.types.get(type_id)?)?;
         self.app_objects
             .iter()
-            .position(|class| class.owner == owner)
+            .position(|class| class.owner == owner && class.access & 0x10 != 0)
     }
     /// Exact one-dimensional array of an actually admitted ordinary object.
     pub fn object_array_type(&self, type_id: usize) -> Option<usize> {
         let owner = class_name(self.types.get(type_id)?.strip_prefix('[')?)?;
-        self.app_objects.iter().position(|c| c.owner == owner)
+        self.app_objects
+            .iter()
+            .position(|c| c.owner == owner && c.access & 0x10 != 0)
     }
     pub fn family_index(&self, owner: &str) -> Option<usize> {
         if owner == self.class {
@@ -1837,14 +1839,20 @@ fn managed_program_from_index(
                     }
                     // Prove the exact code-owned allocation target before class
                     // activation. No app Activity instances or platform stand-ins.
+                    // A previously selected abstract base can never become
+                    // an allocation target merely because it is in the set.
+                    objects::validate_object_class(
+                        name,
+                        target,
+                        &meta,
+                        allow_interfaces,
+                        selective_family,
+                    )?;
                     if object_owners.insert(target.name.as_str()) {
-                        objects::validate_object_class(
-                            name,
-                            target,
-                            &meta,
-                            allow_interfaces,
-                            selective_family,
-                        )?;
+                        if let Some(parent) = objects::object_parent(target, &meta) {
+                            object_owners.insert(parent.name.as_str());
+                            selection.activate(parent)?;
+                        }
                         selection.activate(target)?;
                         // A later allocation can satisfy an earlier selected
                         // interface call. Only actual allocated classes enter
@@ -1905,6 +1913,9 @@ fn managed_program_from_index(
                         let target = meta
                             .class(owner)
                             .ok_or_else(|| bad("allocated object declaration missing"))?;
+                        if target.access & 0x10 == 0 {
+                            continue;
+                        }
                         if let Some(m) =
                             interfaces::object_implementation(&meta, target, &r.class, decl)?
                         {
@@ -2151,6 +2162,11 @@ fn managed_program_from_index(
             }
             let kind = static_kind(&field.descriptor, &object_owners)
                 .ok_or_else(|| unsupported("unsupported exact static field descriptor"))?;
+            if matches!(kind, ManagedFieldKind::ObjectRef(i) if app_objects[i].access & 0x10 == 0) {
+                return Err(unsupported(
+                    "ordinary abstract base reference storage is not modeled",
+                ));
+            }
             if !static_field_modifiers_valid(field.access) {
                 return Err(unsupported("unsupported static field modifiers"));
             }
@@ -2501,6 +2517,9 @@ fn managed_program_from_index(
             let c = meta
                 .class(owner)
                 .ok_or_else(|| bad("allocated receiver missing declaration"))?;
+            if c.access & 0x10 == 0 {
+                continue;
+            }
             if let Some(m) = interfaces::object_implementation(&meta, c, &r.class, decl)? {
                 let method = *ref_ids.get(&reachability::key(&c.name, m)).ok_or_else(|| {
                     bad("ordinary interface implementation missing linked method")

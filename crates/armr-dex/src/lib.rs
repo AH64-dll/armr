@@ -1597,8 +1597,13 @@ impl Host {
                     .as_ref()
                     .ok_or_else(|| invalid("missing exact active constructor witness"))?;
                 if active == object {
+                    let exact_edge = if plan.super_call {
+                        program.app_objects[source.class].parent == Some(method.class)
+                    } else {
+                        source.class == method.class
+                    };
                     if !source.constructor
-                        || source.class != method.class
+                        || !exact_edge
                         || !plan.delegated
                         || plan.site != site
                         || plan.target != id
@@ -1895,12 +1900,11 @@ impl Host {
                     } else {
                         program.fields.get(id).copied()
                     };
-                    if let Some(field @ armr_package::ManagedField::Object { .. }) = ordinary_field
-                    {
+                    if let Some(armr_package::ManagedField::Object { .. }) = ordinary_field {
                         fields::admit(program, code, op, id)?;
-                        if let Some(e) = self
-                            .objects
-                            .field_step(program, frame, field, op, w, &mut regs)?
+                        if let Some(e) =
+                            self.objects
+                                .field_step(program, (frame, code), id, op, w, &mut regs)?
                         {
                             if let Some(target) = catch_target(code, site, e) {
                                 pos = target;
@@ -2018,7 +2022,8 @@ impl Host {
                         }
                         let own_init = frame == Frame::ClassInitializer && info.owner == code.owner;
                         self.ensure_static_init(program, &info.owner, own_init, depth + 1)?;
-                        self.objects.allocate(class, info)?
+                        self.objects
+                            .allocate_in_program(class, &program.app_objects)?
                     } else {
                         if matches!(frame, Frame::ClassInitializer | Frame::BaseConstructor) {
                             return Err(invalid("class initializer or Activity base constructor cannot allocate host View"));
@@ -2645,7 +2650,12 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                             .constructor_plan
                             .as_ref()
                             .ok_or_else(|| invalid("missing exact ordinary constructor witness"))?;
-                        let delegation = caller.class == callee.class
+                        let exact_edge = if plan.super_call {
+                            p.app_objects[caller.class].parent == Some(callee.class)
+                        } else {
+                            caller.class == callee.class
+                        };
+                        let delegation = exact_edge
                             && plan.delegated
                             && plan.target == id
                             && plan.site == at

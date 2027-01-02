@@ -15,6 +15,9 @@ pub struct ManagedObjectClass {
     pub owner: String,
     /// Exact checked source class access flags.
     pub access: u32,
+    /// One exact app-owned abstract direct-Object parent (managed-only).
+    /// Layout slots remain declared on each layer; only final leaves allocate.
+    pub parent: Option<usize>,
     /// Exact verified transitive app-owned abstract interfaces (managed-only).
     pub interfaces: Vec<String>,
     pub instance_fields: Vec<ManagedObjectField>,
@@ -86,6 +89,42 @@ pub struct ManagedObjectMethod {
     pub result: ManagedObjectType,
 }
 
+/// A bounded ordinary inherited layout: an abstract same-package direct-
+/// Object base with constructors and primitive instance fields only. It is
+/// never an allocatable class or an admitted reference/array component.
+pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool) -> Result<()> {
+    if c.name == root
+        || (!allow_family && !in_same_package(root, &c.name))
+        || ["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
+        || c.access & 0x400 == 0
+        || c.access & !(0x1 | 0x400 | 0x1000) != 0
+        || c.superclass.as_deref() != Some("java/lang/Object")
+        || !c.interfaces.is_empty()
+        || c.methods.is_empty()
+        || c.methods
+            .iter()
+            .any(|m| m.name != "<init>" || m.is_static() || m.code_offset == 0)
+        || c.fields.len() > 32
+        || c.fields.iter().any(|f| {
+            inherited_instance_kind(&f.descriptor).is_none()
+                || f.access & !(0x7 | 0x10 | 0x1000) != 0
+                || (f.access & 7).count_ones() > 1
+        })
+    {
+        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with only constructors and primitive instance fields"));
+    }
+    Ok(())
+}
+
+pub(super) fn object_parent<'a>(c: &DexClass, meta: &'a DexMetadata) -> Option<&'a DexClass> {
+    let parent = c.superclass.as_deref()?;
+    (parent != "java/lang/Object")
+        .then(|| meta.class(parent))
+        .flatten()
+}
+
 pub(super) fn validate_object_class(
     root: &str,
     c: &DexClass,
@@ -93,12 +132,24 @@ pub(super) fn validate_object_class(
     allow_interfaces: bool,
     allow_family: bool,
 ) -> Result<()> {
+    let inherited = c.superclass.as_deref() != Some("java/lang/Object");
+    if inherited {
+        if !allow_interfaces {
+            return Err(unsupported("ordinary app object requires a final concrete accessible direct Object class without interfaces or finalizer"));
+        }
+        let parent = object_parent(c, meta).ok_or_else(|| {
+            unsupported("ordinary inherited leaf requires exact APK-owned parent")
+        })?;
+        if !in_same_package(&c.name, &parent.name) || !c.interfaces.is_empty() {
+            return Err(unsupported("ordinary inherited leaf requires managed-only exact same-package abstract base without interfaces"));
+        }
+        validate_object_base(root, parent, allow_family)?;
+    }
     if c.name == root
         || (!allow_family && !in_same_package(root, &c.name))
         || ["java/", "javax/", "android/", "dalvik/"]
             .iter()
             .any(|p| c.name.starts_with(p))
-        || c.superclass.as_deref() != Some("java/lang/Object")
         || (!allow_interfaces && !c.interfaces.is_empty())
         || c.access & 0x10 == 0
         || c.access & !(0x1 | 0x10 | 0x1000) != 0
@@ -160,7 +211,26 @@ pub(super) fn object_class(
     allow_interfaces: bool,
     allow_family: bool,
 ) -> Result<ManagedObjectClass> {
-    validate_object_class(root, c, meta, allow_interfaces, allow_family)?;
+    let abstract_base = c.access & 0x400 != 0;
+    let parent = if abstract_base {
+        if !allow_interfaces {
+            return Err(unsupported(
+                "ordinary inherited base requires managed-only route",
+            ));
+        }
+        validate_object_base(root, c, allow_family)?;
+        None
+    } else {
+        validate_object_class(root, c, meta, allow_interfaces, allow_family)?;
+        object_parent(c, meta)
+            .map(|p| {
+                owners
+                    .iter()
+                    .position(|&o| o == p.name)
+                    .ok_or_else(|| bad("ordinary inherited leaf missing exact selected parent"))
+            })
+            .transpose()?
+    };
     let mut fields = Vec::new();
     for f in c.fields.iter().filter(|f| f.access & STATIC == 0) {
         let kind = if let Some(kind) = inherited_instance_kind(&f.descriptor) {
@@ -169,7 +239,8 @@ pub(super) fn object_class(
             let array = f.descriptor.strip_prefix('[');
             let owner = class_name(array.unwrap_or(&f.descriptor))
                 .ok_or_else(|| bad("ordinary object field descriptor"))?;
-            let index = owners.iter().position(|&c| c == owner)
+            let index = owners.iter().position(|&c| c == owner
+                && meta.class(c).is_some_and(|c| c.access & 0x10 != 0))
                     .ok_or_else(|| unsupported("ordinary app reference field target is not an actually allocated admitted class"))?;
             if array.is_some() {
                 ManagedFieldKind::ArrayRef(index)
@@ -187,6 +258,7 @@ pub(super) fn object_class(
     Ok(ManagedObjectClass {
         owner: c.name.clone(),
         access: c.access,
+        parent,
         interfaces: interfaces::receiver_interfaces(meta, c)?,
         instance_fields: fields,
     })
@@ -198,18 +270,34 @@ pub(super) fn exact_instance_field(
     name: &str,
     ty: &str,
 ) -> Result<Option<ManagedField>> {
-    let Some(class) = classes.iter().position(|c| c.owner == owner) else {
+    let Some(symbolic) = classes.iter().position(|c| c.owner == owner) else {
         return Ok(None);
     };
-    let declaration = meta
-        .class(owner)
-        .ok_or_else(|| bad("ordinary object declaration missing"))?;
-    let found = declaration
-        .fields
-        .iter()
-        .filter(|f| f.access & STATIC == 0)
-        .enumerate()
-        .find(|(_, f)| f.name == name && f.descriptor == ty);
+    let resolve = |class: usize| -> Result<Option<(usize, &DexField)>> {
+        let declaration = meta
+            .class(&classes[class].owner)
+            .ok_or_else(|| bad("ordinary object declaration missing"))?;
+        Ok(declaration
+            .fields
+            .iter()
+            .filter(|f| f.access & STATIC == 0)
+            .enumerate()
+            .find(|(_, f)| f.name == name && f.descriptor == ty))
+    };
+    let mut class = symbolic;
+    let mut found = resolve(class)?;
+    if found.is_none() {
+        if let Some(parent) = classes[class].parent {
+            class = parent;
+            found = resolve(class)?;
+            // Private parent fields cannot be named through a child.
+            if found.is_some_and(|(_, f)| f.access & PRIVATE != 0) {
+                return Err(unsupported(
+                    "private ordinary base field cannot be resolved through leaf",
+                ));
+            }
+        }
+    }
     let Some((slot, f)) = found else {
         return Err(bad(
             "ordinary object field has no exact instance declaration",
@@ -304,7 +392,9 @@ pub fn managed_call_signature(
         _ => classes
             .iter()
             .position(|c| {
-                d.strip_prefix('L').and_then(|t| t.strip_suffix(';')) == Some(c.owner.as_str())
+                c.access & 0x10 != 0
+                    && d.strip_prefix('L').and_then(|t| t.strip_suffix(';'))
+                        == Some(c.owner.as_str())
             })
             .map(ManagedObjectType::Ref),
     };
@@ -328,6 +418,8 @@ pub struct ManagedConstructorPlan {
     pub site: usize,
     pub target: usize,
     pub delegated: bool,
+    /// Same receiver, but to its one exact admitted abstract parent.
+    pub super_call: bool,
     /// Exact, paired post-parent child allocation and constructor sites.
     /// Each child has its own identity and must finish before the outer
     /// constructor can continue (managed-only).
@@ -389,7 +481,7 @@ fn integer_preparation_destination(words: &[u16], at: usize) -> Option<usize> {
 }
 
 pub fn verify_managed_object_constructor(body: &ManagedBody, refs: &[ManagedRef]) -> Result<()> {
-    managed_object_constructor_plan(body, refs, &[], false).map(|_| ())
+    managed_object_constructor_plan(body, refs, &[], None, false).map(|_| ())
 }
 
 /// Pure shape and symbolic target verification. Runtime preflight separately
@@ -399,6 +491,7 @@ pub fn managed_object_constructor_plan(
     body: &ManagedBody,
     refs: &[ManagedRef],
     types: &[String],
+    immediate_parent: Option<&str>,
     managed_only: bool,
 ) -> Result<ManagedConstructorPlan> {
     if body.is_static
@@ -434,10 +527,16 @@ pub fn managed_object_constructor_plan(
     let target = refs.get(id).ok_or_else(|| {
         unsupported("ordinary object constructor must first invoke exact Object.<init>()V on this")
     })?;
-    let parent =
-        target.class == "java/lang/Object" && target.name == "<init>" && target.signature == "()V";
-    let delegate =
-        managed_only && target.class == body.owner && integer_constructor_count(target).is_some();
+    let parent = immediate_parent.is_none()
+        && target.class == "java/lang/Object"
+        && target.name == "<init>"
+        && target.signature == "()V";
+    let super_call = managed_only
+        && immediate_parent == Some(target.class.as_str())
+        && integer_constructor_count(target).is_some();
+    let delegate = managed_only
+        && integer_constructor_count(target).is_some()
+        && (target.class == body.owner || super_call);
     let count = if parent {
         1
     } else if delegate {
@@ -563,6 +662,7 @@ pub fn managed_object_constructor_plan(
         site,
         target: id,
         delegated: delegate,
+        super_call,
         children,
     })
 }
@@ -601,10 +701,12 @@ pub(super) fn object_method(
                 "ordinary object constructor requires integer arguments and void result",
             ));
         }
+        let immediate_parent = classes[class].parent.map(|i| classes[i].owner.as_str());
         Some(managed_object_constructor_plan(
             &body,
             refs,
             types,
+            immediate_parent,
             allow_string,
         )?)
     } else {
@@ -627,6 +729,7 @@ mod call_signature_tests {
     #[test]
     fn exact_reference_word_signature_and_legacy_gate() {
         let classes = [ManagedObjectClass {
+            parent: None,
             owner: "test/Node".into(),
             access: 0x11,
             interfaces: vec![],
