@@ -390,6 +390,8 @@ pub struct ManagedProgram {
     pub static_slots: Vec<ManagedStaticSlot>,
     /// Exact bounded initializer bodies, not ordinary call targets.
     pub class_initializers: BTreeMap<String, ManagedBody>,
+    /// Exact verified read-only same-class primitive static helper closure.
+    pub ordinary_initializer_helpers: BTreeMap<String, BTreeSet<usize>>,
     pub class: String,
     /// Verified app superclass chain, immediate parent to terminal direct
     /// Activity subclass. Direct root Activity subclasses keep this empty.
@@ -1228,6 +1230,10 @@ pub fn managed_class_initializer_opcode(w: u16) -> bool {
             | 0xd0..=0xe2
     )
 }
+#[path = "dex_init_helpers.rs"]
+mod init_helpers;
+pub use init_helpers::ordinary_initializer_composition_opcode;
+
 fn validate_class_initializer(
     owner: &str,
     body: &ManagedBody,
@@ -1242,6 +1248,11 @@ fn validate_class_initializer(
             "class initializer must be a static ()V method without handlers",
         ));
     }
+    let compose = object_owners.contains(&owner)
+        && meta.class(owner).is_some_and(|c| {
+            c.access & 0x400 != 0 || objects::ordinary_static_parent(c, meta).is_some()
+        })
+        && init_helpers::contains_static_call(body)?;
     let mut at = 0usize;
     while at < body.insns.len() {
         let (width, data) = crate::managed_item_span(&body.insns, at)?;
@@ -1253,7 +1264,11 @@ fn validate_class_initializer(
             .get(at..at + width)
             .ok_or_else(|| bad("truncated class initializer instruction"))?;
         let w = chunk[0];
-        if !managed_class_initializer_opcode(w) {
+        if !(if compose {
+            ordinary_initializer_composition_opcode(w, false)
+        } else {
+            managed_class_initializer_opcode(w)
+        }) {
             return Err(ArmrError::new(
                 ErrorKind::Unsupported,
                 format!("unsupported class initializer opcode {:#04x}", w as u8),
@@ -2817,7 +2832,7 @@ fn managed_program_from_index(
         }
         ordinary_static_dispatch.insert(id, target);
     }
-    Ok(ManagedProgram {
+    let mut program = ManagedProgram {
         used_calls: calls,
         manifest_package: None,
         version_name: None,
@@ -2840,6 +2855,7 @@ fn managed_program_from_index(
         native_objects,
         static_slots,
         class_initializers,
+        ordinary_initializer_helpers: BTreeMap::new(),
         fields,
         field_symbolic_owners: field_refs
             .iter()
@@ -2877,7 +2893,9 @@ fn managed_program_from_index(
             }
             out
         },
-    })
+    };
+    program.ordinary_initializer_helpers = program.verify_ordinary_initializer_helpers()?;
+    Ok(program)
 }
 
 /// Read-only, exact source-index diagnosis; does not authorize execution.

@@ -142,7 +142,7 @@ def main():
         lib=work/'library';checked('prepare ordinary static calls',invoke([armr,'prepare-managed','--trusted-owned-apk',str(original),str(lib)]));execute(armr,lib);execute(armr,lib)
         payload=lib/'payload'/'base.apk';before=payload.read_bytes();save=lib/'saves'/'عداد-🌱.bin';saved=b'ordinary-static-calls\x00\xff';save.write_bytes(saved);env={**os.environ,'ARMR_HOME':str(lib)}
         reason='ordinary inherited base requires an exact abstract direct Object class'
-        invalid=[('wide-static','public static long bad(long n){return n;}','',reason),('reference-static','public static Meter bad(Meter m){return m;}','',reason),('array-static','public static Meter[] bad(Meter[] m){return m;}','',reason),('synchronized-static','public static synchronized int bad(){return 1;}','',reason),('private-static','private static int bad(){return 1;}','',reason),('initializer-invoke','','total=delta(seed);','unsupported class initializer opcode')]
+        invalid=[('wide-static','public static long bad(long n){return n;}','',reason),('reference-static','public static Meter bad(Meter m){return m;}','',reason),('array-static','public static Meter[] bad(Meter[] m){return m;}','',reason),('synchronized-static','public static synchronized int bad(){return 1;}','',reason),('private-static','private static int bad(){return 1;}','',reason),('initializer-foreign-invoke','','total=Gauge.own(seed);','ordinary initializer requires exact same-class primitive int static helper')]
         controls=[]
         for name,extra,init,why in invalid:
             badparts=compile_parts(work/name,d8,extra=extra,init=init);controls.append((name,apk(work/(name+'.apk'),badparts),why))

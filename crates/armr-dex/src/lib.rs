@@ -363,6 +363,8 @@ enum Frame {
     ObjectConstructor(usize),
     Reference(ManagedObjectType),
     ClassInitializer,
+    /// Exact read-only int helper running within its own active initializer.
+    InitializerHelperInt,
     Foreground(usize),
     NewIntent(usize),
     Click,
@@ -1563,6 +1565,68 @@ impl Host {
             Some(id),
         )
     }
+    fn invoke_initializer_helper(
+        &mut self,
+        program: &ManagedProgram,
+        caller: &ManagedBody,
+        op: u8,
+        id: usize,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        let allowed = program
+            .ordinary_initializer_helpers
+            .get(&caller.owner)
+            .ok_or_else(|| invalid("missing ordinary initializer helper closure"))?;
+        let root = program
+            .class_initializers
+            .get(&caller.owner)
+            .is_some_and(|b| std::ptr::eq(b, caller));
+        let caller_helper = allowed.iter().any(|key| {
+            program
+                .helpers
+                .get(key)
+                .is_some_and(|(b, _)| std::ptr::eq(b, caller))
+        });
+        let (body, sig) = program
+            .helpers
+            .get(&id)
+            .ok_or_else(|| invalid("missing exact ordinary initializer helper"))?;
+        if op != 0x71
+            || !(root || caller_helper)
+            || !allowed.contains(&id)
+            || body.owner != caller.owner
+            || !body.is_static
+            || !sig.is_primitive()
+            || sig.result != ManagedObjectType::Int
+            || args.len() != body.inputs
+            || args.len() != sig.params.len()
+            || self.static_states.get(&caller.owner) != Some(&StaticInitState::Initializing)
+            || self.jint_provider.is_some()
+        {
+            return Err(invalid(
+                "ordinary initializer helper requires exact active same-class primitive call",
+            ));
+        }
+        let mut values = [Value::Unset; 5];
+        let values = values
+            .get_mut(..args.len())
+            .ok_or_else(|| invalid("ordinary initializer helper exceeds argument bound"))?;
+        for (dst, &arg) in values.iter_mut().zip(args) {
+            *dst = self.typed_call_value(program, ManagedObjectType::Int, arg)?;
+        }
+        // Already in this precise owner's initializer. Never start, finish or
+        // clear class initialization from the helper; the root latches failure.
+        self.method_internal_id(
+            program,
+            body,
+            Frame::InitializerHelperInt,
+            values,
+            depth + 1,
+            Some(id),
+        )
+    }
+
     fn invoke_interface(
         &mut self,
         program: &ManagedProgram,
@@ -1829,6 +1893,24 @@ impl Host {
                 &fresh
             }
         };
+        let initializer_helper = frame == Frame::InitializerHelperInt;
+        let initializer_composition = initializer_helper
+            || (frame == Frame::ClassInitializer
+                && program
+                    .ordinary_initializer_helpers
+                    .contains_key(&code.owner));
+        if initializer_helper
+            && (!helper_id.is_some_and(|id| {
+                program
+                    .ordinary_initializer_helpers
+                    .get(&code.owner)
+                    .is_some_and(|set| set.contains(&id))
+            }) || self.static_states.get(&code.owner) != Some(&StaticInitState::Initializing))
+        {
+            return Err(invalid(
+                "ordinary initializer helper frame lacks active same-class witness",
+            ));
+        }
         let mut delivered: Option<JavaException> = None;
         let mut pending: Option<Value> = None;
         let mut pos = 0;
@@ -1852,10 +1934,13 @@ impl Host {
                 return Err(unsupported("managed execution budget exhausted"));
             }
             let op = w as u8;
-            if frame == Frame::ClassInitializer
-                && (!armr_package::managed_class_initializer_opcode(w)
-                    || (program.is_ordinary_abstract(&code.owner)
-                        && matches!(op, 0x22 | 0x70 | 0x76)))
+            if (initializer_composition
+                && !armr_package::ordinary_initializer_composition_opcode(w, initializer_helper))
+                || (!initializer_composition
+                    && frame == Frame::ClassInitializer
+                    && (!armr_package::managed_class_initializer_opcode(w)
+                        || (program.is_ordinary_abstract(&code.owner)
+                            && matches!(op, 0x22 | 0x70 | 0x76))))
             {
                 return Err(invalid("class initializer attempted unsupported operation"));
             }
@@ -2003,7 +2088,15 @@ impl Host {
                             return Ok(Some(Value::Exception(e)));
                         }
                     } else {
-                        fields::step(self, program, code, op, w, (id, depth), &mut regs)?;
+                        fields::step(
+                            self,
+                            program,
+                            code,
+                            op,
+                            w,
+                            (id, depth, initializer_helper),
+                            &mut regs,
+                        )?;
                     }
                 }
                 0x0b => {
@@ -2052,13 +2145,22 @@ impl Host {
                         .ok_or_else(|| invalid("invalid move-result register"))? = value;
                 }
                 0x00 if w == 0 => (), // nop
-                0x0e if w == 0x000e && !matches!(frame, Frame::StaticInt | Frame::Reference(_)) => {
+                0x0e if w == 0x000e
+                    && !matches!(
+                        frame,
+                        Frame::StaticInt | Frame::InitializerHelperInt | Frame::Reference(_)
+                    ) =>
+                {
                     return Ok(None)
                 }
-                0x0f if frame == Frame::StaticInt => match regs.get(usize::from(w >> 8)) {
-                    Some(v @ Value::Int(_)) => return Ok(Some(*v)),
-                    _ => return Err(invalid("static helper did not return an initialized int")),
-                },
+                0x0f if matches!(frame, Frame::StaticInt | Frame::InitializerHelperInt) => {
+                    match regs.get(usize::from(w >> 8)) {
+                        Some(v @ Value::Int(_)) => return Ok(Some(*v)),
+                        _ => {
+                            return Err(invalid("static helper did not return an initialized int"))
+                        }
+                    }
+                }
                 0x11 if matches!(frame, Frame::Reference(_)) => {
                     let Frame::Reference(ty) = frame else {
                         unreachable!()
@@ -2159,6 +2261,7 @@ impl Host {
                         control::invoke_registers(op, w, third, code.outputs)?;
                     let values = control::invoke_arguments(&regs, &slots, count)?;
                     if frame == Frame::ClassInitializer
+                        && !initializer_composition
                         && !(call_op == 0x70
                             && program
                                 .object_methods
@@ -2203,7 +2306,16 @@ impl Host {
                             "method reference is both an app helper and a JNI native",
                         ));
                     }
-                    pending = if let Some(index) = program
+                    pending = if initializer_composition {
+                        self.invoke_initializer_helper(
+                            program,
+                            code,
+                            call_op,
+                            id,
+                            &values[..count],
+                            depth,
+                        )?
+                    } else if let Some(index) = program
                         .activity_bases
                         .iter()
                         .position(|base| base.constructor == id)
@@ -2422,6 +2534,13 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
     objects::validate_metadata(p, allow_jint_provider)?;
     interfaces::validate(p, allow_jint_provider)?;
     family::validate(p, allow_jint_provider)?;
+    if (allow_jint_provider && !p.ordinary_initializer_helpers.is_empty())
+        || p.verify_ordinary_initializer_helpers()? != p.ordinary_initializer_helpers
+    {
+        return Err(invalid(
+            "inconsistent exact ordinary initializer helper closure",
+        ));
+    }
     for (&id, (body, sig)) in &p.helpers {
         let r = p
             .refs
@@ -2532,8 +2651,12 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
             if p.class_initializers
                 .get(&body.owner)
                 .is_some_and(|init| std::ptr::eq(init, body))
-                && (!armr_package::managed_class_initializer_opcode(word)
-                    || (p.is_ordinary_abstract(&body.owner) && matches!(op, 0x22 | 0x70 | 0x76)))
+                && (if p.ordinary_initializer_helpers.contains_key(&body.owner) {
+                    !armr_package::ordinary_initializer_composition_opcode(word, false)
+                } else {
+                    !armr_package::managed_class_initializer_opcode(word)
+                        || (p.is_ordinary_abstract(&body.owner) && matches!(op, 0x22 | 0x70 | 0x76))
+                })
             {
                 return Err(invalid("class initializer attempted unsupported operation"));
             }
@@ -2688,8 +2811,11 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     return Err(invalid("onNewIntent super call outside exact callback"));
                 }
                 if in_initializer
-                    && !(call_op == 0x70
-                        && p.object_methods.get(&id).is_some_and(|m| m.constructor))
+                    && !(if let Some(allowed) = p.ordinary_initializer_helpers.get(&body.owner) {
+                        call_op == 0x71 && allowed.contains(&id)
+                    } else {
+                        call_op == 0x70 && p.object_methods.get(&id).is_some_and(|m| m.constructor)
+                    })
                 {
                     return Err(invalid(
                         "class initializer may invoke only exact ordinary object constructor",
@@ -3334,6 +3460,7 @@ mod transparent_base_tests {
             native_objects: BTreeMap::new(),
             static_slots: Vec::new(),
             class_initializers: BTreeMap::new(),
+            ordinary_initializer_helpers: BTreeMap::new(),
             class: "test/App".into(),
             strings: Vec::new(),
             types: Vec::new(),
@@ -3725,6 +3852,137 @@ mod transparent_base_tests {
         root.is_static = true;
         p.class_initializers =
             BTreeMap::from([(base.owner.clone(), base), (root.owner.clone(), root)]);
+        let mut h = Host {
+            locale: None,
+            app: Activity::new(MAIN),
+            constructed: false,
+            base_started: Default::default(),
+            base_completed: Default::default(),
+            super_created: false,
+            super_destroyed: false,
+            super_foreground: false,
+            family_lifecycle_started: Default::default(),
+            finish_requested: false,
+            steps: 0,
+            logs: Vec::new(),
+            log_bytes: 0,
+            intents: vec![BTreeMap::new()],
+            current_intent: Some(0),
+            super_new_intent: false,
+            intent_redeliveries: 0,
+            fields: vec![],
+            static_values: vec![Value::Unset; 2],
+            static_states: BTreeMap::new(),
+            arrays: arrays::Heap::default(),
+            objects: objects::Heap::default(),
+            views: views::Views::default(),
+            helper_layouts: BTreeMap::new(),
+            cache_helpers: true,
+            jint_provider: None,
+        };
+        let error = h.ensure_static_init(&p, "test/Leaf", false, 0).unwrap_err();
+        assert!(error.to_string().contains("ArithmeticException"));
+        assert!(matches!(
+            h.static_states.get("test/OrdinaryBase"),
+            Some(StaticInitState::Failed)
+        ));
+        assert!(matches!(
+            h.static_states.get("test/Leaf"),
+            Some(StaticInitState::Failed)
+        ));
+        assert!(matches!(h.static_values[0], Value::Int(1)));
+        assert!(matches!(h.static_values[1], Value::Unset)); // no root copy or body yet
+        let steps = h.steps;
+        assert!(h
+            .ensure_static_init(&p, "test/Leaf", false, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("previously failed"));
+        assert_eq!(h.steps, steps);
+        assert!(h.require_static_ready("test/OrdinaryBase").is_err());
+        assert!(!h.static_states.contains_key(&p.class));
+    }
+
+    #[test]
+    fn failing_ordinary_initializer_helper_latches_parent_and_leaf_without_running_leaf() {
+        use armr_package::{ManagedField, ManagedFieldKind as K, ManagedStaticSlot};
+        let mut p = program(None, false);
+        p.app_objects = vec![
+            armr_package::ManagedObjectClass {
+                owner: "test/OrdinaryBase".into(),
+                access: 0x401,
+                parent: None,
+                interfaces: vec![],
+                instance_fields: vec![],
+            },
+            armr_package::ManagedObjectClass {
+                owner: "test/Leaf".into(),
+                access: 0x11,
+                parent: Some(0),
+                interfaces: vec![],
+                instance_fields: vec![],
+            },
+        ];
+        p.static_slots = vec![
+            ManagedStaticSlot {
+                owner: "test/OrdinaryBase".into(),
+                name: "testField".into(),
+                descriptor: "I".into(),
+                kind: K::Int,
+                access: 0x8,
+                initial: 0,
+            },
+            ManagedStaticSlot {
+                owner: "test/Leaf".into(),
+                name: "testField".into(),
+                descriptor: "I".into(),
+                kind: K::Int,
+                access: 0x8,
+                initial: 0,
+            },
+        ];
+        p.field_symbolic_owners = vec!["test/OrdinaryBase".into(), "test/Leaf".into()];
+        p.fields = vec![
+            ManagedField::Static { slot: 0 },
+            ManagedField::Static { slot: 1 },
+        ];
+        let id = p.refs.len();
+        p.refs
+            .push(method("test/OrdinaryBase", "exactFailure", "()I"));
+        let mut helper = body(2, 0, 0, vec![0x1012, 0x0112, 0x0093, 0x0100, 0x000f]);
+        helper.owner = "test/OrdinaryBase".into();
+        helper.is_static = true;
+        p.helpers.insert(
+            id,
+            (
+                helper,
+                armr_package::ManagedCallSignature {
+                    params: vec![],
+                    result: ManagedObjectType::Int,
+                },
+            ),
+        );
+        p.helper_access.insert(id, 0x9);
+        p.ordinary_static_dispatch.insert(id, id);
+        p.used_calls.insert(id);
+        let mut base = body(
+            1,
+            0,
+            0,
+            vec![0x1012, 0x0067, 0, 0x0071, id as u16, 0, 0x000a, 0x000e],
+        );
+        base.owner = "test/OrdinaryBase".into();
+        base.is_static = true;
+        let mut root = body(1, 0, 0, vec![0x7012, 0x0067, 1, 0x000e]);
+        root.owner = "test/Leaf".into();
+        root.is_static = true;
+        p.class_initializers =
+            BTreeMap::from([(base.owner.clone(), base), (root.owner.clone(), root)]);
+        p.ordinary_initializer_helpers = p.verify_ordinary_initializer_helpers().unwrap();
+        assert_eq!(
+            p.ordinary_initializer_helpers["test/OrdinaryBase"],
+            BTreeSet::from([id])
+        );
         let mut h = Host {
             locale: None,
             app: Activity::new(MAIN),

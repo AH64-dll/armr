@@ -133,6 +133,7 @@ fn test_program() -> ManagedProgram {
         native_objects: BTreeMap::new(),
         static_slots: Vec::new(),
         class_initializers: BTreeMap::new(),
+        ordinary_initializer_helpers: BTreeMap::new(),
         class: CLASS.into(),
         strings: vec![],
         types: vec![],

@@ -422,20 +422,23 @@ pub(super) fn step(
     code: &ManagedBody,
     op: u8,
     w: u16,
-    id_depth: (usize, usize),
+    id_depth: (usize, usize, bool),
     regs: &mut [Value],
 ) -> Result<()> {
-    let (id, depth) = id_depth;
+    let (id, depth, initializer_helper) = id_depth;
     let f = admit(p, code, op, id)?;
+    if initializer_helper {
+        p.verify_ordinary_initializer_field(code, op, id, true)?;
+    }
     if let ManagedField::Static { slot } = f {
         let s = p
             .static_slots
             .get(slot)
             .ok_or_else(|| invalid("invalid static field slot"))?;
-        let in_initializer = p
-            .class_initializers
-            .get(&code.owner)
-            .is_some_and(|init| std::ptr::eq(init, code));
+        let in_initializer = initializer_helper
+            || p.class_initializers
+                .get(&code.owner)
+                .is_some_and(|init| std::ptr::eq(init, code));
         if in_initializer && code.owner != s.owner {
             if op >= 0x67 || !p.is_static_ancestor(&code.owner, &s.owner) {
                 return Err(invalid(
