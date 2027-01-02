@@ -182,6 +182,9 @@ impl Heap {
     ) -> std::result::Result<Value, crate::arrays::Fault> {
         let at = self.array_slot(id, index)?;
         let a = self.array(id)?;
+        if let Value::Object(object) = a.elements[at] {
+            self.ready(object, a.component)?;
+        }
         Ok(self.typed_value(T::Ref(a.component), a.elements[at])?)
     }
     fn array_write(
@@ -377,12 +380,21 @@ impl Heap {
     pub fn all_ready(&self) -> bool {
         self.objects.iter().all(|o| o.state == State::Ready)
     }
+    /// Runtime type test, without retagging or allocating a base object.
+    /// An unready or stale object is a model fault, not a failed Java cast.
+    pub fn reference_is(&self, id: usize, target: usize) -> Result<bool> {
+        let actual = self.class(id)?;
+        Ok(actual == target || self.objects[id].parent.is_some_and(|p| p.0 == target))
+    }
 
     pub fn typed_value(&self, ty: T, value: Value) -> Result<Value> {
         match (ty, value) {
             (T::Int, v @ Value::Int(_)) => Ok(v),
             (T::Ref(class), Value::Object(id)) => {
-                self.ready(id, class)?;
+                let object = self.layer_object(id, class)?;
+                if object.state != State::Ready {
+                    return Err(invalid("ordinary app object receiver is not initialized"));
+                }
                 Ok(value)
             }
             (T::Ref(_), v) if is_null(v) => Ok(Value::ObjectNull),
@@ -1114,7 +1126,8 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             };
             if descriptor != f.descriptor
                 || (base && matches!(f.kind, K::ObjectRef(_) | K::ArrayRef(_)))
-                || matches!(f.kind, K::ObjectRef(i) | K::ArrayRef(i) if p.app_objects[i].access & 0x10 == 0)
+                || matches!(f.kind, K::ArrayRef(i) if p.app_objects[i].access & 0x10 == 0)
+                || matches!(f.kind, K::ObjectRef(i) if allow_jint && p.app_objects[i].access & 0x10 == 0)
                 || f.name.is_empty()
                 || !field_names.insert((&f.name, &f.descriptor))
                 || f.access & !(0x7 | 0x10 | 0x1000) != 0
@@ -1149,7 +1162,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || m.params.len() > 4
             || m.params.contains(&T::Void)
             || m.params.iter().chain(std::iter::once(&m.result)).any(|t|
-                matches!(t,T::Ref(i) if p.app_objects.get(*i).is_none_or(|c| c.access & 0x10 == 0)))
+                matches!(t,T::Ref(i) if p.app_objects.get(*i).is_none_or(|c| allow_jint && c.access & 0x10 == 0)))
             || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
             || m.constructor != (r.name == "<init>")
             || (c.access & 0x400 != 0 && !m.constructor)
@@ -1367,6 +1380,62 @@ pub(super) fn admit_call<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scalar_base_assignability_keeps_ready_leaf_and_exact_array_identity() {
+        let layout = |owner: &str, access, parent| ManagedObjectClass {
+            owner: owner.into(),
+            access,
+            parent,
+            interfaces: vec![],
+            instance_fields: vec![],
+        };
+        let classes = [
+            layout("test/Base", 0x401, None),
+            layout("test/Leaf", 0x11, Some(0)),
+            layout("test/Sibling", 0x11, Some(0)),
+            layout("test/Unrelated", 0x11, None),
+        ];
+        let mut heap = Heap::default();
+        assert!(heap.allocate_in_program(0, &classes).is_err());
+        let Value::Object(a) = heap.allocate_in_program(1, &classes).unwrap() else {
+            panic!("wrong kind");
+        };
+        let Value::Object(b) = heap.allocate_in_program(2, &classes).unwrap() else {
+            panic!("wrong kind");
+        };
+        let Value::Object(u) = heap.allocate_in_program(3, &classes).unwrap() else {
+            panic!("wrong kind");
+        };
+        assert!(heap.typed_value(T::Ref(0), Value::Object(a)).is_err());
+        assert!(heap.reference_is(a, 0).is_err());
+        heap.begin(a, 1).unwrap();
+        heap.parent(a, 0).unwrap();
+        assert!(heap.typed_value(T::Ref(0), Value::Object(a)).is_err());
+        heap.finish(a, 1).unwrap();
+        heap.begin(b, 2).unwrap();
+        heap.parent(b, 0).unwrap();
+        heap.finish(b, 2).unwrap();
+        heap.begin(u, 3).unwrap();
+        heap.parent(u, 3).unwrap();
+        heap.finish(u, 3).unwrap();
+        assert_eq!(heap.class(a).unwrap(), 1);
+        assert!(heap.ready(a, 0).is_err());
+        assert!(heap.typed_value(T::Ref(0), Value::Object(a)).unwrap() == Value::Object(a));
+        assert!(heap.typed_value(T::Ref(0), Value::Object(b)).unwrap() == Value::Object(b));
+        assert!(heap.typed_value(T::Ref(0), Value::ObjectNull).unwrap() == Value::ObjectNull);
+        assert!(heap.typed_value(T::Ref(0), Value::Object(u)).is_err());
+        assert!(heap.typed_value(T::Ref(2), Value::Object(a)).is_err());
+        assert!(heap.reference_is(a, 0).unwrap());
+        assert!(!heap.reference_is(a, 2).unwrap());
+        assert!(!heap.reference_is(u, 0).unwrap());
+        let Ok(Value::ObjectArray(array)) = heap.allocate_array(1, 1) else {
+            panic!("wrong array kind");
+        };
+        assert!(heap.array_write(array, 0, Value::Object(a)).is_ok());
+        assert!(heap.array_write(array, 0, Value::Object(b)).is_err());
+        assert!(matches!(heap.array_read(array,0),Ok(Value::Object(id)) if id==a));
+    }
+
     #[test]
     fn distinct_identity_and_exact_constructor_state() {
         let class = ManagedObjectClass {

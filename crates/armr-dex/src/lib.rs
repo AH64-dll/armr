@@ -1833,12 +1833,14 @@ impl Host {
                         .get(usize::from(src))
                         .ok_or_else(|| invalid("invalid reference type source register"))?;
                     let is_null = objects::is_null(v);
-                    let matches = if let Some(class) = program.object_type(usize::from(type_id)) {
+                    let matches = if let Some(class) =
+                        program.object_reference_type(usize::from(type_id))
+                    {
                         if !objects::class_accessible(&code.owner, &program.app_objects[class]) {
                             return Err(invalid("inaccessible ordinary object reference class"));
                         }
                         match v {
-                            Value::Object(id) => self.objects.class(id)? == class,
+                            Value::Object(id) => self.objects.reference_is(id, class)?,
                             v if objects::is_null(v) => false,
                             Value::Long(_) | Value::Int(_) | Value::Unset | Value::WideHigh => {
                                 return Err(invalid(
@@ -2463,7 +2465,7 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                 }
             }
             if matches!(op, 0x1f | 0x20) {
-                if let Some(class) = p.object_type(usize::from(body.insns[at + 1])) {
+                if let Some(class) = p.object_reference_type(usize::from(body.insns[at + 1])) {
                     if !objects::class_accessible(&body.owner, &p.app_objects[class]) {
                         return Err(invalid("inaccessible ordinary object reference class"));
                     }

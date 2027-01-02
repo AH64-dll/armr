@@ -240,7 +240,8 @@ pub(super) fn object_class(
             let owner = class_name(array.unwrap_or(&f.descriptor))
                 .ok_or_else(|| bad("ordinary object field descriptor"))?;
             let index = owners.iter().position(|&c| c == owner
-                && meta.class(c).is_some_and(|c| c.access & 0x10 != 0))
+                && meta.class(c).is_some_and(|c| c.access & 0x10 != 0
+                    || (allow_interfaces && array.is_none() && c.access & 0x400 != 0)))
                     .ok_or_else(|| unsupported("ordinary app reference field target is not an actually allocated admitted class"))?;
             if array.is_some() {
                 ManagedFieldKind::ArrayRef(index)
@@ -377,7 +378,8 @@ pub(super) fn method_word_shape(desc: &str, limit: usize, refs: bool) -> bool {
     })
 }
 /// Shared exact managed call ABI. The caller separately gates the managed-only
-/// String extension; ordinary-object JNI declarations keep their old ABI.
+/// String and one-layer scalar base reference extensions; ordinary-object
+/// JNI declarations keep their old exact concrete ABI.
 pub fn managed_call_signature(
     desc: &str,
     classes: &[ManagedObjectClass],
@@ -392,7 +394,7 @@ pub fn managed_call_signature(
         _ => classes
             .iter()
             .position(|c| {
-                c.access & 0x10 != 0
+                (c.access & 0x10 != 0 || (allow_string && c.access & 0x400 != 0))
                     && d.strip_prefix('L').and_then(|t| t.strip_suffix(';'))
                         == Some(c.owner.as_str())
             })

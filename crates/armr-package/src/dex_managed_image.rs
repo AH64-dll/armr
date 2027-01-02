@@ -434,6 +434,13 @@ impl ManagedProgram {
             .iter()
             .position(|class| class.owner == owner && class.access & 0x10 != 0)
     }
+    /// Exact admitted scalar ordinary reference target: concrete leaf or
+    /// its selected abstract base. Never used to authorize allocation or
+    /// array components.
+    pub fn object_reference_type(&self, type_id: usize) -> Option<usize> {
+        let owner = class_name(self.types.get(type_id)?)?;
+        self.app_objects.iter().position(|c| c.owner == owner)
+    }
     /// Exact one-dimensional array of an actually admitted ordinary object.
     pub fn object_array_type(&self, type_id: usize) -> Option<usize> {
         let owner = class_name(self.types.get(type_id)?.strip_prefix('[')?)?;

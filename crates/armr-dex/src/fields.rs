@@ -350,10 +350,16 @@ fn activity_reference_value(
         return Ok(Value::ObjectNull);
     }
     let exact = match value {
-        Value::Object(index) => p
-            .app_objects
-            .get(host.objects.class(index)?)
-            .is_some_and(|class| class.owner == name),
+        Value::Object(index) => {
+            // Preserve the exact dynamic identity and reject stale/unready
+            // references even if the field has another modeled descriptor.
+            host.objects.class(index)?;
+            if let Some(target) = p.app_objects.iter().position(|class| class.owner == name) {
+                host.objects.reference_is(index, target)?
+            } else {
+                false
+            }
+        }
         Value::Class(canonical) => {
             name == "java/lang/Class" && p.class_literals.get(&canonical) == Some(&canonical)
         }
