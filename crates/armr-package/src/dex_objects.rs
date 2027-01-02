@@ -156,6 +156,37 @@ fn ordinary_virtual_source_type(meta: &DexMetadata, descriptor: &str) -> bool {
                         && in_same_package(&c.name, &p.name)
                 })))
 }
+fn same_method_parameters(a: &DexMethod, b: &DexMethod) -> bool {
+    a.name == b.name
+        && a.descriptor
+            .split_once(')')
+            .zip(b.descriptor.split_once(')'))
+            .is_some_and(|((left, _), (right, _))| left == right)
+}
+
+/// First ordinary inherited static ABI is deliberately primitive-only.
+pub(super) fn ordinary_public_static(m: &DexMethod) -> bool {
+    m.is_static()
+        && m.access & 1 != 0
+        && m.access & !(STATIC | 1 | 0x10 | 0x1000) == 0
+        && m.code_offset != 0
+        && !m.name.starts_with('<')
+        && !ordinary_platform_method_collision(m)
+        && !(m.descriptor.starts_with("()")
+            && matches!(
+                m.name.as_str(),
+                "clone"
+                    | "hashCode"
+                    | "toString"
+                    | "getClass"
+                    | "notify"
+                    | "notifyAll"
+                    | "finalize"
+                    | "wait"
+            ))
+        && method_word_shape(&m.descriptor, 5, false)
+}
+
 fn ordinary_public_virtual(meta: &DexMetadata, m: &DexMethod) -> bool {
     !m.name.starts_with('<')
         && !ordinary_platform_method_collision(m)
@@ -236,10 +267,20 @@ pub(super) fn validate_object_base(
                     || !m.is_static()
                     || m.code_offset == 0
                     || m.access & !(STATIC | CONSTRUCTOR | 0x1000) != 0
+            } else if m.is_static() {
+                !ordinary_public_static(m)
             } else {
                 !ordinary_public_virtual(meta, m)
             }
         })
+        || c.methods
+            .iter()
+            .filter(|m| ordinary_public_static(m))
+            .any(|m| {
+                c.methods.iter().any(|other| {
+                    same_method_parameters(m, other) && m.descriptor != other.descriptor
+                })
+            })
         || c.fields.len() > 32
         || c.fields.iter().any(|f| {
             if f.access & STATIC != 0 {
@@ -253,7 +294,7 @@ pub(super) fn validate_object_base(
             }
         })
     {
-        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual methods and exact instance scalar/reference-array fields"));
+        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual or primitive static methods and exact fields"));
     }
     Ok(())
 }
@@ -286,6 +327,57 @@ pub(super) fn ordinary_static_parent<'a>(
                     .any(|prefix| name.starts_with(prefix))
             })
     })
+}
+
+/// Exact source candidate for ordinary static calls. A leaf alias may use
+/// its actual direct abstract parent's method, or its own exact legal hiding
+/// declaration. This does not make a symbolic class an allocated owner.
+pub(super) fn ordinary_static_declaration<'a>(
+    meta: &'a DexMetadata,
+    r: &ManagedRef,
+) -> Result<Option<(&'a DexClass, &'a DexMethod)>> {
+    if r.name.starts_with('<') {
+        return Ok(None);
+    }
+    let Some(symbolic) = meta.class(&r.class) else {
+        return Ok(None);
+    };
+    let base = if symbolic.access & 0x400 != 0
+        && symbolic.access & !(0x1 | 0x400 | 0x1000) == 0
+        && symbolic.superclass.as_deref() == Some("java/lang/Object")
+        && symbolic.interfaces.is_empty()
+        && !["java/", "javax/", "android/", "dalvik/"]
+            .iter()
+            .any(|p| symbolic.name.starts_with(p))
+    {
+        symbolic
+    } else if let Some(parent) = ordinary_static_parent(symbolic, meta) {
+        parent
+    } else {
+        return Ok(None);
+    };
+    let exact = |c: &'a DexClass| {
+        c.methods
+            .iter()
+            .find(|m| m.name == r.name && m.descriptor == r.signature)
+    };
+    let Some(base_method) = exact(base) else {
+        return Ok(None);
+    };
+    if !ordinary_public_static(base_method) {
+        return Err(unsupported("ordinary inherited static call requires exact public concrete primitive static declaration"));
+    }
+    if symbolic.name != base.name {
+        if let Some(own) = exact(symbolic) {
+            if base_method.access & 0x10 != 0 || !ordinary_public_static(own) {
+                return Err(unsupported(
+                    "ordinary inherited static has illegal final or inexact hiding declaration",
+                ));
+            }
+            return Ok(Some((symbolic, own)));
+        }
+    }
+    Ok(Some((base, base_method)))
 }
 
 /// Select the actual declaration for the original symbolic owner in the
@@ -452,6 +544,21 @@ pub(super) fn validate_object_class(
             return Err(unsupported("ordinary inherited leaf requires managed-only exact same-package abstract base without interfaces"));
         }
         validate_object_base(root, parent, meta, allow_family)?;
+        for base_method in parent.methods.iter().filter(|m| ordinary_public_static(m)) {
+            if c.methods
+                .iter()
+                .filter(|m| same_method_parameters(base_method, m))
+                .any(|own| {
+                    own.descriptor != base_method.descriptor
+                        || base_method.access & 0x10 != 0
+                        || !ordinary_public_static(own)
+                })
+            {
+                return Err(unsupported(
+                    "ordinary inherited static has illegal final or inexact hiding declaration",
+                ));
+            }
+        }
         for base_method in parent
             .methods
             .iter()

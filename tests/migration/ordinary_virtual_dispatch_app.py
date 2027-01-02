@@ -106,7 +106,7 @@ def proof(parts):
         assert ((owner,'tune','(I)V') in methods)==(owner!=GAUGE)
     print('actual D8 virtual calls exact base and symbolic leaf owners',selected,'late Gauge allocation in exact helper; only Meter owns override')
     return root,ops
-def access_offset(data,ids,owner,key):
+def access_offset(data,ids,owner,key,expected_flags=1):
     types,_,_=parsed(data)
     n,off=struct.unpack_from('<II',data,0x60)
     cls=next(off+32*i for i in range(n) if types[struct.unpack_from('<I',data,off+32*i)[0]]==owner)
@@ -119,7 +119,7 @@ def access_offset(data,ids,owner,key):
             diff,at=read_uleb(data,at);idx+=diff
             offset=at;flags,at=read_uleb(data,at);_,at=read_uleb(data,at)
             if ids[idx]==key:
-                assert flags==1 and data[offset]==1
+                assert flags==expected_flags and data[offset]==expected_flags
                 return offset
     raise AssertionError(key)
 def verified_mutation(parts,member,offset,words,target):

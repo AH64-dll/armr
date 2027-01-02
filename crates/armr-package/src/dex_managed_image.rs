@@ -377,6 +377,9 @@ pub struct ManagedProgram {
     /// Exact parent method ID -> authorized selected ordinary leaf caller classes.
     /// A super call never consults the dynamic virtual receiver map.
     pub ordinary_super_dispatch: BTreeMap<usize, BTreeSet<usize>>,
+    /// Source-resolved static symbolic reference to exact declaring helper.
+    /// No receiver or runtime hierarchy search is involved.
+    pub ordinary_static_dispatch: BTreeMap<usize, usize>,
     /// Ordinary app object type layouts and exact instance methods, admitted
     /// in the direct managed, selective managed family, or explicit direct
     /// instance-native executable route.
@@ -1797,6 +1800,7 @@ fn managed_program_from_index(
     let mut interface_calls = BTreeSet::new();
     let mut ordinary_virtual_calls = BTreeSet::new();
     let mut ordinary_super_calls = BTreeSet::new();
+    let mut ordinary_static_calls = BTreeSet::new();
     let mut source_calls = BTreeMap::new();
     selection.activate(class)?;
     for base in &activity_bases {
@@ -2096,6 +2100,22 @@ fn managed_program_from_index(
                                 selection.exact(declaring, method)?;
                             }
                         }
+                    }
+                } else if allow_interfaces && op == 0x71 {
+                    if let Some((declaring, method)) =
+                        objects::ordinary_static_declaration(&meta, r)?
+                    {
+                        // Activate the real declaring class only. Actual ordinary
+                        // layout admission for both classes is required at link.
+                        selection.exact(declaring, method)?;
+                        ordinary_static_calls.insert(id);
+                    } else if let Some(target) = meta.class(&r.class) {
+                        if target.is_interface() {
+                            return Err(unsupported(
+                                "interface declaration requires exact invoke-interface opcode",
+                            ));
+                        }
+                        selection.call(target, r)?;
                     }
                 } else if let Some(target) = meta.class(&r.class) {
                     if target.is_interface() {
@@ -2759,6 +2779,44 @@ fn managed_program_from_index(
         }
         ordinary_super_dispatch.entry(id).or_default().insert(leaf);
     }
+    let mut ordinary_static_dispatch = BTreeMap::new();
+    for id in ordinary_static_calls {
+        let r = refs
+            .get(id)
+            .ok_or_else(|| bad("ordinary static missing exact reference"))?;
+        let (declaring, method) = objects::ordinary_static_declaration(&meta, r)?
+            .ok_or_else(|| bad("ordinary static missing exact source declaration"))?;
+        let symbolic = app_objects
+            .iter()
+            .position(|c| c.owner == r.class)
+            .ok_or_else(|| {
+                unsupported("ordinary static symbolic class is not actually admitted")
+            })?;
+        let declared = app_objects
+            .iter()
+            .position(|c| c.owner == declaring.name)
+            .ok_or_else(|| {
+                unsupported("ordinary static declaring class is not actually admitted")
+            })?;
+        if symbolic != declared && app_objects[symbolic].parent != Some(declared) {
+            return Err(bad(
+                "ordinary static declaring class is not exact symbolic owner or direct parent",
+            ));
+        }
+        let target = *ref_ids
+            .get(&reachability::key(&declaring.name, method))
+            .ok_or_else(|| bad("ordinary static exact helper reference not selected"))?;
+        if helpers
+            .get(&target)
+            .is_none_or(|(b, sig)| b.owner != declaring.name || !b.is_static || !sig.is_primitive())
+            || helper_access.get(&target) != Some(&method.access)
+        {
+            return Err(bad(
+                "ordinary static exact primitive helper body not selected",
+            ));
+        }
+        ordinary_static_dispatch.insert(id, target);
+    }
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
@@ -2776,6 +2834,7 @@ fn managed_program_from_index(
         interface_dispatch,
         ordinary_virtual_dispatch,
         ordinary_super_dispatch,
+        ordinary_static_dispatch,
         app_objects,
         object_methods,
         native_objects,

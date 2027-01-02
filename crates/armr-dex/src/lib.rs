@@ -748,8 +748,46 @@ fn resolve_app_helper(
             "base helper cannot target a root or foreign app method symbolically",
         ));
     }
-    // Keep exact legacy static/private utility behavior, with no inherited
-    // static alias. Base classes themselves admit no static ordinary methods.
+    if let Some(&selected) = p.ordinary_static_dispatch.get(&id) {
+        let (callee, sig) = p
+            .helpers
+            .get(&selected)
+            .ok_or_else(|| invalid("missing exact ordinary static helper body"))?;
+        let symbolic = p
+            .app_objects
+            .iter()
+            .find(|c| c.owner == target.class)
+            .ok_or_else(|| invalid("missing admitted ordinary static symbol"))?;
+        let declaring = p
+            .app_objects
+            .iter()
+            .find(|c| c.owner == callee.owner)
+            .ok_or_else(|| invalid("missing admitted ordinary static declaration"))?;
+        let access = p
+            .helper_access
+            .get(&selected)
+            .copied()
+            .ok_or_else(|| invalid("missing ordinary static access flags"))?;
+        if is_activity_base(p, caller)
+            || op != 0x71
+            || !callee.is_static
+            || !sig.is_primitive()
+            || !objects::class_accessible(caller, symbolic)
+            || !objects::class_accessible(caller, declaring)
+            || !objects::accessible(caller, &declaring.owner, access)
+        {
+            return Err(invalid(
+                "ordinary static call requires exact opcode and accessible declaration",
+            ));
+        }
+        return Ok(Some(selected));
+    }
+    if exact.is_some_and(|body| p.is_ordinary_abstract(&body.owner)) {
+        return Err(invalid(
+            "ordinary base static helper requires exact static dispatch witness",
+        ));
+    }
+    // Keep exact legacy static/private helper behavior without inferred aliases.
     if p.activity_bases.is_empty() || symbolic.is_none() || exact.is_some_and(|body| body.is_static)
     {
         if let Some(callee) = exact {
@@ -3290,6 +3328,7 @@ mod transparent_base_tests {
             interface_dispatch: Default::default(),
             ordinary_virtual_dispatch: Default::default(),
             ordinary_super_dispatch: Default::default(),
+            ordinary_static_dispatch: Default::default(),
             app_objects: vec![],
             object_methods: BTreeMap::new(),
             native_objects: BTreeMap::new(),

@@ -1054,6 +1054,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             || !p.native_objects.is_empty()
             || !p.ordinary_virtual_dispatch.is_empty()
             || !p.ordinary_super_dispatch.is_empty()
+            || !p.ordinary_static_dispatch.is_empty()
         {
             return Err(invalid("ordinary object method without object class"));
         }
@@ -1338,6 +1339,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     }
     validate_ordinary_virtuals(p, allow_jint)?;
     validate_ordinary_supers(p, allow_jint)?;
+    validate_ordinary_statics(p, allow_jint)?;
     if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {
         return Err(invalid("ordinary native binding count exceeded"));
     }
@@ -1369,6 +1371,166 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     }
     Ok(())
 }
+fn validate_ordinary_statics(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
+    if allow_jint && !p.ordinary_static_dispatch.is_empty() {
+        return Err(invalid(
+            "ordinary inherited static requires managed-only route",
+        ));
+    }
+    let valid_access = |access: u32| access & 9 == 9 && access & !(8 | 1 | 0x10 | 0x1000) == 0;
+    let valid_name = |r: &armr_package::ManagedRef| {
+        !(r.name.starts_with('<')
+            || (r.signature.starts_with("()")
+                && matches!(
+                    r.name.as_str(),
+                    "clone"
+                        | "hashCode"
+                        | "toString"
+                        | "getClass"
+                        | "notify"
+                        | "notifyAll"
+                        | "finalize"
+                        | "wait"
+                )))
+    };
+    for (&id, (body, sig)) in &p.helpers {
+        if p.is_ordinary_abstract(&body.owner)
+            && (allow_jint
+                || !body.is_static
+                || !sig.is_primitive()
+                || p.helper_access.get(&id).is_none_or(|&a| !valid_access(a))
+                || p.refs
+                    .get(id)
+                    .is_none_or(|r| !valid_name(r) || r.class != body.owner))
+        {
+            return Err(invalid(
+                "invalid ordinary base exact primitive static helper metadata",
+            ));
+        }
+    }
+    for (&id, (body, _)) in &p.helpers {
+        if !p.is_ordinary_abstract(&body.owner) {
+            continue;
+        }
+        let base = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("missing ordinary base static method"))?;
+        let params = base.signature.split_once(')').map(|(args, _)| args);
+        if p.object_methods.iter().any(|(&other, m)| {
+            (m.body.owner == body.owner
+                || p.is_ordinary_static_ancestor(&m.body.owner, &body.owner))
+                && p.refs.get(other).is_some_and(|r| {
+                    r.name == base.name
+                        && r.signature.split_once(')').map(|(args, _)| args) == params
+                })
+        }) {
+            return Err(invalid(
+                "ordinary static cannot be hidden by selected instance method",
+            ));
+        }
+        for (&other, (callee, _)) in &p.helpers {
+            if id == other
+                || (callee.owner != body.owner
+                    && !p.is_ordinary_static_ancestor(&callee.owner, &body.owner))
+            {
+                continue;
+            }
+            let r = p
+                .refs
+                .get(other)
+                .ok_or_else(|| invalid("missing ordinary static helper reference"))?;
+            if r.name == base.name
+                && r.signature.split_once(')').map(|(args, _)| args) == params
+                && (r.signature != base.signature
+                    || callee.owner == body.owner
+                    || p.helper_access.get(&id).is_some_and(|a| a & 0x10 != 0))
+            {
+                return Err(invalid("ordinary static helper has inconsistent return-only or final hiding declaration"));
+            }
+        }
+    }
+    for (&id, &target) in &p.ordinary_static_dispatch {
+        let r = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("missing ordinary static symbolic reference"))?;
+        let tr = p
+            .refs
+            .get(target)
+            .ok_or_else(|| invalid("missing ordinary static declaring reference"))?;
+        let symbolic = p
+            .app_objects
+            .iter()
+            .position(|c| c.owner == r.class)
+            .ok_or_else(|| invalid("ordinary static symbol is not an admitted ordinary class"))?;
+        let declaring = p
+            .app_objects
+            .iter()
+            .position(|c| c.owner == tr.class)
+            .ok_or_else(|| {
+                invalid("ordinary static declaration is not an admitted ordinary class")
+            })?;
+        let (body, sig) = p
+            .helpers
+            .get(&target)
+            .ok_or_else(|| invalid("ordinary static exact declaring helper missing"))?;
+        let access = p
+            .helper_access
+            .get(&target)
+            .copied()
+            .ok_or_else(|| invalid("ordinary static exact access metadata missing"))?;
+        if !p.used_calls.contains(&id)
+            || !valid_name(r)
+            || r.name != tr.name
+            || r.signature != tr.signature
+            || tr.class != body.owner
+            || !body.is_static
+            || !sig.is_primitive()
+            || body.private
+            || body.inputs != sig.params.len()
+            || !valid_access(access)
+            || armr_package::managed_call_signature(&r.signature, &p.app_objects, 5, false).as_ref()
+                != Some(sig)
+            || (symbolic == declaring && id != target)
+            || (symbolic != declaring
+                && (p.app_objects[symbolic].parent != Some(declaring)
+                    || p.app_objects[declaring].access & 0x400 == 0
+                    || p.helpers.contains_key(&id)
+                    || p.object_methods.contains_key(&id)))
+            || p.native_objects.contains_key(&id)
+            || p.native_jint.contains(&id)
+            || p.object_methods.contains_key(&target)
+            || p.native_jint.contains(&target)
+            || p.interface_dispatch.contains_key(&id)
+            || p.ordinary_virtual_dispatch.contains_key(&id)
+            || p.ordinary_super_dispatch.contains_key(&id)
+        {
+            return Err(invalid(
+                "ordinary static witness does not match exact primitive declaration",
+            ));
+        }
+        // If the symbolic class is a leaf with a selected own method, it
+        // must not hide an exact selected final base method.
+        if symbolic == declaring {
+            if let Some(parent) = p.app_objects[symbolic].parent {
+                if p.helpers.iter().any(|(&key, (b, _))| {
+                    b.owner == p.app_objects[parent].owner
+                        && p.refs
+                            .get(key)
+                            .is_some_and(|r2| r2.name == r.name && r2.signature == r.signature)
+                        && p.helper_access.get(&key).is_some_and(|a| a & 0x10 != 0)
+                }) {
+                    return Err(invalid(
+                        "ordinary static witness hides selected final parent declaration",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_ordinary_virtuals(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
     if allow_jint && !p.ordinary_virtual_dispatch.is_empty() {
         return Err(invalid(
@@ -2022,6 +2184,77 @@ mod tests {
         assert_ne!(arr_id, fresh_id);
         assert!(f.array_length(arr_id).is_err());
     }
+    #[test]
+    fn ordinary_static_witness_rejects_wrong_parent_shadow_opcode_and_native_route() {
+        use armr_package::{ManagedCallSignature, ManagedRef};
+        let mut p = crate::transparent_base_tests::program(None, false);
+        let class = |owner: &str, parent, access| ManagedObjectClass {
+            owner: owner.into(),
+            parent,
+            access,
+            interfaces: vec![],
+            instance_fields: vec![],
+        };
+        p.app_objects = vec![
+            class("test/Base", None, 0x401),
+            class("test/Leaf", Some(0), 0x11),
+            class("test/Other", None, 0x11),
+        ];
+        let first = p.refs.len();
+        let reference = |owner: &str| ManagedRef {
+            class: owner.into(),
+            name: "score".into(),
+            signature: "(I)I".into(),
+        };
+        p.refs.extend([
+            reference("test/Base"),
+            reference("test/Leaf"),
+            reference("test/Other"),
+        ]);
+        let helper = |owner: &str| {
+            (
+                ManagedBody {
+                    owner: owner.into(),
+                    is_static: true,
+                    private: false,
+                    registers: 1,
+                    inputs: 1,
+                    outputs: 0,
+                    insns: vec![0x000f],
+                    tries: vec![],
+                },
+                ManagedCallSignature {
+                    params: vec![T::Int],
+                    result: T::Int,
+                },
+            )
+        };
+        p.helpers.insert(first, helper("test/Base"));
+        p.helper_access.insert(first, 9);
+        p.used_calls.insert(first + 1);
+        p.ordinary_static_dispatch.insert(first + 1, first);
+        assert!(validate_ordinary_statics(&p, false).is_ok());
+        assert_eq!(
+            crate::resolve_app_helper(&p, "test/App", 0x71, first + 1).unwrap(),
+            Some(first)
+        );
+        assert!(crate::resolve_app_helper(&p, "test/App", 0x6e, first + 1).is_err());
+        assert!(crate::resolve_app_helper(&p, "test/App", 0x71, first).is_err()); // no direct witness
+        assert!(validate_ordinary_statics(&p, true).is_err());
+        p.helpers.insert(first + 2, helper("test/Other"));
+        p.helper_access.insert(first + 2, 9);
+        p.ordinary_static_dispatch.insert(first + 1, first + 2);
+        assert!(validate_ordinary_statics(&p, false).is_err());
+        p.ordinary_static_dispatch.insert(first + 1, first);
+        p.helpers.insert(first + 1, helper("test/Leaf"));
+        p.helper_access.insert(first + 1, 9);
+        assert!(validate_ordinary_statics(&p, false).is_err()); // cannot bypass own hide
+        p.ordinary_static_dispatch.insert(first + 1, first + 1);
+        assert!(validate_ordinary_statics(&p, false).is_ok());
+        p.helper_access.insert(first, 0x19);
+        assert!(validate_ordinary_statics(&p, false).is_err()); // final base
+    }
+
     #[test]
     fn static_reference_native_borrow_validates_ready_owner_target_and_final() {
         use armr_package::ManagedStaticSlot;
