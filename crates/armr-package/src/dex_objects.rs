@@ -231,16 +231,26 @@ pub(super) fn validate_object_base(
         || c.methods.iter().any(|m| {
             if m.name == "<init>" {
                 m.is_static() || m.code_offset == 0
+            } else if m.name == "<clinit>" {
+                m.descriptor != "()V"
+                    || !m.is_static()
+                    || m.code_offset == 0
+                    || m.access & !(STATIC | CONSTRUCTOR | 0x1000) != 0
             } else {
                 !ordinary_public_virtual(meta, m)
             }
         })
         || c.fields.len() > 32
         || c.fields.iter().any(|f| {
-            (inherited_instance_kind(&f.descriptor).is_none()
-                && !ordinary_base_reference_field(root, c, meta, &f.descriptor, allow_family))
-                || f.access & !(0x7 | 0x10 | 0x1000) != 0
-                || (f.access & 7).count_ones() > 1
+            if f.access & STATIC != 0 {
+                inherited_instance_kind(&f.descriptor).is_none()
+                    || !static_field_modifiers_valid(f.access)
+            } else {
+                (inherited_instance_kind(&f.descriptor).is_none()
+                    && !ordinary_base_reference_field(root, c, meta, &f.descriptor, allow_family))
+                    || f.access & !(0x7 | 0x10 | 0x1000) != 0
+                    || (f.access & 7).count_ones() > 1
+            }
         })
     {
         return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual methods and exact instance scalar/reference-array fields"));
@@ -253,6 +263,29 @@ pub(super) fn object_parent<'a>(c: &DexClass, meta: &'a DexMetadata) -> Option<&
     (parent != "java/lang/Object")
         .then(|| meta.class(parent))
         .flatten()
+}
+
+/// Candidate exact ordinary static ancestor. This does not activate either
+/// class or bypass actual allocated-object layout admission.
+pub(super) fn ordinary_static_parent<'a>(
+    c: &DexClass,
+    meta: &'a DexMetadata,
+) -> Option<&'a DexClass> {
+    if c.access & 0x10 == 0 || c.access & !(0x1 | 0x10 | 0x1000) != 0 || !c.interfaces.is_empty() {
+        return None;
+    }
+    object_parent(c, meta).filter(|p| {
+        p.access & 0x400 != 0
+            && p.access & !(0x1 | 0x400 | 0x1000) == 0
+            && p.superclass.as_deref() == Some("java/lang/Object")
+            && p.interfaces.is_empty()
+            && in_same_package(&c.name, &p.name)
+            && ![&c.name, &p.name].iter().any(|name| {
+                ["java/", "javax/", "android/", "dalvik/"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            })
+    })
 }
 
 /// Select the actual declaration for the original symbolic owner in the

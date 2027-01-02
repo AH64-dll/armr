@@ -479,6 +479,31 @@ impl ManagedProgram {
             .get(self.family_index(owner)?)
             .map(|base| base.class.as_str())
     }
+    /// Class initialization uses the existing exact Activity hierarchy or
+    /// the admitted single ordinary direct parent, never a symbolic alias.
+    pub fn verified_static_base(&self, owner: &str) -> Option<&str> {
+        self.verified_root_base(owner).or_else(|| {
+            let concrete = self.app_objects.iter().find(|c| c.owner == owner)?;
+            self.app_objects
+                .get(concrete.parent?)
+                .map(|base| base.owner.as_str())
+        })
+    }
+    pub fn is_ordinary_static_ancestor(&self, caller: &str, owner: &str) -> bool {
+        self.app_objects
+            .iter()
+            .find(|c| c.owner == caller)
+            .and_then(|c| self.app_objects.get(c.parent?))
+            .is_some_and(|base| base.owner == owner)
+    }
+    pub fn is_static_ancestor(&self, caller: &str, owner: &str) -> bool {
+        self.is_ancestor(caller, owner) || self.is_ordinary_static_ancestor(caller, owner)
+    }
+    pub fn is_ordinary_abstract(&self, owner: &str) -> bool {
+        self.app_objects
+            .iter()
+            .any(|c| c.owner == owner && c.access & 0x400 != 0)
+    }
     pub fn is_ancestor(&self, caller: &str, owner: &str) -> bool {
         self.family_index(caller)
             .zip(self.family_index(owner))
@@ -984,11 +1009,42 @@ fn resolve_static_field(
         }
         return Ok(None);
     }
-    // A stateless utility owns only its exact declared static fields.
-    Ok(
+    if let Some((slot, kind)) =
         declared_static_slot(meta, static_slot_base, owner, field_name, ty, object_owners)?
-            .map(|(slot, kind)| (owner.to_owned(), slot, kind)),
-    )
+    {
+        return Ok(Some((owner.to_owned(), slot, kind)));
+    }
+    // Only a fully admitted ordinary final leaf can name its actual abstract
+    // parent's exact primitive static field. An exact opposite-staticness
+    // declaration still shadows its ancestor. Utilities remain own-only.
+    if !object_owners.contains(&owner) {
+        return Ok(None);
+    }
+    if let Some(c) = meta.class(owner) {
+        if c.fields
+            .iter()
+            .any(|f| f.name == field_name && f.descriptor == ty)
+        {
+            return Ok(None);
+        }
+        if let Some(parent) = objects::ordinary_static_parent(c, meta)
+            .filter(|p| object_owners.contains(&p.name.as_str()))
+        {
+            if inherited_instance_kind(ty).is_some() {
+                if let Some((slot, kind)) = declared_static_slot(
+                    meta,
+                    static_slot_base,
+                    &parent.name,
+                    field_name,
+                    ty,
+                    object_owners,
+                )? {
+                    return Ok(Some((parent.name.clone(), slot, kind)));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 fn combined_instance_slots(root: usize, base: usize) -> Result<usize> {
     let total = root
@@ -1201,6 +1257,13 @@ fn validate_class_initializer(
             ));
         }
         let op = w as u8;
+        let ordinary_base = object_owners.contains(&owner)
+            && meta.class(owner).is_some_and(|c| c.access & 0x400 != 0);
+        if ordinary_base && matches!(op, 0x22 | 0x70 | 0x76) {
+            return Err(unsupported(
+                "ordinary abstract base initializer cannot allocate or invoke constructors",
+            ));
+        }
         if matches!(op, 0x60..=0x6d) {
             let id = usize::from(
                 *chunk
@@ -1246,13 +1309,22 @@ fn validate_class_initializer(
             // A family initializer may name its own class or an ancestor,
             // never a descendant's alias or a foreign class. A utility
             // initializer remains own-declarations only.
-            if field_owner != owner && !family.is_ancestor(owner, field_owner) {
+            let own_ancestor = |target: &str| {
+                family.is_ancestor(owner, target)
+                    || (object_owners.contains(&owner)
+                        && object_owners.contains(&target)
+                        && meta
+                            .class(owner)
+                            .and_then(|c| objects::ordinary_static_parent(c, meta))
+                            .is_some_and(|parent| parent.name == target))
+            };
+            if field_owner != owner && !own_ancestor(field_owner) {
                 return Err(unsupported(
                     "class initializer may access only its own static fields or an ancestor symbol",
                 ));
             }
             if actual_owner != owner {
-                if !family.is_ancestor(owner, &actual_owner) {
+                if !own_ancestor(&actual_owner) {
                     return Err(unsupported(
                         "class initializer may access only its own static fields",
                     ));
@@ -2043,22 +2115,42 @@ fn managed_program_from_index(
                 used_fields.insert(id);
                 if matches!(w as u8, 0x60..=0x6d) {
                     if let Some(target) = meta.class(field_owner) {
-                        // No app inheritance in this narrow route. A field
-                        // reference must name its actual static declaration
-                        // before the owner can join the execution closure.
-                        if lazy
+                        // Exact declaration or verified source candidate for
+                        // an ordinary directly inherited primitive static field.
+                        // A symbolic leaf alias does not activate the leaf.
+                        // Final linking additionally requires both actual
+                        // admitted ordinary owners, not descriptor activation.
+                        let own = target
+                            .fields
+                            .iter()
+                            .find(|f| f.name == *field_name && f.descriptor == *field_type);
+                        let declaring = if lazy
                             && !(selective_family && family.index(field_owner).is_some())
-                            && !target.fields.iter().any(|f| {
-                                f.name == *field_name
-                                    && f.descriptor == *field_type
-                                    && f.access & STATIC != 0
-                            })
+                            && own.is_none_or(|f| f.access & STATIC == 0)
                         {
-                            return Err(unsupported(
-                                "selected static field lacks an exact static declaration",
-                            ));
-                        }
-                        selection.activate(target)?;
+                            if allow_interfaces
+                                && own.is_none()
+                                && inherited_instance_kind(field_type).is_some()
+                            {
+                                objects::ordinary_static_parent(target, &meta).filter(|parent| {
+                                    parent.fields.iter().any(|f| {
+                                        f.name == *field_name
+                                            && f.descriptor == *field_type
+                                            && f.access & STATIC != 0
+                                    })
+                                })
+                            } else {
+                                None
+                            }
+                            .ok_or_else(|| {
+                                unsupported(
+                                    "selected static field lacks an exact static declaration",
+                                )
+                            })?
+                        } else {
+                            target
+                        };
+                        selection.activate(declaring)?;
                     }
                 }
             }

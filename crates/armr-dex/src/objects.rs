@@ -1072,6 +1072,38 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     let mut slots = p.instance_slots;
     for (class, c) in p.app_objects.iter().enumerate() {
         let base = c.access & 0x400 != 0;
+        if base {
+            let mut declared = std::collections::BTreeSet::new();
+            for slot in p.static_slots.iter().filter(|s| s.owner == c.owner) {
+                let descriptor = match slot.kind {
+                    K::Int => "I",
+                    K::Long => "J",
+                    K::Boolean => "Z",
+                    K::Byte => "B",
+                    K::Char => "C",
+                    K::Short => "S",
+                    _ => {
+                        return Err(invalid(
+                            "ordinary abstract base static field must be primitive",
+                        ))
+                    }
+                };
+                if slot.descriptor != descriptor
+                    || slot.name.is_empty()
+                    || slot.access & 8 == 0
+                    || slot.access & !(8 | 7 | 0x10 | 0x80 | 0x1000) != 0
+                    || (slot.access & 7).count_ones() > 1
+                    || !declared.insert((&slot.name, &slot.descriptor))
+                {
+                    return Err(invalid(
+                        "inconsistent ordinary abstract base primitive static metadata",
+                    ));
+                }
+            }
+            if declared.len() + c.instance_fields.len() > 32 {
+                return Err(invalid("ordinary abstract base field bound exceeded"));
+            }
+        }
         let valid_kind = if base {
             !allow_jint
                 && c.parent.is_none()

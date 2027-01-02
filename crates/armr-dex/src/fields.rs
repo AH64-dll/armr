@@ -114,6 +114,38 @@ pub(super) fn admit(
                     "inaccessible ordinary static field declaring class",
                 ));
             }
+            if let Some(declaring) = p
+                .app_objects
+                .iter()
+                .find(|c| c.owner == s.owner && c.access & 0x400 != 0)
+            {
+                let symbolic = p
+                    .field_symbolic_owners
+                    .get(id)
+                    .ok_or_else(|| invalid("missing ordinary static symbolic owner"))?;
+                let symbolic = p
+                    .app_objects
+                    .iter()
+                    .find(|c| c.owner == *symbolic)
+                    .ok_or_else(|| invalid("ordinary static symbolic owner is not admitted"))?;
+                if !crate::objects::class_accessible(&body.owner, declaring)
+                    || !crate::objects::class_accessible(&body.owner, symbolic)
+                    || (symbolic.owner != declaring.owner
+                        && (!p.is_ordinary_static_ancestor(&symbolic.owner, &declaring.owner)
+                            || !matches!(
+                                s.kind,
+                                K::Int | K::Long | K::Boolean | K::Byte | K::Char | K::Short
+                            )))
+                {
+                    return Err(invalid("ordinary static field must use exact accessible declaring or direct-parent symbol"));
+                }
+                if in_initializer
+                    && symbolic.owner != body.owner
+                    && !p.is_static_ancestor(&body.owner, &symbolic.owner)
+                {
+                    return Err(invalid("class initializer may access only its own static fields or an ancestor symbol"));
+                }
+            }
             let get = match s.kind {
                 K::Int => 0x60,
                 K::Long => 0x61,
@@ -135,7 +167,7 @@ pub(super) fn admit(
                 let a = body.owner.rsplit_once('/').map(|p| p.0);
                 let b = s.owner.rsplit_once('/').map(|p| p.0);
                 let same_package = a.is_some() && a == b;
-                let root_reads_base = p.is_ancestor(&body.owner, &s.owner);
+                let root_reads_base = p.is_static_ancestor(&body.owner, &s.owner);
                 let protected_base_access = root_reads_base && s.access & 0x4 != 0;
                 if s.access & 0x2 != 0
                     || (s.access & 0x1 == 0 && !same_package && !protected_base_access)
@@ -405,7 +437,7 @@ pub(super) fn step(
             .get(&code.owner)
             .is_some_and(|init| std::ptr::eq(init, code));
         if in_initializer && code.owner != s.owner {
-            if op >= 0x67 || !p.is_ancestor(&code.owner, &s.owner) {
+            if op >= 0x67 || !p.is_static_ancestor(&code.owner, &s.owner) {
                 return Err(invalid(
                     "class initializer may only read verified base static fields",
                 ));
