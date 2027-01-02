@@ -89,9 +89,41 @@ pub struct ManagedObjectMethod {
     pub result: ManagedObjectType,
 }
 
+/// Exact source-resolved public ordinary virtual declaration and concrete
+/// targets. This table is distinct from interface and Activity dispatch.
+pub struct ManagedOrdinaryVirtual {
+    pub symbolic: usize,
+    pub declaring: usize,
+    pub access: u32,
+    pub signature: ManagedCallSignature,
+    pub targets: BTreeMap<usize, usize>,
+}
+
+fn ordinary_platform_method_collision(m: &DexMethod) -> bool {
+    matches!(
+        (m.name.as_str(), m.descriptor.as_str()),
+        ("hashCode", "()I")
+            | ("wait", "()V" | "(J)V" | "(JI)V")
+            | ("notify" | "notifyAll" | "finalize", "()V")
+            | ("getClass", "()Ljava/lang/Class;")
+            | ("equals", "(Ljava/lang/Object;)Z")
+            | ("toString", "()Ljava/lang/String;")
+            | ("clone", "()Ljava/lang/Object;")
+    )
+}
+fn ordinary_public_virtual(m: &DexMethod) -> bool {
+    !m.name.starts_with('<')
+        && !ordinary_platform_method_collision(m)
+        && m.access & 1 != 0
+        && m.access & !(1 | 0x10 | 0x1000) == 0
+        && m.code_offset != 0
+        && method_word_shape(&m.descriptor, 4, false)
+}
+
 /// A bounded ordinary inherited layout: an abstract same-package direct-
-/// Object base with constructors and primitive instance fields only. It is
-/// never an allocatable class or an admitted reference/array component.
+/// Object base with constructors, bounded public concrete int/void virtual
+/// methods and primitive instance fields. It is never allocatable or an
+/// admitted array component.
 pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool) -> Result<()> {
     if c.name == root
         || (!allow_family && !in_same_package(root, &c.name))
@@ -103,9 +135,14 @@ pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool)
         || c.superclass.as_deref() != Some("java/lang/Object")
         || !c.interfaces.is_empty()
         || c.methods.is_empty()
-        || c.methods
-            .iter()
-            .any(|m| m.name != "<init>" || m.is_static() || m.code_offset == 0)
+        || !c.methods.iter().any(|m| m.name == "<init>")
+        || c.methods.iter().any(|m| {
+            if m.name == "<init>" {
+                m.is_static() || m.code_offset == 0
+            } else {
+                !ordinary_public_virtual(m)
+            }
+        })
         || c.fields.len() > 32
         || c.fields.iter().any(|f| {
             inherited_instance_kind(&f.descriptor).is_none()
@@ -113,7 +150,7 @@ pub(super) fn validate_object_base(root: &str, c: &DexClass, allow_family: bool)
                 || (f.access & 7).count_ones() > 1
         })
     {
-        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with only constructors and primitive instance fields"));
+        return Err(unsupported("ordinary inherited base requires an exact abstract direct Object class with constructors, bounded public concrete virtual methods and primitive instance fields"));
     }
     Ok(())
 }
@@ -123,6 +160,104 @@ pub(super) fn object_parent<'a>(c: &DexClass, meta: &'a DexMetadata) -> Option<&
     (parent != "java/lang/Object")
         .then(|| meta.class(parent))
         .flatten()
+}
+
+/// Select the actual declaration for the original symbolic owner in the
+/// existing one-layer ordinary hierarchy. A leaf-only method without a
+/// matching base declaration stays on the legacy exact-leaf call path.
+type OrdinaryVirtualDeclaration<'a> = (&'a DexClass, &'a DexMethod, &'a DexClass, &'a DexMethod);
+pub(super) fn ordinary_virtual_declaration<'a>(
+    meta: &'a DexMetadata,
+    r: &ManagedRef,
+) -> Result<Option<OrdinaryVirtualDeclaration<'a>>> {
+    if r.name.starts_with('<') {
+        return Ok(None);
+    }
+    let Some(symbolic) = meta.class(&r.class) else {
+        return Ok(None);
+    };
+    let base = if symbolic.access & 0x400 != 0
+        && symbolic.superclass.as_deref() == Some("java/lang/Object")
+        && !symbolic.is_interface()
+    {
+        symbolic
+    } else if symbolic.access & 0x10 != 0 {
+        let Some(parent) = object_parent(symbolic, meta).filter(|p| {
+            p.access & 0x400 != 0
+                && p.superclass.as_deref() == Some("java/lang/Object")
+                && !p.is_interface()
+        }) else {
+            return Ok(None);
+        };
+        parent
+    } else {
+        return Ok(None);
+    };
+    let exact = |c: &'a DexClass| {
+        c.methods
+            .iter()
+            .find(|m| m.name == r.name && m.descriptor == r.signature)
+    };
+    let Some(base_method) = exact(base) else {
+        if symbolic.name == base.name {
+            return Err(unsupported(
+                "ordinary virtual base has no exact method declaration",
+            ));
+        }
+        return Ok(None);
+    };
+    if !ordinary_public_virtual(base_method) {
+        return Err(unsupported(
+            "ordinary inherited virtual requires public concrete exact int/void declaration",
+        ));
+    }
+    let (declaring, declaration) = if symbolic.name != base.name {
+        if let Some(own) = exact(symbolic) {
+            if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+                return Err(unsupported(
+                    "ordinary inherited virtual has illegal final or inexact override",
+                ));
+            }
+            (symbolic, own)
+        } else {
+            (base, base_method)
+        }
+    } else {
+        (base, base_method)
+    };
+    Ok(Some((declaring, declaration, base, base_method)))
+}
+
+/// Exact resolved target for an actual allocated concrete leaf, never a
+/// fabricated base allocation or another sibling.
+pub(super) fn ordinary_virtual_target<'a>(
+    meta: &'a DexMetadata,
+    r: &ManagedRef,
+    leaf: &'a DexClass,
+) -> Result<Option<(&'a DexClass, &'a DexMethod)>> {
+    let Some((_, _, base, base_method)) = ordinary_virtual_declaration(meta, r)? else {
+        return Ok(None);
+    };
+    if leaf.access & 0x10 == 0
+        || leaf.superclass.as_deref() != Some(base.name.as_str())
+        || (r.class != base.name && r.class != leaf.name)
+    {
+        return Ok(None);
+    }
+    if let Some(own) = leaf
+        .methods
+        .iter()
+        .find(|m| m.name == r.name && m.descriptor == r.signature)
+    {
+        if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+            return Err(unsupported(
+                "ordinary inherited virtual has illegal final or inexact override",
+            ));
+        }
+        Ok(Some((leaf, own)))
+    } else {
+        Ok(Some((base, base_method)))
+    }
 }
 
 pub(super) fn validate_object_class(
@@ -144,6 +279,19 @@ pub(super) fn validate_object_class(
             return Err(unsupported("ordinary inherited leaf requires managed-only exact same-package abstract base without interfaces"));
         }
         validate_object_base(root, parent, allow_family)?;
+        for base_method in parent.methods.iter().filter(|m| ordinary_public_virtual(m)) {
+            if let Some(own) = c
+                .methods
+                .iter()
+                .find(|m| m.name == base_method.name && m.descriptor == base_method.descriptor)
+            {
+                if base_method.access & 0x10 != 0 || !ordinary_public_virtual(own) {
+                    return Err(unsupported(
+                        "ordinary inherited virtual has illegal final or inexact override",
+                    ));
+                }
+            }
+        }
     }
     if c.name == root
         || (!allow_family && !in_same_package(root, &c.name))

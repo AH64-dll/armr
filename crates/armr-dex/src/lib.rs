@@ -1551,14 +1551,20 @@ impl Host {
                 })?;
                 // The chosen ID is exact, public and validated as a concrete
                 // ordinary method. Reuse its established typed invocation.
-                self.invoke_object(program, caller, (0x6e, method, site, frame), args, depth)
+                self.invoke_object(
+                    program,
+                    caller,
+                    (0x6e, method, site, frame, false),
+                    args,
+                    depth,
+                )
             }
             _ => Err(invalid(
                 "interface call requires initialized exact app receiver",
             )),
         }
     }
-    fn invoke_object(
+    fn invoke_ordinary_virtual(
         &mut self,
         program: &ManagedProgram,
         caller: &ManagedBody,
@@ -1566,8 +1572,39 @@ impl Host {
         args: &[Value],
         depth: usize,
     ) -> Result<Option<Value>> {
-        use armr_package::ManagedObjectType as T;
         let (op, id, site, frame) = call;
+        let witness = objects::admit_ordinary_virtual(program, &caller.owner, op, id, args.len())?;
+        if objects::is_null(args[0]) {
+            return Ok(Some(Value::Exception(JavaException::NullPointer)));
+        }
+        let Value::Object(receiver) = args[0] else {
+            return Err(invalid(
+                "ordinary virtual requires exact ready ordinary receiver",
+            ));
+        };
+        let actual = self.objects.class(receiver)?;
+        let method = *witness.targets.get(&actual).ok_or_else(|| {
+            invalid("ordinary virtual receiver has wrong exact symbolic leaf or identity")
+        })?;
+        self.invoke_object(
+            program,
+            caller,
+            (0x6e, method, site, frame, true),
+            args,
+            depth,
+        )
+    }
+
+    fn invoke_object(
+        &mut self,
+        program: &ManagedProgram,
+        caller: &ManagedBody,
+        call: (u8, usize, usize, Frame, bool),
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        use armr_package::ManagedObjectType as T;
+        let (op, id, site, frame, virtual_selected) = call;
         let method = objects::admit_call(program, &caller.owner, op, id, args.len())?;
         let receiver = args[0];
         if objects::is_null(receiver) {
@@ -1670,7 +1707,15 @@ impl Host {
                 }
             }
         } else {
-            self.objects.ready(object, method.class)?;
+            if virtual_selected {
+                if !self.objects.reference_is(object, method.class)? {
+                    return Err(invalid(
+                        "ordinary virtual receiver has wrong exact declaring class or identity",
+                    ));
+                }
+            } else {
+                self.objects.ready(object, method.class)?;
+            }
             let frame = Self::typed_frame(method.result);
             let result = self.method_internal_id(
                 program,
@@ -2193,13 +2238,21 @@ impl Host {
                         )?
                     } else if program.interface_dispatch.contains_key(&id) {
                         return Err(invalid("interface declaration requires invoke-interface"));
+                    } else if program.ordinary_virtual_dispatch.contains_key(&id) {
+                        self.invoke_ordinary_virtual(
+                            program,
+                            code,
+                            (call_op, id, site, frame),
+                            &values[..count],
+                            depth,
+                        )?
                     } else if program.native_objects.contains_key(&id) {
                         self.invoke_native_object(program, code, call_op, id, &values[..count])?
                     } else if program.object_methods.contains_key(&id) {
                         self.invoke_object(
                             program,
                             code,
-                            (call_op, id, site, frame),
+                            (call_op, id, site, frame, false),
                             &values[..count],
                             depth,
                         )?
@@ -2638,6 +2691,13 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     interfaces::admit(p, id, count)?;
                 } else if p.interface_dispatch.contains_key(&id) {
                     return Err(invalid("interface declaration requires invoke-interface"));
+                } else if p.ordinary_virtual_dispatch.contains_key(&id) {
+                    objects::admit_ordinary_virtual(p, &body.owner, call_op, id, count)?;
+                    if objects::body_method(p, body).is_some_and(|m| m.constructor) {
+                        return Err(invalid(
+                            "ordinary inherited virtual call is not admitted in constructor",
+                        ));
+                    }
                 } else if p.native_objects.contains_key(&id) {
                     if !allow_jint_provider {
                         return Err(unsupported(
@@ -2647,6 +2707,11 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     objects::admit_native_call(p, &body.owner, call_op, id, count)?;
                 } else if p.object_methods.contains_key(&id) {
                     let callee = objects::admit_call(p, &body.owner, call_op, id, count)?;
+                    if !callee.constructor && p.app_objects[callee.class].access & 0x400 != 0 {
+                        return Err(invalid(
+                            "ordinary inherited method requires exact virtual dispatch witness",
+                        ));
+                    }
                     if let Some(caller) = objects::body_method(p, body).filter(|m| m.constructor) {
                         let plan = caller
                             .constructor_plan
@@ -3188,6 +3253,7 @@ mod transparent_base_tests {
             class_literals: BTreeMap::new(),
             activity_interfaces: Default::default(),
             interface_dispatch: Default::default(),
+            ordinary_virtual_dispatch: Default::default(),
             app_objects: vec![],
             object_methods: BTreeMap::new(),
             native_objects: BTreeMap::new(),

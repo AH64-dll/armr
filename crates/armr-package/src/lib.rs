@@ -70,8 +70,8 @@ pub use dex_metadata::{
     ManagedConstructorChild, ManagedConstructorPlan, ManagedFamilyCall, ManagedFamilyDispatch,
     ManagedFamilyTarget, ManagedField, ManagedFieldKind, ManagedInterfaceTargets,
     ManagedObjectClass, ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod,
-    ManagedObjectType, ManagedProgram, ManagedRef, ManagedStaticSlot, DEX_METADATA_FILES,
-    DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
+    ManagedObjectType, ManagedOrdinaryVirtual, ManagedProgram, ManagedRef, ManagedStaticSlot,
+    DEX_METADATA_FILES, DEX_METADATA_FILE_CAP, DEX_METADATA_TOTAL_CAP,
 };
 
 #[cfg(feature = "import-apk")]

@@ -343,7 +343,7 @@ pub use objects::{
     exact_owned_instance_native, managed_call_signature, managed_object_constructor_plan,
     owned_instance_signature, verify_managed_object_constructor, ManagedCallSignature,
     ManagedConstructorChild, ManagedConstructorPlan, ManagedObjectClass, ManagedObjectField,
-    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
+    ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType, ManagedOrdinaryVirtual,
 };
 
 pub struct ManagedProgram {
@@ -371,6 +371,8 @@ pub struct ManagedProgram {
     pub activity_interfaces: BTreeSet<String>,
     /// Selected interface method ID -> admitted actual concrete receivers.
     pub interface_dispatch: BTreeMap<usize, ManagedInterfaceTargets>,
+    /// Managed-only exact ordinary one-layer virtual calls.
+    pub ordinary_virtual_dispatch: BTreeMap<usize, ManagedOrdinaryVirtual>,
     /// Ordinary app object type layouts and exact instance methods, admitted
     /// in the direct managed, selective managed family, or explicit direct
     /// instance-native executable route.
@@ -1717,6 +1719,7 @@ fn managed_program_from_index(
     let mut selected_bodies = BTreeMap::new();
     let mut object_owners = BTreeSet::new();
     let mut interface_calls = BTreeSet::new();
+    let mut ordinary_virtual_calls = BTreeSet::new();
     let mut source_calls = BTreeMap::new();
     selection.activate(class)?;
     for base in &activity_bases {
@@ -1861,6 +1864,16 @@ fn managed_program_from_index(
                             selection.activate(parent)?;
                         }
                         selection.activate(target)?;
+                        for &id in &ordinary_virtual_calls {
+                            let r = pools.refs.get(id).ok_or_else(|| {
+                                bad("missing selected ordinary virtual reference")
+                            })?;
+                            if let Some((declaring, method)) =
+                                objects::ordinary_virtual_target(&meta, r, target)?
+                            {
+                                selection.exact(declaring, method)?;
+                            }
+                        }
                         // A later allocation can satisfy an earlier selected
                         // interface call. Only actual allocated classes enter
                         // this fixed point, never all source declarations.
@@ -1979,6 +1992,22 @@ fn managed_program_from_index(
                         SourceTarget::Host => {}
                     }
                     source_calls.insert((owner.to_owned(), op, id), call);
+                } else if allow_interfaces
+                    && op == 0x6e
+                    && objects::ordinary_virtual_declaration(&meta, r)?.is_some()
+                {
+                    if ordinary_virtual_calls.insert(id) {
+                        for &owner in &object_owners {
+                            let leaf = meta
+                                .class(owner)
+                                .ok_or_else(|| bad("missing exact allocated ordinary class"))?;
+                            if let Some((declaring, method)) =
+                                objects::ordinary_virtual_target(&meta, r, leaf)?
+                            {
+                                selection.exact(declaring, method)?;
+                            }
+                        }
+                    }
                 } else if let Some(target) = meta.class(&r.class) {
                     if target.is_interface() {
                         return Err(unsupported(
@@ -2544,6 +2573,58 @@ fn managed_program_from_index(
         }
         interface_dispatch.insert(id, targets);
     }
+    let mut ordinary_virtual_dispatch = BTreeMap::new();
+    for id in ordinary_virtual_calls {
+        let r = refs
+            .get(id)
+            .ok_or_else(|| bad("ordinary virtual missing linked reference"))?;
+        let (declaring, declaration, _, _) = objects::ordinary_virtual_declaration(&meta, r)?
+            .ok_or_else(|| bad("ordinary virtual missing exact declaration"))?;
+        let symbolic = app_objects
+            .iter()
+            .position(|c| c.owner == r.class)
+            .ok_or_else(|| unsupported("ordinary virtual symbolic class is not admitted"))?;
+        let declaring_index = app_objects
+            .iter()
+            .position(|c| c.owner == declaring.name)
+            .ok_or_else(|| unsupported("ordinary virtual declaring class is not admitted"))?;
+        let signature = objects::managed_call_signature(&r.signature, &app_objects, 4, false)
+            .filter(ManagedCallSignature::is_primitive)
+            .ok_or_else(|| unsupported("ordinary virtual requires bounded int/void signature"))?;
+        let mut targets = BTreeMap::new();
+        for (class, owner) in object_owners.iter().enumerate() {
+            let leaf = meta
+                .class(owner)
+                .ok_or_else(|| bad("missing ordinary virtual leaf declaration"))?;
+            if let Some((target, method)) = objects::ordinary_virtual_target(&meta, r, leaf)? {
+                let method_id = *ref_ids
+                    .get(&reachability::key(&target.name, method))
+                    .ok_or_else(|| bad("ordinary virtual exact body reference not selected"))?;
+                if object_methods
+                    .get(&method_id)
+                    .is_none_or(|m| m.body.owner != target.name || m.constructor)
+                {
+                    return Err(bad("ordinary virtual exact implementation not selected"));
+                }
+                targets.insert(class, method_id);
+            }
+        }
+        if targets.is_empty() {
+            return Err(unsupported(
+                "ordinary virtual has no actual admitted concrete leaf target",
+            ));
+        }
+        ordinary_virtual_dispatch.insert(
+            id,
+            ManagedOrdinaryVirtual {
+                symbolic,
+                declaring: declaring_index,
+                access: declaration.access,
+                signature,
+                targets,
+            },
+        );
+    }
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
@@ -2559,6 +2640,7 @@ fn managed_program_from_index(
         class_literals,
         activity_interfaces,
         interface_dispatch,
+        ordinary_virtual_dispatch,
         app_objects,
         object_methods,
         native_objects,

@@ -1042,7 +1042,10 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
         return Err(invalid("static field bound exceeded"));
     }
     if p.app_objects.is_empty() {
-        if !p.object_methods.is_empty() || !p.native_objects.is_empty() {
+        if !p.object_methods.is_empty()
+            || !p.native_objects.is_empty()
+            || !p.ordinary_virtual_dispatch.is_empty()
+        {
             return Err(invalid("ordinary object method without object class"));
         }
         return Ok(());
@@ -1165,7 +1168,10 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
                 matches!(t,T::Ref(i) if p.app_objects.get(*i).is_none_or(|c| allow_jint && c.access & 0x10 == 0)))
             || (allow_jint && (m.params.contains(&T::String) || m.result == T::String))
             || m.constructor != (r.name == "<init>")
-            || (c.access & 0x400 != 0 && !m.constructor)
+            || (c.access & 0x400 != 0 && !m.constructor
+                && (m.access & 1 == 0 || m.access & !(1 | 0x10 | 0x1000) != 0
+                    || m.params.iter().any(|t| *t != T::Int)
+                    || !matches!(m.result,T::Void | T::Int)))
             || m.constructor && (m.result != T::Void || m.params.iter().any(|t| *t != T::Int))
             || p.helpers.contains_key(&id)
             || p.native_jint.contains(&id)
@@ -1274,6 +1280,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
             visit(p, id, &mut active, &mut done)?;
         }
     }
+    validate_ordinary_virtuals(p, allow_jint)?;
     if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {
         return Err(invalid("ordinary native binding count exceeded"));
     }
@@ -1305,6 +1312,142 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
     }
     Ok(())
 }
+fn validate_ordinary_virtuals(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
+    if allow_jint && !p.ordinary_virtual_dispatch.is_empty() {
+        return Err(invalid(
+            "ordinary inherited virtual dispatch requires managed-only route",
+        ));
+    }
+    for (&id, call) in &p.ordinary_virtual_dispatch {
+        let r = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("missing ordinary virtual symbolic reference"))?;
+        let symbolic = p
+            .app_objects
+            .get(call.symbolic)
+            .ok_or_else(|| invalid("missing ordinary virtual symbolic class"))?;
+        let declaring = p
+            .app_objects
+            .get(call.declaring)
+            .ok_or_else(|| invalid("missing ordinary virtual declaring class"))?;
+        let expected_signature =
+            armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, false)
+                .filter(armr_package::ManagedCallSignature::is_primitive)
+                .ok_or_else(|| invalid("ordinary virtual signature must be bounded int/void"))?;
+        let symbolic_base = symbolic.access & 0x400 != 0;
+        if symbolic.owner != r.class
+            || r.name.starts_with('<')
+            || r.name == "finalize"
+            || expected_signature != call.signature
+            || call.access & 1 == 0
+            || call.access & !(1 | 0x10 | 0x1000) != 0
+            || (call.symbolic != call.declaring && symbolic.parent != Some(call.declaring))
+            || (!symbolic_base && symbolic.parent.is_none())
+            || p.helpers.contains_key(&id)
+            || p.native_jint.contains(&id)
+            || p.native_objects.contains_key(&id)
+            || p.interface_dispatch.contains_key(&id)
+            || call.targets.is_empty()
+        {
+            return Err(invalid(
+                "ordinary virtual has invalid exact declaring or symbolic witness",
+            ));
+        }
+        let mut expected_count = 0;
+        for (class, concrete) in p.app_objects.iter().enumerate() {
+            let compatible = concrete.access & 0x10 != 0
+                && if symbolic_base {
+                    concrete.parent == Some(call.symbolic)
+                } else {
+                    class == call.symbolic
+                };
+            let selected = call.targets.get(&class);
+            if compatible != selected.is_some() {
+                return Err(invalid(
+                    "ordinary virtual concrete target set is incomplete or unrelated",
+                ));
+            }
+            let Some(&target) = selected else {
+                continue;
+            };
+            expected_count += 1;
+            let m = p
+                .object_methods
+                .get(&target)
+                .ok_or_else(|| invalid("ordinary virtual exact implementation missing"))?;
+            let tr = p.refs.get(target).ok_or_else(|| {
+                invalid("ordinary virtual exact implementation reference missing")
+            })?;
+            let selected_override = p.object_methods.iter().find(|(mid, method)| {
+                method.class == class
+                    && p.refs
+                        .get(**mid)
+                        .is_some_and(|r2| r2.name == r.name && r2.signature == r.signature)
+            });
+            if selected_override.is_some_and(|(&mid, _)| mid != target) {
+                return Err(invalid(
+                    "ordinary virtual target bypasses selected exact leaf override",
+                ));
+            }
+            if m.constructor
+                || m.access & 1 == 0
+                || m.access & !(1 | 0x10 | 0x1000) != 0
+                || tr.name != r.name
+                || tr.signature != r.signature
+                || m.params != call.signature.params
+                || m.result != call.signature.result
+                || (m.class != class && concrete.parent != Some(m.class))
+                || (declaring.access & 0x10 != 0 && m.class != call.declaring)
+                || (call.access & 0x10 != 0 && m.class != call.declaring)
+                || (m.class == call.declaring && m.access != call.access)
+            {
+                return Err(invalid(
+                    "ordinary virtual target is not exact accessible concrete implementation",
+                ));
+            }
+        }
+        if expected_count != call.targets.len() {
+            return Err(invalid(
+                "ordinary virtual contains out-of-range concrete target",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn admit_ordinary_virtual<'a>(
+    p: &'a ManagedProgram,
+    caller: &str,
+    op: u8,
+    id: usize,
+    count: usize,
+) -> Result<&'a armr_package::ManagedOrdinaryVirtual> {
+    let call = p
+        .ordinary_virtual_dispatch
+        .get(&id)
+        .ok_or_else(|| invalid("missing ordinary virtual dispatch witness"))?;
+    let symbolic = p
+        .app_objects
+        .get(call.symbolic)
+        .ok_or_else(|| invalid("missing ordinary virtual symbolic class"))?;
+    let declaring = p
+        .app_objects
+        .get(call.declaring)
+        .ok_or_else(|| invalid("missing ordinary virtual declaring class"))?;
+    if op != 0x6e
+        || count != call.signature.params.len() + 1
+        || !class_accessible(caller, symbolic)
+        || !class_accessible(caller, declaring)
+        || !accessible(caller, &declaring.owner, call.access)
+    {
+        return Err(invalid(
+            "ordinary inherited virtual requires exact opcode, access and argument count",
+        ));
+    }
+    Ok(call)
+}
+
 pub(super) fn admit_native_call<'a>(
     p: &'a ManagedProgram,
     caller: &str,

@@ -816,7 +816,7 @@ pub use managed_image::{
     ManagedConstructorPlan, ManagedFamilyCall, ManagedFamilyDispatch, ManagedFamilyTarget,
     ManagedField, ManagedFieldKind, ManagedInterfaceTargets, ManagedObjectClass,
     ManagedObjectField, ManagedObjectMethod, ManagedObjectNativeMethod, ManagedObjectType,
-    ManagedProgram, ManagedRef, ManagedStaticSlot,
+    ManagedOrdinaryVirtual, ManagedProgram, ManagedRef, ManagedStaticSlot,
 };
 
 pub(crate) use managed_image::sparse_dex_report;
