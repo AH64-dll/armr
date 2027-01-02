@@ -2238,6 +2238,30 @@ impl Host {
                         )?
                     } else if program.interface_dispatch.contains_key(&id) {
                         return Err(invalid("interface declaration requires invoke-interface"));
+                    } else if call_op == 0x6f && program.ordinary_super_dispatch.contains_key(&id) {
+                        let caller_class = objects::admit_ordinary_super(
+                            program, code, call_op, id, count, slots[0],
+                        )?;
+                        if values.first() != params.first() {
+                            return Err(invalid(
+                                "ordinary super requires the original frame receiver identity",
+                            ));
+                        }
+                        let Value::Object(receiver) = values[0] else {
+                            return Err(invalid(
+                                "ordinary super requires the original ready ordinary leaf receiver",
+                            ));
+                        };
+                        self.objects.ready(receiver, caller_class)?;
+                        // Witness selects the direct parent method, not the
+                        // most-derived virtual implementation. Preserve this.
+                        self.invoke_object(
+                            program,
+                            code,
+                            (0x6e, id, site, frame, true),
+                            &values[..count],
+                            depth,
+                        )?
                     } else if program.ordinary_virtual_dispatch.contains_key(&id) {
                         self.invoke_ordinary_virtual(
                             program,
@@ -2691,6 +2715,8 @@ fn validate_program_layouts(p: &ManagedProgram, allow_jint_provider: bool) -> Re
                     interfaces::admit(p, id, count)?;
                 } else if p.interface_dispatch.contains_key(&id) {
                     return Err(invalid("interface declaration requires invoke-interface"));
+                } else if call_op == 0x6f && p.ordinary_super_dispatch.contains_key(&id) {
+                    objects::admit_ordinary_super(p, body, call_op, id, count, slots[0])?;
                 } else if p.ordinary_virtual_dispatch.contains_key(&id) {
                     objects::admit_ordinary_virtual(p, &body.owner, call_op, id, count)?;
                     if objects::body_method(p, body).is_some_and(|m| m.constructor) {
@@ -3254,6 +3280,7 @@ mod transparent_base_tests {
             activity_interfaces: Default::default(),
             interface_dispatch: Default::default(),
             ordinary_virtual_dispatch: Default::default(),
+            ordinary_super_dispatch: Default::default(),
             app_objects: vec![],
             object_methods: BTreeMap::new(),
             native_objects: BTreeMap::new(),

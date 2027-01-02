@@ -126,6 +126,7 @@ fn test_program() -> ManagedProgram {
         activity_interfaces: Default::default(),
         interface_dispatch: Default::default(),
         ordinary_virtual_dispatch: Default::default(),
+        ordinary_super_dispatch: Default::default(),
         app_objects: vec![],
         object_methods: BTreeMap::new(),
         native_objects: BTreeMap::new(),

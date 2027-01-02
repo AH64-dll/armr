@@ -373,6 +373,9 @@ pub struct ManagedProgram {
     pub interface_dispatch: BTreeMap<usize, ManagedInterfaceTargets>,
     /// Managed-only exact ordinary one-layer virtual calls.
     pub ordinary_virtual_dispatch: BTreeMap<usize, ManagedOrdinaryVirtual>,
+    /// Exact parent method ID -> authorized selected ordinary leaf caller classes.
+    /// A super call never consults the dynamic virtual receiver map.
+    pub ordinary_super_dispatch: BTreeMap<usize, BTreeSet<usize>>,
     /// Ordinary app object type layouts and exact instance methods, admitted
     /// in the direct managed, selective managed family, or explicit direct
     /// instance-native executable route.
@@ -1720,6 +1723,7 @@ fn managed_program_from_index(
     let mut object_owners = BTreeSet::new();
     let mut interface_calls = BTreeSet::new();
     let mut ordinary_virtual_calls = BTreeSet::new();
+    let mut ordinary_super_calls = BTreeSet::new();
     let mut source_calls = BTreeMap::new();
     selection.activate(class)?;
     for base in &activity_bases {
@@ -1992,6 +1996,18 @@ fn managed_program_from_index(
                         SourceTarget::Host => {}
                     }
                     source_calls.insert((owner.to_owned(), op, id), call);
+                } else if allow_interfaces
+                    && op == 0x6f
+                    && (object_owners.contains(owner) || object_owners.contains(r.class.as_str()))
+                {
+                    if !object_owners.contains(owner) || !object_owners.contains(r.class.as_str()) {
+                        return Err(unsupported(
+                            "ordinary super requires exact selected leaf and direct parent",
+                        ));
+                    }
+                    let (parent, method) = objects::ordinary_super_declaration(&meta, owner, m, r)?;
+                    selection.exact(parent, method)?;
+                    ordinary_super_calls.insert((owner.to_owned(), id));
                 } else if allow_interfaces
                     && op == 0x6e
                     && objects::ordinary_virtual_declaration(&meta, r)?.is_some()
@@ -2626,6 +2642,30 @@ fn managed_program_from_index(
             },
         );
     }
+    let mut ordinary_super_dispatch: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (caller, id) in ordinary_super_calls {
+        let leaf = app_objects
+            .iter()
+            .position(|c| c.owner == caller)
+            .ok_or_else(|| bad("ordinary super missing exact selected caller"))?;
+        let parent = app_objects[leaf]
+            .parent
+            .ok_or_else(|| bad("ordinary super missing exact selected direct parent"))?;
+        let target = object_methods
+            .get(&id)
+            .ok_or_else(|| bad("ordinary super missing exact selected parent body"))?;
+        if target.class != parent
+            || target.constructor
+            || refs
+                .get(id)
+                .is_none_or(|r| r.class != app_objects[parent].owner)
+        {
+            return Err(bad(
+                "ordinary super selected parent body does not match witness",
+            ));
+        }
+        ordinary_super_dispatch.entry(id).or_default().insert(leaf);
+    }
     Ok(ManagedProgram {
         used_calls: calls,
         manifest_package: None,
@@ -2642,6 +2682,7 @@ fn managed_program_from_index(
         activity_interfaces,
         interface_dispatch,
         ordinary_virtual_dispatch,
+        ordinary_super_dispatch,
         app_objects,
         object_methods,
         native_objects,

@@ -1045,6 +1045,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
         if !p.object_methods.is_empty()
             || !p.native_objects.is_empty()
             || !p.ordinary_virtual_dispatch.is_empty()
+            || !p.ordinary_super_dispatch.is_empty()
         {
             return Err(invalid("ordinary object method without object class"));
         }
@@ -1279,6 +1280,7 @@ pub(super) fn validate_metadata(p: &ManagedProgram, allow_jint: bool) -> Result<
         }
     }
     validate_ordinary_virtuals(p, allow_jint)?;
+    validate_ordinary_supers(p, allow_jint)?;
     if p.native_objects.len() > armr_package::OWNED_STATIC_JINT_MAX_METHODS {
         return Err(invalid("ordinary native binding count exceeded"));
     }
@@ -1416,6 +1418,101 @@ fn validate_ordinary_virtuals(p: &ManagedProgram, allow_jint: bool) -> Result<()
         }
     }
     Ok(())
+}
+
+fn validate_ordinary_supers(p: &ManagedProgram, allow_jint: bool) -> Result<()> {
+    if allow_jint && !p.ordinary_super_dispatch.is_empty() {
+        return Err(invalid("ordinary super requires managed-only route"));
+    }
+    for (&id, callers) in &p.ordinary_super_dispatch {
+        let target = p
+            .object_methods
+            .get(&id)
+            .ok_or_else(|| invalid("ordinary super exact parent body missing"))?;
+        let parent = p
+            .app_objects
+            .get(target.class)
+            .ok_or_else(|| invalid("ordinary super exact parent class missing"))?;
+        let r = p
+            .refs
+            .get(id)
+            .ok_or_else(|| invalid("ordinary super exact parent reference missing"))?;
+        let sig = armr_package::managed_call_signature(&r.signature, &p.app_objects, 4, true)
+            .ok_or_else(|| invalid("ordinary super requires exact scalar signature"))?;
+        if parent.access & 0x400 == 0
+            || parent.parent.is_some()
+            || r.class != parent.owner
+            || r.name.starts_with('<')
+            || r.name == "finalize"
+            || (r.name == "clone" && r.signature.starts_with("()L"))
+            || target.constructor
+            || target.body.is_static
+            || target.access & 1 == 0
+            || target.access & !(1 | 0x10 | 0x1000) != 0
+            || target.params != sig.params
+            || target.result != sig.result
+            || callers.is_empty()
+            || p.helpers.contains_key(&id)
+            || p.native_jint.contains(&id)
+            || p.native_objects.contains_key(&id)
+            || p.interface_dispatch.contains_key(&id)
+        {
+            return Err(invalid(
+                "ordinary super requires exact concrete nonconstructor parent body",
+            ));
+        }
+        for &leaf in callers {
+            let c = p
+                .app_objects
+                .get(leaf)
+                .ok_or_else(|| invalid("ordinary super selected caller class missing"))?;
+            if c.access & 0x10 == 0
+                || c.parent != Some(target.class)
+                || !same_package(&c.owner, &parent.owner)
+                || !c.interfaces.is_empty()
+            {
+                return Err(invalid(
+                    "ordinary super caller is not the exact ordinary direct leaf",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn admit_ordinary_super(
+    p: &ManagedProgram,
+    body: &ManagedBody,
+    op: u8,
+    id: usize,
+    count: usize,
+    receiver_slot: usize,
+) -> Result<usize> {
+    let caller = body_method(p, body)
+        .filter(|m| !m.constructor && !body.is_static)
+        .ok_or_else(|| {
+            invalid("ordinary super requires an exact nonconstructor ordinary leaf method")
+        })?;
+    let target = admit_call(p, &body.owner, 0x6e, id, count)?;
+    let leaf = p
+        .app_objects
+        .get(caller.class)
+        .ok_or_else(|| invalid("ordinary super exact caller class missing"))?;
+    if op != 0x6f
+        || target.constructor
+        || leaf.parent != Some(target.class)
+        || !p
+            .ordinary_super_dispatch
+            .get(&id)
+            .is_some_and(|s| s.contains(&caller.class))
+        || count == 0
+        || receiver_slot != body.registers - body.inputs
+    {
+        return Err(invalid(
+            "ordinary super requires exact direct parent, caller and this register",
+        ));
+    }
+    Ok(caller.class)
 }
 
 pub(super) fn admit_ordinary_virtual<'a>(

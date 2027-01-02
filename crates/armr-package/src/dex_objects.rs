@@ -313,6 +313,53 @@ pub(super) fn ordinary_virtual_target<'a>(
     }
 }
 
+/// An ordinary invoke-super is deliberately separate from virtual dispatch.
+/// The symbolic owner must be the exact direct admitted base of the concrete
+/// executing leaf, and selects that base's own public concrete method body.
+/// No constructor, static method, Object/host method, or inherited hierarchy
+/// search is admitted by this bounded route.
+pub(super) fn ordinary_super_declaration<'a>(
+    meta: &'a DexMetadata,
+    caller: &str,
+    caller_method: &DexMethod,
+    r: &ManagedRef,
+) -> Result<(&'a DexClass, &'a DexMethod)> {
+    let leaf = meta
+        .class(caller)
+        .ok_or_else(|| unsupported("ordinary super requires exact selected leaf caller"))?;
+    let parent = object_parent(leaf, meta)
+        .filter(|p| {
+            p.name == r.class
+                && p.access & 0x400 != 0
+                && p.superclass.as_deref() == Some("java/lang/Object")
+                && p.interfaces.is_empty()
+                && in_same_package(&leaf.name, &p.name)
+        })
+        .ok_or_else(|| {
+            unsupported("ordinary super requires exact direct admitted parent declaration")
+        })?;
+    if leaf.access & 0x10 == 0
+        || leaf.access & !(0x1 | 0x10 | 0x1000) != 0
+        || !leaf.interfaces.is_empty()
+        || caller_method.is_static()
+        || caller_method.name.starts_with('<')
+        || r.name.starts_with('<')
+    {
+        return Err(unsupported(
+            "ordinary super requires exact nonconstructor ordinary leaf method",
+        ));
+    }
+    let method = parent
+        .methods
+        .iter()
+        .find(|m| m.name == r.name && m.descriptor == r.signature)
+        .filter(|m| ordinary_public_virtual(meta, m))
+        .ok_or_else(|| {
+            unsupported("ordinary super requires exact public concrete parent method")
+        })?;
+    Ok((parent, method))
+}
+
 pub(super) fn validate_object_class(
     root: &str,
     c: &DexClass,
